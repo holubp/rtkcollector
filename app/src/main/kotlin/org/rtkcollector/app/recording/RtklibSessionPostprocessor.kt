@@ -25,7 +25,9 @@ object RtklibSessionPostprocessor {
         if (!Files.isRegularFile(receiverRxRaw) || Files.size(receiverRxRaw) <= 0L) {
             return RtklibPostprocessResult.failed("${SessionArtifactFile.RECEIVER_RX_RAW.fileName} is required for RTKLIB postprocessing.")
         }
-        val correctionRtcm3 = sessionDirectory.resolve(SessionArtifactFile.CORRECTION_INPUT_RTCM3.fileName)
+        val correctionRtcm3 = runCatching { CompactSessionExports.correctionSource(sessionDirectory) }.getOrElse {
+            return RtklibPostprocessResult.failed(it.message ?: "Correction input failed verification.")
+        }
         if (!Files.isRegularFile(correctionRtcm3) || Files.size(correctionRtcm3) <= 0L) {
             return RtklibPostprocessResult.failed("${SessionArtifactFile.CORRECTION_INPUT_RTCM3.fileName} is required for RTKLIB postprocessing.")
         }

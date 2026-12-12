@@ -1,5 +1,7 @@
 package org.rtkcollector.app.sessions
 
+import org.rtkcollector.app.recording.CompactSessionExports
+
 import org.json.JSONObject
 import java.nio.file.Files
 import java.nio.file.Path
@@ -30,6 +32,7 @@ object FilesystemSessionBrowser {
                     modifiedEpochMillis = modifiedMillis(path),
                     sizeBytes = pathSize(path),
                     receiverFamily = receiverFamily(path),
+                    packedExports = CompactSessionExports.isPacked(path),
                 )
             }
 
@@ -53,6 +56,7 @@ object FilesystemSessionBrowser {
                                 modifiedEpochMillis = modifiedMillis(path),
                                 sizeBytes = pathSize(path),
                                 receiverFamily = receiverFamily(path),
+                                packedExports = CompactSessionExports.isPacked(path),
                             )
                         } else if (Files.isRegularFile(path) && path.name.endsWith(".zip")) {
                             entries += SessionBrowserEntry(

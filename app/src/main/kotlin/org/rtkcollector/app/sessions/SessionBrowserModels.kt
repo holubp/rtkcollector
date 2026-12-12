@@ -48,6 +48,7 @@ data class SessionBrowserEntry(
     val filesystemBacked: Boolean = true,
     val capabilities: SessionActionCapabilities? = null,
     val completionAssessment: SessionCompletionAssessment? = null,
+    val packedExports: Boolean = false,
 ) {
     val isActive: Boolean
         get() = kind == SessionEntryKind.CURRENT_ACTIVE
@@ -78,6 +79,10 @@ data class SessionBrowserEntry(
 
     val canReexportNmea: Boolean
         get() = effectiveCapabilities.reexportNmea
+
+    val canRecoverExports: Boolean
+        get() = filesystemBacked && canReexportNmea && (packedExports ||
+            org.rtkcollector.app.recording.CompactSessionExports.isUm980(receiverFamily.orEmpty()))
 
     val canRegenerateRtklib: Boolean
         get() = effectiveCapabilities.regenerateRtklib

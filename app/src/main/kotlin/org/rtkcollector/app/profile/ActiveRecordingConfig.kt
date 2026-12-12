@@ -290,6 +290,7 @@ data class ActiveRecordingConfig(
                 exportNmea = recordingPolicyProfile.exportNmea,
                 pppNmeaGgaQuality = recordingPolicyProfile.pppNmeaGgaQuality,
                 exportJsonSolution = recordingPolicyProfile.exportJsonSolution,
+                exportStorage = recordingPolicyProfile.exportStorage,
                 exportGpx = recordingPolicyProfile.exportGpx,
                 recordRemoteBaseRaw = workflowUsesNtrip &&
                     recordingPolicyProfile.recordRemoteBaseRaw,
@@ -462,6 +463,7 @@ data class ActiveRecordingOutputConfig(
         recordTxToReceiver,
         recordNtripCorrectionInput,
     ),
+    val exportStorage: ExportStorage = ExportStorage.FULL,
 )
 
 data class ActiveStorageConfig(

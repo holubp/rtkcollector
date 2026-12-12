@@ -455,12 +455,17 @@ period such as `0.25`.
 The built-in binary profiles keep `OBSVMCMPB` at `0.5` seconds, or 2 Hz, so the
 20 Hz `BESTNAVB` solution stream remains reliable.
 
+Both binary and both ASCII UM980 rover profiles use `CONFIG RTK RELIABILITY 3 3`.
+This raises the ADR reliability threshold from 1 to 3. The primary RTK
+threshold stays at 3. To keep the previous setting, use a separately named
+copy with `CONFIG RTK RELIABILITY 3 1`.
+
 ```text
 UNLOG COM1
 MODE ROVER SURVEY
 CONFIG MMP ENABLE
 CONFIG RTK TIMEOUT 120
-CONFIG RTK RELIABILITY 3 1
+CONFIG RTK RELIABILITY 3 3
 CONFIG PPP ENABLE E6-HAS
 CONFIG PPP DATUM WGS84
 CONFIG PPP TIMEOUT 120
@@ -500,7 +505,7 @@ CONFIG PPP CONVERGE 15 30
 
 MODE ROVER SURVEY
 CONFIG RTK TIMEOUT 120
-CONFIG RTK RELIABILITY 3 1
+CONFIG RTK RELIABILITY 3 3
 
 GNGGA 0.05
 GNRMC 0.05
@@ -675,6 +680,46 @@ The user can also disable NTRIP during recording. This stops correction feeding
 but leaves raw receiver capture active.
 
 ## Storage Profiles
+
+### Keeping UM980 recordings smaller
+
+Open **Menu > Recording outputs** and edit the output profile selected by
+your settings set. Under **UM980 after Stop**, choose:
+
+- **Full** (default): keep the individual files. This is also the behaviour
+  for existing profiles, Android folder-picker storage and other receivers.
+- **Standard**: after a clean stop, pack receiver and PPP JSON and the live
+  quality log. Keep the receiver NMEA track ready as a separate file.
+- **Essential**: pack the same exports and the receiver NMEA track.
+
+Both compact options keep the original correction input instead of a second
+identical RTCM3 copy. Recording itself still writes the full set of selected
+files, so allow room for those files and temporary packing space. Packing
+is a background task. If you interrupt it or storage is limited, extra
+loose files can remain. A failed close leaves the recording unpacked.
+
+In **Sessions**, select the stopped recording:
+
+- **Share NMEA** can read the original track directly from the packed files.
+  **Share ZIP** includes the packed file. For individual files on your PC,
+  use **Restore exports** before sharing. Restoring needs free space.
+- **Restore exports** recovers the recorded bytes, including the original
+  order of the quality log. A different file with the same name is preserved.
+- **Rebuild JSON** is for unpacked UM980 sessions. It can recover missing
+  solution files from recorded navigation messages. The separate
+  `quality-replayed.jsonl` groups receiver data before corrections. It cannot
+  reconstruct upload decisions or the exact timing of concurrent events.
+- **Regenerate NMEA** rebuilds the receiver track from raw data. New sessions
+  remember the PPP quality option. Existing tracks from incomplete recordings
+  are protected because their last positions may not be present in raw data.
+  If a regenerated track differs, the previous recording is kept. Restoring
+  packed exports after regeneration places the original track in
+  `receiver-solution.original.nmea` alongside the new track.
+- **Regenerate RTKLIB** needs observations, navigation data and usable base
+  corrections. Choose forward or forward/backward. Neither mode replaces
+  the receiver solution or the original live RTKLIB files.
+
+### Storage locations
 
 The default storage profile writes sessions under the app-private external
 files directory. This is the safest first test path because `session.json` uses

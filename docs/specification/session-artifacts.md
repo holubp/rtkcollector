@@ -1,5 +1,18 @@
 # Session Artifact Requirements
 
+## Lossless storage acceptance checks
+
+For SESSION-FILES-001, SESSION-RTCM-001 and SESSION-ARCHIVE-003, check that
+optional packing applies only after successful finalization. Compare every
+packed entry to the corresponding original before retiring the loose copy.
+Only a byte-identical correction mirror can be represented by its raw input
+and digest. Keep raw RX, TX, correction input, events, metadata, base and
+upload evidence, and live RTKLIB artifacts independent. A failed close,
+unverified copy or missing input is not permission to discard an export.
+Check restoration from Sessions without overwriting existing files. Distinguish
+exact restoration from offline decoding, which cannot infer the interleaving
+of independently produced quality rows.
+
 ## Session Files
 
 ### SESSION-FILES-001: Required Artifact Separation

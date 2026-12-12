@@ -62,7 +62,7 @@ class SessionWriters private constructor(
     fun flushEvents() { synchronized(events) { events.flush() } }
 
     fun appendQualityLiveJson(json: String) {
-        qualityLive.writeJsonLine(json)
+        synchronized(qualityLive) { qualityLive.writeJsonLine(json) }
     }
 
     fun appendReceiverSolutionNmea(sentence: String) {
@@ -109,7 +109,7 @@ class SessionWriters private constructor(
         correctionInputRtcm3.flushBestEffort()
         baseCasterUploadRtcm3.flush()
         events.flush()
-        qualityLive.flush()
+        synchronized(qualityLive) { qualityLive.flush() }
         receiverSolutionNmea.flush()
         receiverSolution.flush()
         receiverPppSolution.flush()
@@ -335,6 +335,8 @@ fun exportSessionMetadata(metadata: SessionMetadata): String {
         appendJsonField("ntripCasterProfileId", metadata.ntripCasterProfileId)
         appendJsonField("ntripMountpointProfileId", metadata.ntripMountpointProfileId)
         appendJsonField("recordingPolicyId", metadata.recordingPolicyId)
+        appendJsonField("exportStorage", metadata.exportStorage)
+        appendJsonField("pppNmeaGgaQuality", metadata.pppNmeaGgaQuality)
         appendJsonField("rtklibProfileId", metadata.rtklibProfileId)
         appendJsonField("rtklibEnabled", metadata.rtklibEnabled)
         appendJsonField("rtklibPreset", metadata.rtklibPreset)

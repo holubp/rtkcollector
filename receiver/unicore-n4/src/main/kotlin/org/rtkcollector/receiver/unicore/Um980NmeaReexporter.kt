@@ -72,9 +72,9 @@ object Um980NmeaReexporter {
         onProgress(Um980NmeaReexportProgress(bytesRead, totalBytes, sentencesWritten))
         while (true) {
             val read = input.read(buffer)
-            if (read < 0) break
-            bytesRead += read.toLong()
-            parser.accept(buffer.copyOf(read)).forEach { record ->
+            if (read >= 0) bytesRead += read.toLong()
+            val records = if (read < 0) parser.finish() else parser.accept(buffer.copyOf(read))
+            records.forEach { record ->
                 when (record.kind) {
                     "nmea" -> {
                         nmeaExtractor.accept(record.bytes).forEach { sentence ->
@@ -95,6 +95,7 @@ object Um980NmeaReexporter {
                 }
             }
             onProgress(Um980NmeaReexportProgress(bytesRead, totalBytes, sentencesWritten))
+            if (read < 0) break
         }
         output.flush()
         return Um980NmeaReexportStreamResult(sentencesWritten = sentencesWritten)

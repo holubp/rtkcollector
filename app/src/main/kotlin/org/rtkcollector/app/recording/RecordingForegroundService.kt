@@ -39,6 +39,7 @@ import org.rtkcollector.app.mocklocation.MockLocationPublishResult
 import org.rtkcollector.app.mocklocation.MockLocationPublisher
 import org.rtkcollector.app.mocklocation.mockLocationSetupFailureMessage
 import org.rtkcollector.app.profile.RecordingPolicyProfile
+import org.rtkcollector.app.profile.ExportStorage
 import org.rtkcollector.app.profile.ActiveSetupOptionKey
 import org.rtkcollector.app.profile.SatelliteTelemetryCapability
 import org.rtkcollector.app.profile.ntripSecurityPolicy
@@ -1302,6 +1303,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 ntripCasterProfileId = intent.getStringExtra(EXTRA_NTRIP_CASTER_PROFILE_ID),
                 ntripMountpointProfileId = intent.getStringExtra(EXTRA_NTRIP_MOUNTPOINT_PROFILE_ID),
                 recordingPolicyId = intent.getStringExtra(EXTRA_RECORDING_POLICY_ID),
+                exportStorage = snapshot.config.recording.exportStorage.name,
+                pppNmeaGgaQuality = snapshot.config.recording.pppNmeaGgaQuality,
                 rtklibProfileId = intent.getStringExtra(EXTRA_RTKLIB_PROFILE_ID),
                 rtklibEnabled = intent.getBooleanExtra(EXTRA_RTKLIB_ENABLED, false),
                 rtklibPreset = intent.getStringExtra(EXTRA_RTKLIB_PRESET),
@@ -3353,6 +3356,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
         }
         val closed = closeRecordingSessionWriters(writers, essential)
+        var storage = ExportStorage.FULL
         val finalization = if (retainedStorageFailureReport.issues.isEmpty()) closed else RecordingSessionFinalization(
             "CLOSE_FAILED", SessionWriterCloseReport(closed.closeReport.issues + retainedStorageFailureReport.issues))
         synchronized(runtimeLock) {
@@ -3401,6 +3405,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     baseCasterUploadFinalStatus = casterUploadSnapshot?.state)?.let { metadata ->
                     writers?.writeSessionJson(sessionJsonWithSetupProvenance(metadata))
                     activeSessionMetadata = metadata
+                    if (writers is PathRecordingSessionWriters && outcome == "FINALIZED" &&
+                        stopContext.initiator == RecordingStopReason.USER &&
+                        CompactSessionExports.isUm980(metadata.receiverDriverId)
+                    ) {
+                        storage = ExportStorage.entries.firstOrNull { it.name == metadata.exportStorage } ?: ExportStorage.FULL
+                    }
                 }
             }.onFailure { failure ->
                 recordRuntimeDiagnostic(DiagnosticCategory.STORAGE, "ERROR", { "Session stop metadata could not be persisted." },
@@ -3409,7 +3419,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         mapOf("sessionId" to (activeSessionMetadata?.sessionUuid ?: "unknown")) })
             }
         }
-        activeSessionLocation?.let(ActiveRecordingSessionRegistry::deactivate)
+        activeSessionLocation?.let { location ->
+            ActiveRecordingSessionRegistry.deactivate(location)
+            if (storage != ExportStorage.FULL) CompactSessionExports.schedule(location, storage)
+        }
         activeSessionLocation = null
         runtime = null
         transport = null
@@ -4931,15 +4944,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         )
     }
 
-    private fun NmeaGgaFix.toJson(): String =
-        """{"type":"nmea-gga","talker":"${talker.jsonEscape()}","utcTime":"${utcTime.jsonEscape()}","latDeg":${latDeg ?: "null"},"lonDeg":${lonDeg ?: "null"},"fixQuality":${fixQuality ?: "null"},"satelliteCount":${satelliteCount ?: "null"},"hdop":${hdop ?: "null"},"altitudeM":${altitudeM ?: "null"},"geoidSeparationM":${geoidSeparationM ?: "null"},"ellipsoidalHeightM":${ellipsoidalHeightM ?: "null"},"differentialAgeS":${differentialAgeS ?: "null"},"stationId":${stationId.jsonStringOrNull()}}"""
-
-    private fun Um980AsciiSolution.toJson(): String =
-        """{"type":"um980-ascii-solution","logName":"${logName.jsonEscape()}","solutionStatus":${solutionStatus.jsonStringOrNull()},"positionType":${positionType.jsonStringOrNull()},"latDeg":${latDeg ?: "null"},"lonDeg":${lonDeg ?: "null"},"heightM":${heightM ?: "null"}}"""
-
-    private fun Um980Telemetry.toJson(): String =
-        """{"type":"um980-binary-telemetry","source":"${source.jsonEscape()}","solutionStatus":${solutionStatus.jsonStringOrNull()},"positionType":${positionType.jsonStringOrNull()},"latDeg":${latDeg ?: "null"},"lonDeg":${lonDeg ?: "null"},"altitudeM":${altitudeM ?: "null"},"ellipsoidalHeightM":${ellipsoidalHeightM ?: "null"},"latErrorM":${latErrorM ?: "null"},"lonErrorM":${lonErrorM ?: "null"},"verticalAccuracyM":${verticalAccuracyM ?: "null"},"satellitesInView":${satellitesInView ?: "null"},"satellitesUsed":${satellitesUsed ?: "null"},"satellitesTracked":${satellitesTracked ?: "null"},"gdop":${gdop ?: "null"},"pdop":${pdop ?: "null"},"tdop":${tdop ?: "null"},"hdop":${hdop ?: "null"},"vdop":${vdop ?: "null"},"ndop":${ndop ?: "null"},"edop":${edop ?: "null"},"differentialAgeS":${differentialAgeS ?: "null"},"baselineLengthM":${baselineLengthM ?: "null"},"stationId":${stationId.jsonStringOrNull()},"utcTime":${utcTime.jsonStringOrNull()},"rtkPositionType":${rtkPositionType.jsonStringOrNull()},"rtkCalculateStatus":${rtkCalculateStatus ?: "null"},"rtkCalculateStatusDescription":${rtkCalculateStatusDescription.jsonStringOrNull()},"ionDetected":${ionDetected ?: "null"},"adrNumber":${adrNumber ?: "null"},"gpsSource":${gpsSource ?: "null"},"bdsSource1":${bdsSource1 ?: "null"},"bdsSource2":${bdsSource2 ?: "null"},"gloSource":${gloSource ?: "null"},"galSource1":${galSource1 ?: "null"},"galSource2":${galSource2 ?: "null"},"qzssSource":${qzssSource ?: "null"},"rtcmMessageId":${rtcmMessageId ?: "null"},"rtcmMessageCount":${rtcmMessageCount ?: "null"},"rtcmBaseId":${rtcmBaseId ?: "null"},"rtcmSatelliteCount":${rtcmSatelliteCount ?: "null"},"rtcmObservableCounts":[${rtcmObservableCounts.joinToString(",")}]}"""
-
     private fun UbloxTelemetry.toJson(): String =
         """{"type":"ublox-nav-pvt","source":"${source.jsonEscape()}","utcTime":${utcTime.jsonStringOrNull()},"fixClass":${fixClass?.name.jsonStringOrNull()},"latDeg":${latDeg ?: "null"},"lonDeg":${lonDeg ?: "null"},"ellipsoidalHeightM":${ellipsoidalHeightM ?: "null"},"altitudeM":${mslAltitudeM ?: "null"},"horizontalAccuracyM":${horizontalAccuracyM ?: "null"},"verticalAccuracyM":${verticalAccuracyM ?: "null"},"satellitesUsed":${satellitesUsed ?: "null"},"rawObservationsPresent":$rawObservationsPresent}"""
 
@@ -5075,23 +5079,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun RecordingSessionWriters.appendCasterUploadEvent(event: NtripCasterUploadEvent) {
         appendEventJson(casterUploadEventJson(event))
     }
-
-    private fun String?.jsonStringOrNull(): String =
-        if (this == null) "null" else "\"${jsonEscape()}\""
-
-    private fun String.jsonEscape(): String =
-        buildString {
-            this@jsonEscape.forEach { character ->
-                when (character) {
-                    '\\' -> append("\\\\")
-                    '"' -> append("\\\"")
-                    '\n' -> append("\\n")
-                    '\r' -> append("\\r")
-                    '\t' -> append("\\t")
-                    else -> append(character)
-                }
-            }
-        }
 
     private fun sessionModeFrom(receiverRole: String?): SessionMode =
         when (receiverRole) {

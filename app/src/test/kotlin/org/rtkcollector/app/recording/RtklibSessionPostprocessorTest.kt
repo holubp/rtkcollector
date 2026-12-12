@@ -65,6 +65,29 @@ class RtklibSessionPostprocessorTest {
     }
 
     @Test
+    fun `packed UM980 uses only verified mirror bytes for forward backward processing`() {
+        val session = ubloxRtklibSession()
+        try {
+            TestFiles.writeString(session.resolve("session.json"),
+                """{"receiverDriverId":"um980-n4","stoppedAt":"2026-12-01T00:00:00Z","stopReason":"USER","stopOutcome":"FINALIZED"}""")
+            val raw = session.resolve("correction-input.raw")
+            Files.copy(session.resolve("correction-input.rtcm3"), raw)
+            CompactSessionExports.compact(session, org.rtkcollector.app.profile.ExportStorage.STANDARD)
+            val backend = CapturingPostprocessBackend()
+            fun solve() = RtklibSessionPostprocessor.postprocessFilesystemSession(
+                session, RtklibPostprocessMode.FORWARD_BACKWARD, backend)
+            assertTrue(solve().success)
+            assertEquals(raw, backend.requests.single().correctionRtcm3)
+            assertEquals("UNICORE_OBSVMB", backend.requests.single().roverFormat)
+            TestFiles.writeString(raw, "corrupt")
+            assertFalse(solve().success)
+            assertEquals(1, backend.requests.size)
+        } finally {
+            session.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun `forward postprocess uses receiver raw and rtcm3 corrections`() {
         val session = ubloxRtklibSession()
         val backend = CapturingPostprocessBackend()

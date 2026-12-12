@@ -1,5 +1,7 @@
 package org.rtkcollector.receiver.unicore
 
+import java.io.ByteArrayOutputStream
+
 data class Um980StreamRecord(
     val kind: String,
     val bytes: ByteArray,
@@ -67,143 +69,193 @@ object ReceiverProtocolHealth {
 }
 
 class Um980StreamParser {
-    private var pending = ByteArray(0)
+    private var buffer = ByteArray(1024)
+    private var start = 0
+    private var end = 0
+    private var textScan = 0
+    private var recoveringBinary = false
 
-    fun accept(input: ByteArray): List<Um980StreamRecord> {
-        val data = pending + input
-        pending = ByteArray(0)
+    fun accept(input: ByteArray): List<Um980StreamRecord> = parse(input, eof = false)
+
+    /** Only for an actual end of input. A partial USB read must never split a valid outer frame. */
+    fun finish(): List<Um980StreamRecord> = parse(byteArrayOf(), eof = true)
+
+    private fun parse(input: ByteArray, eof: Boolean): List<Um980StreamRecord> {
         val records = mutableListOf<Um980StreamRecord>()
-        var index = 0
-        while (index < data.size) {
-            when {
-                data[index] == '$'.code.toByte() || data[index] == '#'.code.toByte() -> {
-                    val nmea = data[index] == '$'.code.toByte()
-                    val maxLength = if (nmea) ReceiverProtocolHealth.MAX_NMEA_RECORD_BYTES
-                        else ReceiverProtocolHealth.MAX_UNICORE_ASCII_RECORD_BYTES
-                    val end = findLineEnd(data, index, maxLength)
-                    if (end < 0 && data.size - index <= maxLength) {
-                        pending = data.copyOfRange(index, data.size)
-                        index = data.size
-                    } else if (end < 0) {
-                        val next = nextKnownStart(data, index + 1)
-                        val keep = partialBinarySyncSuffixLength(data, index, next)
-                        val noiseEnd = next - keep
-                        records += Um980StreamRecord("noise", data.copyOfRange(index, noiseEnd))
-                        if (keep > 0) pending = data.copyOfRange(noiseEnd, data.size)
-                        index = next
-                    } else {
-                        val bytes = data.copyOfRange(index, end)
-                        records += Um980StreamRecord(if (nmea) "nmea" else "unicore_ascii", bytes, bytes.decodeToString())
-                        index = end
-                    }
-                }
-                hasBinarySync(data, index) -> {
-                    when (val frameEnd = binaryFrameEnd(data, index)) {
-                        BinaryFrameEnd.Incomplete -> {
-                            pending = data.copyOfRange(index, data.size)
-                            index = data.size
-                        }
-                        BinaryFrameEnd.Invalid -> {
-                            val next = nextKnownStart(data, index + 1)
-                            records += Um980StreamRecord("noise", data.copyOfRange(index, next))
-                            index = next
-                        }
-                        is BinaryFrameEnd.Complete -> {
-                            val frame = data.copyOfRange(index, frameEnd.endExclusive)
-                            if (Um980BinaryParser.isValidFrame(frame)) {
-                                records += Um980StreamRecord("unicore_binary", frame)
-                                index = frameEnd.endExclusive
-                            } else {
-                                val next = nextKnownStart(data, index + 1)
-                                records += Um980StreamRecord("noise", data.copyOfRange(index, next))
-                                index = next
+        var noise: ByteArrayOutputStream? = null
+        fun collectNoise(from: Int, to: Int) {
+            if (from == to) return
+            val sink = noise ?: ByteArrayOutputStream(to - from).also { noise = it }
+            sink.write(buffer, from, to - from)
+        }
+        fun flushNoise() {
+            noise?.let { records += Um980StreamRecord("noise", it.toByteArray()) }
+            noise = null
+        }
+
+        var offset = 0
+        while (offset < input.size || (eof && start < end)) {
+            makeRoom()
+            val count = minOf(input.size - offset, buffer.size - end)
+            input.copyInto(buffer, end, offset, offset + count)
+            end += count
+            offset += count
+
+            var noiseStart = start
+            parse@ while (start < end) {
+                val prefix = buffer[start]
+                val record = when (prefix) {
+                    '$'.code.toByte(), '#'.code.toByte() -> {
+                        val nmea = prefix == '$'.code.toByte()
+                        val maxLength = if (nmea) ReceiverProtocolHealth.MAX_NMEA_RECORD_BYTES
+                            else ReceiverProtocolHealth.MAX_UNICORE_ASCII_RECORD_BYTES
+                        val lineEnd = scanText(maxLength)
+                        when (lineEnd) {
+                            INCOMPLETE -> {
+                                if (!eof) break@parse
+                                start = end
+                                break@parse
+                            }
+                            OVERSIZED -> {
+                                start++
+                                continue@parse
+                            }
+                            NOT_TEXT -> {
+                                // Leave the offending byte for sync detection, except for a stray CR.
+                                start = textScan + if (buffer[textScan] == '\r'.code.toByte()) 1 else 0
+                                continue@parse
                             }
                         }
-                    }
-                }
-                else -> {
-                    val next = nextKnownStart(data, index + 1)
-                    val keep = partialBinarySyncSuffixLength(data, index, next)
-                    if (keep > 0) {
-                        val noiseEnd = next - keep
-                        if (noiseEnd > index) {
-                            records += Um980StreamRecord("noise", data.copyOfRange(index, noiseEnd))
+                        var bytes = buffer.copyOfRange(start, lineEnd)
+                        var isNmea = nmea
+                        // A false printable prefix can run into a real checksummed sentence.
+                        // Only the last marker is a candidate; avoid quadratic scans of noise.
+                        val suffix = bytes.indexOfLast { it == '$'.code.toByte() || it == '#'.code.toByte() }
+                        if (suffix > 0 && !validText(bytes, nmea)) {
+                            val candidate = bytes.copyOfRange(suffix, bytes.size)
+                            val candidateNmea = candidate[0] == '$'.code.toByte()
+                            if (validText(candidate, candidateNmea)) {
+                                start += suffix
+                                bytes = candidate
+                                isNmea = candidateNmea
+                            }
                         }
-                        pending = data.copyOfRange(noiseEnd, data.size)
-                        index = data.size
-                    } else {
-                        records += Um980StreamRecord("noise", data.copyOfRange(index, next))
-                        index = next
+                        // Printable fragments inside a rejected binary frame are not text evidence.
+                        // Outside recovery, preserve framing independently of checksum admission.
+                        if (recoveringBinary && !validText(bytes, isNmea)) {
+                            start = lineEnd
+                            continue@parse
+                        }
+                        Um980StreamRecord(if (isNmea) "nmea" else "unicore_ascii", bytes, bytes.decodeToString())
+                    }
+                    0xAA.toByte() -> {
+                        val remaining = end - start
+                        if (eof && remaining < BINARY_LENGTH_FIELD_END) {
+                            start++
+                            continue@parse
+                        }
+                        if (remaining < 2) break@parse
+                        if (buffer[start + 1] != 0x44.toByte()) {
+                            start++
+                            continue@parse
+                        }
+                        if (remaining < 3) break@parse
+                        if (buffer[start + 2] != 0xB5.toByte()) {
+                            start++
+                            continue@parse
+                        }
+                        if (remaining < BINARY_LENGTH_FIELD_END) break@parse
+                        val payloadLength = (buffer[start + 6].toInt() and 0xff) or
+                            ((buffer[start + 7].toInt() and 0xff) shl 8)
+                        if (payloadLength <= MAX_BINARY_PAYLOAD_LENGTH) {
+                            val length = BINARY_HEADER_LENGTH + payloadLength + CRC_LENGTH
+                            // Do not interpret embedded sync or text in a plausible frame before its CRC.
+                            if (remaining < length) {
+                                if (!eof) break@parse
+                                null
+                            } else {
+                                val bytes = buffer.copyOfRange(start, start + length)
+                                if (Um980BinaryParser.isValidFrame(bytes)) {
+                                    Um980StreamRecord("unicore_binary", bytes)
+                                } else null
+                            }
+                        } else null
+                    }
+                    else -> {
+                        start++
+                        continue@parse
                     }
                 }
+                if (record == null) {
+                    recoveringBinary = true
+                    start++
+                    continue
+                }
+                collectNoise(noiseStart, start)
+                flushNoise()
+                records += record
+                start += record.bytes.size
+                noiseStart = start
+                recoveringBinary = false
             }
+            collectNoise(noiseStart, start)
         }
-        return mergeAdjacentNoise(records)
+        flushNoise()
+        return records
     }
 
-    private fun findLineEnd(input: ByteArray, start: Int, maxLength: Int): Int {
-        for (i in start until start + minOf(maxLength, input.size - start)) {
-            if (input[i] == '\n'.code.toByte()) return i + 1
-        }
-        return -1
-    }
-
-    private fun binaryFrameEnd(input: ByteArray, start: Int): BinaryFrameEnd {
-        if (start + BINARY_HEADER_LENGTH > input.size) return BinaryFrameEnd.Incomplete
-        val payloadLength = u16(input, start + 6)
-        if (payloadLength > MAX_BINARY_PAYLOAD_LENGTH) return BinaryFrameEnd.Invalid
-        val end = start + BINARY_HEADER_LENGTH + payloadLength + CRC_LENGTH
-        return if (end <= input.size) BinaryFrameEnd.Complete(end) else BinaryFrameEnd.Incomplete
-    }
-
-    private fun nextKnownStart(input: ByteArray, start: Int): Int {
-        for (i in start until input.size) {
-            if (input[i] == '$'.code.toByte() || input[i] == '#'.code.toByte() || hasBinarySync(input, i)) return i
-        }
-        return input.size
-    }
-
-    private fun hasBinarySync(input: ByteArray, index: Int): Boolean =
-        index + 2 < input.size &&
-            input[index] == 0xAA.toByte() &&
-            input[index + 1] == 0x44.toByte() &&
-            input[index + 2] == 0xB5.toByte()
-
-    private fun u16(bytes: ByteArray, offset: Int): Int =
-        (bytes[offset].toInt() and 0xff) or ((bytes[offset + 1].toInt() and 0xff) shl 8)
-
-    private fun partialBinarySyncSuffixLength(input: ByteArray, start: Int, end: Int): Int {
-        if (end != input.size) return 0
-        val length = end - start
-        return when {
-            length >= 2 && input[end - 2] == 0xAA.toByte() && input[end - 1] == 0x44.toByte() -> 2
-            length >= 1 && input[end - 1] == 0xAA.toByte() -> 1
-            else -> 0
-        }
-    }
-
-    private fun mergeAdjacentNoise(records: List<Um980StreamRecord>): List<Um980StreamRecord> {
-        val merged = mutableListOf<Um980StreamRecord>()
-        records.forEach { record ->
-            val previous = merged.lastOrNull()
-            if (record.kind == "noise" && previous?.kind == "noise") {
-                merged[merged.lastIndex] = Um980StreamRecord("noise", previous.bytes + record.bytes)
+    private fun makeRoom() {
+        if (start == end) {
+            start = 0
+            end = 0
+            textScan = 0
+        } else if (end == buffer.size) {
+            // Retain at most one candidate. Grow or reclaim at least half the buffer
+            // so compaction never copies a long partial line for each short input.
+            if (start < buffer.size / 2 && buffer.size < MAX_BUFFER_LENGTH) {
+                buffer = buffer.copyOf(buffer.size * 2)
             } else {
-                merged += record
+                buffer.copyInto(buffer, 0, start, end)
+                end -= start
+                textScan = maxOf(0, textScan - start)
+                start = 0
             }
         }
-        return merged
     }
+
+    private fun scanText(maxLength: Int): Int {
+        val limit = minOf(end, start + maxLength)
+        textScan = maxOf(start + 1, textScan)
+        while (textScan < limit) {
+            when (buffer[textScan].toInt()) {
+                in 0x20..0x7e -> textScan++
+                '\n'.code -> return textScan + 1
+                '\r'.code -> {
+                    val next = textScan + 1
+                    return when {
+                        next >= start + maxLength -> OVERSIZED
+                        next == end -> INCOMPLETE
+                        buffer[next] == '\n'.code.toByte() -> next + 1
+                        else -> NOT_TEXT
+                    }
+                }
+                else -> return NOT_TEXT
+            }
+        }
+        return if (end - start < maxLength) INCOMPLETE else OVERSIZED
+    }
+
+    private fun validText(bytes: ByteArray, nmea: Boolean): Boolean =
+        if (nmea) ReceiverProtocolHealth.isValidNmea(bytes) else ReceiverProtocolHealth.isValidUnicoreAscii(bytes)
 
     private companion object {
+        const val INCOMPLETE = -1
+        const val OVERSIZED = -2
+        const val NOT_TEXT = -3
+        const val MAX_BUFFER_LENGTH = 2 * ReceiverProtocolHealth.MAX_UNICORE_ASCII_RECORD_BYTES
+        const val BINARY_LENGTH_FIELD_END = 8
         const val BINARY_HEADER_LENGTH = 24
         const val CRC_LENGTH = 4
         const val MAX_BINARY_PAYLOAD_LENGTH = 4096
-    }
-
-    private sealed class BinaryFrameEnd {
-        data class Complete(val endExclusive: Int) : BinaryFrameEnd()
-        data object Incomplete : BinaryFrameEnd()
-        data object Invalid : BinaryFrameEnd()
     }
 }

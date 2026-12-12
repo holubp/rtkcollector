@@ -14,10 +14,14 @@ session/
   tx-to-receiver.raw
   correction-input.raw
   correction-input.rtcm3
+  correction-input.rtcm3.sha256 optional, verified mirror of correction-input.raw
+  recorded-exports.zip optional, verified original sidecars
   base-caster-upload.rtcm3 optional, fixed-base/base upload stream
   events.jsonl
   quality-live.jsonl
+  quality-replayed.jsonl optional, offline observations grouped by source
   receiver-solution.nmea optional, derived from receiver RX
+  receiver-solution.original.nmea optional, filesystem original before replay
   receiver-solution.jsonl optional, derived from receiver RX
   receiver-ppp-solution.jsonl optional
   rtklib-solution.nmea optional, V2 RTKLIB-EX output
@@ -40,6 +44,7 @@ session/
 Current V1 writes these top-level `session.json` fields:
 
 - `appVersion`
+- `exportStorage`, `pppNmeaGgaQuality` (when recorded)
 - `androidDeviceModel`
 - `androidVersion`
 - `receiverDriverId`
@@ -254,6 +259,34 @@ given stop evidence. Session events follow session archive/delete lifetime and
 are unaffected by optional app-log caps, retention or deletion.
 
 ## Session Archives
+
+### Optional verified export packing
+
+`session.json` records the requested `exportStorage` and effective
+`pppNmeaGgaQuality`. Older output profiles default to FULL. The presence
+of packed files, not a policy field, determines what can be restored.
+Only FINALIZED, USER-stopped UM980 filesystem sessions are eligible.
+No automatic conversion is applied to existing sessions or SAF trees.
+
+STANDARD stores non-empty `receiver-solution.jsonl`,
+`receiver-ppp-solution.jsonl` and `quality-live.jsonl` entries in
+`recorded-exports.zip`. ESSENTIAL also includes `receiver-solution.nmea`.
+The session lease excludes other maintenance while packing or restoring.
+The app compares expanded entries against the originals before removing
+loose copies. Restore stages only allowlisted entries, checks their
+digests and refuses to replace conflicting files. Full session archives
+include the pack unchanged.
+
+A matching `correction-input.rtcm3` can be represented by
+`correction-input.raw` and `correction-input.rtcm3.sha256` (32 binary
+digest bytes). Verify the SHA-256 before copying the raw file to the RTCM3
+name or passing it to the solver. Different mirrors are kept separately.
+Packing never targets RX, TX, raw correction input, metadata, events, base
+coordinates, caster upload evidence or RTKLIB files. Incomplete sessions
+can have export records absent from raw data. Do not treat replay counts
+as evidence that the original files are disposable.
+
+### Whole-session archives
 
 Session archives are storage-management artifacts, not live recording folders.
 The Android app may create temporary share ZIPs in app cache; these are intended

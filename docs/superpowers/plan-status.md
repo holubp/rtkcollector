@@ -2,6 +2,16 @@
 
 Last reviewed: 2026-12-12
 
+## Lossless recording exports
+
+**Implemented, not field-tested.** [Checkpoints](plans/2026-12-12-lossless-exports.md).
+The failed-close sample rules out treating raw replay as a universal backup.
+The Full default keeps the old layout. After a successful UM980 stop, opt-in
+Standard and Essential pack the original sidecars in app storage. Test USB
+COM1 acceptance of the four revised profiles, packing while backgrounded,
+low storage, Android directory sync, SAF provider behaviour and sharing on
+a real phone. No private captures or credentials are part of the test suite.
+
 ## RC14 follow-up: RTKLIB regeneration
 
 **Implemented, not field-tested.** Baseline `9df33a8` produced no rover

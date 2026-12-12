@@ -1157,6 +1157,11 @@
       "reason": "Approved recording-safety design and private-evidence conclusions."
     },
     {
+      "pattern": "docs/superpowers/plans/2026-12-12-lossless-exports.md",
+      "category": "documentation",
+      "reason": "Lossless recording verification and release checkpoints."
+    },
+    {
       "pattern": "docs/superpowers/plans/2026-11-01-p30pro-recording-safety.md",
       "category": "documentation",
       "reason": "Approved checkpointed recording-safety implementation and release plan."
@@ -2816,6 +2821,32 @@
       ],
       "implementation_mappings": [
         {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/CompactSessionExports.kt",
+          "requirement_ids": [
+            "SESSION-FILES-001",
+            "SESSION-ARCHIVE-001",
+            "SESSION-ARCHIVE-002",
+            "SESSION-ARCHIVE-003",
+            "SESSION-ARCHIVE-004",
+            "SESSION-RTCM-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/SessionExportRecovery.kt",
+          "requirement_ids": [
+            "SESSION-FILES-001",
+            "SESSION-META-001",
+            "SESSION-NMEA-001",
+            "SESSION-ARCHIVE-004"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/Um980ExportReplay.kt",
+          "requirement_ids": [
+            "SESSION-FILES-001"
+          ]
+        },
+        {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/ReceiverNmeaReexporter.kt",
           "requirement_ids": [
             "SESSION-NMEA-001"
@@ -3776,17 +3807,17 @@
     }
   ],
   "approval": {
+    "inventory_digest": "sha256:d8c7b34695095a87de23f4467e8215850c87b535c1422b92ecb7159cb7b3eec1",
+    "state": "approved",
+    "approved_by": "human:holubp",
+    "approved_at": "2026-12-12T13:47:15Z",
+    "decision_ref": "2026-12-12-lossless-exports"
+  },
+  "previous_approval": {
     "inventory_digest": "sha256:99ed6305f7c69e99930571f178a7c170094f93310967ea4da97efd57cff057b9",
     "state": "approved",
     "approved_by": "human:holubp",
     "approved_at": "2026-11-02T07:47:58Z",
     "decision_ref": "2026-11-02-stop-dialog-adjustments"
-  },
-  "previous_approval": {
-    "inventory_digest": "sha256:ea1924afaaf559224dbe3c8fcaea645934b953f8262cd6e25dbaaea03ee4fece",
-    "state": "approved",
-    "approved_by": "human:holubp",
-    "approved_at": "2026-11-01T22:04:05.342668Z",
-    "decision_ref": "2026-11-01-astra-stop-timer-repair-normal-gates"
   }
 }

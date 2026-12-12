@@ -56,6 +56,7 @@ fun SessionsScreen(
     onDeleteSelected: () -> Unit,
     onCopyPath: (String) -> Unit,
     onBack: () -> Unit,
+    onRecoverExports: () -> Unit = {},
 ) {
     var confirmation by remember { mutableStateOf<ConfirmationAction?>(null) }
     val selected = state.selectedEntries
@@ -64,6 +65,7 @@ fun SessionsScreen(
     val canShareNmea = selected.any(SessionBrowserEntry::canShareNmea)
     val canReexportNmea = selected.any(SessionBrowserEntry::canReexportNmea)
     val canRegenerateRtklib = selected.any(SessionBrowserEntry::canRegenerateRtklib)
+    val offline = selected.filter { it.canRecoverExports }
     val canArchive = selected.any(SessionBrowserEntry::canArchive)
     val canRestore = selected.any(SessionBrowserEntry::canRestore)
     val canDelete = selected.any(SessionBrowserEntry::canDelete)
@@ -112,6 +114,15 @@ fun SessionsScreen(
             Button(onClick = onShareSelected, enabled = canShare) { Text("Share ZIP") }
             Button(onClick = onShareNmeaSelected, enabled = canShareNmea) { Text("Share NMEA") }
             Button(onClick = onReexportNmeaSelected, enabled = canReexportNmea) { Text("Regenerate NMEA") }
+            if (offline.isNotEmpty()) {
+                Button(onClick = onRecoverExports) {
+                    Text(when {
+                        offline.all { it.packedExports } -> "Restore exports"
+                        offline.any { it.packedExports } -> "Restore / rebuild"
+                        else -> "Rebuild JSON"
+                    })
+                }
+            }
             Button(onClick = onRegenerateRtklibSelected, enabled = canRegenerateRtklib) { Text("Regenerate RTKLIB") }
             Button(onClick = { confirmation = ConfirmationAction.ARCHIVE }, enabled = canArchive) { Text("Archive") }
             Button(onClick = { confirmation = ConfirmationAction.RESTORE }, enabled = canRestore) { Text("Restore") }
@@ -230,7 +241,8 @@ private fun SessionRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = listOfNotNull(entry.kind.label, entry.sizeBytes?.let(::formatBytes)).joinToString(" | "),
+                    text = listOfNotNull(entry.kind.label, entry.sizeBytes?.let(::formatBytes),
+                        "Packed exports".takeIf { entry.packedExports }).joinToString(" | "),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )

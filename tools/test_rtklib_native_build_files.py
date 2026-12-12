@@ -83,8 +83,17 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
         + frame(138, struct.pack("<I", 1) + compact(0x10400, 46, 22000000, 1, 50, 5), 103500)
     )
     (tmp_path / "rover.raw").write_bytes(valid)
+    # The damaged length swallows the next good header, even at EOF.
+    (tmp_path / "damaged.raw").write_bytes(valid[:31] + valid)
+    (tmp_path / "short.raw").write_bytes(frame(138, bytes(300))[:31] + valid)
+    (tmp_path / "bad-length.raw").write_bytes(valid[:3] + valid)
+    (tmp_path / "surround.raw").write_bytes(
+        valid + broken + valid[:31] + frame(138, struct.pack("<I", 1) + gps, 101000)
+    )
     (tmp_path / "l2only.raw").write_bytes(frame(138, struct.pack("<I", 1) + odd_roll))
     bridge = _bridge()
+    run = bridge.split("static bool run_postpos_output(", 1)[1]
+    assert 0 < run.find("rtkcollector_reset_rmc_course();") < run.index("int status = postpos(")
     helpers = bridge[bridge.index("#include <algorithm>"):bridge.index("struct NativeResult")] + (
         bridge[bridge.index("static void configure_postprocess_options("):bridge.index("static void release_failed_server_start(")]
     ) + "}\n"
@@ -94,10 +103,43 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
         static raw_t raw;
         static obsd_t observations[MAXOBS];
         static void check_conversion() {
+            // Same thread, two sessions: hold course only within the first one.
+            sol_t position{};
+            position.stat = SOLQ_FLOAT;
+            position.time = gpst2time(2400, 100);
+            position.rr[0] = 6378137.0;
+            position.rr[4] = 2.0;
+            uint8_t rmc[1024]{};
+            outnmea_rmc(rmc, &position);
+            position.rr[4] = 0.0;
+            outnmea_rmc(rmc, &position);
+            assert(std::strstr((const char *)rmc, ",0.00,90.00,"));
+            rtkcollector_reset_rmc_course();
+            outnmea_rmc(rmc, &position);
+            assert(std::strstr((const char *)rmc, ",0.00,0.00,"));
             std::string error;
             RinexConversionOutput rover{}, base{};
             assert(convert_raw_to_rinex(STRFMT_UNICORE, 1, "rover.raw", "rover", {}, &rover, &error));
             assert(timediff(rover.first_epoch, gpst2time(2400, 100)) == 0);
+            for (const char *name : {"damaged.raw", "short.raw", "bad-length.raw"}) {
+                RinexConversionOutput recovered{};
+                assert(convert_raw_to_rinex(STRFMT_UNICORE, 1, name, name, {}, &recovered, &error));
+                assert(timediff(recovered.first_epoch, rover.first_epoch) == 0);
+            }
+            RinexConversionOutput surrounding{};
+            assert(convert_raw_to_rinex(STRFMT_UNICORE, 1, "surround.raw", "surround",
+                                        {}, &surrounding, &error));
+            prcopt_t p{};
+            solopt_t s{};
+            configure_postprocess_options("UM980_SCREENED", 3, SOLTYPE_COMBINED, SOLF_LLH, &p, &s);
+            assert(p.nf == 3 && p.navsys == (SYS_GPS|SYS_GAL|SYS_CMP));
+            assert(p.refpos == POSOPT_RINEX && p.rovpos == POSOPT_SINGLE);
+            assert(p.modear == ARMODE_CONT && p.bdsmodear && !p.glomodear);
+            assert(p.elmin == 28*D2R && p.elmaskar == 35*D2R && p.minlock == 15);
+            assert(p.err[6] == 0.003 && p.err[5] == 52 && !p.snrmask.ena[0]);
+            assert(p.intpref && p.niter == 2 && s.times == TIMES_UTC && !s.maxsolstd);
+            configure_postprocess_options("ROVER_KINEMATIC_RTK", 1, SOLTYPE_COMBINED, SOLF_LLH, &p, &s);
+            assert(p.nf == 1 && (p.navsys & SYS_GLO) && s.times == TIMES_GPST);
             static rtcm_t caster;
             assert(init_rtcm(&caster));
             caster.time = rover.first_epoch;
@@ -176,6 +218,9 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
                     "-DCMAKE_CXX_COMPILER=clang++", "-DCMAKE_BUILD_TYPE=Debug"], check=True, timeout=60)
     subprocess.run(["cmake", "--build", str(build), "-j2"], check=True, timeout=180)
     subprocess.run([str(build / "rtkcollector_rtklib")], cwd=tmp_path, check=True, timeout=20)
+    surrounded = (tmp_path / "surround.obs").read_text(encoding="ascii").splitlines()
+    assert [float(line.split()[6]) for line in surrounded if line.startswith("> ")] == [40.0, 41.0]
+    assert sum(line.startswith("G05") and "24500000.125" in line for line in surrounded) == 2
     for kind in ("rover", "base"):
         obs = (tmp_path / f"{kind}.obs").read_text(encoding="ascii").splitlines()
         assert any(line.startswith("> ") for line in obs)

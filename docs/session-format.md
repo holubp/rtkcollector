@@ -26,6 +26,11 @@ session/
   rtklib-postprocessed-forward.pos optional, completed-session RTKLIB forward output
   rtklib-postprocessed-combined.nmea optional, completed-session RTKLIB forward/backward output
   rtklib-postprocessed-combined.pos optional, completed-session RTKLIB forward/backward output
+  rtklib-um980-3f.nmea optional, full tuned combined output, unfiltered
+  rtklib-um980-3f.pos optional, full tuned combined LLH output, UTC
+  rtklib-um980-3f-decisions.csv optional, one decision per tuned epoch
+  rtklib-um980-3f-screened.pos optional, accepted UTC POS rows only
+  rtklib-um980-3f-screened.gpx optional, segmented horizontal track
   rtklib-status.jsonl optional, V2 RTKLIB-EX diagnostics
   init-script.txt
   receiver-profile.json
@@ -151,6 +156,21 @@ forward/backward solution mode. The RTCM3 conversion uses the first recorded
 rover observation as the reference for week-relative timestamps, never the
 date of replay. The converted base RINEX header still supplies the reference
 position. An observation header alone is not an observation epoch.
+
+All UM980 file conversions rescan after damaged frames and still require
+valid CRCs. Each replay starts fresh RMC course history. The explicit UM980
+3F replay uses three frequency slots even when the saved preset uses one.
+The new POS files use UTC, unlike the existing
+GPST files. Decisions include the original quality code, satellite count,
+base age, estimated horizontal standard deviation, receiver type and age,
+horizontal difference and reason. Missing or conflicting receiver evidence
+cannot support a point. An out-of-order BESTNAVB history invalidates all
+matches (`unordered_reference`). Only completed rover sessions qualify;
+replay holds the session maintenance lease. Zero accepted rows leave the
+full files and CSV but no screened files. A GPX segment ends on any
+rejection or time gap over 500 ms. A POS
+file has no segment boundaries. The GPS coordinates in all of these
+derived files are sensitive and are included when sharing the session ZIP.
 
 The current configuration metadata fields are `rtklibProfileId`,
 `rtklibEnabled`, `rtklibPreset`, `rtklibOutputNmea` and `rtklibOutputPos`.

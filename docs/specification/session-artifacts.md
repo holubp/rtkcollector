@@ -220,3 +220,38 @@ Verification:
 Provenance: AGENTS.md; docs/session-format.md; docs/architecture.md; docs/superpowers/specs/2026-06-11-session-browser-archive-design.md
 
 Evidence obligations: EV-SESSION-RTKLIB-001-AUTO, EV-SESSION-RTKLIB-001-MANUAL
+
+### SESSION-UM980-REPLAY-001: Screened UM980 Rover Replay
+
+Status: Experimental
+
+Completed filesystem UM980 kinematic sessions may explicitly request
+three-frequency combined GPS/Galileo/BeiDou replay. Recover intact binary
+frames after corrupt lengths or CRC failures without accepting invalid CRCs
+or changing the capture. Retain the full tuned NMEA and UTC POS separately
+from saved-profile runs. Report every candidate's screening decision.
+Offline NMEA generation starts each recording with fresh RMC course
+history; a low-speed epoch must not inherit another recording's course.
+Regeneration, including failure, retry and an empty selection, preserves
+all original RX, TX, correction, receiver solution, metadata, event,
+quality and live diagnostic files byte for byte, including in ZIP shares.
+
+For the horizontal GPX, require Q1 or Q2, at least eight satellites,
+absolute correction age at most one second, positive north/east sigmas
+with root-sum-square at most 0.05 m, and an exact UTC BESTNAVB computed
+NARROW_INT or PSRDIFF reference aged 0-5 s within 0.25 m. Reject invalid
+or missing evidence, reject duplicate reference epochs, and publish no
+track if BESTNAVB time runs backward, even after the last candidate.
+Break segments on rejection or gaps over 0.5 s;
+do not fill gaps, replace positions or promote floats. An empty selection
+must retire any previous GPX, not the current diagnostic files.
+
+Verification:
+- Automated: native file recovery and option tests; session replay, screening
+  and artifact publication tests.
+- Manual: run the optional mode on a stopped UM980 session and inspect the
+  shared ZIP, including a run with no eligible positions.
+
+Provenance: docs/superpowers/specs/2026-06-23-rtklib-completed-session-regeneration-design.md
+
+Evidence obligations: EV-SESSION-UM980-REPLAY-001-AUTO, EV-SESSION-UM980-REPLAY-001-MANUAL

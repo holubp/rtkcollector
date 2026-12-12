@@ -352,6 +352,25 @@ retry the original session with the updated decoder. You do not need to
 change its recorded bytes. If observations are present but no positions are
 produced, changing direction cannot replace missing navigation or base data.
 
+**For a conservative UM980 track**, select stopped rover recordings, then
+choose **Regenerate RTKLIB > UM980 3F + screened GPX**. This option uses
+three frequencies, GPS, Galileo and BeiDou in both directions. It does not
+change the saved profile or overwrite results from the other two modes.
+The improved file decoder also applies when you rerun either older mode:
+it can recover valid observations after a damaged frame. This does not
+alter the live receiver or the recording. The new option requires a cleanly
+stopped session; the older modes remain available for recovery.
+
+Use **Share ZIP** and open `rtklib-um980-3f-screened.gpx`. The app checks
+both fixed and float positions against a simultaneous UM980 fix or DGPS
+position. It keeps the RTKLIB coordinates, labels the points FIX or FLOAT
+and leaves gaps instead of connecting questionable points. Agreement is
+not proof of accuracy. A weak signal or missing BESTNAVB history can
+leave no supported points. In that case there is no GPX, even if an older
+run created one. See `rtklib-um980-3f-decisions.csv` in the ZIP for reasons.
+The full POS and **Share NMEA** output are **unfiltered**, including points
+that did not pass the checks.
+
 Old temporary share ZIPs and NMEA files are cleaned up on later share attempts,
 and newly shared temporary files are scheduled for delayed best-effort cleanup
 because Android does not expose a reliable signal that the receiving app has

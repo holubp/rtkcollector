@@ -2,6 +2,35 @@
 
 Last reviewed: 2026-12-12
 
+## UM980 screened replay (2026-12-12)
+
+**Implemented, not field-tested.** See the dated addendum in
+[completed-session regeneration](specs/2026-06-23-rtklib-completed-session-regeneration-design.md).
+The older modes retain their solver settings. All offline Unicore conversions
+can recover intact frames following a corrupt length or CRC. Postprocessing
+resets low-speed RMC course history between recordings.
+
+The optional three-frequency mode leaves full diagnostics separate from a
+strict horizontal track. Local JNI + JVM replay of three finalized sessions:
+
+| Recording (UTC start) | Full POS | Kept fixed | Kept float | GPX segments |
+| --- | ---: | ---: | ---: | ---: |
+| Nov 21 13:35 | 5,719 | 0 | 0 | 0 |
+| Nov 21 15:22 | 5,109 | 169 | 0 | 37 |
+| Nov 22 13:22 | 7,107 | 2,085 | 106 | 221 |
+
+Both Nov 21 selections match the separately screened, resynchronized
+experiments. An October session marked CLOSE_FAILED was refused for the
+new mode. This is coverage and agreement with the same receiver, not an
+independent measurement of accuracy. No private inputs or tracks are bundled.
+
+Regression checks: generated native decoder and RMC tests, session lease,
+rollback, late conflicting evidence and preservation of original inputs,
+receiver solutions, metadata, events and quality files through replay and ZIP
+sharing. On Android, repeat with a stopped UM980 rover recording with raw
+observations and corrections, compare original files after sharing, inspect
+GPX gaps and confirm the no-points result clears prior screened files.
+
 ## RC14 follow-up: RTKLIB regeneration
 
 **Implemented, not field-tested.** Baseline `9df33a8` produced no rover

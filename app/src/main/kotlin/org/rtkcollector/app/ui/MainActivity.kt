@@ -726,9 +726,12 @@ fun RtkCollectorApp(
         val modeLabel = when (mode) {
             RtklibPostprocessMode.FORWARD -> "forward"
             RtklibPostprocessMode.FORWARD_BACKWARD -> "forward/backward"
+            RtklibPostprocessMode.UM980_SCREENED -> "UM980 3F + screened GPX"
         }
         runSessionTask("Regenerate RTKLIB", DiagnosticCategory.RTKLIB) {
             val backend = RtklibNativeBridge()
+            var tracks = 0
+            var points = 0L
             selected.forEachIndexed { index, entry ->
                 runOnMain(context) {
                     zipProgressText = "RTKLIB ${index + 1}/${selected.size}: $modeLabel"
@@ -742,6 +745,18 @@ fun RtkCollectorApp(
                 if (!result.success) {
                     error(result.message ?: "RTKLIB postprocess failed for ${entry.title}.")
                 }
+                result.screenedPoints?.let { count ->
+                    if (count > 0) tracks++
+                    points += count
+                }
+            }
+            if (mode == RtklibPostprocessMode.UM980_SCREENED) {
+                val summary = if (tracks == 0) {
+                    "No points passed screening. No GPX created. See the session ZIP for diagnostics."
+                } else {
+                    "Screened GPX in $tracks of ${selected.size} session ZIPs ($points points)."
+                }
+                runOnMain(context) { Toast.makeText(context, summary, Toast.LENGTH_LONG).show() }
             }
         }
     }
@@ -1751,7 +1766,10 @@ fun RtkCollectorApp(
                     },
                     title = { Text("Regenerate RTKLIB") },
                     text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(
+                            Modifier.verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             Text("Choose the native RTKLIB-EX postprocessing mode for the selected recording(s).")
                             TextButton(
                                 onClick = {
@@ -1770,6 +1788,25 @@ fun RtkCollectorApp(
                                 },
                             ) {
                                 Text("Forward + backward")
+                            }
+                            val canScreen = pendingRtklibPostprocessEntries.all {
+                                RtklibSessionPostprocessor.canScreen(it.receiverFamily, it.completionAssessment?.state)
+                            }
+                            if (canScreen) {
+                                TextButton(
+                                    onClick = {
+                                        val entries = pendingRtklibPostprocessEntries
+                                        pendingRtklibPostprocessEntries = emptyList()
+                                        runRtklibPostprocess(entries, RtklibPostprocessMode.UM980_SCREENED)
+                                    },
+                                ) {
+                                    Text("UM980 3F + screened GPX")
+                                }
+                                Text(
+                                    "Rover only. Runs forward + backward on three frequencies. " +
+                                        "The session ZIP keeps the full solution. GPX includes only points " +
+                                        "supported by the receiver and may have gaps or no points.",
+                                )
                             }
                         }
                     },

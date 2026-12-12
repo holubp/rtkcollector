@@ -4,12 +4,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SERVICE = ROOT / "app/src/main/kotlin/org/rtkcollector/app/recording/RecordingForegroundService.kt"
 MONITOR = ROOT / "core/capture/src/main/kotlin/org/rtkcollector/core/capture/RecordingHealthMonitor.kt"
+FANOUT = MONITOR.with_name("AdvisoryFanout.kt")
 
 
 def test_service_records_protocol_bytes_and_checks_protocol_health():
     service = SERVICE.read_text(encoding="utf-8")
-    assert "recordReceiverProtocolBytes(bytesRead, nowMillis)" in service
-    assert "checkReceiverProtocol(" in service
+    worker = FANOUT.read_text(encoding="utf-8")
+    assert "onProcessing = recordingHealthMonitor::recordReceiverProtocolBytes" in service
+    assert "recordReceiverProtocolBytes(bytesRead, nowMillis)" not in service
+    assert worker.index("onProcessing(chunk.bytes.size, chunk.receivedMillis)") < worker.index(
+        "delegate.accept(chunk.bytes)"
+    ) < worker.index("processedThroughMillis = chunk.receivedMillis")
+    check = service.split("recordingHealthMonitor.checkReceiverProtocol(", 1)[1].split(")", 1)[0]
+    assert "nowMillis = parser?.processedThroughMillis ?: 0L" in check
     assert "shouldExpectReceiverProtocolFrames()" in service
 
 

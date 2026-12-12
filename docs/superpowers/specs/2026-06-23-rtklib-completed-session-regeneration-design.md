@@ -73,3 +73,37 @@ postprocessed NMEA files that actually exist.
   regeneration action.
 - Do not overwrite receiver-derived NMEA.
 - Do not commit user debug recordings from `samples/`.
+
+## 2026-12-12: UM980 screened replay
+
+**Goal:** Recover intact observations and provide an explicit, conservative
+UM980 replay track without deleting or changing original evidence.
+
+**Architecture:** Patch the pin-checked offline decoder, and route one new
+session action to a local RTKLIB-EX option set. Join UTC POS and receiver
+JSONL in time order; publish the derived files as one rollback group.
+
+**Tech Stack:** CMake, C/C++, JNI, Kotlin/JVM, Compose.
+
+**Spec:** docs/specification/session-artifacts.md, SESSION-UM980-REPLAY-001;
+RX-UM980-RTKLIB-001 and SESSION-RTKLIB-001.
+
+### Checkpoints
+
+- [x] Native: reproduce skipped valid epochs after CRC damage and short
+  reads in tools/test_rtklib_native_build_files.py; update CMakeLists.txt
+  and rtklib_bridge.cpp. Check against the tested three-frequency profile.
+- [x] Session: exercise the new mode, GPX boundaries, missing evidence,
+  timestamp and numeric validation and failure rollback in app JVM tests;
+  update RTKLIB request and session artifact models and postprocessor.
+- [x] UI: expose the opt-in action and outcome in Sessions, label unfiltered
+  sharing and document how to obtain the GPX from the session ZIP.
+- [x] Verify: native tests, local JNI replay against private measurements,
+  app test compilation and focused preservation regressions. See the plan
+  tracker for results and outstanding field checks. Require the repository
+  regression gate before push.
+
+**Review focus:** CRC resync at EOF, preserving older modes, all original
+inputs, in-device solutions and monitoring metadata through ZIP export,
+per-session RMC course history, late conflicting references, breaking
+segments and retiring stale output.

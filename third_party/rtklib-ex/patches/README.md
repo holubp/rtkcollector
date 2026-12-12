@@ -36,3 +36,22 @@ For postprocessing, `rtklib_bridge.cpp` uses the rover RINEX conversion's
 first observation time as `trtcm` when converting the recorded RTCM3 file.
 MSM times alone do not identify the recording week. This uses RTKLIB's
 public API without changing RTCM decoding or the live correction stream.
+
+In the pinned file reader `input_unicoref`, a short read, oversized length
+or failed CRC returns the file cursor to just after the rejected sync word.
+This lets the next scan find a complete frame inside the damaged span,
+including at EOF. Valid frames (including those rejected for payload
+semantics) are consumed once. The byte-at-a-time live reader is unchanged.
+
+The generated, pin-checked `solution.c` makes RMC course memory local to
+the current thread. The bridge resets it before each postprocessing run.
+This keeps the upstream low-speed course hold within the recording instead
+of reporting another session's final bearing at the next cold start.
+
+The opt-in UM980 combined rover profile sets local processing options in
+`rtklib_bridge.cpp`, not global config files or new solver algorithms.
+It uses GPS/Galileo/BeiDou, continuous ambiguity resolution, 28/35 degree
+position/ambiguity masks and a 0.003 m signal-strength weight at 52 dB-Hz.
+The native UTC output remains unfiltered; the app screens a separate track.
+Test the generated decoder with `tools/test_rtklib_native_build_files.py`
+and verify the standard u-blox and saved-profile paths remain independent.

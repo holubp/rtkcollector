@@ -22,6 +22,7 @@
 
 extern "C" {
 #include "rtklib.h"
+void rtkcollector_reset_rmc_course(void);
 }
 
 namespace {
@@ -289,6 +290,7 @@ static int rover_format_for(const char *format) {
 static int solution_type_for(const char *solution_type) {
     if (std::strcmp(solution_type, "FORWARD") == 0) return SOLTYPE_FORWARD;
     if (std::strcmp(solution_type, "FORWARD_BACKWARD") == 0) return SOLTYPE_COMBINED;
+    if (std::strcmp(solution_type, "UM980_SCREENED") == 0) return SOLTYPE_COMBINED;
     return -1;
 }
 
@@ -339,6 +341,34 @@ static void configure_postprocess_options(
     solopt->times = TIMES_GPST;
     solopt->timeu = 3;
     solopt->outhead = solution_format == SOLF_LLH ? 1 : 0;
+    if (std::strcmp(preset, "UM980_SCREENED") == 0) {
+        // Local options, never load the process-global RTKLIB config. Keep
+        // the complete solution: uncertainty and reference checks run later.
+        prcopt->navsys = SYS_GPS | SYS_GAL | SYS_CMP;
+        prcopt->rovpos = POSOPT_SINGLE;
+        prcopt->elmin = 28 * D2R;
+        prcopt->elmaskar = 35 * D2R;
+        prcopt->elmaskhold = 15 * D2R;
+        prcopt->modear = ARMODE_CONT;
+        prcopt->glomodear = 0;
+        prcopt->bdsmodear = 1;
+        prcopt->minlock = 15;
+        prcopt->minfixsats = 6;
+        prcopt->minfix = 30;
+        prcopt->thresar[0] = 4;
+        prcopt->thresar[1] = 0.1;
+        prcopt->thresar[6] = 6;
+        prcopt->maxinno[0] = 2;
+        prcopt->maxinno[1] = 10;
+        prcopt->niter = 2;
+        prcopt->intpref = 1;
+        prcopt->err[1] = prcopt->err[2] = 0.005;
+        prcopt->err[6] = 0.003;
+        prcopt->prn[3] = 3;
+        prcopt->prn[4] = 1;
+        // Match BESTNAVB UTC directly, using RTKLIB's leap-second table.
+        solopt->times = TIMES_UTC;
+    }
 }
 
 static void configure_rinex_options(rnxopt_t *rnxopt, int frequency_count) {
@@ -471,6 +501,7 @@ static bool run_postpos_output(
 
     gtime_t zero{};
     reset_rtklib_messages();
+    rtkcollector_reset_rmc_course();
     int status = postpos(
         zero,
         zero,
@@ -952,10 +983,15 @@ Java_org_rtkcollector_core_rtklib_RtklibNativeBridgeKt_nativeRtklibPostprocess(
     std::string error;
     int rover_format_id = rover_format_for(rover_chars.c_str());
     int solution_type_id = solution_type_for(solution_type_chars.c_str());
+    const bool screened = std::strcmp(solution_type_chars.c_str(), "UM980_SCREENED") == 0;
+    const char *replay_preset = screened ? "UM980_SCREENED" : preset_chars.c_str();
     if (rover_format_id < 0) {
         error = std::string("Unsupported RTKLIB postprocess rover format: ") + rover_chars.c_str();
     } else if (solution_type_id < 0) {
         error = std::string("Unsupported RTKLIB postprocess solution type: ") + solution_type_chars.c_str();
+    } else if (screened && (rover_format_id != STRFMT_UNICORE || frequency_count != 3 ||
+                           std::strcmp(preset_chars.c_str(), "ROVER_KINEMATIC_RTK") != 0)) {
+        error = "UM980 screened replay requires a three-frequency Unicore rover";
     } else {
         std::vector<std::string> inputs;
         std::vector<std::string> generated_files;
@@ -1007,7 +1043,7 @@ Java_org_rtkcollector_core_rtklib_RtklibNativeBridgeKt_nativeRtklibPostprocess(
 
                 if (!run_postpos_output(
                         inputs,
-                        preset_chars.c_str(),
+                        replay_preset,
                         frequency_count,
                         solution_type_id,
                         SOLF_LLH,
@@ -1016,7 +1052,7 @@ Java_org_rtkcollector_core_rtklib_RtklibNativeBridgeKt_nativeRtklibPostprocess(
                     if (error.empty()) error = "RTKLIB POS postprocess failed";
                 } else if (!run_postpos_output(
                         inputs,
-                        preset_chars.c_str(),
+                        replay_preset,
                         frequency_count,
                         solution_type_id,
                         SOLF_NMEA,

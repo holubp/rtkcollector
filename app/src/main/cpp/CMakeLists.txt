@@ -103,7 +103,55 @@ rtkcollector_patch_unicore([=[    return 1;
 
 
 /* decode Unicore message]=])
+# File replay only: a truncated frame can otherwise consume the next valid
+# sync word. Restart just after the rejected sync; never seek on live input.
+rtkcollector_patch_unicore([=[    if (fread(raw->buff + 3, 7, 1, fp) < 1) return -2;
+    raw->nbyte = 10;
+
+    if ((raw->len = U2(raw->buff + 6) + HLEN) > MAXRAWLEN - 4) {
+        trace(2, "unicore length error: len=%d\n", raw->len);
+        raw->nbyte = 0;
+        return -1;
+    }
+    if (fread(raw->buff + 10, raw->len - 6, 1, fp) < 1) return -2;
+    raw->nbyte = 0;
+
+    return decode_unicore(raw);]=] [=[    fpos_t after_sync;
+    if (fgetpos(fp, &after_sync) != 0) return -2;
+    raw->nbyte = 0;
+    if (fread(raw->buff + 3, 7, 1, fp) == 1) {
+        raw->len = U2(raw->buff + 6) + HLEN;
+        if (raw->len <= MAXRAWLEN - 4 &&
+            fread(raw->buff + 10, raw->len - 6, 1, fp) == 1) {
+            int result = decode_unicore(raw);
+            if (result != -1 || rtk_crc32(raw->buff, raw->len) == U4(raw->buff + raw->len))
+                return result;
+        }
+    }
+    if (ferror(fp) || fsetpos(fp, &after_sync) != 0) return -2;
+    return -1;]=])
 file(WRITE "${RTKLIB_GENERATED_DIR}/unicore_obsvmcmp.c" "${RTKCOLLECTOR_UNICORE_SOURCE}")
+
+# Keep RTKLIB's low-speed RMC hold within one processing run. Upstream
+# otherwise reuses the last course of another recording or worker.
+file(READ "${RTKLIB_SRC}/solution.c" solution_source)
+string(REPLACE "\r\n" "\n" solution_source "${solution_source}")
+string(SHA256 solution_hash "${solution_source}")
+if(NOT solution_hash STREQUAL "b7002e3ebc1cc09db96ff8c6617ad7e6d3260f42d7a31757837968fa1e16d067")
+    message(FATAL_ERROR "RTKLIB solution.c normalized source SHA256 mismatch; review RMC course isolation")
+endif()
+set(course_anchor [=[extern int outnmea_rmc(uint8_t *buff, const sol_t *sol)
+{
+    static double dirp=0.0;]=])
+string(FIND "${solution_source}" "${course_anchor}" course_offset)
+if(course_offset EQUAL -1)
+    message(FATAL_ERROR "Missing pinned RMC course anchor")
+endif()
+string(REPLACE "${course_anchor}" [=[static _Thread_local double dirp;
+void rtkcollector_reset_rmc_course(void) { dirp=0.0; }
+extern int outnmea_rmc(uint8_t *buff, const sol_t *sol)
+{]=] solution_source "${solution_source}")
+file(WRITE "${RTKLIB_GENERATED_DIR}/solution.c" "${solution_source}")
 
 # RC10_PINNED_SERVER_ADAPTATION_BEGIN
 # RTKLIB-EX 8dfabc9a106b2e74c069bc80f0d7743f314e6ab4 only.
@@ -192,7 +240,7 @@ add_library(
     "${RTKLIB_GENERATED_DIR}/rtksvr.c"
     "${RTKLIB_SRC}/sbas.c"
     "${RTKLIB_SRC}/sofa.c"
-    "${RTKLIB_SRC}/solution.c"
+    "${RTKLIB_GENERATED_DIR}/solution.c"
     "${RTKLIB_SRC}/stream.c"
     "${RTKLIB_SRC}/tides.c"
     "${RTKLIB_SRC}/tle.c"

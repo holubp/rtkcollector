@@ -26,11 +26,8 @@ class RtklibSessionPostprocessorTest {
             failDelete = { path -> path == outputPos.resolveSibling("new.pos.bak") && Files.exists(path) },
         )
 
-        val result = RtklibSessionPostprocessor.publishOutputPair(
-            temporaryNmea,
-            temporaryPos,
-            outputNmea,
-            outputPos,
+        val result = RtklibSessionPostprocessor.publishOutputs(
+            mapOf(outputNmea to temporaryNmea, outputPos to temporaryPos),
             fileOperations,
         )
 
@@ -51,15 +48,14 @@ class RtklibSessionPostprocessorTest {
             failMove = { source, target -> source == temporaryPos && target == outputPos },
         )
 
-        val result = RtklibSessionPostprocessor.publishOutputPair(
-            temporaryNmea,
-            temporaryPos,
-            outputNmea,
-            outputPos,
+        val outputTrack = TestFiles.writeString(session.resolve("track.gpx"), "old track")
+        val result = RtklibSessionPostprocessor.publishOutputs(
+            mapOf(outputNmea to temporaryNmea, outputTrack to null, outputPos to temporaryPos),
             fileOperations,
         )
 
         assertFalse(result.success)
+        assertEquals("old track", TestFiles.readString(outputTrack))
         assertEquals("old nmea\n", TestFiles.readString(outputNmea))
         assertEquals("old pos\n", TestFiles.readString(outputPos))
     }

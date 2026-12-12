@@ -31,6 +31,11 @@ enum class SessionNmeaSource(
         exportSuffix = "rtklib-postprocessed-combined",
         displayName = "RTKLIB postprocessed forward/backward",
     ),
+    UM980_3F(
+        artifactFileName = SessionArtifactFile.UM980_3F_NMEA.fileName,
+        exportSuffix = "rtklib-um980-3f",
+        displayName = "UM980 3F (unfiltered RTKLIB)",
+    ),
 }
 
 data class SessionNmeaSharePlan(

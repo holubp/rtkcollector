@@ -7,6 +7,47 @@ import org.junit.jupiter.api.Test
 
 class SessionBrowserModelsTest {
     @Test
+    fun `refresh keeps selected stopped sessions but drops missing and newly active rows`() {
+        val refreshed = sessionBrowserStateOf(listOf(
+            entry("active", SessionEntryKind.CURRENT_ACTIVE, 2),
+            entry("saved", SessionEntryKind.RECORDING, 1),
+        )).retainSelection(setOf("active", "saved", "gone"))
+        assertEquals(setOf("saved"), refreshed.selectedIds)
+    }
+
+    @Test
+    fun `only the current active entry is recording`() {
+        fun label(kind: SessionEntryKind, state: String? = null) =
+            entry("id", kind, 12).copy(
+                completionAssessment = state?.let { SessionCompletionAssessment(it, "", null) },
+            ).statusLabel
+        assertEquals("Recording", label(SessionEntryKind.CURRENT_ACTIVE))
+        assertEquals("Archived", label(SessionEntryKind.ARCHIVE))
+        for (kind in listOf(SessionEntryKind.CURRENT_STOPPED, SessionEntryKind.RECORDING)) {
+            assertEquals("Stopped", label(kind, "FINALIZED"))
+            assertEquals("Stopped", label(kind, "LEGACY_STOPPED"))
+            assertEquals("Close failed", label(kind, "CLOSE_FAILED"))
+            assertEquals("Incomplete", label(kind, "INCOMPLETE"))
+            assertEquals("In use", label(kind, "ACTIVE"))
+            assertEquals("Unknown", label(kind))
+        }
+    }
+
+    @Test
+    fun `a closing session remains unavailable until its writers are released`() {
+        for (filesystem in listOf(true, false)) {
+            val saved = entry("id", SessionEntryKind.CURRENT_STOPPED, 1).copy(
+                filesystemBacked = filesystem,
+                capabilities = SessionActionCapabilities.forFilesystem(SessionEntryKind.CURRENT_STOPPED, false),
+            )
+            val closing = saved.copy(completionAssessment = SessionCompletionAssessment("ACTIVE", "Recording", null))
+            assertFalse(closing.canDelete || closing.canShareZip || closing.canShareNmea ||
+                closing.canRegenerateRtklib || closing.canReexportNmea || closing.canArchive)
+            assertTrue(saved.canShareZip && saved.canDelete)
+        }
+    }
+
+    @Test
     fun `groups sessions by role and sorts latest first`() {
         val state = sessionBrowserStateOf(
             listOf(

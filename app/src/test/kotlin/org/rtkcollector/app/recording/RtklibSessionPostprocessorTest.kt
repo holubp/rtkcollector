@@ -16,6 +16,23 @@ import org.rtkcollector.core.rtklib.RtklibPostprocessResult
 
 class RtklibSessionPostprocessorTest {
     @Test
+    fun `reports phases inside one replay without depending on the observer`() {
+        val session = ubloxRtklibSession()
+        val updates = mutableListOf<Pair<String, Int?>>()
+        val result = RtklibSessionPostprocessor.postprocessFilesystemSession(
+            session, RtklibPostprocessMode.FORWARD_BACKWARD, CapturingPostprocessBackend(),
+        ) { phase, percent ->
+            updates.add(phase to percent)
+            if (percent == 37) error("detached UI")
+        }
+        assertTrue(result.success)
+        assertEquals(listOf("Checking inputs" to null, "Converting rover" to null,
+            "POS forward" to 37, "POS backward" to 61, "NMEA forward" to 92,
+            "Saving outputs" to null), updates)
+        assertTrue(Files.isRegularFile(session.resolve("rtklib-postprocessed-combined.nmea")))
+    }
+
+    @Test
     fun `backup cleanup failure preserves the complete published pair`() {
         val session = createTempDirectory("rtklib-publish-cleanup")
         val temporaryNmea = TestFiles.writeString(session.resolve("new.nmea.tmp"), "new nmea\n")
@@ -215,6 +232,12 @@ class RtklibSessionPostprocessorTest {
 
         override fun postprocess(request: RtklibPostprocessRequest): RtklibPostprocessResult {
             requests += request
+            request.progress?.apply {
+                update(0, -1)
+                update(2, 37)
+                update(3, 61)
+                update(4, 92)
+            }
             TestFiles.writeString(request.outputNmea, "\$GPGGA,postprocessed\n")
             TestFiles.writeString(request.outputPos, "postprocessed pos\n")
             return RtklibPostprocessResult.success()

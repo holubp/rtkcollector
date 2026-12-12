@@ -2,6 +2,16 @@
 
 Last reviewed: 2026-12-12
 
+## RC16 session browser, replay and EUREF-IP (2026-12-12)
+
+**Implemented, not field-tested.** See the
+[operator checks](../specification/ui-requirements.md#rc16-operator-acceptance-checks)
+and [EUREF-IP setup](../user-workflows.md#set-up-euref-ip). Sessions separates
+primary actions from a collapsible group and uses lifecycle evidence for
+status. RTKLIB reports each pass from its time callbacks. The download
+example supplies no account or station. Check short-screen layouts, long
+replay and a user-authorized stream on a device.
+
 ## UM980 screened replay (2026-12-12)
 
 **Implemented, not field-tested.** See the dated addendum in

@@ -5,11 +5,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -28,10 +28,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.rtkcollector.app.sessions.SessionBrowserEntry
-import org.rtkcollector.app.sessions.SessionBrowserGroupKind
 import org.rtkcollector.app.sessions.SessionBrowserState
 import org.rtkcollector.app.sessions.sessionPathCopyText
 
@@ -58,7 +59,9 @@ fun SessionsScreen(
     onBack: () -> Unit,
     onRecoverExports: () -> Unit = {},
 ) {
-    var confirmation by remember { mutableStateOf<ConfirmationAction?>(null) }
+    var confirmation by remember(state.selectedIds) { mutableStateOf<ConfirmationAction?>(null) }
+    var otherOperations by remember { mutableStateOf(false) }
+    val idle = progressText == null
     val selected = state.selectedEntries
     val selectionMode = state.selectedIds.isNotEmpty()
     val canShare = selected.any(SessionBrowserEntry::canShareZip)
@@ -73,15 +76,15 @@ fun SessionsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Recorded sessions", style = MaterialTheme.typography.headlineSmall)
+            Text("Recorded sessions", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
             TextButton(onClick = onBack) { Text("Back") }
         }
         progressText?.let {
@@ -90,65 +93,76 @@ fun SessionsScreen(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.primary,
             )
-            LinearProgressIndicator(
-                progress = { progressFraction?.coerceIn(0f, 1f) ?: 0f },
+            if (progressFraction == null) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            } else {
+                LinearProgressIndicator(
+                    progress = { progressFraction.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        val primaryActions: @Composable () -> Unit = {
+            val compact = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-            )
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Button(onClick = onShareSelected, enabled = idle && canShare, contentPadding = compact) {
+                    Text("Share ZIP")
+                }
+                Button(onClick = onShareNmeaSelected, enabled = idle && canShareNmea, contentPadding = compact) {
+                    Text("Share NMEA")
+                }
+                OutlinedButton(
+                    onClick = { confirmation = ConfirmationAction.DELETE },
+                    enabled = idle && canDelete,
+                    contentPadding = compact,
+                ) { Text("Delete") }
+            }
         }
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        // On very short screens let the toolbar scroll rather than hide rows.
+        val pinActions = LocalConfiguration.current.screenHeightDp >= 360 * LocalDensity.current.fontScale && idle
+        if (pinActions) primaryActions()
+        Column(
+            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            OutlinedButton(onClick = onSelectCurrent) { Text("Select current") }
-            OutlinedButton(onClick = onSelectRecordings) { Text("Select recordings") }
-            OutlinedButton(onClick = onSelectArchives) { Text("Select archives") }
-            OutlinedButton(onClick = onSelectAll, enabled = state.hasSelectableEntries) { Text(state.selectAllButtonLabel) }
-            OutlinedButton(onClick = onClearSelection) { Text("Clear") }
-        }
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Button(onClick = onShareSelected, enabled = canShare) { Text("Share ZIP") }
-            Button(onClick = onShareNmeaSelected, enabled = canShareNmea) { Text("Share NMEA") }
-            Button(onClick = onReexportNmeaSelected, enabled = canReexportNmea) { Text("Regenerate NMEA") }
-            if (offline.isNotEmpty()) {
-                Button(onClick = onRecoverExports) {
-                    Text(when {
-                        offline.all { it.packedExports } -> "Restore exports"
-                        offline.any { it.packedExports } -> "Restore / rebuild"
-                        else -> "Rebuild JSON"
-                    })
+            if (!pinActions) primaryActions()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "${selected.size} selected",
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { otherOperations = !otherOperations }) {
+                    Text(if (otherOperations) "Hide other operations" else "Other operations")
                 }
             }
-            Button(onClick = onRegenerateRtklibSelected, enabled = canRegenerateRtklib) { Text("Regenerate RTKLIB") }
-            Button(onClick = { confirmation = ConfirmationAction.ARCHIVE }, enabled = canArchive) { Text("Archive") }
-            Button(onClick = { confirmation = ConfirmationAction.RESTORE }, enabled = canRestore) { Text("Restore") }
-            Button(onClick = { confirmation = ConfirmationAction.DELETE }, enabled = canDelete) { Text("Delete") }
-        }
-        Text(
-            text = "Regenerate NMEA updates receiver-solution.nmea from the in-device receiver solution only.",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            text = "Regenerate RTKLIB creates postprocessed RTKLIB artifacts; Share NMEA exposes them after generation.",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            text = "${selected.size} selected",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+            if (otherOperations) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = onSelectCurrent) { Text("Select current") }
+                    OutlinedButton(onClick = onSelectRecordings) { Text("Select recordings") }
+                    OutlinedButton(onClick = onSelectArchives) { Text("Select archives") }
+                    OutlinedButton(onClick = onSelectAll, enabled = state.hasSelectableEntries) { Text(state.selectAllButtonLabel) }
+                    OutlinedButton(onClick = onClearSelection) { Text("Clear") }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Button(onClick = onReexportNmeaSelected, enabled = idle && canReexportNmea) { Text("Regenerate NMEA") }
+                    if (offline.isNotEmpty()) {
+                        Button(onClick = onRecoverExports, enabled = idle) {
+                            Text(when {
+                                offline.all { it.packedExports } -> "Restore exports"
+                                offline.any { it.packedExports } -> "Restore / rebuild"
+                                else -> "Rebuild JSON"
+                            })
+                        }
+                    }
+                    Button(onClick = onRegenerateRtklibSelected, enabled = idle && canRegenerateRtklib) { Text("Regenerate RTKLIB") }
+                    Button(onClick = { confirmation = ConfirmationAction.ARCHIVE }, enabled = idle && canArchive) { Text("Archive") }
+                    Button(onClick = { confirmation = ConfirmationAction.RESTORE }, enabled = idle && canRestore) { Text("Restore") }
+                }
+            }
             if (state.groups.isEmpty()) {
                 Text(
                     text = "No recordings found in the configured storage yet.",
@@ -241,16 +255,15 @@ private fun SessionRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = listOfNotNull(entry.kind.label, entry.sizeBytes?.let(::formatBytes),
+                    text = listOfNotNull(entry.sizeBytes?.let(::formatBytes),
                         "Packed exports".takeIf { entry.packedExports }).joinToString(" | "),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
             Text(
-                text = if (entry.isArchive) "Archived" else if (entry.isActive) "Active" else "Recording",
+                text = entry.statusLabel,
                 style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.widthIn(min = 72.dp),
             )
         }
     }
@@ -272,14 +285,6 @@ private enum class ConfirmationAction(
             DELETE -> "Delete $count selected item(s)? This cannot be undone."
         }
 }
-
-private val org.rtkcollector.app.sessions.SessionEntryKind.label: String
-    get() = when (this) {
-        org.rtkcollector.app.sessions.SessionEntryKind.CURRENT_ACTIVE -> "current active"
-        org.rtkcollector.app.sessions.SessionEntryKind.CURRENT_STOPPED -> "current stopped"
-        org.rtkcollector.app.sessions.SessionEntryKind.RECORDING -> "recording"
-        org.rtkcollector.app.sessions.SessionEntryKind.ARCHIVE -> "archive"
-    }
 
 private fun formatBytes(bytes: Long): String =
     when {

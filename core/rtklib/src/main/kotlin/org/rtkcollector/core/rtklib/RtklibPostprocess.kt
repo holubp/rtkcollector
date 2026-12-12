@@ -8,6 +8,12 @@ enum class RtklibPostprocessMode {
     UM980_SCREENED,
 }
 
+/** Synchronous JNI callback. Stages 0/1 convert rover/base, 2/3 are POS
+ * forward/backward, 4/5 NMEA forward/backward. Negative percent is unknown. */
+fun interface RtklibProgressListener {
+    fun update(stage: Int, percent: Int)
+}
+
 data class RtklibPostprocessRequest(
     val preset: RtklibPreset,
     val roverFormat: String,
@@ -17,6 +23,7 @@ data class RtklibPostprocessRequest(
     val correctionRtcm3: Path,
     val outputNmea: Path,
     val outputPos: Path,
+    val progress: RtklibProgressListener? = null,
 ) {
     init {
         require(roverFormat.isNotBlank()) { "RTKLIB postprocess rover format is required." }

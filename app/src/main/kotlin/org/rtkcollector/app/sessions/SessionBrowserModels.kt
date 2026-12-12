@@ -56,8 +56,24 @@ data class SessionBrowserEntry(
     val isArchive: Boolean
         get() = kind == SessionEntryKind.ARCHIVE
 
+    val statusLabel: String
+        get() = when {
+            isActive -> "Recording"
+            isArchive -> "Archived"
+            else -> when (completionAssessment?.state) {
+                "ACTIVE" -> "In use"
+                "FINALIZED", "LEGACY_STOPPED" -> "Stopped"
+                "CLOSE_FAILED" -> "Close failed"
+                "INCOMPLETE" -> "Incomplete"
+                else -> "Unknown"
+            }
+        }
+
     private val effectiveCapabilities: SessionActionCapabilities
-        get() = capabilities ?: if (filesystemBacked) {
+        get() = if (isActive || completionAssessment?.state == "ACTIVE") {
+            // The service can still own the writers after reporting running=false.
+            SessionActionCapabilities.forFilesystem(SessionEntryKind.CURRENT_ACTIVE, true)
+        } else capabilities ?: if (filesystemBacked) {
             SessionActionCapabilities.forFilesystem(kind, isActive)
         } else {
             SessionActionCapabilities(
@@ -134,6 +150,9 @@ data class SessionBrowserState(
 
     fun clearSelection(): SessionBrowserState =
         copy(selectedIds = emptySet())
+
+    fun retainSelection(previous: Set<String>): SessionBrowserState =
+        copy(selectedIds = previous).dropUnavailableSelections()
 
     fun selectCurrent(): SessionBrowserState =
         selectGroup(SessionBrowserGroupKind.CURRENT)

@@ -85,6 +85,37 @@ forwards RTCM corrections to the receiver. On UM980, the receiver computes its
 own RTK solution; the app monitors that receiver-reported solution rather than
 pretending to solve it on the phone.
 
+#### Set up EUREF-IP
+
+**You need your own account.** The example is for receiving corrections
+on a rover, not for publishing a base. It supplies no password or station.
+
+1. Open [BKG's registration form](https://register.rtcm-ntrip.org/cgi-bin/registration.cgi?mod=register).
+   Verify your email with the code BKG sends, complete the requested details
+   and apply for access. Wait for authorization. Use the NTRIP username and
+   password you registered, not your Google account or the email code.
+2. In RtkCollector open **Menu > Corrections > NTRIP casters > Add**.
+   Tap **Use EUREF-IP example** before entering anything. This fills in
+   `euref-ip.net`, port `443` and **TLS**. Leave TLS enabled. If the
+   button is missing, use a new blank download caster, not **NTRIP caster
+   upload** or an existing account.
+3. Enter **Username** and **Password** and tap **Save**. Reopen the saved
+   caster and tap **Refresh mountpoints from caster**. A mountpoint is the
+   name of one stream. See the [EUREF-IP server's station map and stream
+   table](https://euref-ip.net/home) to find a nearby RTCM3 station that
+   supports your receiver's signals.
+4. Open **Menu > Corrections > NTRIP mountpoints > Add**. Give the
+   profile a name, choose **EUREF-IP** under **Caster profile**, select
+   the stream under **Mountpoint**, then **Save**. Send a GGA position
+   only if your chosen service requires it.
+5. On the main screen select your rover with NTRIP setup and the saved
+   mountpoint. Tap **Start** and check that incoming correction bytes
+   increase. A list of streams alone does not confirm access to a stream.
+
+If authentication fails, check authorization and re-enter your NTRIP
+credentials in the caster profile before retrying. Do not send passwords
+in a support request or distribute a settings backup containing passwords.
+
 ### 3. Temporary Or Fixed Base
 
 Use base workflows when you want a local base near the rover.
@@ -323,7 +354,16 @@ profiles default to `1 Hz` unless another supported rate is selected. This
 monitor reports RtkCollector's publishing cadence; downstream apps may still
 apply their own display smoothing or throttling.
 
-Completed recordings can be selected individually, by group or all together.
+Open **Sessions** and tick the recordings you want. Only the live session
+shows **Recording**. **Stopped** means a stop was recorded. **Incomplete**
+means there is no reliable finalization record; **Close failed** means a
+writer did not close cleanly. Keep the originals and share a ZIP for
+inspection before trying recovery or deletion.
+
+**Share ZIP**, **Share NMEA** and **Delete** are always in the first
+group. Delete still asks for confirmation. Expand **Other operations**
+for group selection, regeneration, export recovery, archive and restore.
+Scroll within the screen for more actions or recordings.
 Sharing the full recording creates one temporary ZIP per selected session,
 sends those ZIPs through the Android share sheet and leaves the original session
 folders untouched. Users can also share the derived NMEA solution export
@@ -338,8 +378,13 @@ NMEA` action for stopped sessions; it regenerates only
 solution and the currently selected PPP-to-GGA mapping, leaving
 raw/correction/TX and RTKLIB artifacts unchanged.
 
-Use **Regenerate RTKLIB** for a stopped session in app-private storage (restore
-an archive first). Forward and Forward + backward both need raw rover
+Use **Other operations > Regenerate RTKLIB** for a stopped session in
+app-private storage (restore an archive first). The progress area shows
+the current session number and processing step. A moving bar means the
+step has no known total. The percentage tracks the observation time span
+of the **current pass**, not time remaining. It restarts for each direction
+and output (POS and NMEA). Wait for screening and saving to finish before
+sharing. Forward and Forward + backward both need raw rover
 measurements, overlapping recorded RTCM base observations, a base position
 and satellite ephemerides. A good position on the live screen is not enough:
 NMEA and BESTNAV report results, not the measurements needed to recompute them.

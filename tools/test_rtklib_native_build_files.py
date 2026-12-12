@@ -21,6 +21,8 @@ def test_app_cmake_builds_pinned_rtklib_without_command_line_apps():
     assert "${RTKLIB_SRC}/rtksvr.c" in cmake
     assert "${RTKLIB_SRC}/solution.c" in cmake
     assert "${RTKLIB_SRC}/postpos.c" in cmake
+    assert '"${RTKLIB_GENERATED_DIR}/postpos.c"' in cmake.split("add_library(", 1)[1]
+    assert "rtkcollector_replay_time(time, reverse);" in cmake
     assert "${RTKLIB_SRC}/convrnx.c" in cmake
     assert "${RTKLIB_SRC}/rcv/novatel.c" in cmake
     assert "${RTKLIB_SRC}/rcv/swiftnav.c" in cmake
@@ -98,10 +100,52 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
         bridge[bridge.index("static void configure_postprocess_options("):bridge.index("static void release_failed_server_start(")]
     ) + "}\n"
     harness = tmp_path / "decode.cpp"
-    harness.write_text(helpers + textwrap.dedent(r"""
+    observer = textwrap.dedent(r"""
+        using jobject = void *;
+        using jmethodID = void *;
+        struct JNIEnv {
+            int calls = 0, stage = -1, percent = -1;
+            bool ExceptionCheck() { return false; }
+            void CallVoidMethod(jobject, jmethodID, int phase, int value) {
+                ++calls; stage = phase; percent = value;
+            }
+        };
+    """)
+    harness.write_text(observer + helpers + textwrap.dedent(r"""
         #include <assert.h>
         static raw_t raw;
         static obsd_t observations[MAXOBS];
+        static void check_progress() {
+            JNIEnv env;
+            gtime_t a = gpst2time(2400, 100), b = timeadd(a, 100);
+            {
+                ReplayProgress progress(&env, &env, &env);
+                progress.begin(2);
+                settspan(a, a);
+                rtkcollector_replay_time(a, 0);
+                assert(env.percent == -1);
+                settspan(a, b);
+                rtkcollector_replay_time(timeadd(a, 50), 0);
+                assert(env.stage == 2 && env.percent == 50);
+                // A slightly earlier base timestamp is still a forward pass.
+                rtkcollector_replay_time(timeadd(a, 50 - DTTOL / 2), 0);
+                assert(env.stage == 2 && env.percent == 50);
+                rtkcollector_replay_time(b, 0);
+                assert(env.percent == 100);
+                rtkcollector_replay_time(timeadd(b, -25), 1);
+                assert(env.stage == 3 && env.percent == 25);
+                rtkcollector_replay_time(a, 1);
+                assert(env.percent == 100);
+                progress.begin(4);
+                assert(env.stage == 4 && env.percent == -1);
+                settspan(a, b);
+                rtkcollector_replay_time(a, 0);
+                assert(env.stage == 4 && env.percent == 0);
+            }
+            int calls = env.calls;
+            rtkcollector_replay_time(b, 0);
+            assert(env.calls == calls && !active_progress);
+        }
         static void check_conversion() {
             // Same thread, two sessions: hold course only within the first one.
             sol_t position{};
@@ -176,6 +220,7 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
             return result;
         }
         int main(void) {
+            check_progress();
             for (int stream = 0; stream <= 1; stream++) {
                 FILE *fp = fopen("frames.bin", "rb");
                 assert(fp);
@@ -294,7 +339,11 @@ def test_native_bridge_defines_rtklib_postprocessing_callbacks():
 
     assert 'extern "C" int showmsg' in bridge
     assert 'extern "C" void settspan' in bridge
-    assert 'extern "C" void settime' in bridge
+    # The pinned replacement carries the solver's actual pass direction.
+    cmake = (REPO_ROOT / "app/src/main/cpp/CMakeLists.txt").read_text(encoding="utf-8")
+    assert 'string(REPLACE "settime(time);"' in cmake
+    assert 'rtkcollector_replay_time(time, reverse);' in cmake
+    assert 'extern "C" void rtkcollector_replay_time(gtime_t time, int reverse)' in bridge
 
 
 def test_native_postprocess_preserves_rtklib_messages_in_failure_details():

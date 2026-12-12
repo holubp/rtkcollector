@@ -8,6 +8,31 @@ import kotlin.test.assertTrue
 
 class SessionBrowserNavigationTest {
     @Test
+    fun `secondary session controls start collapsed and primary actions are outside the disclosure`() {
+        val screen = TestFiles.readString(
+            TestFiles.locateProjectPath("app/src/main/kotlin/org/rtkcollector/app/ui/sessions/SessionsScreen.kt"),
+        )
+        val primary = screen.substringBefore("if (otherOperations) {")
+        assertTrue(primary.contains("otherOperations by remember { mutableStateOf(false) }"))
+        for (label in listOf("Share ZIP", "Share NMEA", "Delete", "Other operations")) {
+            assertTrue(primary.contains("\"$label\""), label)
+        }
+        val extra = screen.substringAfter("if (otherOperations) {").substringBefore("if (state.groups.isEmpty())")
+        for (label in listOf("Select current", "Regenerate NMEA", "Regenerate RTKLIB", "Archive", "Restore")) {
+            assertTrue(extra.contains("\"$label\"") && !primary.contains("\"$label\""), label)
+        }
+        assertTrue(screen.contains("text = entry.statusLabel"))
+        assertTrue(primary.indexOf("if (pinActions) primaryActions()") in 0 until primary.indexOf(".verticalScroll("))
+        assertTrue(primary.contains("if (!pinActions) primaryActions()"))
+        val main = TestFiles.readString(
+            TestFiles.locateProjectPath("app/src/main/kotlin/org/rtkcollector/app/ui/MainActivity.kt"),
+        )
+        assertTrue(main.contains("LaunchedEffect(screen == AppScreen.SESSIONS, state.isRecording, state.files.sessionLocation,"))
+        assertTrue(main.contains("state.receiverBusy, SessionOperationProgress.revision)"))
+        assertTrue(main.contains(").retainSelection(sessionBrowserState.selectedIds)"))
+    }
+
+    @Test
     fun `session browser returns to its entry screen`() {
         assertEquals(AppScreen.HOME, SessionBrowserEntryPoint.HOME.returnScreen())
         assertEquals(AppScreen.SETTINGS, SessionBrowserEntryPoint.SETTINGS.returnScreen())

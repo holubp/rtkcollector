@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
@@ -69,9 +70,70 @@ extern "C" int showmsg(const char *format, ...) {
     return 0;
 }
 
-extern "C" void settspan(gtime_t, gtime_t) {}
+namespace {
+// RTKLIB calls its span and epoch hooks synchronously. Borrow JNI references only
+// on this invocation's thread, and never publish live receiver activity.
+struct ReplayProgress;
+thread_local ReplayProgress *active_progress = nullptr;
 
-extern "C" void settime(gtime_t) {}
+struct ReplayProgress {
+    JNIEnv *env;
+    jobject observer;
+    jmethodID update;
+    ReplayProgress *previous;
+    int stage = -1;
+    int percent = -1;
+    gtime_t start{};
+    double span = 0;
+    std::chrono::steady_clock::time_point next{};
+
+    ReplayProgress(JNIEnv *e, jobject o, jmethodID m)
+        : env(e), observer(o), update(m), previous(active_progress) {
+        active_progress = observer ? this : nullptr;
+    }
+    ~ReplayProgress() { active_progress = previous; }
+    ReplayProgress(const ReplayProgress &) = delete;
+    ReplayProgress &operator=(const ReplayProgress &) = delete;
+
+    void notify(int value) {
+        if (!observer || env->ExceptionCheck()) return;
+        percent = value;
+        env->CallVoidMethod(observer, update, stage, value);
+        if (env->ExceptionCheck()) observer = nullptr;
+    }
+    void begin(int phase) {
+        stage = phase;
+        span = 0;
+        next = {};
+        notify(-1); // No reliable denominator while converting or loading.
+    }
+};
+}  // namespace
+
+extern "C" void settspan(gtime_t start, gtime_t end) {
+    if (!active_progress) return;
+    active_progress->start = start;
+    active_progress->span = timediff(end, start);
+}
+
+extern "C" void rtkcollector_replay_time(gtime_t time, int reverse) {
+    auto *p = active_progress;
+    if (!p || p->stage < 2 || !(p->span > 0)) return;
+    double position = timediff(time, p->start) / p->span;
+    if (!std::isfinite(position)) return;
+    position = std::clamp(position, 0.0, 1.0);
+    if (reverse && p->stage % 2 == 0) {
+        ++p->stage;
+        p->percent = -1;
+        p->next = {};
+    }
+    const int value = static_cast<int>(100 * (reverse ? 1 - position : position));
+    if (value <= p->percent) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < p->next && value < 100) return;
+    p->next = now + std::chrono::milliseconds(200);
+    p->notify(value);
+}
 
 namespace {
 
@@ -493,6 +555,7 @@ static bool run_postpos_output(
     solopt_t solopt{};
     filopt_t filopt{};
     configure_postprocess_options(preset, frequency_count, solution_type, solution_format, &prcopt, &solopt);
+    if (active_progress) active_progress->begin(solution_format == SOLF_LLH ? 2 : 4);
 
     std::vector<const char *> input_ptrs;
     input_ptrs.reserve(inputs.size());
@@ -964,7 +1027,8 @@ Java_org_rtkcollector_core_rtklib_RtklibNativeBridgeKt_nativeRtklibPostprocess(
     jstring receiver_rx_raw,
     jstring correction_rtcm3,
     jstring output_nmea,
-    jstring output_pos
+    jstring output_pos,
+    jobject observer
 ) try {
     if (env->ExceptionCheck()) return nullptr;
     ScopedUtfChars preset_chars(env, preset);
@@ -983,6 +1047,14 @@ Java_org_rtkcollector_core_rtklib_RtklibNativeBridgeKt_nativeRtklibPostprocess(
     std::string error;
     int rover_format_id = rover_format_for(rover_chars.c_str());
     int solution_type_id = solution_type_for(solution_type_chars.c_str());
+    jmethodID update = nullptr;
+    if (observer) {
+        ScopedLocalRef<jclass> type(env, env->GetObjectClass(observer));
+        if (!type.get() || env->ExceptionCheck()) return nullptr;
+        update = env->GetMethodID(type.get(), "update", "(II)V");
+        if (!update || env->ExceptionCheck()) return nullptr;
+    }
+    ReplayProgress progress(env, observer, update);
     const bool screened = std::strcmp(solution_type_chars.c_str(), "UM980_SCREENED") == 0;
     const char *replay_preset = screened ? "UM980_SCREENED" : preset_chars.c_str();
     if (rover_format_id < 0) {
@@ -1001,6 +1073,7 @@ Java_org_rtkcollector_core_rtklib_RtklibNativeBridgeKt_nativeRtklibPostprocess(
         RinexConversionOutput rover_rinex{};
         RinexConversionOutput base_rinex{};
 
+        progress.begin(0);
         bool rover_ok = convert_raw_to_rinex(
             rover_format_id,
             frequency_count,
@@ -1020,6 +1093,7 @@ Java_org_rtkcollector_core_rtklib_RtklibNativeBridgeKt_nativeRtklibPostprocess(
                 error += " measurements. Position reports alone are not sufficient.";
             }
         } else {
+            progress.begin(1);
             bool base_ok = convert_raw_to_rinex(
                 STRFMT_RTCM3,
                 frequency_count,

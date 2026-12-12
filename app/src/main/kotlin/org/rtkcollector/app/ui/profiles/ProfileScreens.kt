@@ -604,7 +604,10 @@ fun ProfileEditorScreen(
         .map { field -> field.withRuntimeProfileValidation(values) }
         .filterNot { it.hidden }
         .map { field -> if (data.readOnly) field.copy(readOnly = true) else field }
-    val editorCanSave = !data.readOnly && canSaveProfileEditor(runtimeFields)
+    val offerExample = data.offerEurefExample && !data.readOnly
+    val example = if (offerExample) eurefExample(values) else null
+    val needsAccount = offerExample && needsEurefCredentials(values)
+    val editorCanSave = !data.readOnly && !needsAccount && canSaveProfileEditor(runtimeFields)
     val savedFingerprint = remember(data.fields) {
         profileEditorFingerprint(data.fields.associate { it.key to it.value })
     }
@@ -635,6 +638,7 @@ fun ProfileEditorScreen(
             text = { Text("Save changes before leaving this profile editor?") },
             confirmButton = {
                 TextButton(
+                    enabled = editorCanSave,
                     onClick = {
                         showUnsavedPrompt = false
                         saveValues()
@@ -774,6 +778,17 @@ fun ProfileEditorScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (example != null) {
+                item(key = "euref-example") {
+                    OutlinedButton(onClick = { values = example }) { Text("Use EUREF-IP example") }
+                }
+            }
+            if (needsAccount) {
+                item(key = "euref-account") {
+                    Text("Enter your own EUREF-IP username and password. Register at register.rtcm-ntrip.org, then save before refreshing mountpoints.",
+                        style = MaterialTheme.typography.bodyMedium)
+                }
+            }
             data.warningText?.takeIf(String::isNotBlank)?.let { warning ->
                 item(key = "profile-warning") {
                     Text(

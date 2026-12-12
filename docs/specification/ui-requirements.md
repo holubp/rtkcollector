@@ -1,5 +1,24 @@
 # UI Requirements
 
+## RC16 operator acceptance checks
+
+For UI-SETUP-007 and SESSION-ARCHIVE-001, open Sessions on a short
+landscape screen. Share ZIP, Share NMEA and Delete are directly available
+when eligible. Other operations starts collapsed, expands in place and
+keeps bulk selection, regeneration, recovery, archive and restore reachable.
+Only the live recording is labelled Recording. Distinguish archived, stopped,
+unfinalized and failed-close sessions without guessing a stop reason.
+
+For SESSION-RTKLIB-001, check single and batch regeneration. Keep the
+session number and phase visible, report measured progress within solver
+passes, and distinguish unmeasured stages from completed work. Reporting
+does not change processing, recording, or artifact publication.
+
+For WF-SETTINGS-DEPENDENCY-001 and SEC-SECRETS-001, an opt-in EUREF-IP
+example fills only a blank download caster, uses system-trusted TLS on
+port 443, and requires the operator's own credentials. Do not copy a
+password, silently select a mountpoint or enable source upload.
+
 ## Dashboard
 
 ### UI-STOP-001: Deliberate Session-Bound Stop Confirmation

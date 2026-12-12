@@ -26,20 +26,26 @@ import org.rtkcollector.app.sessions.assessSessionCompletion
 import org.rtkcollector.core.rtklib.RtklibPostprocessBackend
 import org.rtkcollector.core.rtklib.RtklibPostprocessMode
 import org.rtkcollector.core.rtklib.RtklibPostprocessRequest
+import org.rtkcollector.core.rtklib.RtklibProgressListener
 import org.rtkcollector.core.rtklib.RtklibPostprocessResult
 import org.rtkcollector.core.rtklib.RtklibPreset
 import org.rtkcollector.core.session.SessionArtifactFile
 
 object RtklibSessionPostprocessor {
+    private val stages = listOf("Converting rover", "Converting corrections",
+        "POS forward", "POS backward", "NMEA forward", "NMEA backward")
+
     // RTKLIB postpos uses process-global state and repeated runs share staging paths.
+    @JvmOverloads
     @Synchronized
     fun postprocessFilesystemSession(
         sessionDirectory: Path,
         mode: RtklibPostprocessMode,
         backend: RtklibPostprocessBackend,
+        onProgress: ((String, Int?) -> Unit)? = null,
     ): RtklibPostprocessResult = try {
         ActiveRecordingSessionRegistry.withDestructiveOperation(sessionDirectory.toString(), "regenerate RTKLIB for") {
-            postprocessLocked(sessionDirectory, mode, backend)
+            postprocessLocked(sessionDirectory, mode, backend, onProgress)
         }
     } catch (error: IllegalArgumentException) {
         RtklibPostprocessResult.failed(error.message ?: "Session is not available for replay.")
@@ -49,7 +55,16 @@ object RtklibSessionPostprocessor {
         sessionDirectory: Path,
         mode: RtklibPostprocessMode,
         backend: RtklibPostprocessBackend,
+        onProgress: ((String, Int?) -> Unit)?,
     ): RtklibPostprocessResult {
+        fun report(phase: String, percent: Int? = null) {
+            try {
+                onProgress?.invoke(phase, percent)
+            } catch (_: Exception) {
+                // A detached observer must not abort a native pass or publication.
+            }
+        }
+        report("Checking inputs")
         if (!Files.isDirectory(sessionDirectory)) {
             return RtklibPostprocessResult.failed("RTKLIB postprocess requires a session directory: $sessionDirectory")
         }
@@ -95,6 +110,9 @@ object RtklibSessionPostprocessor {
                     correctionRtcm3 = correctionRtcm3,
                     outputNmea = temporaryNmea,
                     outputPos = temporaryPos,
+                    progress = if (onProgress == null) null else RtklibProgressListener { stage, value ->
+                        stages.getOrNull(stage)?.let { report(it, value.takeIf { it in 0..100 }) }
+                    },
                 ),
             )
             if (!result.success) return result
@@ -104,8 +122,12 @@ object RtklibSessionPostprocessor {
             check(Files.isRegularFile(temporaryPos) && Files.size(temporaryPos) > 0) {
                 "RTKLIB postprocess produced no POS output."
             }
-            if (!screened) return publishOutputs(outputs)
+            if (!screened) {
+                report("Saving outputs")
+                return publishOutputs(outputs)
+            }
 
+            report("Screening positions")
             val pos = sessionDirectory.resolve(SessionArtifactFile.UM980_SCREENED_POS.fileName)
             val gpx = sessionDirectory.resolve(SessionArtifactFile.UM980_SCREENED_GPX.fileName)
             val count = Um980TrackScreen.write(
@@ -122,6 +144,7 @@ object RtklibSessionPostprocessor {
                     outputs[target] = null
                 }
             }
+            report("Saving outputs")
             val published = publishOutputs(outputs)
             return if (published.success) published.copy(screenedPoints = count) else published
         } catch (error: Throwable) {

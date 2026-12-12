@@ -9,6 +9,10 @@ The [recording and credential safety audit](../superpowers/plan-status.md#record
 lists current regression coverage and outstanding hardware and migration checks.
 Local results do not replace trusted evidence receipts.
 
+[RC16 operator checks](ui-requirements.md#rc16-operator-acceptance-checks)
+cover the compact list, observed progress and credential-free example.
+Installed-device layout, live progress and account checks remain pending.
+
 The [lossless export checks](../superpowers/plans/2026-12-12-lossless-exports.md)
 cover SESSION-FILES-001, SESSION-META-001, SESSION-NMEA-001, SESSION-RTCM-001,
 SESSION-ARCHIVE-003, RX-UM980-001 and RX-UM980-PROFILES-001. Storage pressure,

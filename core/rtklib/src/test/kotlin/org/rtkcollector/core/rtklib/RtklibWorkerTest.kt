@@ -1227,6 +1227,7 @@ class RtklibWorkerTest {
             correctionRtcm3: String,
             outputNmea: String,
             outputPos: String,
+            progress: RtklibProgressListener?,
         ): String? = null
 
         override fun stop(handle: Long) = Unit
@@ -1278,6 +1279,7 @@ class RtklibWorkerTest {
             correctionRtcm3: String,
             outputNmea: String,
             outputPos: String,
+            progress: RtklibProgressListener?,
         ): String? = null
 
         override fun stop(handle: Long) = Unit

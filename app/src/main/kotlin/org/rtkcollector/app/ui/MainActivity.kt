@@ -389,6 +389,14 @@ internal object SettingsImportOperation {
     }
 }
 
+// Session workers survive rotation. Keep only the transient, non-secret
+// progress display alive with them, never persist a busy state to disk.
+private object SessionOperationProgress {
+    val text = mutableStateOf<String?>(null)
+    val fraction = mutableStateOf<Float?>(null)
+    var revision by mutableStateOf(0L)
+}
+
 private data class PendingStorageFolderSelection(
     val target: ProfileEditorTarget,
     val values: Map<String, String>,
@@ -556,8 +564,8 @@ fun RtkCollectorApp(
     var pendingSharedEditDescription by remember { mutableStateOf("") }
     var showSettingsExportDialog by remember { mutableStateOf(false) }
     var includePlaintextPasswordsInBackup by remember { mutableStateOf(false) }
-    var zipProgressText by remember { mutableStateOf<String?>(null) }
-    var sessionProgressFraction by remember { mutableStateOf<Float?>(null) }
+    var zipProgressText by SessionOperationProgress.text
+    var sessionProgressFraction by SessionOperationProgress.fraction
     val importOperation = SettingsImportOperation
     var pendingSettingsImport by remember { mutableStateOf<PendingSettingsImport?>(null) }
     var pendingStorageFolderSelection by remember { mutableStateOf<PendingStorageFolderSelection?>(null) }
@@ -656,14 +664,18 @@ fun RtkCollectorApp(
             onExternalIntentConsumed()
         }
     }
-    fun refreshSessions() {
+    // Let the current composition handle completion even if rotation replaced
+    // the one that launched the job. Do not rescan storage on each telemetry tick.
+    LaunchedEffect(screen == AppScreen.SESSIONS, state.isRecording, state.files.sessionLocation,
+        state.receiverBusy, SessionOperationProgress.revision) {
+        if (screen != AppScreen.SESSIONS) return@LaunchedEffect
         sessionBrowserState = buildSessionBrowserState(
             context = context,
             dashboardState = state,
             profileStore = profileStore,
             settingsSets = settingsSets,
             selectedSettingsSetId = selectedSettingsSetId,
-        )
+        ).retainSelection(sessionBrowserState.selectedIds)
         recoveryDiagnostics.record(sessionBrowserState.allEntries.mapNotNull { it.completionAssessment })
     }
     LaunchedEffect(Unit) {
@@ -684,7 +696,7 @@ fun RtkCollectorApp(
     }
     fun openSessions(entryPoint: SessionBrowserEntryPoint) {
         sessionBrowserEntryPoint = entryPoint
-        refreshSessions()
+        sessionBrowserState = SessionBrowserState()
         screen = AppScreen.SESSIONS
     }
     fun runSessionTask(label: String, category: DiagnosticCategory = DiagnosticCategory.APP, task: () -> Unit) {
@@ -696,14 +708,14 @@ fun RtkCollectorApp(
                     runOnMain(context) {
                         zipProgressText = null
                         sessionProgressFraction = null
-                        refreshSessions()
+                        SessionOperationProgress.revision++
                     }
                 }
                 .onFailure { error ->
                     runOnMain(context) {
                         zipProgressText = null
                         sessionProgressFraction = null
-                        refreshSessions()
+                        SessionOperationProgress.revision++
                         val detail = "$label failed: ${error.message ?: error::class.java.name}\n${error.stackTraceToString()}"
                         sessionTaskErrorDetail = detail
                         recordSessionTaskFailure(
@@ -735,15 +747,18 @@ fun RtkCollectorApp(
             var tracks = 0
             var points = 0L
             selected.forEachIndexed { index, entry ->
-                runOnMain(context) {
-                    zipProgressText = "RTKLIB ${index + 1}/${selected.size}: $modeLabel"
-                    sessionProgressFraction = index.toFloat() / selected.size.toFloat()
-                }
+                val title = "RTKLIB ${index + 1}/${selected.size}: $modeLabel"
                 // The postprocessor owns the session lease, including packed input verification.
                 val result = RtklibSessionPostprocessor.postprocessFilesystemSession(
                     sessionDirectory = Paths.get(entry.location),
                     mode = mode,
                     backend = backend,
+                    onProgress = { phase, percent ->
+                        runOnMain(context) {
+                            zipProgressText = "$title\n$phase" + (percent?.let { "  $it%" } ?: "")
+                            sessionProgressFraction = percent?.div(100f)
+                        }
+                    },
                 )
                 if (!result.success) {
                     error(result.message ?: "RTKLIB postprocess failed for ${entry.title}.")
@@ -1510,9 +1525,6 @@ fun RtkCollectorApp(
                             startInProgress = false
                             startingLocks = null
                         }
-                        if (screen == AppScreen.SESSIONS) {
-                            refreshSessions()
-                        }
                     }
                     RecordingForegroundService.ACTION_ALARM_STATE -> applyAlarmIntent(intent)
                     UsbManager.ACTION_USB_DEVICE_ATTACHED,
@@ -1714,7 +1726,7 @@ fun RtkCollectorApp(
                                             context = context,
                                             entries = entries,
                                             requestedSources = setOf(source),
-                                            refreshSessions = ::refreshSessions,
+                                            refreshSessions = { SessionOperationProgress.revision++ },
                                             setProgress = { text, fraction ->
                                                 zipProgressText = text
                                                 sessionProgressFraction = fraction
@@ -1736,7 +1748,7 @@ fun RtkCollectorApp(
                                             context = context,
                                             entries = entries,
                                             requestedSources = sources,
-                                            refreshSessions = ::refreshSessions,
+                                            refreshSessions = { SessionOperationProgress.revision++ },
                                             setProgress = { text, fraction ->
                                                 zipProgressText = text
                                                 sessionProgressFraction = fraction
@@ -2825,7 +2837,7 @@ fun RtkCollectorApp(
                                         zipProgressText = null
                                         sessionProgressFraction = null
                                         shareZipFiles(context, zips.map { it.toFile() })
-                                        refreshSessions()
+                                        SessionOperationProgress.revision++
                                     }
                                 }.onFailure { error ->
                                     runOnMain(context) {
@@ -2871,7 +2883,7 @@ fun RtkCollectorApp(
                                     context = context,
                                     entries = selected,
                                     requestedSources = sources.toSet(),
-                                    refreshSessions = ::refreshSessions,
+                                    refreshSessions = { SessionOperationProgress.revision++ },
                                     setProgress = { text, fraction ->
                                         zipProgressText = text
                                         sessionProgressFraction = fraction
@@ -2959,7 +2971,7 @@ fun RtkCollectorApp(
                                 runOnMain(context) {
                                     zipProgressText = null
                                     sessionProgressFraction = null
-                                    refreshSessions()
+                                    SessionOperationProgress.revision++
                                     Toast.makeText(
                                         context,
                                         "Re-exported NMEA for $reexported session(s); skipped $skipped; failed $failed.",
@@ -4817,6 +4829,8 @@ private fun ProfileStores.profileEditorData(
         ProfileKind.NTRIP_CASTER -> ntripCasterProfiles().first { it.id == target.id }.let { profile ->
             ProfileEditorData(
                 title = "Edit NTRIP caster",
+                offerEurefExample = profile.host.isBlank() && profile.username.isEmpty() &&
+                    profile.sourcetableMountpoints.isEmpty() && !profile.isProtected && !hasPassword(profile.secretId),
                 fields = listOf(
                     EditableProfileField("name", "Name", profile.name),
                     EditableProfileField("host", "Host", profile.host),

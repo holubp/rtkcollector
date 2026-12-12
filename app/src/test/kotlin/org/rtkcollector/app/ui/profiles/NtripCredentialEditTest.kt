@@ -6,6 +6,23 @@ import org.rtkcollector.app.profile.NtripCasterProfile
 import org.rtkcollector.app.profile.NtripCasterUploadProfile
 
 class NtripCredentialEditTest {
+    @Test fun `EUREF draft uses TLS without inheriting credentials or a mountpoint`() {
+        val blank = mapOf("host" to "", "port" to "2101", "transportMode" to "PLAINTEXT",
+            "username" to "", "password" to "", "name" to "New NTRIP caster")
+        val draft = requireNotNull(eurefExample(blank))
+        assertEquals("euref-ip.net", draft["host"])
+        assertEquals("443", draft["port"])
+        assertEquals("TLS", draft["transportMode"])
+        assertEquals("", draft["username"])
+        assertEquals("", draft["password"])
+        assertFalse(draft.containsKey("mountpoint"))
+        assertTrue(needsEurefCredentials(draft))
+        assertTrue(needsEurefCredentials(draft + ("username" to "an-account")))
+        assertFalse(needsEurefCredentials(draft + mapOf("username" to "an-account", "password" to "entered")))
+        for (existing in listOf("username" to "old", "password" to "typed", "host" to "other",
+            "clearPassword" to "false")) assertNull(eurefExample(blank + existing))
+    }
+
     @Test fun `save and refresh compare canonical authorities not Unicode case folding`() {
         val values = mapOf("host" to "\u0131.example", "port" to "443", "username" to "alice",
             "transportMode" to "TLS", "clearPassword" to "false")

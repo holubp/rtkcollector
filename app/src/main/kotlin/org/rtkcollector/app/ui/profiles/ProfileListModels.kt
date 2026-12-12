@@ -248,11 +248,28 @@ private fun EditableProfileField.withRuntimeCasterUploadSafetyState(
 private fun String.isRtk2goUploadHost(): Boolean =
     trim().lowercase() in setOf("rtk2go.com", "www.rtk2go.com")
 
+private const val EUREF_HOST = "euref-ip.net"
+
+// This is an editor preset, not a stored account or an endpoint override.
+internal fun eurefExample(values: Map<String, String>): Map<String, String>? {
+    if ("clearPassword" in values || !values["host"].isNullOrBlank() ||
+        !values["username"].isNullOrEmpty() || !values["password"].isNullOrEmpty()) return null
+    val name = values["name"]?.takeUnless { it.isBlank() || it == "NTRIP caster" || it == "New NTRIP caster" }
+    return updatedNtripSecurityEditorValues(values, "transportMode", NtripTransportMode.TLS.name) +
+        mapOf("name" to (name ?: "EUREF-IP"), "host" to EUREF_HOST, "port" to "443",
+            "protocolPolicy" to "NTRIP_V2_PREFERRED_WITH_COMPATIBILITY")
+}
+
+internal fun needsEurefCredentials(values: Map<String, String>): Boolean =
+    values["host"]?.trim()?.equals(EUREF_HOST, ignoreCase = true) == true &&
+        (values["username"].isNullOrBlank() || values["password"].isNullOrBlank())
+
 data class ProfileEditorData(
     val title: String,
     val fields: List<EditableProfileField>,
     val readOnly: Boolean = false,
     val warningText: String? = null,
+    val offerEurefExample: Boolean = false,
 )
 
 data class ProfileEditorAction(

@@ -41,6 +41,10 @@ RtkCollector is meant to cover three basic field patterns:
 
 Start with [User Workflows](docs/user-workflows.md) for a practical guide.
 
+For a rover in Europe, see [Set up EUREF-IP](docs/user-workflows.md#set-up-euref-ip).
+The example fills in the TLS server, not a shared account. Register for
+your own username and password and choose a suitable station.
+
 To reduce storage after a clean UM980 recording, see
 [Keeping UM980 recordings smaller](docs/user-workflows.md#keeping-um980-recordings-smaller).
 Packing is optional. Restore the original exports in Sessions, or share

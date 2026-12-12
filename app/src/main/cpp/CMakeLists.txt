@@ -153,6 +153,18 @@ extern int outnmea_rmc(uint8_t *buff, const sol_t *sol)
 {]=] solution_source "${solution_source}")
 file(WRITE "${RTKLIB_GENERATED_DIR}/solution.c" "${solution_source}")
 
+# Expose the actual pass direction to the existing progress callback.
+# The sorted stream can include a slightly earlier base time within DTTOL.
+file(READ "${RTKLIB_SRC}/postpos.c" postpos_source)
+string(REPLACE "\r\n" "\n" postpos_source "${postpos_source}")
+string(SHA256 postpos_hash "${postpos_source}")
+if(NOT postpos_hash STREQUAL "8a22266474adfbc912065379ccc0fdc87c89913e9aedd521bdd4dfda84885b97")
+    message(FATAL_ERROR "RTKLIB postpos.c normalized source SHA256 mismatch; review pass reporting")
+endif()
+string(REPLACE "settime(time);" [=[extern void rtkcollector_replay_time(gtime_t, int);
+        rtkcollector_replay_time(time, reverse);]=] postpos_source "${postpos_source}")
+file(WRITE "${RTKLIB_GENERATED_DIR}/postpos.c" "${postpos_source}")
+
 # RC10_PINNED_SERVER_ADAPTATION_BEGIN
 # RTKLIB-EX 8dfabc9a106b2e74c069bc80f0d7743f314e6ab4 only.
 # Keep the upstream checkout immutable; normalize Windows autocrlf before pin checks.
@@ -225,7 +237,7 @@ add_library(
     "${RTKLIB_SRC}/lambda.c"
     "${RTKLIB_SRC}/options.c"
     "${RTKLIB_SRC}/pntpos.c"
-    "${RTKLIB_SRC}/postpos.c"
+    "${RTKLIB_GENERATED_DIR}/postpos.c"
     "${RTKLIB_SRC}/ppp.c"
     "${RTKLIB_SRC}/ppp_ar.c"
     "${RTKLIB_SRC}/preceph.c"

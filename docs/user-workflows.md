@@ -337,6 +337,21 @@ NMEA` action for stopped sessions; it regenerates only
 `receiver-solution.nmea` from `receiver-rx.raw` using the receiver's in-device
 solution and the currently selected PPP-to-GGA mapping, leaving
 raw/correction/TX and RTKLIB artifacts unchanged.
+
+Use **Regenerate RTKLIB** for a stopped session in app-private storage (restore
+an archive first). Forward and Forward + backward both need raw rover
+measurements, overlapping recorded RTCM base observations, a base position
+and satellite ephemerides. A good position on the live screen is not enough:
+NMEA and BESTNAV report results, not the measurements needed to recompute them.
+
+For UM980, check that the recording profile actually emitted binary OBSVMB
+or OBSVMCMPB. For u-blox, check for RXM-RAWX. Include navigation messages
+in the recording, especially if your caster does not supply ephemerides.
+If an older build reported no observations for a recording with OBSVMCMPB,
+retry the original session with the updated decoder. You do not need to
+change its recorded bytes. If observations are present but no positions are
+produced, changing direction cannot replace missing navigation or base data.
+
 Old temporary share ZIPs and NMEA files are cleaned up on later share attempts,
 and newly shared temporary files are scheduled for delayed best-effort cleanup
 because Android does not expose a reliable signal that the receiving app has
@@ -357,8 +372,8 @@ must be reported without mutating `receiver-rx.raw`. Start/Stop and Menu are
 intended to stay outside scrollable content so they remain reachable in portrait
 and landscape layouts.
 
-This UI intentionally does not implement RTKLIB, show maps, load shapefiles,
-provide GIS editing or collect field features.
+The session screen delegates postprocessing to RTKLIB. It does not show
+maps, load shapefiles, provide GIS editing or collect field features.
 
 Receiver startup commands are represented as:
 

@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -47,8 +48,15 @@ extern "C" int showmsg(const char *format, ...) {
     std::vsnprintf(buffer.data(), buffer.size(), format, args);
     va_end(args);
 
+    // Per-epoch progress is not a failure diagnostic, even when Q=0.
+    if (std::strncmp(buffer.data(), "processing :", 12) == 0 ||
+        std::strncmp(buffer.data(), "scanning: ", 10) == 0) return 0;
     try {
         if (buffer[0] != '\0') {
+            constexpr size_t max_messages = 8192;
+            if (rtklib_show_messages.size() + 1 + std::strlen(buffer.data()) > max_messages) {
+                rtklib_show_messages.clear();
+            }
             if (!rtklib_show_messages.empty()) rtklib_show_messages.push_back('\n');
             rtklib_show_messages.append(buffer.data());
         }
@@ -368,21 +376,38 @@ static std::string postprocess_work_path(const std::string &output_pos, const ch
 }
 
 struct RinexConversionOutput {
+    gtime_t first_epoch{};
     std::string observation;
     std::vector<std::string> navigation;
     std::vector<std::string> generated_files;
 };
+
+static bool has_observation_epoch(const std::string &path) {
+    // convrnx can report tstart even if all signals were filtered out.
+    // Our RINEX 3.04 writer uses column 32 for the epoch flag; skip events.
+    std::ifstream input(path);
+    std::string line;
+    while (std::getline(input, line)) {
+        if (line.size() >= 35 && line[0] == '>' && (line[31] == '0' || line[31] == '1')) {
+            return true;
+        }
+    }
+    return false;
+}
 
 static bool convert_raw_to_rinex(
     int format,
     int frequency_count,
     const std::string &input,
     const std::string &prefix,
+    gtime_t reference_time,
     RinexConversionOutput *output,
     std::string *error
 ) {
     rnxopt_t rnxopt{};
     configure_rinex_options(&rnxopt, frequency_count);
+    // RTCM MSM times need a week reference from the recording, not the replay clock.
+    rnxopt.trtcm = reference_time;
     std::array<std::string, RINEX_OUTPUT_FILE_COUNT> names = {
         prefix + ".obs",
         prefix + ".nav",
@@ -415,7 +440,12 @@ static bool convert_raw_to_rinex(
     for (int i = 0; i <= 7; i++) {
         if (file_non_empty(names[i])) output->generated_files.push_back(names[i]);
     }
-    if (file_non_empty(names[0])) output->observation = names[0];
+    output->first_epoch = rnxopt.tstart;
+    if (has_observation_epoch(names[0])) output->observation = names[0];
+    else if (rnxopt.tstart.time) {
+        *error = format == STRFMT_RTCM3 ? "RTKLIB base" : "RTKLIB rover";
+        *error += " conversion produced no usable observation epochs. Check the recorded signals and frequency settings.";
+    }
     for (int i = 1; i <= 7; i++) add_existing_file(names[i], &output->navigation);
     return !output->observation.empty();
 }
@@ -457,10 +487,15 @@ static bool run_postpos_output(
     );
     if (rtklib_message_allocation_failed) throw std::bad_alloc();
     if (status != 0 || !file_non_empty(output)) {
-        *error = "RTKLIB postpos failed for " + output + " (status=" + std::to_string(status) + ")";
-        if (!file_non_empty(output)) *error += ", output is empty";
         std::string messages = current_rtklib_messages();
-        if (!messages.empty()) *error += ": " + messages;
+        if (!messages.empty()) {
+            *error = "RTKLIB postpos failed: " + messages;
+        } else if (status == 0) {
+            *error = "RTKLIB produced no output. Check for overlapping rover and base observations, "
+                     "satellite ephemerides, a base position and writable storage.";
+        } else {
+            *error = "RTKLIB postpos failed for " + output + " (status=" + std::to_string(status) + ")";
+        }
         return false;
     }
     return true;
@@ -935,20 +970,26 @@ Java_org_rtkcollector_core_rtklib_RtklibNativeBridgeKt_nativeRtklibPostprocess(
             frequency_count,
             receiver_rx_chars.c_str(),
             rover_prefix,
+            {},
             &rover_rinex,
             &error);
         generated_files.insert(
             generated_files.end(),
             rover_rinex.generated_files.begin(),
             rover_rinex.generated_files.end());
-        if (!rover_ok) {
-            if (error.empty()) error = "RTKLIB rover raw conversion produced no observations";
+        if (!rover_ok || !rover_rinex.first_epoch.time) {
+            if (error.empty()) {
+                error = "RTKLIB rover raw conversion produced no observations. Check receiver-rx.raw for ";
+                error += rover_format_id == STRFMT_UBX ? "UBX RXM-RAWX" : "UM980 OBSVMB or OBSVMCMPB";
+                error += " measurements. Position reports alone are not sufficient.";
+            }
         } else {
             bool base_ok = convert_raw_to_rinex(
                 STRFMT_RTCM3,
                 frequency_count,
                 correction_chars.c_str(),
                 base_prefix,
+                rover_rinex.first_epoch,
                 &base_rinex,
                 &error);
             generated_files.insert(
@@ -956,7 +997,7 @@ Java_org_rtkcollector_core_rtklib_RtklibNativeBridgeKt_nativeRtklibPostprocess(
                 base_rinex.generated_files.begin(),
                 base_rinex.generated_files.end());
 
-            if (!base_ok) {
+            if (!base_ok || !base_rinex.first_epoch.time) {
                 if (error.empty()) error = "RTKLIB correction conversion produced no base observations";
             } else {
                 inputs.push_back(rover_rinex.observation);

@@ -2,6 +2,24 @@
 
 Last reviewed: 2026-12-12
 
+## RC14 follow-up: RTKLIB regeneration
+
+**Implemented, not field-tested.** Baseline `9df33a8` produced no rover
+observations on five local UM980 compact recordings in both modes. Decode
+24-byte OBSVMCMPB records in the pinned Unicore shim and seed RTCM conversion
+with the first rover observation instead of the replay week. Raw input and
+solver settings are unchanged. The native host tests cover file and live
+decoding, invalid frames and RINEX conversion with a synthetic RTCM base.
+
+Local JNI replay: forward and combined each gave matching POS and valid GGA
+counts of 8,285 (October 31), 196 (November 1) and 7,085 (November 22).
+The November 22 input contained 7,107 CRC-valid OBSVMCMPB frames. POS times
+and GGA UTC matched; all 28,340 NMEA checksums passed. The two October 25
+sessions now yield observations but no positions; their converted navigation
+data covered just one and two satellites. No coordinates or recordings are
+committed. Check regeneration and sharing on an installed Android build;
+these counts do not validate position accuracy or field performance.
+
 ## Recording and credential safety audit
 
 Baseline RC13 (3977105). **Implemented, not field-tested**. Repairs keep the approved recording

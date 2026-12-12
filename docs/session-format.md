@@ -147,7 +147,11 @@ Completed-session postprocessing may add `rtklib-postprocessed-forward.nmea`,
 explicit postprocessing action has generated them. For filesystem-backed
 sessions, that action calls the native RTKLIB-EX library path: `convrnx()` for
 receiver/correction conversion and `postpos()` for the selected forward or
-forward/backward solution mode.
+forward/backward solution mode. The RTCM3 conversion uses the first recorded
+rover observation as the reference for week-relative timestamps, never the
+date of replay. The converted base RINEX header still supplies the reference
+position. An observation header alone is not an observation epoch.
+
 The current configuration metadata fields are `rtklibProfileId`,
 `rtklibEnabled`, `rtklibPreset`, `rtklibOutputNmea` and `rtklibOutputPos`.
 These fields must not contain NTRIP passwords, tokens or other secrets.

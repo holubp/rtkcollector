@@ -8,18 +8,101 @@ set(RTKLIB_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 file(MAKE_DIRECTORY "${RTKLIB_GENERATED_DIR}")
 
 file(READ "${RTKLIB_SRC}/rcv/unicore.c" RTKCOLLECTOR_UNICORE_SOURCE)
-string(REPLACE
+string(REPLACE "\r\n" "\n" RTKCOLLECTOR_UNICORE_SOURCE "${RTKCOLLECTOR_UNICORE_SOURCE}")
+string(SHA256 RTKCOLLECTOR_UNICORE_SHA256 "${RTKCOLLECTOR_UNICORE_SOURCE}")
+if(NOT RTKCOLLECTOR_UNICORE_SHA256 STREQUAL "8946440dc7dcb2f5c4961260ba3274f47af2e16b909263660d14de10baa4772b")
+    message(FATAL_ERROR "RTKLIB unicore.c normalized source SHA256 mismatch; review the OBSVMCMPB adaptation")
+endif()
+
+# Share the pinned decoder's CRC/time, signal selection, lock and epoch handling.
+# Only the wire layout and compressed ADR reconstruction differ (N4 R1.4 7.3.4).
+function(rtkcollector_patch_unicore before after)
+    string(FIND "${RTKCOLLECTOR_UNICORE_SOURCE}" "${before}" offset)
+    if(offset EQUAL -1)
+        message(FATAL_ERROR "Missing pinned Unicore decoder patch anchor: ${before}")
+    endif()
+    string(REPLACE "${before}" "${after}" adapted "${RTKCOLLECTOR_UNICORE_SOURCE}")
+    set(RTKCOLLECTOR_UNICORE_SOURCE "${adapted}" PARENT_SCOPE)
+endfunction()
+
+rtkcollector_patch_unicore(
     "#define ID_OBSVM       12      /* Observation of the Master Antenna */"
     "#define ID_OBSVM       12      /* Observation of the Master Antenna */\n#define ID_OBSVMCMP    138     /* Compact observation of the Master Antenna (RtkCollector shim) */"
-    RTKCOLLECTOR_UNICORE_SOURCE
-    "${RTKCOLLECTOR_UNICORE_SOURCE}"
 )
-string(REPLACE
+rtkcollector_patch_unicore(
     "case ID_OBSVM: return decode_obsvmb(raw);"
     "case ID_OBSVM:\n    case ID_OBSVMCMP: return decode_obsvmb(raw);"
-    RTKCOLLECTOR_UNICORE_SOURCE
-    "${RTKCOLLECTOR_UNICORE_SOURCE}"
 )
+rtkcollector_patch_unicore([=[    int nobs = U4(p);
+    if (nobs == 0) return 0;
+    if (raw->len < HLEN + 4 + nobs * 40) {
+        trace(2, "unicore obsvmb length error: len=%d nobs=%d\n", raw->len, nobs);
+        return -1;
+    }]=] [=[    const int compact = U2(raw->buff + 4) == ID_OBSVMCMP;
+    const int stride = compact ? 24 : 40;
+    if (raw->len < HLEN + 4) return -1;
+    const int available = raw->len - HLEN - 4;
+    if (U4(p) > (uint32_t)(available / stride)) return -1;
+    const int nobs = (int)U4(p);
+    if (compact && available != nobs * stride) return -1;
+    if (nobs == 0) return 0;
+    int decoded = 0;]=])
+rtkcollector_patch_unicore("i++, p += 40" "i++, p += stride")
+rtkcollector_patch_unicore("uint32_t trk_stat = U4(p + 36);" "uint32_t trk_stat = U4(p + (compact ? 0 : 36));")
+rtkcollector_patch_unicore("prn = U2(p + 2);" "prn = compact ? U1(p + 17) : U2(p + 2);")
+rtkcollector_patch_unicore([=[        gfrq = U2(p) + 1; /* GLONASS FCN+8 */
+        psr = R8(p + 4);
+        adr = R8(p + 12);
+        dop = R4(p + 24);
+        snr = U2(p + 28) / 100.0;
+        lockt = R4(p + 32);]=] [=[        if (compact) {
+            const uint32_t d = U4(p + 4) & 0x0FFFFFFF;
+            dop = ((int32_t)(d ^ 0x08000000) - 0x08000000) / 256.0;
+            psr = ((U4(p + 7) >> 4) + U1(p + 11) * 268435456.0) / 128.0;
+            lockt = (U4(p + 18) & 0x1FFFFF) / 32.0;
+            snr = 20.0 + ((U2(p + 20) >> 5) & 31);
+            gfrq = (U1(p + 21) >> 2) + 1; /* FCN+7 on wire, FCN+8 in RTKLIB */
+            if (sys == SYS_GLO && gfrq > 14) continue;
+            freq = code2freq(sys, (uint8_t)code, gfrq - 8);
+            if (freq <= 0.0) continue;
+            /* Restore whole 2^23 cycle rolls before the common L = -adr. */
+            adr = I4(p + 12) / 256.0;
+            const double roll = 8388608.0;
+            adr = clock && psr > 0.0
+                ? adr - roll * round((psr * freq / CLIGHT + adr) / roll)
+                : 0.0;
+        } else {
+            gfrq = U2(p) + 1;
+            psr = R8(p + 4);
+            adr = R8(p + 12);
+            dop = R4(p + 24);
+            snr = U2(p + 28) / 100.0;
+            lockt = R4(p + 32);
+        }]=])
+rtkcollector_patch_unicore("freq = sat2freq(sat, (uint8_t)code, &raw->nav);"
+    "if (!compact) freq = sat2freq(sat, (uint8_t)code, &raw->nav);")
+rtkcollector_patch_unicore("adr -= glo_bias * freq / CLIGHT;"
+    "if (!compact || (clock && plock && psr > 0.0)) adr -= glo_bias * freq / CLIGHT;")
+rtkcollector_patch_unicore("lli = lockt - raw->lockt[sat - 1][idx] + 0.05 <= tt ? LLI_SLIP : 0;"
+    "lli = (!compact || lockt < 2097151.0 / 32.0) && lockt - raw->lockt[sat - 1][idx] + 0.05 <= tt ? LLI_SLIP : 0;")
+rtkcollector_patch_unicore([=[            if (rcvstds) {]=] [=[            decoded = 1;
+            if (rcvstds && compact) {
+                static const double psrstd[16] = {
+                    0.050,0.075,0.113,0.169,0.253,0.380,0.570,0.854,
+                    1.281,2.375,4.750,9.500,19.000,38.000,76.000,152.000
+                };
+                raw->obs.data[index].Pstd[idx] = psrstd[p[16] & 15];
+                raw->obs.data[index].Lstd[idx] = ((p[16] >> 4) + 1) / 512.0;
+            } else if (rcvstds) {]=])
+rtkcollector_patch_unicore([=[    return 1;
+}
+
+
+/* decode Unicore message]=] [=[    return decoded;
+}
+
+
+/* decode Unicore message]=])
 file(WRITE "${RTKLIB_GENERATED_DIR}/unicore_obsvmcmp.c" "${RTKCOLLECTOR_UNICORE_SOURCE}")
 
 # RC10_PINNED_SERVER_ADAPTATION_BEGIN

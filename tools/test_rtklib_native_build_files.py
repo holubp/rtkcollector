@@ -27,12 +27,159 @@ def test_app_cmake_builds_pinned_rtklib_without_command_line_apps():
     assert "app/consapp" not in cmake
 
 
-def test_app_cmake_declares_obsvmcmpb_unicore_decoder_shim():
-    cmake = (REPO_ROOT / "app/src/main/cpp/CMakeLists.txt").read_text(encoding="utf-8")
+def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
+    """Exercise the actual generated receiver, not just its message-ID switch."""
+    import struct
+    import zlib
 
-    assert "#define ID_OBSVMCMP    138" in cmake
-    assert "case ID_OBSVMCMP: return decode_obsvmb(raw);" in cmake
-    assert "unicore_obsvmcmp.c" in cmake
+    src = _pinned_native_sources()
+    cmake = (REPO_ROOT / "app/src/main/cpp/CMakeLists.txt").read_text(encoding="utf-8")
+    assert '"${RTKLIB_GENERATED_DIR}/unicore_obsvmcmp.c"' in cmake.split("add_library(", 1)[1]
+    # Use the app's complete pinned C source list, generated adaptations and flags.
+    # The host executable runs the bridge's conversion helpers without Java/Android.
+    cmake = cmake.split("find_library(log-lib", 1)[0].replace(
+        'set(RTKLIB_SRC "${RTKLIB_ROOT}/src")', f'set(RTKLIB_SRC [=[{src.resolve().as_posix()}]=])'
+    ).replace("add_library(", "add_executable(").replace("    SHARED\n    rtklib_bridge.cpp", "    decode.cpp")
+    (tmp_path / "CMakeLists.txt").write_text(
+        cmake + "target_link_libraries(rtkcollector_rtklib PRIVATE m pthread)\n", encoding="utf-8"
+    )
+
+    def frame(message, payload, tow=100000):
+        header = bytearray(24)
+        header[:3] = bytes.fromhex("aa44b5")
+        struct.pack_into("<HH", header, 4, message, len(payload))
+        struct.pack_into("<BHI", header, 9, 160, 2400, tow)
+        body = header + payload
+        return body + struct.pack("<I", zlib.crc32(body, 0xffffffff) ^ 0xffffffff)
+
+    def compact(track, prn, distance, phase, doppler, channel=0, lock=321):
+        # N4 R1.4 table 7-57. Pack independently from the C byte offsets.
+        bits = (track | (int(doppler * 256) & 0xfffffff) << 32
+                | int(distance * 128) << 60 | (int(-phase * 256) & 0xffffffff) << 96
+                | 0x31 << 128 | prn << 136 | lock << 144 | 25 << 165 | channel << 170)
+        return bits.to_bytes(24, "little")
+
+    gps = compact(0x1400, 5, 24500000.125, 128747251.25, -234.5)
+    glo = compact(0x11400, 46, 22000000.5, 117478000.5, 125.25, 5)
+    full = struct.pack("<HHddHHfHHfI", 0, 5, 24500000.125, -128747251.25, 0, 0,
+                       -234.5, 4500, 0, 10.0, 0x1400)
+    valid = frame(138, struct.pack("<I", 2) + gps + glo)
+    # GPS 31 L2 from the N4 manual's OBSVMCMP example: nine 2^23 cycle rolls.
+    odd_roll = bytes.fromhex("431c380562a20030e916b20965478889431fc01560030000")
+    saturated = compact(0x1400, 5, 24500000, 128747251, 50, lock=0x1fffff)
+    broken = valid.copy()
+    broken[-1] ^= 1
+    (tmp_path / "frames.bin").write_bytes(
+        valid + frame(12, struct.pack("<I", 1) + full, 100500)
+        + frame(138, struct.pack("<I", 2) + gps)
+        + frame(138, struct.pack("<I", 0x40000001) + gps)
+        + frame(138, b"\x01") + broken
+        + frame(138, struct.pack("<I", 0))
+        + frame(138, struct.pack("<I", 1) + compact(0x1000, 5, 24500000, 0, 50), 101000)
+        + frame(138, struct.pack("<I", 1) + odd_roll, 101500)
+        + frame(138, struct.pack("<I", 1) + saturated, 102000)
+        + frame(138, struct.pack("<I", 1) + saturated, 102500)
+        + frame(138, struct.pack("<I", 1) + gps, 103000)
+        + frame(138, struct.pack("<I", 1) + compact(0x10400, 46, 22000000, 1, 50, 5), 103500)
+    )
+    (tmp_path / "rover.raw").write_bytes(valid)
+    (tmp_path / "l2only.raw").write_bytes(frame(138, struct.pack("<I", 1) + odd_roll))
+    bridge = _bridge()
+    helpers = bridge[bridge.index("#include <algorithm>"):bridge.index("struct NativeResult")] + (
+        bridge[bridge.index("static void configure_postprocess_options("):bridge.index("static void release_failed_server_start(")]
+    ) + "}\n"
+    harness = tmp_path / "decode.cpp"
+    harness.write_text(helpers + textwrap.dedent(r"""
+        #include <assert.h>
+        static raw_t raw;
+        static obsd_t observations[MAXOBS];
+        static void check_conversion() {
+            std::string error;
+            RinexConversionOutput rover{}, base{};
+            assert(convert_raw_to_rinex(STRFMT_UNICORE, 1, "rover.raw", "rover", {}, &rover, &error));
+            assert(timediff(rover.first_epoch, gpst2time(2400, 100)) == 0);
+            static rtcm_t caster;
+            assert(init_rtcm(&caster));
+            caster.time = rover.first_epoch;
+            caster.obs.n = 1;
+            caster.obs.data[0] = raw.obs.data[0];
+            assert(gen_rtcm3(&caster, 1074, 0, 0));
+            FILE *fp = fopen("base.rtcm3", "wb");
+            assert(fp && fwrite(caster.buff, caster.nbyte, 1, fp) == 1);
+            fclose(fp);
+            free_rtcm(&caster);
+            assert(convert_raw_to_rinex(STRFMT_RTCM3, 1, "base.rtcm3", "base", rover.first_epoch, &base, &error));
+            assert(timediff(base.first_epoch, rover.first_epoch) == 0);
+            assert(!run_postpos_output({rover.observation, base.observation}, "ROVER_KINEMATIC_RTK",
+                                       1, SOLTYPE_COMBINED, SOLF_NMEA, "empty.nmea", &error));
+            assert(error.find("no nav data") != std::string::npos);
+            assert(error.find("found observations") == std::string::npos);
+            RinexConversionOutput filtered{};
+            assert(!convert_raw_to_rinex(STRFMT_UNICORE, 1, "l2only.raw", "filtered", {}, &filtered, &error));
+            assert(convert_raw_to_rinex(STRFMT_UNICORE, 2, "l2only.raw", "l2", {}, &filtered, &error));
+            reset_rtklib_messages();
+            for (int i = 0; i < 1000; i++) showmsg("processing : %d Q=0", i);
+            showmsg("error : no nav data");
+            assert(current_rtklib_messages() == "error : no nav data");
+        }
+        static int next(FILE *fp, int stream) {
+            if (!stream) return input_unicoref(&raw, fp);
+            int result = 0;
+            long start = ftell(fp);
+            do {
+                int b = fgetc(fp);
+                assert(b != EOF);
+                result = input_unicore(&raw, b);
+            } while (raw.nbyte || ftell(fp) - start < 3);
+            return result;
+        }
+        int main(void) {
+            for (int stream = 0; stream <= 1; stream++) {
+                FILE *fp = fopen("frames.bin", "rb");
+                assert(fp);
+                memset(&raw, 0, sizeof(raw));
+                memset(observations, 0, sizeof(observations));
+                raw.obs.data = observations;
+                strcpy(raw.opt, "-RCVSTDS");
+                assert(next(fp, stream) == 1 && raw.obs.n == 2);
+                obsd_t *g = raw.obs.data, *r = g + 1;
+                assert(g->sat == satno(SYS_GPS,5) && g->code[0] == CODE_L1C);
+                assert(g->P[0] == 24500000.125 && g->L[0] == 128747251.25);
+                assert(g->D[0] == -234.5 && g->SNR[0] == 45);
+                assert(g->Pstd[0] == 0.075f && g->Lstd[0] == 4.0/512);
+                assert(raw.lockt[g->sat-1][0] == 321.0/32);
+                assert(r->sat == satno(SYS_GLO,9) && raw.nav.glo_fcn[8] == 6);
+                assert(r->P[0] == 22000000.5 && r->L[0] == 117478000.5 && r->D[0] == 125.25);
+                if (!stream) check_conversion();
+                assert(next(fp, stream) == 1 && raw.obs.n == 1);
+                assert(g->P[0] == 24500000.125 && g->L[0] == 128747251.25 && g->D[0] == -234.5);
+                for (int j = 0; j < 4; j++) assert(next(fp, stream) == -1);
+                assert(next(fp, stream) == 0);
+                assert(next(fp, stream) == 1 && raw.obs.n == 1);
+                assert(g->P[0] == 24500000 && g->L[0] == 0 && g->D[0] == 0);
+                assert(next(fp, stream) == 1 && g->sat == satno(SYS_GPS,31));
+                assert(g->code[NFREQ+1] == CODE_L2S);
+                assert(g->P[NFREQ+1] == 20333277.1484375 && g->L[NFREQ+1] == 83261368.60546875);
+                assert(next(fp, stream) == 1 && !(g->LLI[0] & LLI_SLIP));
+                assert(next(fp, stream) == 1 && !(g->LLI[0] & LLI_SLIP));
+                assert(next(fp, stream) == 1 && (g->LLI[0] & LLI_SLIP));
+                strcpy(raw.opt, "-GLOBIAS=0.25");
+                assert(next(fp, stream) == 1 && g->sat == satno(SYS_GLO,9));
+                assert(g->P[0] == 0 && g->L[0] == 0 && g->D[0] == 50);
+                assert(fgetc(fp) == EOF);
+                fclose(fp);
+            }
+        }
+    """), encoding="utf-8")
+    build = tmp_path / "build"
+    subprocess.run(["cmake", "-S", str(tmp_path), "-B", str(build), "-DCMAKE_C_COMPILER=clang",
+                    "-DCMAKE_CXX_COMPILER=clang++", "-DCMAKE_BUILD_TYPE=Debug"], check=True, timeout=60)
+    subprocess.run(["cmake", "--build", str(build), "-j2"], check=True, timeout=180)
+    subprocess.run([str(build / "rtkcollector_rtklib")], cwd=tmp_path, check=True, timeout=20)
+    for kind in ("rover", "base"):
+        obs = (tmp_path / f"{kind}.obs").read_text(encoding="ascii").splitlines()
+        assert any(line.startswith("> ") for line in obs)
+        assert any(line.startswith("G05") and "24500000." in line for line in obs)
 
 
 def test_native_bridge_exports_expected_jni_symbols():
@@ -62,6 +209,21 @@ def test_native_postprocess_uses_rtklib_library_calls_without_cli_shellout():
     assert "inputs.push_back(base_rinex.observation);" in bridge
     assert "system(" not in bridge
     assert "popen(" not in bridge
+
+
+def test_native_postprocess_dates_rtcm_from_recorded_rover_observations():
+    # Unseeded RTCM MSM falls back to the week of replay, not the week of capture.
+    bridge = _bridge()
+    convert = bridge.split("static bool convert_raw_to_rinex(", 1)[1].split(
+        "static bool run_postpos_output(", 1
+    )[0]
+    assert convert.index("configure_rinex_options(") < convert.index("rnxopt.trtcm = reference_time;")
+    assert convert.index("rnxopt.trtcm = reference_time;") < convert.index("convrnx(")
+    assert convert.index("convrnx(") < convert.index("output->first_epoch = rnxopt.tstart;")
+    post = _entrypoint(bridge, "Postprocess")
+    base = post.split("bool base_ok = convert_raw_to_rinex(", 1)[1].split(");", 1)[0]
+    assert "STRFMT_RTCM3" in base and "rover_rinex.first_epoch" in base
+    assert post.index("!rover_rinex.first_epoch.time") < post.index("bool base_ok")
 
 
 def test_native_postprocess_uses_converted_base_rinex_reference_position():

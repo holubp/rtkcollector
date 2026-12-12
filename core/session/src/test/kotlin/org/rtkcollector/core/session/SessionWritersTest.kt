@@ -14,6 +14,24 @@ import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 
 class SessionWritersTest {
+    @Test fun `receiver and correction quality producers cannot splice records`() {
+        val start = java.util.concurrent.CountDownLatch(1)
+        val records = (1..4).map { source -> (1..2000).map { """{"source":$source,"row":$it}""" } }
+        SessionWriters.open(tempDir).use { writers ->
+            val jobs = records.map { lines ->
+                kotlin.concurrent.thread {
+                    start.await()
+                    lines.forEach(writers::appendQualityLiveJson)
+                }
+            }
+            start.countDown()
+            jobs.forEach { it.join() }
+        }
+        val actual = Files.readAllLines(tempDir.resolve("quality-live.jsonl"))
+        assertEquals(8000, actual.size)
+        assertTrue(actual.toSet() == records.flatten().toSet())
+    }
+
     @Test fun `completed RX reads reach the file before a crash without waiting for flush or close`() {
         SessionWriters.open(tempDir).use { writers ->
             val raw = tempDir.resolve("receiver-rx.raw")

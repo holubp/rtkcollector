@@ -144,12 +144,13 @@ class Um980StreamParserTest {
         listOf('$' to 8 * 1024, '#' to 64 * 1024).forEach { (prefix, limit) ->
             val parser = Um980StreamParser()
             val input = "$prefix" + "x".repeat(limit + 256)
+            var retained = 0
             val output = input.encodeToByteArray().asList().chunked(127).flatMap {
                 val records = parser.accept(it.toByteArray())
-                assertTrue(pendingBytes(parser) <= limit, "pending must be bounded after every feed for $prefix")
+                retained += it.size - records.sumOf { record -> record.bytes.size }
+                assertTrue(retained in 0..limit, "pending must be bounded after every feed for $prefix")
                 records
             }
-            assertTrue(pendingBytes(parser) <= limit, "pending must be bounded for $prefix")
             assertTrue(output.isNotEmpty(), "oversized text must be released as noise for $prefix")
             val tail = parser.accept("\r\n".encodeToByteArray())
             assertTrue((output + tail).all { it.kind == "noise" })
@@ -201,12 +202,6 @@ class Um980StreamParserTest {
         }
     }
 
-    private fun pendingBytes(parser: Um980StreamParser): Int {
-        val field = Um980StreamParser::class.java.getDeclaredField("pending")
-        field.isAccessible = true
-        return (field.get(parser) as ByteArray).size
-    }
-
     @Test
     fun `classifies nmea ascii binary and noise records`() {
         val binary = Um980BinaryParserTest.bestnavbFrame()
@@ -229,6 +224,100 @@ class Um980StreamParserTest {
 
         assertEquals(listOf("noise"), records.map { it.kind })
         assertEquals(invalid.toList(), records.single().bytes.toList())
+    }
+
+    @Test
+    fun `only end of input releases CRC valid records behind a truncated binary header`() {
+        val prefix = Um980BinaryParserTest.unicoreFrame(99, ByteArray(844)).copyOf(32)
+        val last = Um980BinaryParserTest.bestnavbFrame()
+        val parser = Um980StreamParser()
+        assertTrue(parser.accept(prefix + last).isEmpty())
+        assertTrue(parser.accept(byteArrayOf()).isEmpty())
+        val tail = parser.finish()
+        assertEquals(listOf("noise", "unicore_binary"), tail.map { it.kind })
+        assertTrue(tail.last().bytes.contentEquals(last))
+        assertTrue(parser.finish().isEmpty())
+    }
+
+    @Test
+    fun `valid text suffix survives unfinished false prefix at any split`() {
+        val gga = nmea("GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,")
+        for (prefix in listOf("#garbage", "\$bad", "#bad\$broken")) {
+            assertRecoveredForEverySplit(prefix.encodeToByteArray(), gga.encodeToByteArray())
+            assertRecoveredForEverySplit(prefix.encodeToByteArray(), documentedVersion().encodeToByteArray())
+        }
+    }
+
+    @Test
+    fun `binary interrupts false text without waiting for a line terminator`() {
+        val binary = Um980BinaryParserTest.unicoreFrame(2118, byteArrayOf(1, 2, 3))
+        assertFalse(binary.any { it == '\n'.code.toByte() })
+        listOf("\$GPGGA,not-a-line", "#VERSIONA,not-a-line\r").forEach { prefix ->
+            assertRecoveredForEverySplit(prefix.encodeToByteArray(), binary)
+        }
+    }
+
+    @Test
+    fun `recover valid records after damaged binary containing false ASCII starts`() {
+        val nmea = nmea("PUBX,00,123519.00").encodeToByteArray()
+        val ascii = documentedVersion().encodeToByteArray()
+        val first = Um980BinaryParserTest.unicoreFrame(10, byteArrayOf(1, 2, 3))
+        val last = Um980BinaryParserTest.unicoreFrame(2118, byteArrayOf(1, 2, 3))
+        assertTrue(first.any { it == '\n'.code.toByte() })
+        assertFalse(last.any { it == '\n'.code.toByte() })
+        val falseText = "\$GPGGA,1*00\r\n\$GPGGA,garbage\u0000#VERSIONA,garbage".encodeToByteArray()
+        val damaged = Um980BinaryParserTest.unicoreFrame(2118, falseText)
+        // Keep the false text open across the CRC bytes, up to the next true sync.
+        val invalidCrc = damaged.copyOf().apply { fill('x'.code.toByte(), size - 4) }
+        val invalidLength = invalidCrc.copyOf().apply {
+            this[6] = -1
+            this[7] = -1
+        }
+        val wrongLength = invalidCrc.copyOf().apply { this[6] = (falseText.size + 5).toByte() }
+        listOf(invalidCrc, invalidLength, wrongLength).forEach { corruption ->
+            assertFalse(Um980BinaryParser.isValidFrame(corruption))
+            assertRecoveredForEverySplit(corruption, first, nmea, ascii, last)
+        }
+    }
+
+    @Test
+    fun `CRC valid outer binary retains embedded sync and text across chunking`() {
+        val inner = Um980BinaryParserTest.unicoreFrame(2118, byteArrayOf(1, 2, 3))
+        val outer = Um980BinaryParserTest.unicoreFrame(2118, nmea("PUBX,00,0").encodeToByteArray() + inner)
+        assertRecoveredForEverySplit(byteArrayOf(), outer)
+    }
+
+    @Test
+    fun `dense false text starts across buffer windows remain ordered noise`() {
+        val noise = ByteArray(150_000) { '#'.code.toByte() }
+        val binary = Um980BinaryParserTest.unicoreFrame(2118, byteArrayOf(1, 2, 3))
+        val records = Um980StreamParser().accept(noise + binary)
+        assertEquals(listOf("noise", "unicore_binary"), records.map { it.kind })
+        assertTrue(noise.contentEquals(records[0].bytes))
+        assertTrue(binary.contentEquals(records[1].bytes))
+    }
+
+    private fun assertRecoveredForEverySplit(noise: ByteArray, vararg expected: ByteArray) {
+        val input = expected.fold(noise) { prefix, frame -> prefix + frame }
+        fun check(chunks: List<ByteArray>, label: String) {
+            val parser = Um980StreamParser()
+            val records = chunks.flatMap(parser::accept)
+            assertEquals(expected.map { it.toList() }, records.filter { it.kind != "noise" }.map { it.bytes.toList() }, label)
+            assertEquals(input.toList(), records.flatMap { it.bytes.toList() }, label)
+            records.forEach { record ->
+                when (record.kind) {
+                    "noise" -> assertEquals(null, record.text, label)
+                    "nmea" -> assertTrue(ReceiverProtocolHealth.isValidNmea(record.bytes), label)
+                    "unicore_ascii" -> assertTrue(ReceiverProtocolHealth.isValidUnicoreAscii(record.bytes), label)
+                    "unicore_binary" -> assertTrue(Um980BinaryParser.isValidFrame(record.bytes), label)
+                    else -> error("Unexpected record kind: ${record.kind}")
+                }
+            }
+        }
+        (0..input.size).forEach { split ->
+            check(listOf(input.copyOfRange(0, split), input.copyOfRange(split, input.size)), "split $split")
+        }
+        check(input.map { byteArrayOf(it) }, "single byte chunks")
     }
 
     @Test

@@ -21,7 +21,7 @@ internal fun isAllowedRecoveryField(field: String): Boolean {
         "ntripMountpoint" -> setOf("mountpoint", "stationId", "baseLatDeg", "baseLonDeg")
         "ntripCasterUpload" -> setOf("host", "port", "mountpoint", "username", "secretId")
         "recordingOutput" -> setOf("recordTxToReceiver", "recordNtripCorrectionInput", "exportNmea",
-            "pppNmeaGgaQuality", "exportJsonSolution", "exportGpx", "recordRemoteBaseRaw", "enableMockLocation", "mockLocationRateHz")
+            "pppNmeaGgaQuality", "exportJsonSolution", "exportStorage", "exportGpx", "recordRemoteBaseRaw", "enableMockLocation", "mockLocationRateHz")
         "storage" -> setOf("kind", "treeUri", "requiresTreeReselection")
         "optionPolicies" -> ActiveSetupOptionKey.entries.map { it.name }.toSet()
         "commandProfileRef", "usbBaudProfileRef", "ntripCasterProfileRef", "ntripMountpointProfileRef",

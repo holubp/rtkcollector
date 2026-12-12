@@ -185,7 +185,9 @@ import org.rtkcollector.app.receiver.persistentReceiverWriteRoute
 import org.rtkcollector.app.receiver.um980VersionProbeBytes
 import org.rtkcollector.app.secrets.NtripSecretStore
 import org.rtkcollector.app.recording.RecordingForegroundService
-import org.rtkcollector.app.recording.ReceiverNmeaReexporter
+import org.rtkcollector.app.recording.CompactSessionExports
+import org.rtkcollector.app.recording.SessionExportRecovery
+import org.rtkcollector.app.profile.ExportStorage
 import org.rtkcollector.app.recording.RtklibSessionPostprocessor
 import org.rtkcollector.app.recording.SessionNmeaExporter
 import org.rtkcollector.app.recording.SessionNmeaShareSelection
@@ -737,6 +739,7 @@ fun RtkCollectorApp(
                     zipProgressText = "RTKLIB ${index + 1}/${selected.size}: $modeLabel"
                     sessionProgressFraction = index.toFloat() / selected.size.toFloat()
                 }
+                // The postprocessor owns the session lease, including packed input verification.
                 val result = RtklibSessionPostprocessor.postprocessFilesystemSession(
                     sessionDirectory = Paths.get(entry.location),
                     mode = mode,
@@ -2881,6 +2884,20 @@ fun RtkCollectorApp(
                             }
                         }
                     },
+                    onRecoverExports = {
+                        val selected = sessionBrowserState.selectedEntries.filter(SessionBrowserEntry::canRecoverExports)
+                        runSessionTask("Recover exports") {
+                            val count = selected.sumOf { entry ->
+                                val dir = Paths.get(entry.location)
+                                if (CompactSessionExports.isPacked(dir)) CompactSessionExports.restore(dir)
+                                else SessionExportRecovery.rebuildMissing(dir)
+                            }
+                            runOnMain(context) {
+                                val message = if (count > 0) "Recovered $count export(s)." else "No missing exports could be recovered."
+                                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
                     onReexportNmeaSelected = {
                         val selected = sessionBrowserState.selectedEntries.filter(SessionBrowserEntry::canReexportNmea)
                         if (selected.isEmpty()) {
@@ -2930,14 +2947,9 @@ fun RtkCollectorApp(
                                             skipped++
                                         } else {
                                             runCatching {
-                                                ReceiverNmeaReexporter.reexportReceiverRxRaw(
-                                                    receiverRxRaw = receiverRxRaw,
-                                                    outputNmea = sessionDirectory.resolve("receiver-solution.nmea"),
-                                                    receiverFamily = entry.receiverFamily,
-                                                    options = options,
-                                                )
-                                            }.onSuccess {
-                                                reexported++
+                                                SessionExportRecovery.receiverNmea(sessionDirectory, entry.receiverFamily, options)
+                                            }.onSuccess { generated ->
+                                                if (generated) reexported++ else skipped++
                                             }.onFailure {
                                                 failed++
                                             }
@@ -5048,6 +5060,16 @@ private fun ProfileStores.profileEditorData(
                         optionItems = PPP_NMEA_GGA_QUALITY_OPTIONS,
                     ),
                     EditableProfileField("exportJsonSolution", "Export JSON solution", profile.exportJsonSolution.toString(), boolean = true),
+                    EditableProfileField(
+                        key = "exportStorage",
+                        label = "UM980 after Stop (app storage only)",
+                        value = profile.exportStorage.name,
+                        optionItems = listOf(
+                            EditableProfileOption("FULL", "Full: keep loose files"),
+                            EditableProfileOption("STANDARD", "Standard: pack logs, keep NMEA"),
+                            EditableProfileOption("ESSENTIAL", "Essential: pack logs and NMEA"),
+                        ),
+                    ),
                     EditableProfileField("exportGpx", "Export GPX", profile.exportGpx.toString(), boolean = true),
                     EditableProfileField("enableMockLocation", "Publish Android mock location while recording", profile.enableMockLocation.toString(), boolean = true),
                     EditableProfileField(
@@ -5436,6 +5458,7 @@ private fun ProfileStores.saveProfileEditorData(
                         pppNmeaGgaQuality = values.optional("pppNmeaGgaQuality")?.toIntOrNull()
                             ?: RecordingPolicyProfile.DEFAULT_PPP_NMEA_GGA_QUALITY,
                         exportJsonSolution = values.optional("exportJsonSolution").toBooleanStrictOrFalse(),
+                        exportStorage = values.optional("exportStorage")?.let(ExportStorage::valueOf) ?: profile.exportStorage,
                         exportGpx = values.optional("exportGpx").toBooleanStrictOrFalse(),
                         recordRemoteBaseRaw = values.optional("recordRemoteBaseRaw").toBooleanStrictOrFalse(),
                         enableMockLocation = values.optional("enableMockLocation").toBooleanStrictOrFalse(),

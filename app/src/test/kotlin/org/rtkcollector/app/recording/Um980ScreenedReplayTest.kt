@@ -9,6 +9,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import org.rtkcollector.app.profile.ExportStorage
 import org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry
 import org.rtkcollector.app.testing.TestFiles
 import org.rtkcollector.core.rtklib.RtklibPostprocessBackend
@@ -144,6 +145,76 @@ class Um980ScreenedReplayTest {
         assertFalse(Files.exists(dir.resolve("$prefix-screened.pos")))
         assertEquals(14, Files.readAllLines(dir.resolve("$prefix-decisions.csv")).size)
         assertEquals(14, Files.readAllLines(dir.resolve("$prefix.pos")).size)
+    }
+
+    @Test
+    fun `screened replay reads verified packed observations and corrections without expanding the session`() {
+        session()
+        val metadata = dir.resolve("session.json")
+        TestFiles.writeString(metadata, TestFiles.readString(metadata).dropLast(1) +
+            ""","stopReason":"USER","stopOutcome":"FINALIZED"}""")
+        val receiver = (10..59).joinToString("\n") { ref("$it.000") }
+        TestFiles.writeString(refs, receiver)
+        val mirror = dir.resolve("correction-input.rtcm3")
+        val raw = Files.copy(mirror, dir.resolve("correction-input.raw"))
+        val pack = dir.resolve(CompactSessionExports.PACK)
+        for (storage in listOf(ExportStorage.STANDARD, ExportStorage.ESSENTIAL)) {
+            CompactSessionExports.compact(dir, storage)
+            val packed = Files.readAllBytes(pack)
+            assertFalse(Files.exists(refs))
+            assertFalse(Files.exists(mirror))
+            val result = replay(pos("10.000"), pos("11.000"))
+            assertTrue(result.success, result.message)
+            assertEquals(2L, result.screenedPoints)
+            assertEquals(raw, request!!.correctionRtcm3)
+            assertFalse(Files.exists(refs))
+            assertFalse(Files.exists(mirror))
+            assertContentEquals(packed, Files.readAllBytes(pack))
+
+            val previous = Files.readAllBytes(gpx)
+            // Corrupt the central directory CRC, retaining a readable deflate stream.
+            val corrupt = packed.clone()
+            val central = (0..corrupt.size - 4).first {
+                corrupt[it] == 0x50.toByte() && corrupt[it + 1] == 0x4b.toByte() &&
+                    corrupt[it + 2] == 1.toByte() && corrupt[it + 3] == 2.toByte()
+            }
+            corrupt[central + 16] = (corrupt[central + 16].toInt() xor 1).toByte()
+            Files.write(pack, corrupt)
+            assertFalse(replay(pos("12.000")).success)
+            assertContentEquals(previous, Files.readAllBytes(gpx))
+            assertContentEquals(corrupt, Files.readAllBytes(pack))
+            Files.write(pack, packed)
+            CompactSessionExports.restore(dir)
+            assertEquals(receiver, TestFiles.readString(refs))
+            assertEquals("corrections", TestFiles.readString(mirror))
+        }
+    }
+
+    @Test
+    fun `rebuilding missing BESTNAVB JSON cannot turn a missing reference into live evidence`() {
+        session()
+        val frame = um980ReplayFrame(2118, 120) {
+            putShort(10, 2445.toShort())
+            putInt(12, 565_218_000) // 2026-11-21T13:00:00Z
+            putInt(24 + 4, 50) // NARROW_INT
+            putDouble(24 + 8, 49.0)
+            putDouble(24 + 16, 16.0)
+            putFloat(24 + 56, 2.0f)
+        }
+        Files.write(dir.resolve("receiver-rx.raw"), frame)
+        val candidate = pos("00.000")
+        assertEquals(0L, replay(candidate).screenedPoints)
+        assertEquals(1, SessionExportRecovery.rebuildMissing(dir))
+        val row = org.json.JSONObject(TestFiles.readString(refs))
+        assertEquals("BESTNAVB", row.getString("source"))
+        assertEquals("2026-11-21T13:00:00Z", row.getString("utcTime"))
+        assertEquals(0L, replay(candidate).screenedPoints)
+        assertFalse(Files.exists(gpx))
+        assertTrue(row.getBoolean("replayed"))
+        assertContentEquals(frame, Files.readAllBytes(dir.resolve("receiver-rx.raw")))
+        row.remove("replayed")
+        TestFiles.writeString(refs, row.toString())
+        assertEquals(1L, replay(candidate).screenedPoints)
     }
 
     @Test

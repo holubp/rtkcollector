@@ -62,6 +62,8 @@ data class SessionMetadata(
     val stopContributingReasons: String? = null,
     val diagnosticDroppedRecords: Long? = null,
     val diagnosticWriteFailures: Long? = null,
+    val exportStorage: String? = null,
+    val pppNmeaGgaQuality: Int? = null,
 )
 
 data class ReceiverIdentificationMetadata(

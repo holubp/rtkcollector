@@ -40,6 +40,11 @@ RtkCollector is meant to cover three basic field patterns:
    RTCM corrections through a caster such as rtk2go for a rover to consume.
 
 Start with [User Workflows](docs/user-workflows.md) for a practical guide.
+
+To reduce storage after a clean UM980 recording, see
+[Keeping UM980 recordings smaller](docs/user-workflows.md#keeping-um980-recordings-smaller).
+Packing is optional. Restore the original exports in Sessions, or share
+the recorded NMEA track directly.
 Receiver status is summarised in
 [Supported Receivers](docs/supported-receivers.md).
 

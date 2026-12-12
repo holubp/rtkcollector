@@ -517,6 +517,8 @@ data class NtripMountpointProfile(
 fun NtripMountpointProfile.displayMountpoint(): String =
     mountpoint.takeIf { it.isNotBlank() } ?: "n/a"
 
+enum class ExportStorage { FULL, STANDARD, ESSENTIAL }
+
 data class RecordingPolicyProfile(
     val id: String,
     val name: String,
@@ -531,6 +533,7 @@ data class RecordingPolicyProfile(
     val enableMockLocation: Boolean = false,
     val mockLocationRateHz: Int = DEFAULT_MOCK_LOCATION_RATE_HZ,
     val isProtected: Boolean = false,
+    val exportStorage: ExportStorage = ExportStorage.FULL,
 ) {
     fun validate() {
         require(id.isNotBlank()) { "Recording policy id must not be blank." }
@@ -557,6 +560,7 @@ data class RecordingPolicyProfile(
         .put("exportNmea", exportNmea)
         .put("pppNmeaGgaQuality", pppNmeaGgaQuality)
         .put("exportJsonSolution", exportJsonSolution)
+        .put("exportStorage", exportStorage.name)
         .put("exportGpx", exportGpx)
         .put("recordRemoteBaseRaw", recordRemoteBaseRaw)
         .put("enableMockLocation", enableMockLocation)
@@ -578,6 +582,7 @@ data class RecordingPolicyProfile(
             exportNmea = json.optBoolean("exportNmea", true),
             pppNmeaGgaQuality = json.optInt("pppNmeaGgaQuality", DEFAULT_PPP_NMEA_GGA_QUALITY),
             exportJsonSolution = json.optBoolean("exportJsonSolution", true),
+            exportStorage = ExportStorage.valueOf(json.optString("exportStorage", ExportStorage.FULL.name)),
             exportGpx = json.optBoolean("exportGpx", false),
             recordRemoteBaseRaw = json.optBoolean("recordRemoteBaseRaw", false),
             enableMockLocation = json.optBoolean("enableMockLocation", false),

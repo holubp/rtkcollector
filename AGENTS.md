@@ -374,6 +374,11 @@ Prefer the strongest feasible verification for the touched code:
 - Derived `receiver-solution.nmea` exports must preserve sub-second UTC from
   structured/binary receiver telemetry and must not copy binary/noise fragments
   that merely look like dollar-prefixed lines.
+- Never infer that a live export is disposable from the presence of raw input.
+  A failed close can leave a longer export than the persisted raw stream. Test
+  packed sessions with conflicting files, interruption, unknown SAF lengths
+  and final-destination verification. Finish a partial frame only at true EOF,
+  never on an empty USB read.
 - JNI/native changes must include source or native tests for pointer
   nullability, resource release and downstream C API sentinel contracts. For
   RTKLIB and similar C libraries, review the upstream function comments before

@@ -11,7 +11,6 @@ import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
-import java.nio.file.StandardOpenOption
 
 data class ReceiverNmeaReexportResult(
     val outputNmea: Path,
@@ -28,30 +27,27 @@ object ReceiverNmeaReexporter {
     ): ReceiverNmeaReexportResult {
         require(Files.isRegularFile(receiverRxRaw)) { "receiver-rx.raw is required for NMEA regeneration." }
         outputNmea.parent?.let(Files::createDirectories)
-        val temporaryOutput = outputNmea.resolveSibling("${outputNmea.fileName}.tmp")
-        val sentencesWritten = Files.newInputStream(receiverRxRaw).use { input ->
-            Files.newOutputStream(
-                temporaryOutput,
-                StandardOpenOption.CREATE,
-                StandardOpenOption.TRUNCATE_EXISTING,
-                StandardOpenOption.WRITE,
-            ).use { output ->
-                reexportReceiverRxRaw(
-                    input = input,
-                    output = output,
-                    receiverFamily = receiverFamily,
-                    totalBytes = Files.size(receiverRxRaw),
-                    options = options,
-                    onProgress = onProgress,
-                )
+        val temporaryOutput = Files.createTempFile(outputNmea.toAbsolutePath().parent, ".nmea-", ".tmp")
+        try {
+            val sentencesWritten = Files.newInputStream(receiverRxRaw).use { input ->
+                Files.newOutputStream(temporaryOutput).buffered().use { output ->
+                    reexportReceiverRxRaw(
+                        input = input,
+                        output = output,
+                        receiverFamily = receiverFamily,
+                        totalBytes = Files.size(receiverRxRaw),
+                        options = options,
+                        onProgress = onProgress,
+                    )
+                }
             }
-        }
-        if (sentencesWritten > 0L) {
-            Files.move(temporaryOutput, outputNmea, StandardCopyOption.REPLACE_EXISTING)
-        } else {
+            if (sentencesWritten > 0L) {
+                Files.move(temporaryOutput, outputNmea, StandardCopyOption.REPLACE_EXISTING)
+            }
+            return ReceiverNmeaReexportResult(outputNmea = outputNmea, sentencesWritten = sentencesWritten)
+        } finally {
             Files.deleteIfExists(temporaryOutput)
         }
-        return ReceiverNmeaReexportResult(outputNmea = outputNmea, sentencesWritten = sentencesWritten)
     }
 
     fun reexportReceiverRxRaw(

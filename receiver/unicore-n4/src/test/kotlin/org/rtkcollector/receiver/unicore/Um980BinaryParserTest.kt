@@ -596,7 +596,7 @@ class Um980BinaryParserTest {
                 putInt(12, signalMask)
             }.array()
 
-        private fun unicoreFrame(messageId: Int, payload: ByteArray): ByteArray {
+        internal fun unicoreFrame(messageId: Int, payload: ByteArray): ByteArray {
             val frame = ByteArray(24 + payload.size + 4)
             frame[0] = 0xAA.toByte()
             frame[1] = 0x44

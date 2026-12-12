@@ -31,6 +31,25 @@ sharing. On Android, repeat with a stopped UM980 rover recording with raw
 observations and corrections, compare original files after sharing, inspect
 GPX gaps and confirm the no-points result clears prior screened files.
 
+## Lossless recording exports
+
+**Implemented, not field-tested.** [Checkpoints](plans/2026-12-12-lossless-exports.md).
+The failed-close sample rules out treating raw replay as a universal backup.
+The Full default keeps the old layout. After a successful UM980 stop, opt-in
+Standard and Essential pack the original sidecars in app storage. Test USB
+COM1 acceptance of the four revised profiles, packing while backgrounded,
+low storage, Android directory sync, SAF provider behaviour and sharing on
+a real phone. No private captures or credentials are part of the test suite.
+
+RC15 integration: replay owns one session lease and reads packed receiver
+evidence in place. Check Standard and Essential replay before and after
+Restore exports; a corrupt pack must not retire an earlier valid track.
+Rebuild JSON marks derived rows so they cannot substitute for live
+BESTNAVB history. Comparing packed and loose screening against the same
+native solutions reproduced the same tracks and decisions. All 60 original
+files in four local sessions matched the restored and shared bytes,
+including receiver solutions, raw input, metadata and quality history.
+
 ## RC14 follow-up: RTKLIB regeneration
 
 **Implemented, not field-tested.** Baseline `9df33a8` produced no rover

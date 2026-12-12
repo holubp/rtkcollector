@@ -102,8 +102,10 @@ data class SessionNmeaShareSelection(
             require(Files.isDirectory(sessionDirectory)) { "NMEA share source must be a session directory." }
             val allowed = requestedSources ?: SessionNmeaSource.entries.toSet()
             return SessionNmeaSource.entries.filter { source ->
-                source in allowed &&
-                    sessionDirectory.resolve(source.artifactFileName).let { Files.isRegularFile(it) && Files.size(it) > 0L }
+                source in allowed && (
+                    sessionDirectory.resolve(source.artifactFileName).let { Files.isRegularFile(it) && Files.size(it) > 0L } ||
+                        (source == SessionNmeaSource.RECEIVER_SOLUTION && CompactSessionExports.hasReceiverNmea(sessionDirectory))
+                    )
             }
         }
 
@@ -162,7 +164,13 @@ object SessionNmeaExporter {
             )
             try {
                 ActiveRecordingSessionRegistry.requireInactive(sessionDirectory.toString(), "share")
-                Files.copy(plan.sourceNmea, temporary, StandardCopyOption.REPLACE_EXISTING)
+                if (plan.source == SessionNmeaSource.RECEIVER_SOLUTION &&
+                    (!Files.isRegularFile(plan.sourceNmea) || Files.size(plan.sourceNmea) == 0L)
+                ) {
+                    CompactSessionExports.copyReceiverNmea(sessionDirectory, temporary)
+                } else {
+                    Files.copy(plan.sourceNmea, temporary, StandardCopyOption.REPLACE_EXISTING)
+                }
                 Files.move(
                     temporary,
                     plan.outputNmea,

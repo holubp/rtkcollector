@@ -25,6 +25,34 @@ class ProfileStoresTest {
     }
 
     @Test
+    fun `only UM980 rover defaults set both reliability thresholds to three`() {
+        val roverIds = setOf(
+            ProfileStores.UM980_BINARY_MULTI_HZ_PROFILE_ID,
+            ProfileStores.UM980_BINARY_MULTI_HZ_RTKLIB_OBSVMB_PROFILE_ID,
+            ProfileStores.UM980_ASCII_PPP_NMEA_PROFILE_ID,
+            ProfileStores.UM980_ASCII_1HZ_RTK_PPP_PROFILE_ID,
+        )
+        val defaults = ProfileStores.defaultCommandProfilesForTests()
+        assertTrue(defaults.map { it.id }.containsAll(roverIds))
+        defaults.forEach { profile ->
+            val commands = profile.runtimeScript.lines().filter { it.startsWith("CONFIG RTK RELIABILITY") }
+            val expected = if (profile.id in roverIds) listOf("CONFIG RTK RELIABILITY 3 3") else emptyList()
+            assertEquals(expected, commands, profile.id)
+        }
+    }
+
+    @Test
+    fun `reliability upgrade refreshes a built in but preserves a named user copy`() {
+        val defaults = ProfileStores.defaultCommandProfilesForTests()
+        val current = defaults.single { it.id == ProfileStores.UM980_BINARY_MULTI_HZ_PROFILE_ID }
+        val old = current.copy(runtimeScript = current.runtimeScript.replace("RELIABILITY 3 3", "RELIABILITY 3 1"))
+        val custom = old.copyProfile("custom-rover", "My rover")
+        val upgraded = ProfileStoreMigrations.commandProfiles(listOf(old, custom), defaults)
+        assertEquals(current, upgraded.single { it.id == current.id })
+        assertEquals(custom, upgraded.single { it.id == custom.id })
+    }
+
+    @Test
     fun `settings set json redacts secret material`() {
         val json = RecordingSettingsSet.builtInRoverNtrip()
             .copy(
@@ -133,7 +161,7 @@ class ProfileStoresTest {
         assertTrue(decoded.runtimeScript.contains("CONFIG PPP ENABLE E6-HAS"))
         assertTrue(decoded.runtimeScript.contains("MODE ROVER SURVEY"))
         assertTrue(decoded.runtimeScript.contains("CONFIG RTK TIMEOUT 120"))
-        assertTrue(decoded.runtimeScript.contains("CONFIG RTK RELIABILITY 3 1"))
+        assertTrue(decoded.runtimeScript.contains("CONFIG RTK RELIABILITY 3 3"))
         assertTrue(decoded.runtimeScript.contains("BESTNAVB COM1 0.05"))
         assertTrue(decoded.runtimeScript.contains("ADRNAVB COM1 1"))
         assertTrue(decoded.runtimeScript.contains("PPPNAVB COM1 1"))

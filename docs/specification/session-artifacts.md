@@ -1,5 +1,18 @@
 # Session Artifact Requirements
 
+## Lossless storage acceptance checks
+
+For SESSION-FILES-001, SESSION-RTCM-001 and SESSION-ARCHIVE-003, check that
+optional packing applies only after successful finalization. Compare every
+packed entry to the corresponding original before retiring the loose copy.
+Only a byte-identical correction mirror can be represented by its raw input
+and digest. Keep raw RX, TX, correction input, events, metadata, base and
+upload evidence, and live RTKLIB artifacts independent. A failed close,
+unverified copy or missing input is not permission to discard an export.
+Check restoration from Sessions without overwriting existing files. Distinguish
+exact restoration from offline decoding, which cannot infer the interleaving
+of independently produced quality rows.
+
 ## Session Files
 
 ### SESSION-FILES-001: Required Artifact Separation
@@ -235,6 +248,13 @@ history; a low-speed epoch must not inherit another recording's course.
 Regeneration, including failure, retry and an empty selection, preserves
 all original RX, TX, correction, receiver solution, metadata, event,
 quality and live diagnostic files byte for byte, including in ZIP shares.
+Screened replay reads the original solution in either loose or packed
+form, without restoring it first. Validate packed entry length and CRC
+before publishing. A corrupt pack must not retire a previous track.
+Resolve a deduplicated correction mirror only against the verified raw
+input. Hold one session maintenance lease throughout replay.
+Distinguish reconstructed JSON rows from live exports. Rebuilding missing
+JSON from raw receiver data must not supply new screening evidence.
 
 For the horizontal GPX, require Q1 or Q2, at least eight satellites,
 absolute correction age at most one second, positive north/east sigmas

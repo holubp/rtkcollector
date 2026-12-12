@@ -58,8 +58,8 @@ android {
         applicationId = "org.rtkcollector.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
-        versionName = "1.0-RC14"
+        versionCode = 16
+        versionName = "1.0-RC15"
 
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")

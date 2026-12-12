@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.net.Uri
 import android.provider.DocumentsContract
 import org.rtkcollector.app.recording.ReceiverNmeaReexporter
+import org.rtkcollector.app.recording.SessionExportRecovery
 import org.rtkcollector.app.recording.SessionZipProgress
 import org.rtkcollector.app.recording.SessionNmeaShareSelection
 import org.rtkcollector.app.recording.SessionNmeaSource
@@ -114,15 +115,42 @@ object SafSessionActions {
         receiverFamily: String?,
         options: Um980NmeaExportOptions = Um980NmeaExportOptions(),
         onProgress: (Um980NmeaReexportProgress) -> Unit = {},
+    ): Long = ActiveRecordingSessionRegistry.withDestructiveOperation(sessionUri.toString(), "regenerate NMEA") {
+        reexportWhileLeased(resolver, sessionUri, receiverFamily, options, onProgress)
+    }
+
+    private fun reexportWhileLeased(
+        resolver: ContentResolver,
+        sessionUri: Uri,
+        receiverFamily: String?,
+        options: Um980NmeaExportOptions,
+        onProgress: (Um980NmeaReexportProgress) -> Unit,
     ): Long {
         val receiverRxRaw = sessionUri.findChild(resolver, SessionArtifactFile.RECEIVER_RX_RAW.fileName)
             ?: return 0L
+        val metadata = sessionUri.findChild(resolver, SessionArtifactFile.SESSION_JSON.fileName)?.let { file ->
+            resolver.openInputStream(file.uri)?.bufferedReader()?.use { reader ->
+                val json = StringBuilder()
+                val buf = CharArray(4096)
+                while (true) {
+                    val n = reader.read(buf)
+                    if (n < 0) break
+                    require(json.length + n <= 1024 * 1024) { "Oversized session metadata." }
+                    json.append(buf, 0, n)
+                }
+                org.json.JSONObject(json.toString())
+            }
+        }
+        val previous = sessionUri.findChild(resolver, SessionArtifactFile.RECEIVER_SOLUTION_NMEA.fileName)
+        if (previous != null && !SafNmeaReplacement.mayReplace(metadata?.optString("stopOutcome")) {
+                resolver.openInputStream(previous.uri)
+            }) return 0L
         val temporary = createFile(
             resolver = resolver,
             parentUri = sessionUri,
-            fileName = "${SessionArtifactFile.RECEIVER_SOLUTION_NMEA.fileName}.tmp",
+            fileName = "${SessionArtifactFile.RECEIVER_SOLUTION_NMEA.fileName}.${java.util.UUID.randomUUID()}.tmp",
             mimeType = "text/plain",
-            replaceExisting = true,
+            replaceExisting = false,
         )
         return runCatching {
             val result = resolver.openInputStream(receiverRxRaw.uri).use { input ->
@@ -140,7 +168,7 @@ object SafSessionActions {
                         output = output,
                         receiverFamily = receiverFamily,
                         totalBytes = receiverRxRaw.sizeBytes,
-                        options = options,
+                        options = SessionExportRecovery.options(metadata, options),
                         onProgress = onProgress,
                     )
                 }
@@ -584,6 +612,10 @@ internal interface SafReplacementStore<T> {
 }
 
 internal object SafNmeaReplacement {
+    // Providers can report null or stale lengths. A read failure is not proof of emptiness.
+    fun mayReplace(outcome: String?, open: () -> java.io.InputStream?): Boolean =
+        outcome == "FINALIZED" || open()?.use { it.read() == -1 } == true
+
     fun <T> replace(
         temporary: T,
         targetName: String,
@@ -599,6 +631,10 @@ internal object SafNmeaReplacement {
         }
 
         val previousDigest = store.digest(previous)
+        if (previousDigest == replacementDigest) {
+            runCatching { store.delete(temporary) }
+            return
+        }
         if (previousDigest.sizeBytes == 0L) {
             require(store.delete(previous)) { "SAF provider did not delete the empty previous NMEA export." }
             require(store.find(targetName) == null) { "SAF provider retained the empty previous NMEA export." }
@@ -678,7 +714,7 @@ internal object SafNmeaReplacement {
             require(store.digest(replacement) == replacementDigest) {
                 "SAF provider changed the generated NMEA replacement while renaming it."
             }
-            runCatching { store.delete(backup) }
+            // The previous, different track remains available even after successful replacement.
         } catch (error: Throwable) {
             replacement?.let { runCatching { store.delete(it) } }
             rollback(error, backup, targetName, previousDigest, store)
@@ -708,7 +744,6 @@ internal object SafNmeaReplacement {
             require(store.find(targetName)?.let(store::digest) == replacementDigest) {
                 "SAF provider did not create the canonical NMEA replacement."
             }
-            runCatching { store.delete(backup) }
             runCatching { store.delete(temporary) }
         } catch (error: Throwable) {
             replacement?.let { runCatching { store.delete(it) } }
@@ -730,19 +765,20 @@ internal object SafNmeaReplacement {
         store: SafReplacementStore<T>,
     ) {
         runCatching {
-            store.find(targetName)?.let { partial ->
-                require(store.delete(partial)) { "SAF provider did not remove the failed NMEA replacement." }
+            // A provider can return an updated URI before its directory listing catches up.
+            // Never delete an ambiguous handle: it may be the only remaining original.
+            val existing = store.find(targetName)
+            if (existing != null) {
+                require(store.digest(existing) == previousDigest) { "Rollback conflict; NMEA backup retained." }
+                return@runCatching
             }
-            val renamed = runCatching { store.rename(backup, targetName) }.getOrNull()
-            val canonical = store.find(targetName) ?: renamed
-            if (canonical == null || store.find(targetName) != canonical || store.digest(canonical) != previousDigest) {
-                canonical?.let { require(store.delete(it)) { "SAF provider did not remove invalid rollback output." } }
-                val restored = store.create(targetName)
-                store.copy(backup, restored)
-                require(store.find(targetName)?.let(store::digest) == previousDigest) {
-                    "SAF provider did not restore the previous NMEA export."
+            val restored = runCatching { store.rename(backup, targetName) }.getOrNull()
+                ?: store.find(targetName)
+                ?: run {
+                    require(store.digest(backup) == previousDigest) { "Cannot verify NMEA backup." }
+                    store.create(targetName).also { store.copy(backup, it) }
                 }
-            }
+            require(store.digest(restored) == previousDigest) { "SAF provider did not restore the previous NMEA export." }
         }.exceptionOrNull()?.let(originalError::addSuppressed)
     }
 }

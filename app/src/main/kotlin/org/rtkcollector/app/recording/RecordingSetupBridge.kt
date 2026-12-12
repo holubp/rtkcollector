@@ -131,6 +131,7 @@ open class RecordingSetupAuthority {
             output.recordNtripCorrectionInput == (snapshot.config.ntrip.enabled && owner.recordNtripCorrectionInput) &&
             output.exportNmea == owner.exportNmea && output.pppNmeaGgaQuality == owner.pppNmeaGgaQuality &&
             output.exportJsonSolution == owner.exportJsonSolution && output.exportGpx == owner.exportGpx &&
+            output.exportStorage == owner.exportStorage &&
             output.recordRemoteBaseRaw == (snapshot.config.ntrip.enabled && owner.recordRemoteBaseRaw) &&
             output.enableMockLocation == owner.enableMockLocation && output.mockLocationRateHz == owner.mockLocationRateHz) {
             "Recording outputs do not match their selected owner profile."

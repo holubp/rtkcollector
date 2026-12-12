@@ -1142,7 +1142,7 @@ class ProfileStores(context: Context) {
             MODE ROVER SURVEY
             CONFIG MMP ENABLE
             CONFIG RTK TIMEOUT 120
-            CONFIG RTK RELIABILITY 3 1
+            CONFIG RTK RELIABILITY 3 3
             CONFIG PPP ENABLE E6-HAS
             CONFIG PPP DATUM WGS84
             CONFIG PPP TIMEOUT 120
@@ -1177,7 +1177,7 @@ class ProfileStores(context: Context) {
             MODE ROVER SURVEY
             CONFIG MMP ENABLE
             CONFIG RTK TIMEOUT 120
-            CONFIG RTK RELIABILITY 3 1
+            CONFIG RTK RELIABILITY 3 3
             CONFIG PPP ENABLE E6-HAS
             CONFIG PPP DATUM WGS84
             CONFIG PPP TIMEOUT 120
@@ -1215,7 +1215,7 @@ class ProfileStores(context: Context) {
 
             MODE ROVER SURVEY
             CONFIG RTK TIMEOUT 120
-            CONFIG RTK RELIABILITY 3 1
+            CONFIG RTK RELIABILITY 3 3
 
             GNGGA 0.05
             GNRMC 0.05
@@ -1239,7 +1239,7 @@ class ProfileStores(context: Context) {
             MODE ROVER SURVEY
             CONFIG MMP ENABLE
             CONFIG RTK TIMEOUT 120
-            CONFIG RTK RELIABILITY 3 1
+            CONFIG RTK RELIABILITY 3 3
             CONFIG PPP ENABLE E6-HAS
             CONFIG PPP DATUM WGS84
             CONFIG PPP TIMEOUT 120

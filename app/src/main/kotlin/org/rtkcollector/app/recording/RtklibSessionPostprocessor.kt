@@ -57,7 +57,9 @@ object RtklibSessionPostprocessor {
         if (!Files.isRegularFile(receiverRxRaw) || Files.size(receiverRxRaw) <= 0L) {
             return RtklibPostprocessResult.failed("${SessionArtifactFile.RECEIVER_RX_RAW.fileName} is required for RTKLIB postprocessing.")
         }
-        val correctionRtcm3 = sessionDirectory.resolve(SessionArtifactFile.CORRECTION_INPUT_RTCM3.fileName)
+        val correctionRtcm3 = runCatching { CompactSessionExports.correctionSource(sessionDirectory) }.getOrElse {
+            return RtklibPostprocessResult.failed(it.message ?: "Correction input failed verification.")
+        }
         if (!Files.isRegularFile(correctionRtcm3) || Files.size(correctionRtcm3) <= 0L) {
             return RtklibPostprocessResult.failed("${SessionArtifactFile.CORRECTION_INPUT_RTCM3.fileName} is required for RTKLIB postprocessing.")
         }
@@ -108,7 +110,7 @@ object RtklibSessionPostprocessor {
             val gpx = sessionDirectory.resolve(SessionArtifactFile.UM980_SCREENED_GPX.fileName)
             val count = Um980TrackScreen.write(
                 temporaryPos,
-                sessionDirectory.resolve(SessionArtifactFile.RECEIVER_SOLUTION_JSONL.fileName),
+                sessionDirectory,
                 stage(pos),
                 stage(gpx),
                 stage(sessionDirectory.resolve(SessionArtifactFile.UM980_SCREEN_DECISIONS.fileName)),
@@ -252,7 +254,7 @@ private object Um980TrackScreen {
     private val space = Regex("\\s+")
     private val maxInterval = Duration.ofMillis(500)
 
-    fun write(pos: Path, receiver: Path, screened: Path, gpx: Path, decisions: Path): Long {
+    fun write(pos: Path, sessionDirectory: Path, screened: Path, gpx: Path, decisions: Path): Long {
         fun render(cursor: ReferenceCursor): Long =
             Files.newBufferedReader(pos).use { input ->
                 Files.newBufferedWriter(screened).use { kept ->
@@ -263,8 +265,7 @@ private object Um980TrackScreen {
                     }
                 }
             }
-        val reference = if (Files.isRegularFile(receiver)) Files.newBufferedReader(receiver) else null
-        return reference.use {
+        return CompactSessionExports.withReceiverSolution(sessionDirectory) { reference ->
             val cursor = ReferenceCursor(reference)
             val count = render(cursor)
             // A delayed conflicting report can invalidate an earlier match.
@@ -398,7 +399,7 @@ private object Um980TrackScreen {
             while (true) {
                 val line = input?.readLine() ?: return null
                 val row = try { JSONObject(line) } catch (_: JSONException) { continue }
-                if (row.optString("source") != "BESTNAVB") continue
+                if (row.optString("source") != "BESTNAVB" || row.optBoolean("replayed", false)) continue
                 val time = try { Instant.parse(row.optString("utcTime")) } catch (_: DateTimeParseException) { continue }
                 if (previous?.isAfter(time) == true) ordered = false
                 previous = time

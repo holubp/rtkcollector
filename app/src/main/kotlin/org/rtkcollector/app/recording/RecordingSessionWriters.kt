@@ -229,7 +229,7 @@ internal class SafRecordingSessionWriters private constructor(
     override fun flushEvents() { synchronized(events) { events.flush() } }
 
     override fun appendQualityLiveJson(json: String) {
-        qualityLive.writeJsonLine(json)
+        synchronized(qualityLive) { qualityLive.writeJsonLine(json) }
         countJsonLine(json)
     }
 
@@ -281,7 +281,7 @@ internal class SafRecordingSessionWriters private constructor(
         correctionInputRtcm3.flushBestEffort()
         baseCasterUploadRtcm3.flush()
         events.flush()
-        qualityLive.flush()
+        synchronized(qualityLive) { qualityLive.flush() }
         receiverSolutionNmea.flush()
         receiverSolution.flush()
         receiverPppSolution.flush()

@@ -7,6 +7,31 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 class LegacyProfileMigrationPlannerTest {
+    @Test fun `unreadable dormant secret does not block anonymous correction or discard its reference`() {
+        val caster = NtripCasterProfile("caster", "Open", host = "caster.example", secretId = "old")
+        val mount = NtripMountpointProfile("mount", "Mount", caster.id, mountpoint = "TEST")
+        val set = sampleSet().copy(ntripMountpointProfileRef = ProfileReference(mount.id, mount.name))
+        val plan = planLegacyOwnershipMigration(sampleBackup(set).copy(ntripCasterProfiles = listOf(caster),
+            ntripMountpointProfiles = listOf(mount)), { LegacyCredential.Unreadable })
+        assertFalse(plan.backup.migrationRecovery.getValue(set.id).issues.any {
+            it.profileId == mount.id && it.reason == MigrationReviewReason.UNREADABLE_CREDENTIAL
+        })
+        val active = ActiveNtripConfig.fromProfiles(caster, mount) { error("anonymous account read") }
+        assertEquals("old", active.secretRef)
+        assertEquals(null, active.password)
+    }
+
+    @Test fun `a legacy anonymous caster does not need a dummy password`() {
+        val caster = NtripCasterProfile("caster", "Open", username = "")
+        val mount = NtripMountpointProfile("mount", "Mount", caster.id)
+        val set = sampleSet().copy(ntripMountpointProfileRef = ProfileReference(mount.id, mount.name))
+        val plan = planLegacyOwnershipMigration(sampleBackup(set).copy(ntripCasterProfiles = listOf(caster),
+            ntripMountpointProfiles = listOf(mount)), { LegacyCredential.Missing })
+        assertFalse(plan.backup.migrationRecovery.getValue(set.id).issues.any {
+            it.profileId == mount.id && it.reason == MigrationReviewReason.MISSING_CREDENTIAL
+        })
+    }
+
     @Test
     fun `migrated nonempty prebaud init survives editor open unchanged save rename and distinct edits byte exact`() {
         val init = "\r\n UNLOGALL COM1\r\n"

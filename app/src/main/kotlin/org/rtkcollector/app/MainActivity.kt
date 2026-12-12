@@ -232,7 +232,11 @@ class MainActivity : Activity() {
         ntripPortEdit = edit(defaults.ntripPort.toString())
         ntripMountpointEdit = edit(defaults.ntripMountpoint)
         ntripUsernameEdit = edit(defaults.ntripUsername)
-        ntripPasswordEdit = edit("")
+        ntripPasswordEdit = edit("").apply {
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            isSaveEnabled = false
+            importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
+        }
         ntripPasswordEdit.hint = if (defaults.ntripSecretId.isNotBlank() && secretStore.hasPassword(defaults.ntripSecretId)) {
             "Stored password will be used if left blank"
         } else {
@@ -267,7 +271,7 @@ class MainActivity : Activity() {
         copyUsbBaudProfileButton = Button(this).apply { text = "Copy USB/baud profile" }
         saveNtripCasterProfileButton = Button(this).apply { text = "Save NTRIP caster profile" }
         copyNtripCasterProfileButton = Button(this).apply { text = "Copy NTRIP caster profile" }
-        showNtripPasswordButton = Button(this).apply { text = "Show stored NTRIP password" }
+        showNtripPasswordButton = Button(this).apply { text = "Check stored NTRIP password" }
         fetchNtripMountpointsButton = Button(this).apply { text = "Fetch mountpoints from caster" }
         saveNtripMountpointProfileButton = Button(this).apply { text = "Save NTRIP mountpoint profile" }
         copyNtripMountpointProfileButton = Button(this).apply { text = "Copy NTRIP mountpoint profile" }
@@ -662,8 +666,8 @@ class MainActivity : Activity() {
         val secretId = selectedNtripCasterProfile()?.secretId.orEmpty()
         monitorText.text = when {
             secretId.isBlank() -> "No stored NTRIP password reference for this caster profile."
-            else -> secretStore.getPassword(secretId)?.let { "Stored password: $it" }
-                ?: "No stored password found for this caster profile."
+            secretStore.hasPassword(secretId) -> "A password entry exists for this caster."
+            else -> "No stored password found for this caster profile."
         }
     }
 

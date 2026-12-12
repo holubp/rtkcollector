@@ -167,8 +167,10 @@ class ProfileStores(context: Context) {
         val sources = ntripMountpointProfiles().associateBy { it.id }
         val uploads = ntripCasterUploadProfiles().associateBy { it.id }
         val credentials = mutableMapOf<String, LegacyCredential>()
+        val anonymousSources = sources.values.filter { casters[it.casterProfileId]?.username?.isBlank() == true }
+            .mapTo(hashSetOf()) { it.id }
         val updated = records.mapValues { (_, record) ->
-            reconcileCredentialReview(record) { key, id ->
+            reconcileCredentialReview(record.withoutAnonymousGaps(anonymousSources)) { key, id ->
                 val binding = when (key) {
                     ActiveSetupOptionKey.NTRIP_MOUNTPOINT -> sources[id]?.let { casters[it.casterProfileId]?.secretId }
                     ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD -> uploads[id]?.secretId

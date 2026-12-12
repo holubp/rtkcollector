@@ -14,6 +14,19 @@ import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 
 class SessionWritersTest {
+    @Test fun `completed RX reads reach the file before a crash without waiting for flush or close`() {
+        SessionWriters.open(tempDir).use { writers ->
+            val raw = tempDir.resolve("receiver-rx.raw")
+            var expected = byteArrayOf()
+            for (size in listOf(3, 512, 16_384, 17)) {
+                val chunk = ByteArray(size) { it.toByte() }
+                writers.appendReceiverRx(chunk)
+                expected += chunk
+                assertArrayEquals(expected, Files.readAllBytes(raw))
+            }
+        }
+    }
+
     @TempDir
     lateinit var tempDir: Path
 
@@ -87,7 +100,8 @@ class SessionWritersTest {
 
     @Test
     fun `essential event flush is independent of raw flush`() {
-        SessionWriters.open(tempDir).use { writers ->
+        // Inject buffering so the test detects any cross-stream flush even with direct RX writes.
+        SessionWriters.openAppendForRecovery(tempDir) { Files.newOutputStream(it).buffered() }.use { writers ->
             writers.appendReceiverRx(byteArrayOf(1, 2, 3))
             writers.appendEventJson("""{"type":"stop-requested"}""")
             writers.flushEvents()

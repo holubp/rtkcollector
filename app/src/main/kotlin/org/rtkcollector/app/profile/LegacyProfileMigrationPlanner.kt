@@ -26,6 +26,18 @@ class LegacyOwnershipMigrationPlan(
     val stagedPasswords: Map<String, String>,
 )
 
+/** Anonymous correction routes don't consume credentials. Retain the dormant binding itself. */
+internal fun LegacyMigrationRecovery.withoutAnonymousGaps(anonymousSources: Set<String>): LegacyMigrationRecovery {
+    val unused = setOf(MigrationReviewReason.MISSING_CREDENTIAL, MigrationReviewReason.UNREADABLE_CREDENTIAL)
+    val kept = issues.filterNot {
+        it.option == ActiveSetupOptionKey.NTRIP_MOUNTPOINT && it.profileId in anonymousSources &&
+            it.reason in unused
+    }
+    if (kept.size == issues.size) return this
+    return copy(issues = kept, reviewReasons = (reviewReasons - unused) +
+        kept.filter { it.resolution == null }.mapNotNull { it.reason })
+}
+
 /** A readable password at the current explicit binding is the only credential-repair evidence. */
 fun reconcileCredentialReview(
     recovery: LegacyMigrationRecovery,
@@ -88,6 +100,9 @@ fun planLegacyOwnershipMigration(
     }
     val selections = materialized.activeSetupSelections.toMutableMap()
     val recovery = materialized.migrationRecovery.toMutableMap()
+    val anonymous = casters.filter { it.username.isBlank() }.mapTo(hashSetOf()) { it.id }
+    val anonymousSources = materialized.ntripMountpointProfiles.filter { it.casterProfileId in anonymous }
+        .mapTo(hashSetOf()) { it.id }
     materialized.settingsSets.forEach { set ->
         var state = selections[set.id] ?: ActiveSetupSelections(set.id)
         val prior = reconcileCredentialReview(recovery[set.id] ?:
@@ -99,7 +114,8 @@ fun planLegacyOwnershipMigration(
                 else -> null
             }
         }
-        val issues = prior.issues.toMutableList()
+        val applicable = prior.withoutAnonymousGaps(anonymousSources)
+        val issues = applicable.issues.toMutableList()
         val evidence = prior.choiceProvenance.toMutableMap()
         fun credentialIssue(key: ActiveSetupOptionKey, profileId: String, credential: LegacyCredential?) {
             val reason = when (credential) {
@@ -111,7 +127,9 @@ fun planLegacyOwnershipMigration(
         }
         // Profile-scoped records also cover a later switch to a currently dormant source or upload.
         materialized.ntripMountpointProfiles.forEach { mount ->
-            credentialIssue(ActiveSetupOptionKey.NTRIP_MOUNTPOINT, mount.id, availability[ActiveSetupOptionKey.NTRIP_CASTER to mount.casterProfileId])
+            val credential = availability[ActiveSetupOptionKey.NTRIP_CASTER to mount.casterProfileId]
+            if (mount.id !in anonymousSources)
+                credentialIssue(ActiveSetupOptionKey.NTRIP_MOUNTPOINT, mount.id, credential)
         }
         uploads.forEach { upload -> credentialIssue(ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD, upload.id, availability[ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD to upload.id]) }
         provenance.workflowsBySet[set.id]?.let { workflow ->
@@ -131,7 +149,7 @@ fun planLegacyOwnershipMigration(
         }
         provenance.unscopedWorkflowId?.let { evidence["unscopedWorkflow"] = it }
         provenance.unscopedBaseCoordinateId?.let { evidence["unscopedBaseCoordinate"] = it }
-        recovery[set.id] = prior.copy(issues = issues.distinct(), reviewReasons = prior.reviewReasons + issues.mapNotNull { it.reason },
+        recovery[set.id] = applicable.copy(issues = issues.distinct(), reviewReasons = applicable.reviewReasons + issues.mapNotNull { it.reason },
             choiceProvenance = evidence, ownerSecretInputs = prior.ownerSecretInputs + ownerInputs)
         selections[set.id] = state
     }

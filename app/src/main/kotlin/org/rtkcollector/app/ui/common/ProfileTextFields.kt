@@ -36,6 +36,7 @@ fun ProfileSingleLineTextField(
     readOnly: Boolean = false,
     isError: Boolean = false,
     secretHidden: Boolean = false,
+    secret: Boolean = secretHidden,
 ) {
     Column(
         modifier = modifier,
@@ -50,6 +51,7 @@ fun ProfileSingleLineTextField(
             readOnly = readOnly,
             isError = isError,
             secretHidden = secretHidden,
+            secret = secret,
         )
     }
 }
@@ -61,8 +63,10 @@ private fun ProfileSingleLineEditText(
     readOnly: Boolean,
     isError: Boolean,
     secretHidden: Boolean,
+    secret: Boolean,
 ) {
     val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val updating = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val focusManager = LocalFocusManager.current
     var savedSelection by remember { mutableStateOf(value.length to value.length) }
     val textColor = MaterialTheme.colorScheme.onSurface.toArgb()
@@ -86,8 +90,13 @@ private fun ProfileSingleLineEditText(
                     (8 * density).toInt(),
                 )
                 setSingleLine(true)
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-                imeOptions = EditorInfo.IME_ACTION_NEXT
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
+                    (if (secret) InputType.TYPE_TEXT_VARIATION_PASSWORD else 0)
+                imeOptions = EditorInfo.IME_ACTION_NEXT or (if (secret) EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING else 0)
+                if (secret) {
+                    isSaveEnabled = false
+                    importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
+                }
                 textSize = 16f
                 setText(value)
                 fun saveSelection() {
@@ -126,7 +135,7 @@ private fun ProfileSingleLineEditText(
                         override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
                         override fun afterTextChanged(s: Editable?) {
                             val next = s?.toString().orEmpty()
-                            if (next != value) {
+                            if (!updating.get()) {
                                 latestOnValueChange(next)
                             }
                         }
@@ -152,7 +161,8 @@ private fun ProfileSingleLineEditText(
             if (view.text.toString() != value) {
                 savedSelection = savedSelection.first.coerceIn(0, value.length) to
                     savedSelection.second.coerceIn(0, value.length)
-                view.setText(value)
+                updating.set(true)
+                try { view.setText(value) } finally { updating.set(false) }
                 view.setSelection(savedSelection.first, savedSelection.second)
             }
         },

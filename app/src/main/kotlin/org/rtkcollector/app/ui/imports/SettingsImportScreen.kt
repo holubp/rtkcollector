@@ -28,6 +28,7 @@ fun SettingsImportScreen(
     recordingActive: Boolean,
     onImport: () -> Unit,
     onCancel: () -> Unit,
+    importing: Boolean = false,
 ) {
     Column(
         modifier = Modifier
@@ -45,11 +46,16 @@ fun SettingsImportScreen(
         )
         when (result) {
             SettingsImportValidationResult.Loading -> {
-                Text("Reading and validating settings backup...")
-                OutlinedButton(onClick = onCancel) { Text("Cancel") }
+                Text(if (importing) "Importing settings..." else "Reading and validating settings backup...")
+                if (!importing) OutlinedButton(onClick = onCancel) { Text("Cancel") }
             }
             is SettingsImportValidationResult.Valid -> {
                 Summary(result.summary)
+                Text("Import replaces the included profiles. Back up this device first. Existing passwords will not be reused.")
+                val missing = result.backup.migrationRecovery.values.flatMap { it.issues }.filter {
+                    it.reason == org.rtkcollector.app.profile.MigrationReviewReason.MISSING_CREDENTIAL && it.resolution == null
+                }.map { it.option to it.profileId }.distinct().size
+                if (missing > 0) Warning("NTRIP routes needing password entry after import: $missing.")
                 if (result.summary.containsPlaintextPasswords) {
                     Warning("This backup contains plaintext NTRIP passwords. Import only if you trust the source.")
                 }
@@ -69,8 +75,10 @@ fun SettingsImportScreen(
                     Warning("Stop recording before importing settings.")
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = onImport, enabled = !recordingActive) { Text("Import") }
-                    OutlinedButton(onClick = onCancel) { Text("Cancel") }
+                    Button(onClick = onImport, enabled = !recordingActive && !importing) {
+                        Text(if (importing) "Importing..." else "Import")
+                    }
+                    OutlinedButton(onClick = onCancel, enabled = !importing) { Text("Cancel") }
                 }
             }
             is SettingsImportValidationResult.Invalid -> {

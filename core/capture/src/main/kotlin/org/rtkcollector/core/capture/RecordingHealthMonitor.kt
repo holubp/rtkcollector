@@ -77,6 +77,13 @@ class RecordingHealthMonitor(
     }
 
     @Synchronized
+    fun breakProtocolContinuity(nowMillis: Long) {
+        // No recovery event: only a valid frame can clear an existing alarm.
+        lastReceiverProtocolFrameAtMillis = nowMillis
+        receiverBytesSinceLastProtocolFrame = 0L
+    }
+
+    @Synchronized
     fun recordReceiverProtocolBytes(byteCount: Int, nowMillis: Long) {
         if (byteCount > 0) {
             receiverBytesSinceLastProtocolFrame += byteCount.toLong()

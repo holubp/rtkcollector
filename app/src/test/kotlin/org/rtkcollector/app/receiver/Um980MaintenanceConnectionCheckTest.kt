@@ -6,6 +6,11 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class Um980MaintenanceConnectionCheckTest {
+    @Test fun `split version response after unrelated acknowledgments is recognized`() {
+        val chunks = listOf(",response: OK", "x".repeat(60) + "#VER", "SIONA,COM1").iterator()
+        assertTrue(awaitUm980Reply(1200, { chunks.next().toByteArray() }, ::isPlausibleUm980MaintenanceResponse))
+    }
+
     @Test
     fun `version probe is ascii command with crlf`() {
         assertArrayEquals("VERSION\r\n".toByteArray(Charsets.US_ASCII), um980VersionProbeBytes())

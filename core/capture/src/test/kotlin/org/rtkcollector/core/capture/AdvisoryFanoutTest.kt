@@ -14,6 +14,80 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 class AdvisoryFanoutTest {
+    @Test fun `a dropped valid chunk breaks the evidence for a protocol stall`() {
+        val release = CountDownLatch(1)
+        val first = CountDownLatch(1)
+        val caughtUp = CountDownLatch(1)
+        val resumed = CountDownLatch(1)
+        val partial = mutableListOf<Int>()
+        val health = RecordingHealthMonitor(receiverProtocolStallMillis = 1_000)
+        health.reset(0)
+        var clock = 100L
+        val fanout = AsyncAdvisoryFanout(
+            delegate = ReceiverBytesConsumer {
+                partial.add(it[0].toInt())
+                when (it[0].toInt()) {
+                    1 -> { first.countDown(); release.await(5, TimeUnit.SECONDS) }
+                    2 -> caughtUp.countDown()
+                    4 -> resumed.countDown()
+                }
+            },
+            eventSink = object : CaptureEventSink { override fun recordEvent(event: CaptureEvent) {} },
+            queueCapacity = 1, elapsedMillis = { clock },
+            onGap = { health.breakProtocolContinuity(it); partial.clear() },
+            onProcessing = health::recordReceiverProtocolBytes,
+        )
+        try {
+            fanout.accept(byteArrayOf(1))
+            assertTrue(first.await(2, TimeUnit.SECONDS))
+            fanout.accept(byteArrayOf(2))
+            fanout.accept(byteArrayOf(3))
+            release.countDown()
+            assertTrue(caughtUp.await(2, TimeUnit.SECONDS))
+            clock = 5_000
+            fanout.accept(byteArrayOf(4))
+            assertTrue(resumed.await(2, TimeUnit.SECONDS))
+            assertEquals(listOf(4), partial)
+            assertTrue(health.checkReceiverProtocol(clock, true, "UM980").isEmpty())
+            health.recordReceiverProtocolBytes(1, clock + 1_000)
+            assertTrue(health.checkReceiverProtocol(clock + 1_000, true, "UM980").isNotEmpty())
+        } finally { release.countDown(); fanout.close() }
+    }
+
+    @Test fun `protocol clock advances through processed invalid data even with permanent backlog`() {
+        val release = CountDownLatch(1)
+        val entered = CountDownLatch(1)
+        val health = RecordingHealthMonitor(receiverProtocolStallMillis = 1_000)
+        health.reset(0)
+        var clock = 500L
+        val fanout = AsyncAdvisoryFanout(
+            delegate = ReceiverBytesConsumer {
+                if (it[0] == 3.toByte()) {
+                    entered.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                }
+            },
+            eventSink = object : CaptureEventSink { override fun recordEvent(event: CaptureEvent) {} },
+            elapsedMillis = { clock },
+            onProcessing = health::recordReceiverProtocolBytes,
+        )
+        try {
+            fanout.accept(byteArrayOf(1))
+            clock = 1_500
+            fanout.accept(byteArrayOf(2))
+            clock = 30_000
+            fanout.accept(byteArrayOf(3))
+            fanout.accept(byteArrayOf(4))
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            assertEquals(1_500L, fanout.processedThroughMillis)
+            val event = health.checkReceiverProtocol(fanout.processedThroughMillis, true, "UM980").single()
+            assertEquals(1_500L, (event as RecordingHealthEvent.ReceiverProtocolStalled).staleForMillis)
+        } finally {
+            release.countDown()
+            fanout.close()
+        }
+    }
+
     @Test
     fun `fanout records warning when advisory consumer fails and continues`() {
         val events = mutableListOf<CaptureEvent>()
@@ -86,11 +160,13 @@ class AdvisoryFanoutTest {
             fanout.accept(byteArrayOf(3))
             fanout.accept(byteArrayOf(4))
 
-            assertEquals(1, events.count { it.type == "advisory-queue-dropped" })
+            assertTrue(events.isEmpty(), "Queue overflow must not write diagnostics on the receiver thread")
+            assertEquals(0L, fanout.processedThroughMillis)
         } finally {
             release.countDown()
             fanout.close()
         }
+        assertEquals(1, events.count { it.type == "advisory-queue-dropped" })
         assertEquals(1, events.count { it.type == "advisory-queue-drop-summary" })
         assertTrue(events.single { it.type == "advisory-queue-drop-summary" }.message.contains("2"))
     }

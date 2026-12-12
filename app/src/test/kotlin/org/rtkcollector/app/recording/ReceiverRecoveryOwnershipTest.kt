@@ -9,6 +9,213 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 @org.junit.jupiter.api.Timeout(20)
 class ReceiverRecoveryOwnershipTest {
+    @Test fun `an ambiguous sibling does not undo a denial on a still attached receiver`() {
+        val consent = UsbRecoveryConsent()
+        consent.begin(1)
+        consent.observe(3)
+        assertTrue(consent.complete(requireNotNull(consent.request()), false))
+        consent.observeCandidates(null, listOf(3, 4))
+        consent.observeCandidates(3, listOf(3))
+        assertTrue(consent.denied)
+        assertNull(consent.request())
+        consent.observeCandidates(null, emptyList())
+        consent.observeCandidates(3, listOf(3))
+        assertNotNull(consent.request())
+    }
+
+    @Test fun `shutdown timeout fences subsequent commands but waits for native TX before cleanup`() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val continued = AtomicBoolean()
+        val producer = ShutdownCommandProducer { allowed ->
+            entered.countDown()
+            release.await()
+            if (allowed()) continued.set(true)
+        }
+        try {
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            assertFalse(producer.await(10))
+            assertFalse(producer.await(10))
+        } finally { release.countDown() }
+        assertTrue(producer.await(2_000))
+        assertFalse(continued.get())
+    }
+
+    @Test fun `recovery never claims a sibling or arbitrarily picks a new receiver`() {
+        val siblings = setOf(2)
+        assertEquals(1, reconnectDeviceId(1, siblings, listOf(2, 1)))
+        assertNull(reconnectDeviceId(1, siblings, listOf(2)))
+        assertNull(reconnectDeviceId(1, siblings, listOf(2, 3, 4)))
+        assertEquals(3, reconnectDeviceId(1, siblings, listOf(2, 3)))
+        assertEquals(4, reconnectDeviceId(1, siblings, listOf(1, 3, 4), "original",
+            mapOf(1 to "different", 3 to "other", 4 to "original")))
+        assertNull(reconnectDeviceId(1, siblings, listOf(3, 4), "original",
+            mapOf(3 to "original", 4 to "original")))
+        assertNull(reconnectDeviceId(1, siblings, listOf(3), "original", mapOf(3 to "other")))
+    }
+
+    @Test fun `shutdown cannot start more commands forever after stop`() {
+        val budget = ShutdownCommandBudget(1000)
+        budget.requireTime(10999)
+        assertThrows(IllegalStateException::class.java) { budget.requireTime(11000) }
+    }
+
+    @Test fun `USB retirement waits for both IN and OUT without serializing them`() {
+        val gate = org.rtkcollector.app.usb.UsbIoGate()
+        val pool = Executors.newFixedThreadPool(3)
+        val active = CountDownLatch(2)
+        val release = CountDownLatch(1)
+        try {
+            val transfers = List(2) { pool.submit { gate.transfer { active.countDown(); release.await() } } }
+            assertTrue(active.await(3, TimeUnit.SECONDS))
+            assertThrows(IllegalStateException::class.java) {
+                gate.retire(10) { fail<Unit>("Never retire an in-flight handle") }
+            }
+            val attempt = CountDownLatch(1)
+            val close = pool.submit { attempt.countDown(); gate.retire(3000) { assertEquals(0L, release.count) } }
+            assertTrue(attempt.await(3, TimeUnit.SECONDS))
+            assertThrows(java.util.concurrent.TimeoutException::class.java) { close.get(100, TimeUnit.MILLISECONDS) }
+            release.countDown()
+            transfers.forEach { it.get(3, TimeUnit.SECONDS) }
+            close.get(3, TimeUnit.SECONDS)
+        } finally { release.countDown(); pool.shutdownNow() }
+    }
+
+    @Test fun `FTDI prefixes are removed per packet`() {
+        val bytes = ByteArray(140) { it.toByte() }
+        assertArrayEquals(bytes.copyOfRange(2, 64) + bytes.copyOfRange(66, 128) + bytes.copyOfRange(130, 133),
+            org.rtkcollector.app.usb.AndroidUsbSerialTransport.stripFtdiStatus(bytes, 133, 64))
+    }
+
+    @Test fun `either USB direction can reap the other completion and Stop cancels outstanding requests`() {
+        val completions = java.util.concurrent.LinkedBlockingQueue<String>()
+        val cancelled = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val queue = org.rtkcollector.app.usb.UsbCompletionQueue<String>(
+            waitNext = { completions.poll(it, TimeUnit.MILLISECONDS) ?: throw java.util.concurrent.TimeoutException() },
+            cancel = { cancelled.add(it); completions.add(it) },
+        )
+        val pool = Executors.newFixedThreadPool(2)
+        val reading = CountDownLatch(1)
+        try {
+            val input = pool.submit { queue.transfer("in", 5000) { reading.countDown(); true } }
+            assertTrue(reading.await(2, TimeUnit.SECONDS))
+            val output = pool.submit { queue.transfer("out", 5000) { completions.add("out") } }
+            output.get(2, TimeUnit.SECONDS)
+            assertFalse(input.isDone)
+            queue.cancelAll()
+            input.get(2, TimeUnit.SECONDS)
+            assertEquals(listOf("in"), cancelled.toList())
+            assertThrows(IllegalStateException::class.java) { queue.transfer("in", 100) { true } }
+        } finally { queue.cancelAll(); pool.shutdownNow() }
+    }
+
+    @Test fun `idle USB timeout cancels and drains once before reuse while device error fails immediately`() {
+        val completion = java.util.concurrent.atomic.AtomicReference<Int?>()
+        val queue = org.rtkcollector.app.usb.UsbCompletionQueue<Int>(
+            waitNext = { completion.get() ?: throw java.util.concurrent.TimeoutException() }, cancel = { completion.set(it) })
+        queue.transfer(1, 5) { true }
+        assertEquals(1, completion.get())
+        queue.transfer(1, 10) { true }
+        val absent = org.rtkcollector.app.usb.UsbCompletionQueue<Int>({ null }, {})
+        assertThrows(IllegalStateException::class.java) { absent.transfer(2, 5000) { true } }
+    }
+
+    @Test fun `cancellation racing a USB submission fences the next transfer and drains the late one`() {
+        val submitted = AtomicBoolean()
+        val queue = org.rtkcollector.app.usb.UsbCompletionQueue<Int>({ 1 }, { submitted.set(true) })
+        queue.transfer(1, 500) { queue.cancelAll(); true }
+        assertTrue(queue.awaitCancellation(1, 2_000))
+        assertTrue(submitted.get())
+        assertThrows(IllegalStateException::class.java) { queue.transfer(2, 500) { true } }
+    }
+
+    @Test fun `failed timed wait drains partial input exactly once even when output completes first`() {
+        val submitted = CountDownLatch(2)
+        val ready = java.util.concurrent.LinkedBlockingQueue<Int>().apply { add(2); add(1) }
+        val queue = org.rtkcollector.app.usb.UsbCompletionQueue<Int>(
+            waitNext = { timeout ->
+                check(submitted.await(2, TimeUnit.SECONDS))
+                if (timeout > 0) null else ready.poll()
+            }, cancel = {},
+        )
+        val pool = Executors.newFixedThreadPool(2)
+        val raw = java.io.ByteArrayOutputStream()
+        try {
+            val input = pool.submit {
+                queue.transfer(1, 500) { submitted.countDown(); true }
+                raw.write(byteArrayOf(3, 5, 7))
+            }
+            val output = pool.submit { queue.transfer(2, 500) { submitted.countDown(); true } }
+            input.get(3, TimeUnit.SECONDS)
+            output.get(3, TimeUnit.SECONDS)
+            assertArrayEquals(byteArrayOf(3, 5, 7), raw.toByteArray())
+            assertTrue(ready.isEmpty())
+        } finally { pool.shutdownNow() }
+    }
+
+    @Test fun `stuck native cancel does not own bookkeeping or allow handle retirement`() {
+        val ready = java.util.concurrent.LinkedBlockingQueue<Int>()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val submitted = CountDownLatch(1)
+        val queue = org.rtkcollector.app.usb.UsbCompletionQueue<Int>(
+            waitNext = { ready.poll(it, TimeUnit.MILLISECONDS) ?: throw java.util.concurrent.TimeoutException() },
+            cancel = { entered.countDown(); release.await(5, TimeUnit.SECONDS) },
+        )
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val reader = pool.submit { queue.transfer(1, 3_000) { submitted.countDown(); true } }
+            assertTrue(submitted.await(2, TimeUnit.SECONDS))
+            pool.submit { queue.cancelAll() }.get(1, TimeUnit.SECONDS)
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            ready.add(1)
+            reader.get(1, TimeUnit.SECONDS)
+            assertThrows(IllegalStateException::class.java) { queue.requireRetirable() }
+            release.countDown()
+            assertTrue(queue.awaitCancellation(1, 2_000))
+            queue.requireRetirable()
+        } finally { release.countDown(); pool.shutdownNow() }
+    }
+
+    @Test fun `failed wait keeps the RX ticket for partial data published by late cancellation`() {
+        val drained = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val completed = java.util.concurrent.LinkedBlockingQueue<Int>()
+        val queue = org.rtkcollector.app.usb.UsbCompletionQueue<Int>(
+            waitNext = { timeout ->
+                if (timeout != 0L) null else completed.poll().also { drained.countDown() }
+            },
+            cancel = { request -> release.await(5, TimeUnit.SECONDS); completed.add(request) },
+        )
+        val pool = Executors.newSingleThreadExecutor()
+        val raw = java.io.ByteArrayOutputStream()
+        try {
+            val input = pool.submit {
+                queue.transfer(1, 100) { true }
+                raw.write(byteArrayOf(9, 8, 7))
+            }
+            assertTrue(drained.await(2, TimeUnit.SECONDS))
+            assertThrows(IllegalStateException::class.java) { queue.requireRetirable() }
+            release.countDown()
+            input.get(2, TimeUnit.SECONDS)
+            assertArrayEquals(byteArrayOf(9, 8, 7), raw.toByteArray())
+            assertTrue(completed.isEmpty())
+        } finally { release.countDown(); pool.shutdownNow() }
+    }
+
+    @Test fun `cancel return alone is not proof the last partial IN completion was drained`() {
+        val cancelled = AtomicBoolean()
+        val afterCancel = java.util.concurrent.atomic.AtomicInteger()
+        val queue = org.rtkcollector.app.usb.UsbCompletionQueue<Int>(
+            waitNext = { timeout ->
+                if (timeout == 0L && cancelled.get() && afterCancel.incrementAndGet() == 3) 1 else null
+            },
+            cancel = { cancelled.set(true) },
+        )
+        queue.transfer(1, 200) { true }
+        assertEquals(3, afterCancel.get())
+    }
+
     @Test fun `capture self-cleared before barrier lookup still requires fresh USB retirement`() {
         var retireCalls = 0
         var lateHandle = false

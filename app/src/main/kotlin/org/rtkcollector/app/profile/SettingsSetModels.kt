@@ -63,6 +63,8 @@ data class NtripCasterOverride(
     val secretId: String? = null,
     val password: String? = null,
 ) {
+    override fun toString(): String = "NtripCasterOverride(redacted)"
+
     fun validate() {
         port?.let { require(it in 1..65535) { "NTRIP port override must be 1..65535." } }
         require(password == null) { "Settings sets must not contain plaintext NTRIP passwords." }
@@ -84,6 +86,8 @@ data class NtripCasterUploadOverride(
     val secretId: String? = null,
     val password: String? = null,
 ) {
+    override fun toString(): String = "NtripCasterUploadOverride(redacted)"
+
     fun validate() {
         port?.let { require(it in 1..65535) { "NTRIP caster upload port override must be 1..65535." } }
         require(password == null) { "Settings sets must not contain plaintext NTRIP caster upload passwords." }

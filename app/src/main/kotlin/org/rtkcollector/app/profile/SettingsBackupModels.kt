@@ -142,6 +142,8 @@ data class SettingsBackupFile(
     /** Never serialized or printed. Publication must retain this in private encrypted storage first. */
     val privateRecoveryInput: PrivateRecoveryInput? = null,
 ) {
+    override fun toString(): String = "SettingsBackupFile(formatVersion=$formatVersion, contents=redacted)"
+
     fun toJson(): JSONObject = JSONObject()
         .put("formatVersion", formatVersion)
         .put("exportedAtEpochMillis", exportedAtEpochMillis)

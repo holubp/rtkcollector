@@ -24,7 +24,7 @@ import org.robolectric.annotation.Config
 import org.rtkcollector.app.alarms.*
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33, 35])
+@Config(sdk = [33, 35], shadows = [RecordingAlarmServiceTest.StartupUsbRequestShadow::class])
 class RecordingAlarmServiceTest {
     @Test
     @Config(qualifiers = "w600dp-h1000dp-mdpi")
@@ -337,7 +337,8 @@ class RecordingAlarmServiceTest {
             fun hasAlarm(category: AlarmCategory) = alarms().activeEpisodes.any { it.id.cause.category == category }
             fun send(bytes: ByteArray) {
                 expected.write(bytes)
-                io.incoming.add(bytes)
+                // Model a real endpoint: the transport may request one packet at a time.
+                bytes.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
                 await("receiver bytes not recorded") {
                     (field("state").get(service) as RecordingServiceState).receiverRxBytes == expected.size().toLong()
                 }
@@ -1136,6 +1137,40 @@ class RecordingAlarmServiceTest {
         }
     }
 
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `shutdown TX timeout reports deferred stop without closing writers under a blocked native transfer`() {
+        val io = StartupIo("UNLOG")
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+        val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            config = base.config.copy(profileBaud = 230400, serialBaud = 230400, initCommands = emptyList(),
+                baudSwitchCommands = emptyList(), modeCommands = emptyList(), shutdownCommands = listOf("UNLOG COM1")))
+        fun state() = field("state").get(service) as RecordingServiceState
+        try {
+            field("shutdownWaitMillis").setLong(service, 200L)
+            startWithUsb(service, snapshot)
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            while (state().lifecycle != RecordingLifecycleState.RECORDING && System.nanoTime() < deadline) Thread.sleep(10)
+            assertEquals(RecordingLifecycleState.RECORDING, state().lifecycle)
+            service.onStartCommand(confirmedStopForTest(service), 0, 2)
+            assertTrue(io.entered.await(5, TimeUnit.SECONDS))
+            val wait = System.nanoTime() + TimeUnit.SECONDS.toNanos(7)
+            while (state().lastError?.contains("shutdown TX") != true && System.nanoTime() < wait) Thread.sleep(10)
+            assertTrue(state().lastError?.contains("shutdown TX") == true)
+            assertNotNull(field("writers").get(service))
+            assertFalse(io.interrupted)
+            io.release.countDown()
+            awaitStop(service)
+            assertNull(field("writers").get(service))
+        } finally {
+            io.release.countDown(); controller.destroy(); awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId); startupIo = null
+        }
+    }
+
     @Test fun `onDestroy preserves rejected diagnostic cleanup until startup relinquishes writers`() {
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
         val service = controller.get()
@@ -1315,8 +1350,36 @@ class RecordingAlarmServiceTest {
         }
     }
 
+    @Implements(android.hardware.usb.UsbRequest::class)
+    class StartupUsbRequestShadow {
+        @org.robolectric.annotation.RealObject lateinit var request: android.hardware.usb.UsbRequest
+        private lateinit var owner: UsbDeviceConnection
+        private lateinit var endpoint: UsbEndpoint
+        @Implementation fun initialize(connection: UsbDeviceConnection, endpoint: UsbEndpoint): Boolean {
+            owner = connection
+            this.endpoint = endpoint
+            return true
+        }
+        @Implementation fun queue(buffer: java.nio.ByteBuffer): Boolean {
+            val bytes = ByteArray(buffer.remaining())
+            if (endpoint.direction == UsbConstants.USB_DIR_OUT) buffer.duplicate().get(bytes)
+            val count = owner.bulkTransfer(endpoint, bytes, bytes.size, 1000)
+            if (count < 0) return false
+            if (endpoint.direction == UsbConstants.USB_DIR_IN) buffer.put(bytes, 0, count)
+            else buffer.position(buffer.position() + count)
+            org.robolectric.shadow.api.Shadow.extract<StartupUsbConnectionShadow>(owner).completed.add(request)
+            return true
+        }
+        @Implementation fun cancel() = true
+        @Implementation fun close() = Unit
+    }
+
     @Implements(UsbDeviceConnection::class)
     class StartupUsbConnectionShadow : org.robolectric.shadows.ShadowUsbDeviceConnection() {
+        val completed = java.util.concurrent.LinkedBlockingQueue<android.hardware.usb.UsbRequest>()
+        @Implementation override fun requestWait(timeout: Long): android.hardware.usb.UsbRequest =
+            completed.poll(timeout, TimeUnit.MILLISECONDS) ?: throw java.util.concurrent.TimeoutException()
+
         @Implementation override fun claimInterface(usbInterface: UsbInterface, force: Boolean): Boolean {
             if (startupIo?.failClaim == true) throw java.io.IOException("claim failed")
             return super.claimInterface(usbInterface, force)

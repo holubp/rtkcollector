@@ -43,7 +43,8 @@ copies. Deleting app logs does not delete session evidence or recordings.
 
 NTRIP passwords are stored locally and encrypted with Android Keystore-backed
 AES-GCM where Android provides the required Keystore services. Android backup is
-disabled for the app.
+disabled for the app. The app also requests exclusion from automatic Android
+device transfer. A saved password is not prefilled into the profile editor.
 
 ## Network Transfers
 
@@ -73,8 +74,10 @@ Plaintext-password backup filenames include `plaintext-passwords` in the name
 
 Settings backup share files are temporary cache artifacts. RtkCollector writes
 them to app cache, marks plaintext-password backups in the filename, and then
-schedules best-effort cleanup after launching Android's share sheet.
-Recipients selected from that sheet remain outside RtkCollector's control.
+limits new file opens to five minutes from creation and schedules best-effort
+cleanup. The next launch also removes leftover plaintext shares. This cannot
+revoke an already opened file or erase a recipient's copy. Delete exported
+plaintext JSON once a transfer has been verified.
 
 ## Deletion And Retention
 

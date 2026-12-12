@@ -19,6 +19,7 @@ data class AdvisoryConsumer(
 class AdvisoryFanout(
     private val eventSink: CaptureEventSink,
     private val consumers: List<AdvisoryConsumer>,
+    val discardPartialFrames: () -> Unit = {},
 ) : ReceiverBytesConsumer {
     override fun accept(bytes: ByteArray) {
         consumers.forEach { consumer ->
@@ -40,13 +41,22 @@ class AsyncAdvisoryFanout(
     private val delegate: ReceiverBytesConsumer,
     private val eventSink: CaptureEventSink,
     queueCapacity: Int = 64,
+    private val elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val onGap: (Long) -> Unit = {},
+    private val onProcessing: (Int, Long) -> Unit = { _, _ -> },
 ) : ReceiverBytesConsumer, Closeable {
     init {
         require(queueCapacity > 0) { "queueCapacity must be positive" }
     }
 
-    private val queue = ArrayBlockingQueue<ByteArray>(queueCapacity)
+    private class Chunk(val bytes: ByteArray, val receivedMillis: Long, val dropsBefore: Long)
+    private val queue = ArrayBlockingQueue<Chunk>(queueCapacity)
     private val droppedChunks = AtomicLong(0)
+    // Measure protocol silence on the input timeline, not time spent queued for parsing.
+    @Volatile var processedThroughMillis = 0L
+        private set
+    @Volatile var processingMillis = 0L
+        private set
     private val dropEventRecorded = AtomicBoolean(false)
     private val shutdownSummaryRecorded = AtomicBoolean(false)
     private val shutdownLock = Any()
@@ -56,9 +66,10 @@ class AsyncAdvisoryFanout(
 
     private val worker = Thread(
         {
+            var previousDrops = 0L
             while (true) {
-                val bytes = queue.poll()
-                if (bytes == null) {
+                val chunk = queue.poll()
+                if (chunk == null) {
                     if (!accepting) break
                     synchronized(workerWakeLock) {
                         if (queue.isEmpty() && accepting) {
@@ -71,7 +82,13 @@ class AsyncAdvisoryFanout(
                     }
                     continue
                 }
-                runCatching { delegate.accept(bytes) }
+                processingMillis = chunk.receivedMillis
+                if (chunk.dropsBefore != previousDrops) {
+                    runCatching { onGap(chunk.receivedMillis) }
+                    previousDrops = chunk.dropsBefore
+                }
+                runCatching { onProcessing(chunk.bytes.size, chunk.receivedMillis) }
+                runCatching { delegate.accept(chunk.bytes) }
                     .onFailure { error ->
                         eventSink.recordBestEffort(
                             CaptureEvent(
@@ -81,6 +98,8 @@ class AsyncAdvisoryFanout(
                             ),
                         )
                     }
+                processedThroughMillis = chunk.receivedMillis
+                recordOverflow()
             }
         },
         "rtkcollector-advisory",
@@ -94,20 +113,11 @@ class AsyncAdvisoryFanout(
             if (!accepting) {
                 return
             }
-            queue.offer(bytes.copyOf())
-        }
-        if (!accepted) {
-            droppedChunks.incrementAndGet()
-            if (dropEventRecorded.compareAndSet(false, true)) {
-                eventSink.recordBestEffort(
-                    CaptureEvent(
-                        timestamp = Instant.now().toString(),
-                        type = "advisory-queue-dropped",
-                        message = "Advisory parser queue is full; raw recording continues.",
-                    ),
-                )
+            queue.offer(Chunk(bytes.copyOf(), elapsedMillis(), droppedChunks.get())).also {
+                if (!it) droppedChunks.incrementAndGet()
             }
-        } else {
+        }
+        if (accepted) {
             synchronized(workerWakeLock) {
                 workerWakeLock.notifyAll()
             }
@@ -150,7 +160,18 @@ class AsyncAdvisoryFanout(
         }
     }
 
+    private fun recordOverflow() {
+        if (droppedChunks.get() > 0 && dropEventRecorded.compareAndSet(false, true)) {
+            eventSink.recordBestEffort(CaptureEvent(
+                timestamp = Instant.now().toString(),
+                type = "advisory-queue-dropped",
+                message = "Advisory parser queue is full; raw recording continues.",
+            ))
+        }
+    }
+
     private fun recordDropSummary() {
+        recordOverflow()
         if (!shutdownSummaryRecorded.compareAndSet(false, true)) {
             return
         }

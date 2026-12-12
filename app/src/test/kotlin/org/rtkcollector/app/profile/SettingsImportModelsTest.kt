@@ -10,6 +10,59 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SettingsImportModelsTest {
+    @Test fun `a backup rejected by the restore planner is never offered for sharing`() {
+        val source = sampleBackup(true)
+        assertEquals(source.plaintextPasswordsBySecretId,
+            SettingsBackupFile.fromJson(JSONObject(source.portableJson())).plaintextPasswordsBySecretId)
+        val graph = source.copy(settingsSets = List(101) { source.settingsSets.single().copy(id = if (it == 0) "settings" else "s$it") },
+            ntripMountpointProfiles = List(1000) { source.ntripMountpointProfiles.single().copy(id = if (it == 0) "mount" else "m$it") })
+        val failure = assertFailsWith<IllegalArgumentException> { graph.portableJson() }
+        assertTrue(failure.message.orEmpty().contains("route combinations"))
+    }
+
+    @Test fun `credential failure leaves the published graph visibly in need of reentry`() {
+        val source = sampleBackup(true)
+        val backup = source.copy(ntripCasterProfiles = source.ntripCasterProfiles.map { it.copy(username = "user") })
+        val restored = settingsBackupImportPlan(backup, emptySet()).backup
+        val publications = mutableListOf<SettingsBackupFile>()
+        restoreProfilesThenCredentials(restored, {}, { publications += it }, { error("keystore unavailable") })
+        val partial = publications.single()
+        assertTrue(partial.plaintextPasswordsBySecretId.isEmpty())
+        assertTrue(partial.migrationRecovery.getValue("settings").issues.any {
+            it.profileId == "mount" && it.reason == MigrationReviewReason.MISSING_CREDENTIAL && it.resolution == null
+        })
+        assertFalse(restored.migrationRecovery.getValue("settings").issues.any {
+            it.reason == MigrationReviewReason.MISSING_CREDENTIAL && it.resolution == null
+        })
+    }
+
+    @Test fun `ambiguous legacy aliases never select a password by list order`() {
+        val source = sampleBackup(false)
+        val owner = source.ntripCasterProfiles.single().copy(host = "example.invalid", username = "operator")
+        val backup = source.copy(ntripCasterProfiles = listOf(owner), plaintextPasswordsBySecretId = mapOf(
+            ntripCasterSecretId(owner.id) to "first-test-password", legacyNtripCasterSecretId(owner) to "second-test-password"))
+        val failure = assertFailsWith<IllegalArgumentException> { settingsBackupImportPlan(backup, emptySet()) }
+        assertFalse(failure.message.orEmpty().contains("test-password"))
+    }
+
+    @Test fun `anonymous corrections do not acquire a password requirement on restore`() {
+        val source = sampleBackup(false)
+        for (username in listOf("", "registered-user")) {
+            val backup = source.copy(ntripCasterProfiles = source.ntripCasterProfiles.map { it.copy(username = username) })
+            val plan = settingsBackupImportPlan(backup, emptySet())
+            val issues = plan.backup.migrationRecovery.getValue("settings").issues
+            assertEquals(username.isNotBlank(), issues.any {
+                it.reason == MigrationReviewReason.MISSING_CREDENTIAL && it.profileId == "mount" && it.resolution == null
+            })
+        }
+    }
+
+    @Test fun `backup object string never prints portable passwords`() {
+        val backup = sampleBackup(true)
+        assertFalse(backup.toString().contains("secret-password"))
+        assertTrue(backup.toJson().toString().contains("secret-password"))
+    }
+
     @Test
     fun `SAF reconciliation requires both persisted grants and retains resolution history`() {
         val uri = "content://documents/tree/selected"
@@ -90,6 +143,7 @@ class SettingsImportModelsTest {
     @Test
     fun `format two missing explicit owner never imports stale canonical password`() {
         val backup = sampleBackup(false).copy(formatVersion = 2,
+            ntripCasterProfiles = listOf(NtripCasterProfile("caster", "Caster", username = "user", secretId = "secret")),
             plaintextPasswordsBySecretId = mapOf(ntripCasterSecretId("caster") to "stale-fixture"))
         val imported = settingsBackupImportPlan(backup, emptySet()).backup
         assertTrue(imported.plaintextPasswordsBySecretId.isEmpty())
@@ -1086,11 +1140,13 @@ class SettingsImportModelsTest {
         ).toJson()
         json.remove("ntripCasterUploadProfiles")
 
-        val result = validateSettingsImportJson(json.toString())
+        val result = validateSettingsImportJson(json.toString()).sanitizedForPersistedSafWriteAccess(
+            emptySet(), RetainedSettingsProfileIds(ntripCasterUploadProfileIds = setOf("upload")),
+        )
 
         assertTrue(result is SettingsImportValidationResult.Valid)
         val imported = settingsBackupImportPlan(
-            backup = result.backup,
+            backup = result.sourceForConfirmation,
             persistedSafTreeUrisWithWriteAccess = emptySet(),
             retainedProfileIds = RetainedSettingsProfileIds(ntripCasterUploadProfileIds = setOf("upload")),
             retainedUploadProfiles = listOf(retainedUploadProfile()),

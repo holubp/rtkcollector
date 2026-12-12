@@ -476,11 +476,13 @@ internal class SafRecordingSessionWriters private constructor(
             fun appendStream(artifact: SessionArtifactFile): OutputStream {
                 val uri = try { create(artifact.fileName) }
                     catch (failure: Throwable) { throw SessionWriterOpenException(artifact.fileName, "create", failure) }
-                return BufferedOutputStream(
-                    try { resolver.openOutputStream(uri, "wa")
-                        ?: error("Unable to open SAF file for append: ${artifact.fileName}") }
-                    catch (failure: Throwable) { throw SessionWriterOpenException(artifact.fileName, "open", failure) },
-                ).also { stream -> openedStreams += OpenedSafStream(artifact, stream) }
+                val output = try { resolver.openOutputStream(uri, "wa")
+                    ?: error("Unable to open SAF file for append: ${artifact.fileName}") }
+                catch (failure: Throwable) { throw SessionWriterOpenException(artifact.fileName, "open", failure) }
+                // Never retain an accepted RX tail or re-send a partial write on close.
+                val stream = if (artifact == SessionArtifactFile.RECEIVER_RX_RAW) output else BufferedOutputStream(output)
+                openedStreams += OpenedSafStream(artifact, stream)
+                return stream
             }
 
             fun tryAppendStream(artifact: SessionArtifactFile): OutputStream? =

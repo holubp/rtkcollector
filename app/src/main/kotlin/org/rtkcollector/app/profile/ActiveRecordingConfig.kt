@@ -384,6 +384,8 @@ data class ActiveCasterUploadConfig(
     val unsafeTlsAcknowledged: Boolean = false,
     val requiresTlsVerificationChoice: Boolean = false,
 ) {
+    override fun toString(): String = "ActiveCasterUploadConfig(enabled=$enabled, credentials=redacted)"
+
     fun toCore(allowInsecure: Boolean): NtripEndpointSecurityPolicy =
         ntripSecurityPolicy(host, port, transportMode, tlsVerification, unsafeTlsAcknowledged, allowInsecure)
             .also { require(!requiresTlsVerificationChoice) { "Choose system-trusted TLS or explicit plaintext in profile settings before connecting." } }
@@ -411,6 +413,8 @@ data class ActiveNtripConfig(
 ) {
     val isConfigured: Boolean get() = host.isNotBlank() && mountpoint.isNotBlank()
 
+    override fun toString(): String = "ActiveNtripConfig(enabled=$enabled, credentials=redacted)"
+
     fun toCore(allowInsecure: Boolean): NtripEndpointSecurityPolicy =
         ntripSecurityPolicy(host, port, transportMode, tlsVerification, unsafeTlsAcknowledged, allowInsecure)
             .also { require(!requiresTlsVerificationChoice) { "Choose system-trusted TLS or explicit plaintext in profile settings before connecting." } }
@@ -431,7 +435,8 @@ data class ActiveNtripConfig(
             val secret = caster.secretId.takeIf(String::isNotBlank)
             return ActiveNtripConfig(
                 enabled = true, host = caster.host, port = caster.port, mountpoint = mountpoint.mountpoint,
-                username = caster.username, secretRef = secret, password = secret?.let { readOwnerPassword(it, passwordLookup) },
+                username = caster.username, secretRef = secret,
+                password = secret?.takeIf { caster.username.isNotBlank() }?.let { readOwnerPassword(it, passwordLookup) },
                 stationId = mountpoint.stationId, baseLatDeg = mountpoint.baseLatDeg, baseLonDeg = mountpoint.baseLonDeg,
                 transportMode = caster.transportMode, tlsVerification = caster.tlsVerification,
                 unsafeTlsAcknowledged = caster.unsafeTlsAcknowledged,

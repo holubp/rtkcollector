@@ -63,6 +63,46 @@ internal fun runUsbReconnectAttempt(active: () -> Boolean, failed: (Throwable) -
 
 data class UsbConnectionLease(val generation: Long, val deviceId: Int)
 
+internal fun reconnectDeviceId(current: Int, siblings: Set<Int>, matches: List<Int>,
+    expectedSerial: String? = null, serials: Map<Int, String?> = emptyMap()): Int? {
+    if (expectedSerial != null) {
+        val verified = matches.filter { serials[it] == expectedSerial }
+        if (verified.isNotEmpty()) return verified.singleOrNull()
+    }
+    val possible = matches.filter { expectedSerial == null || serials[it] == null }
+    return if (current in possible) current else possible.filterNot(siblings::contains).singleOrNull()
+}
+
+/** Own TX until native IO returns, even if Stop already moved on to deferred cleanup. */
+internal class ShutdownCommandProducer(operation: (() -> Boolean) -> Unit) {
+    @Volatile private var allowed = true
+    @Volatile var failure: Throwable? = null
+        private set
+    private val worker = Thread({
+        runCatching { operation { allowed } }.onFailure { failure = it }
+    }, "rtkcollector-shutdown-tx").apply { isDaemon = true; start() }
+
+    fun await(timeoutMillis: Long): Boolean {
+        try {
+            if (timeoutMillis > 0) worker.join(timeoutMillis)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        if (!worker.isAlive) return true
+        allowed = false
+        return false
+    }
+}
+
+/** Bound admission of shutdown commands, never interrupt a write already in progress. */
+internal class ShutdownCommandBudget(private val startedMillis: Long) {
+    fun requireTime(nowMillis: Long) {
+        check(nowMillis - startedMillis < 10_000L) {
+            "Receiver shutdown exceeded 10 seconds. Remaining commands skipped to finalize recording."
+        }
+    }
+}
+
 /** Only short in-memory publication belongs here, never USB IO or writer teardown. */
 internal class ReceiverReadRecoveryFence {
     private var revision = 0L

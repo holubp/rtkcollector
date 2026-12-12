@@ -14,6 +14,10 @@ internal class UsbRecoveryConsent {
         private set
 
     @Synchronized fun begin(generation: Long) { stop(); this.generation = generation }
+    @Synchronized fun observeCandidates(chosen: Int?, attached: Collection<Int>) {
+        // Ambiguity is not a detach. Keep the pending/denied ticket for the same attachment.
+        if (chosen != null || deviceId?.let(attached::contains) != true) observe(chosen)
+    }
     @Synchronized fun stop() { generation = null; deviceId = null; requested = false; pending = null; denied = false }
     @Synchronized fun observe(deviceId: Int?) {
         if (this.deviceId == deviceId) return

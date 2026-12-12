@@ -1,5 +1,15 @@
 # Architecture
 
+Recording safety checks (ARCH-RAW-001 through 004, ANDROID-CAPTURE-001,
+ANDROID-STATE-002): raw RX append hands each completed read to the underlying
+file or provider before advisory handoff. This removes an application-buffered
+tail, not the OS or provider cache; it is not a power-loss guarantee. Dashboard
+publication from capture is queued, never a synchronous Binder dependency.
+Only routine updates coalesce; loss and recovery snapshots are separate and
+scoped to the current capture worker. Protocol health uses the input time of
+processed chunks. A queue drop breaks the observation window without clearing
+an existing alarm. USB silence uses real elapsed time, independently of parsing.
+
 ## Startup And Cancellation Ownership
 
 Foreground-service Start admission establishes notification and lifecycle state
@@ -9,9 +19,26 @@ Stop invalidates that lease cooperatively, cancellation-closes USB off-main and
 waits for startup before finalizing its session writers. A delayed open retains
 ownership until it returns; a late resource is retired without reviving capture.
 Capture and persistent-command cancellation must not interrupt file operations.
-App-private append streams use buffered FileOutputStream in append mode rather
-than Android 10's interruption-sensitive channel-backed Files stream factory.
+App-private append streams use FileOutputStream in append mode rather than
+Android 10's interruption-sensitive channel-backed Files stream factory.
+Only secondary artifacts use application buffering. USB IN and OUT have
+separate queued requests and direct buffers. Android returns completions for
+both endpoints on the same connection, so either waiter can deliver the
+other's completion. Stop cancels queued requests before seeking exclusive
+handle retirement. A failed wait triggers a bounded final drain (250 ms)
+including late completions after cancellation returns. Only returned bytes
+can be preserved. Native cancellation stays off the Stop coordinator and
+holds ownership of the handle while active. Retirement
+timeouts leave the handle owned for a later retry. The ten-second shutdown
+budget limits new commands; it never interrupts a transfer or a file write.
+Shutdown commands have their own producer barrier. A blocked write defers
+finalization visibly and keeps the writers owned until the producer returns.
 Metadata replacement and SAF provider/URI semantics remain unchanged.
+
+Only a confirmed settings import runs beyond the Activity lifetime. Its
+process-owned notice contains no backup data or URI. The persisted graph is
+disarmed before credentials are committed and activated. After process death,
+the graph and recovery journal, not an in-memory result, govern future use.
 
 ## Recording Alarms
 

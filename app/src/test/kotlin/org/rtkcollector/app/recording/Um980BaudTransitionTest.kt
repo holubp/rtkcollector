@@ -6,6 +6,13 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class Um980BaudTransitionTest {
+    @Test fun `reconnect after verified persistent change retains scripts but never replays old baud`() {
+        val plan = Um980BaudTransitionPlan.build(230400, 921600, listOf("UNLOG COM1"),
+            listOf("CONFIG COM1 921600"), listOf("BESTNAVB COM1 1"))
+        assertEquals(Um980BaudTransitionPlan.build(115200, 115200, listOf("UNLOG COM1"), emptyList(),
+            listOf("BESTNAVB COM1 1")), plan.afterPersistentBaud(115200))
+    }
+
     @Test fun `diagnostic stages distinguish command phases without inventing baud switches`() {
         val switched = Um980BaudTransitionPlan.build(230400, 921600,
             listOf("UNLOG COM1"), listOf("CONFIG COM1 921600"), listOf("BESTNAVB COM1 1"))

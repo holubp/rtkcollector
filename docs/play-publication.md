@@ -22,6 +22,10 @@ Declare the following data handling based on current V1 behaviour:
   caster if GGA upload is enabled.
 - Files and docs: user-created session files, session archives and settings
   backups can be shared through Android share targets selected by the user.
+  Settings export excludes passwords unless explicitly selected. An opted-in
+  export is plaintext; a five-minute limit on opening the temporary share
+  cannot erase a recipient's copies. Automatic backup and device transfer are
+  excluded in the app configuration.
 - Device or other IDs: USB VID/PID, receiver identification and profile IDs are
   stored in session metadata/settings for app functionality.
 - Personal info/User IDs: NTRIP username may be stored locally and transmitted
@@ -104,6 +108,7 @@ Before upload:
    notification permission flow before Play upload.
 6. Verify a plain rover recording, rover + NTRIP recording, session ZIP share
    and settings backup import/export. Include real TLS correction intake and
-   TLS source upload with compatible casters.
+   TLS source upload with compatible casters. Test password-free and consented
+   password restore to a fresh installation, including an expired share URI.
 7. Confirm `third-party-licenses.md`, `../PRIVACY.md`, `../SECURITY.md` and
    Play Data safety answers match the shipped build.

@@ -1,6 +1,8 @@
 package org.rtkcollector.app.usb
 
 import android.hardware.usb.UsbDevice
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.withLock
 
 data class UsbDeviceSummary(
     val deviceName: String,
@@ -26,4 +28,137 @@ data class UsbSerialOpenOptions(
     val baudRate: Int,
     val readTimeoutMillis: Int = 1000,
     val writeTimeoutMillis: Int = 2000,
-)
+) {
+    init { require(readTimeoutMillis > 0 && writeTimeoutMillis > 0) }
+}
+
+/** IN and OUT may proceed together. A queued close must not be starved by the next transfer. */
+internal class UsbIoGate {
+    private val lock = ReentrantReadWriteLock(true)
+    fun <T> transfer(block: () -> T): T = lock.readLock().withLock(block)
+    fun <T> exclusive(block: () -> T): T = lock.writeLock().withLock(block)
+
+    fun retire(timeoutMillis: Long, close: () -> Unit) {
+        val exclusive = lock.writeLock()
+        check(exclusive.tryLock(timeoutMillis, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+            "USB operation is still in progress; handle retirement must be retried."
+        }
+        try { close() } finally { exclusive.unlock() }
+    }
+}
+
+/**
+ * Android has one completion queue for both directions. Either waiter can reap the
+ * other request. Never hold the submission/cancellation monitor in requestWait.
+ */
+internal class UsbCompletionQueue<T : Any>(
+    private val waitNext: (Long) -> T?,
+    private val cancel: (T) -> Unit,
+) {
+    private class Ticket {
+        var submitted = false
+        var cancelling = false
+        @Volatile var done = false
+    }
+
+    private val pending = mutableMapOf<T, Ticket>()
+    private val cancelling = mutableMapOf<T, java.util.concurrent.CountDownLatch>()
+    private val reaper = java.util.concurrent.locks.ReentrantLock(true)
+    private var stopped = false
+
+    fun cancelAll() = synchronized(pending) {
+        stopped = true
+        pending.forEach { (request, ticket) -> cancelOnce(request, ticket) }
+    }
+
+    private fun cancelOnce(request: T, ticket: Ticket) {
+        if (ticket.submitted && !ticket.cancelling && !ticket.done) {
+            ticket.cancelling = true
+            val finished = java.util.concurrent.CountDownLatch(1)
+            cancelling[request] = finished
+            // A driver can wait for URB termination in cancel. Keep both the waiter and Stop free.
+            Thread({
+                try { runCatching { cancel(request) } } finally {
+                    synchronized(pending) { cancelling.remove(request); finished.countDown() }
+                }
+            }, "rtkcollector-usb-cancel").apply { isDaemon = true; start() }
+        }
+    }
+
+    fun awaitCancellation(request: T, timeoutMillis: Long): Boolean {
+        val finished = synchronized(pending) { cancelling[request] } ?: return true
+        return finished.await(timeoutMillis, java.util.concurrent.TimeUnit.MILLISECONDS)
+    }
+
+    fun requireRetirable() = synchronized(pending) {
+        check(pending.isEmpty() && cancelling.isEmpty()) { "USB cancellation is still active; retry retirement." }
+    }
+
+    private fun deliver(request: T) = synchronized(pending) {
+        checkNotNull(pending[request]) { "Unknown USB completion." }.done = true
+    }
+
+    // A disconnect can signal hangup and readiness together. Reap any already completed
+    // requests for either direction before declaring the remaining tickets lost.
+    private fun drainReady() {
+        repeat(synchronized(pending) { pending.size }) {
+            val completed = runCatching { waitNext(0L) }.getOrNull() ?: return
+            deliver(completed)
+        }
+    }
+
+    private fun cancelAndDrain(request: T, ticket: Ticket) {
+        cancelAll()
+        // Cancellation itself can make a partial completion visible. Keep the ticket
+        // registered and give both directions access to the reaper between waits.
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(250)
+        do {
+            reaper.withLock { drainReady() }
+            if (ticket.done) return
+            // Even a returned cancel call can mean "not cancelled". Only a completion
+            // proves that the buffer is ready. Don't spin on a disconnected device.
+            java.util.concurrent.locks.LockSupport.parkNanos(10_000_000L)
+        } while (System.nanoTime() < deadline)
+        reaper.withLock { drainReady() }
+    }
+
+    fun transfer(request: T, timeoutMillis: Int, submit: () -> Boolean) {
+        check(awaitCancellation(request, 250)) { "Previous USB cancellation is still active." }
+        val ticket = Ticket()
+        synchronized(pending) {
+            check(!stopped && request !in pending) { "USB request is unavailable." }
+            pending[request] = ticket
+        }
+        try {
+            check(submit()) { "USB request submission failed." }
+            synchronized(pending) {
+                ticket.submitted = true
+                if (stopped) cancelOnce(request, ticket)
+            }
+            val started = System.nanoTime()
+            while (!ticket.done) {
+                reaper.withLock {
+                    if (ticket.done) return@withLock
+                    val remaining = timeoutMillis - (System.nanoTime() - started) / 1_000_000L
+                    if (remaining <= 0) {
+                        synchronized(pending) { cancelOnce(request, ticket) }
+                        check(remaining > -250) { "USB cancellation did not complete." }
+                    }
+                    val completed = try {
+                        waitNext(if (remaining > 0) minOf(remaining, 25L) else 25L)
+                    } catch (_: java.util.concurrent.TimeoutException) {
+                        return@withLock
+                    }
+                    deliver(checkNotNull(completed) { "USB completion failed." })
+                }
+            }
+        } catch (failure: Throwable) {
+            // Never reuse a buffer if the corresponding request was not returned.
+            if (!ticket.submitted) throw failure
+            cancelAndDrain(request, ticket)
+            if (!ticket.done) throw failure
+        } finally {
+            synchronized(pending) { pending.remove(request) }
+        }
+    }
+}

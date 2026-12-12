@@ -12,8 +12,16 @@ If a receiver or storage operation is slow to finish, the app remains
 before starting another recording. Existing files are preserved, and genuine
 storage failures are reported. Deliberate Stop flushes accepted receiver bytes;
 force-stopping the app, power loss or Android killing the process can still lose
-unflushed bytes. Minimal logs retain startup stages and failure details without
+bytes still in the receiver, USB, operating system or storage provider. A
+completed raw append does not wait in an app buffer. A shutdown script that
+takes longer than ten seconds is reported and no further commands are started.
+Minimal logs retain startup stages and failure details without
 requiring Verbose or Debug logging.
+
+After a disconnect, reconnect the same receiver. If several identical USB
+receivers are attached, the app uses the original serial number when available.
+If it cannot identify the receiver, disconnect the others and grant access.
+Without a serial number the app can distinguish attachments, not physical units.
 
 RtkCollector V1 is an Android companion for external USB GNSS receivers. It
 records the receiver byte stream, routes NTRIP corrections, helps configure
@@ -806,7 +814,26 @@ Plaintext password export is off by default and requires explicit user selection
 Settings backup share files are temporary cache artifacts and include redacted
 or plaintext-password JSON in the filename; plaintext-exported backups are
 marked with `-plaintext-passwords-<epoch>`. They are deleted on a best-effort
-basis after launching Android's share sheet.
+basis. Open the share within five minutes. A new app process may already
+have removed a previous password share. Export again if necessary.
+
+To move accounts to another phone:
+
+1. Back up the destination's settings first. Import replaces the included
+   profiles; their old passwords are not reused.
+2. On the old phone, select **Include plaintext NTRIP passwords** only for
+   a transfer you control. Anyone with the JSON can read these passwords.
+   Otherwise plan to re-enter them. Android's device backup is not a way to
+   transfer the app's Keystore key.
+3. Open the JSON on the new phone, inspect the preview and confirm. Re-select
+   Android folders, check the selected profile and test each connection.
+   Delete all plaintext copies from both devices and the transfer service.
+
+Password fields start empty even for saved accounts. Leave the field blank
+to keep a saved password on the same server and account. Enter a replacement
+to repair an unreadable entry, or select **Clear saved password**. Changing
+host, port, account or transport requires a replacement or explicit clearing.
+Save changed caster settings before refreshing mountpoints.
 
 Settings import is available through Android content/share intents. The app
 accepts JSON content, validates structure and references, shows a preview, and
@@ -820,8 +847,10 @@ ignored remain recoverable rather than being activated silently. Ambiguous
 caster relationships or old selection policies require review before that route
 is used. The app does not guess where credentials should be sent.
 
-Imports and upgrades stage credentials before publishing the new profile graph.
-An interrupted change recovers a consistent committed graph. If storage,
+Restore first publishes profiles without usable imported passwords. Only
+after secure storage succeeds are those passwords activated. A failed
+password restore can therefore leave profiles installed but needing password
+entry. An interrupted change recovers a consistent committed graph. If storage,
 Keystore access or folder permissions are unavailable, affected operations stay
 blocked with an actionable message; the app does not silently replace your
 configuration with defaults. Missing passwords can be supplied in their owning

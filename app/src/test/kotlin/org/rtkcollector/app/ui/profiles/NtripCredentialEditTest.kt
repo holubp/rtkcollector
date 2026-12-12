@@ -6,6 +6,36 @@ import org.rtkcollector.app.profile.NtripCasterProfile
 import org.rtkcollector.app.profile.NtripCasterUploadProfile
 
 class NtripCredentialEditTest {
+    @Test fun `save and refresh compare canonical authorities not Unicode case folding`() {
+        val values = mapOf("host" to "\u0131.example", "port" to "443", "username" to "alice",
+            "transportMode" to "TLS", "clearPassword" to "false")
+        assertFalse(sameCredentialOwner(values, "i.example", 443, "alice", "TLS"))
+        assertThrows(IllegalArgumentException::class.java) {
+            credentialSubmission(values, "i.example", 443, "alice", "TLS")
+        }
+        assertTrue(sameCredentialOwner(values + ("host" to "I.EXAMPLE"), "i.example", 443, "alice", "TLS"))
+    }
+
+    @Test fun `saved password cannot silently follow another host port username or transport`() {
+        val form = mapOf("host" to "GNSS.invalid", "port" to "443", "username" to "alice",
+            "transportMode" to "TLS", "password" to "", "clearPassword" to "false")
+        fun edit(values: Map<String, String>) = credentialSubmission(values, "gnss.invalid", 443, "alice", "TLS")
+        assertNull(edit(form))
+        for (change in listOf("host" to "other.invalid", "port" to "2101", "username" to "bob",
+            "transportMode" to "PLAINTEXT")) {
+            assertThrows(IllegalArgumentException::class.java) { edit(form + change) }
+            assertEquals(" replacement ", edit(form + change + ("password" to " replacement ")))
+            assertEquals("", edit(form + change + ("clearPassword" to "true")))
+            assertEquals("", edit((form - "clearPassword") + change))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            edit(form + mapOf("clearPassword" to "true", "password" to "ambiguous"))
+        }
+        val fields = credentialEditorFields("Source password", true)
+        assertTrue(fields.single { it.secret }.value.isEmpty())
+        assertTrue(fields.single { it.boolean }.key == "clearPassword")
+    }
+
     @Test fun `invalid correction owner does not touch secret storage`() {
         var writes = 0
         assertThrows(IllegalArgumentException::class.java) {

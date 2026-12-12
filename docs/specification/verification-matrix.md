@@ -5,6 +5,9 @@ trusted passing receipt has been enrolled; it is not a claim that no local test
 has ever executed. Timestamps on pending/blocked entries are ledger assessments,
 not execution receipts. Source-local results and release prerequisites are recorded
 in the RC10 plan and release record; unexecuted device/provider evidence stays open.
+The [recording and credential safety audit](../superpowers/plan-status.md#recording-and-credential-safety-audit)
+lists current regression coverage and outstanding hardware and migration checks.
+Local results do not replace trusted evidence receipts.
 
 | Requirement | Verification | Evidence | Evidence state | Status | Verified at | Notes |
 | --- | --- | --- | --- | --- | --- | --- |

@@ -188,6 +188,12 @@ unchanged.
   stopping file IO. Use cooperative cancellation and off-main USB cancellation.
   App-private append streams must tolerate Android 10 interruption semantics;
   keep an explicit old-Android channel negative control in regression tests.
+- Never close a USB handle under an in-flight native operation. Bound the
+  wait, retain ownership and retry. A stalled advisory queue alone is not
+  evidence of a bad receiver. Verify multi-packet replies and reconnect identity.
+- Never prefill decrypted NTRIP passwords into editors. Check the same canonical
+  endpoint for Save and Refresh. Exercise export through preview and confirmation,
+  including disarmed restore after Keystore failure and expired share access.
 - UI code should be thin: collect user intent, display state and send explicit
   start/stop commands.
 - Compose UI work must keep Menu and Start/Stop outside scrollable content so

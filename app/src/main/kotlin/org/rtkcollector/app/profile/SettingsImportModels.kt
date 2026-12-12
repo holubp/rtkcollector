@@ -8,6 +8,28 @@ import java.util.UUID
 
 const val MAX_SETTINGS_IMPORT_BYTES: Int = 2 * 1024 * 1024
 
+/** Preflight using a destination without any locally retained profiles or folder grants. */
+internal fun SettingsBackupFile.portableJson(): String {
+    val text = toJson().toString()
+    val verified = validateSettingsImportJson(text)
+    require(verified is SettingsImportValidationResult.Valid &&
+        verified.backup.plaintextPasswordsBySecretId == plaintextPasswordsBySecretId) {
+        (verified as? SettingsImportValidationResult.Invalid)?.message ?: "Backup password verification failed."
+    }
+    val restored = settingsBackupImportPlan(verified.backup, emptySet()).backup
+    require(restored.plaintextPasswordsBySecretId.values.sorted() == plaintextPasswordsBySecretId.values.sorted()) {
+        "Not all NTRIP credentials would be restored. Check the owning profiles."
+    }
+    return text
+}
+
+private fun SettingsBackupFile.requireBoundedRecoveryGraph() {
+    val routes = ntripMountpointProfiles.size.toLong() + storageProfiles.size + ntripCasterUploadProfiles.size
+    require(settingsSets.size * routes <= 100_000L) {
+        "Too many settings and route combinations. Split the backup before importing."
+    }
+}
+
 data class SettingsImportSummary(
     val commandProfileCount: Int,
     val usbBaudProfileCount: Int,
@@ -86,7 +108,7 @@ internal fun restoreProfilesThenCredentials(
         )) },
         plaintextPasswordsBySecretId = emptyMap(),
     )
-    publishProfiles(disarmed)
+    publishProfiles(disarmed.withCredentialReview())
     if (passwords.isEmpty()) return SecretStoreImportOutcome.STORED
     try {
         persistPasswords(passwords)
@@ -127,6 +149,8 @@ sealed class SettingsImportValidationResult {
     data class Valid(
         val backup: SettingsBackupFile,
         val summary: SettingsImportSummary,
+        // A preview can materialize legacy overrides and strip permissions. Never import that projection.
+        val sourceForConfirmation: SettingsBackupFile = backup,
     ) : SettingsImportValidationResult()
 
     data class Invalid(val message: String) : SettingsImportValidationResult()
@@ -187,7 +211,7 @@ fun validateSettingsImportJson(text: String): SettingsImportValidationResult {
     val backup = runCatching { SettingsBackupFile.fromJson(json) }
         .getOrElse {
             return SettingsImportValidationResult.Invalid(
-                it.message ?: "This JSON file is not a RtkCollector settings backup.",
+                "The settings backup contains invalid profile data.",
             )
         }
     if (backup.settingsSets.isEmpty()) {
@@ -270,12 +294,15 @@ fun settingsBackupImportPlan(
     idFactory: SettingsImportIdFactory = collisionResistantSettingsImportIdFactory,
     retainedUploadProfiles: List<NtripCasterUploadProfile> = emptyList(),
 ): SettingsBackupImportPlan {
+    // Bound the cross-product before materialising dormant routes from an external file.
     validateRetainedOptionalProfileReferences(backup, retainedProfileIds)?.let { error ->
         throw IllegalArgumentException(error)
     }
     val uploadIncluded = SettingsBackupProfileFamily.NTRIP_CASTER_UPLOAD in backup.includedProfileFamilies
     val materializationInput = if (uploadIncluded) backup else backup.copy(ntripCasterUploadProfiles = retainedUploadProfiles)
+    materializationInput.requireBoundedRecoveryGraph()
     val complete = planLegacyProfileOwnership(materializationInput)
+    complete.requireBoundedRecoveryGraph()
     val materializedBackup = if (uploadIncluded) complete else complete.copy(
         ntripCasterUploadProfiles = complete.ntripCasterUploadProfiles.filter { candidate ->
             retainedUploadProfiles.none { it.id == candidate.id }
@@ -352,28 +379,44 @@ fun settingsBackupImportPlan(
         sanitized.storageProfiles.filter { it.requiresTreeReselection }.forEach {
             add(ActiveSetupOptionKey.STORAGE, "treeUri", MigrationReviewReason.SAF_RESELECTION, it.id)
         }
-        sanitized.ntripMountpointProfiles.forEach { mount ->
-            sanitized.ntripCasterProfiles.firstOrNull { it.id == mount.casterProfileId }?.let { caster ->
-                if (caster.secretId !in sanitized.plaintextPasswordsBySecretId) add(ActiveSetupOptionKey.NTRIP_MOUNTPOINT,
-                    "secretId", MigrationReviewReason.MISSING_CREDENTIAL, mount.id)
-            }
-        }
-        sanitized.ntripCasterUploadProfiles.forEach { upload ->
-            if (upload.secretId !in sanitized.plaintextPasswordsBySecretId) add(ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD,
-                "secretId", MigrationReviewReason.MISSING_CREDENTIAL, upload.id)
-        }
         recovery[set.id] = record.copy(issues = issues.distinct(), reviewReasons = record.reviewReasons + issues.mapNotNull { it.reason })
     }
     return SettingsBackupImportPlan(
-        backup = sanitized.copy(migrationRecovery = recovery),
+        backup = sanitized.copy(migrationRecovery = recovery).withCredentialReview(),
         safTreeUriReselectionCount = reselectionCount,
     )
+}
+
+private fun SettingsBackupFile.withCredentialReview(): SettingsBackupFile {
+    val owners = ntripCasterProfiles.associateBy { it.id }
+    val anonymous = hashSetOf<String>()
+    val missing = mutableListOf<MigrationReviewIssue>()
+    fun missingFor(key: ActiveSetupOptionKey, id: String) {
+        missing += MigrationReviewIssue(key, "secretId", LegacyFieldDisposition.UNCERTAIN,
+            MigrationReviewReason.MISSING_CREDENTIAL, id)
+    }
+    for (mount in ntripMountpointProfiles) {
+        val owner = owners[mount.casterProfileId] ?: continue
+        if (owner.username.isBlank()) anonymous += mount.id
+        else if (owner.secretId !in plaintextPasswordsBySecretId)
+            missingFor(ActiveSetupOptionKey.NTRIP_MOUNTPOINT, mount.id)
+    }
+    for (upload in ntripCasterUploadProfiles) {
+        if (upload.secretId !in plaintextPasswordsBySecretId)
+            missingFor(ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD, upload.id)
+    }
+    return copy(migrationRecovery = migrationRecovery.mapValues { (_, prior) ->
+        val record = prior.withoutAnonymousGaps(anonymous)
+        if (missing.isEmpty()) record else record.copy(issues = (record.issues + missing).distinct(),
+            reviewReasons = record.reviewReasons + MigrationReviewReason.MISSING_CREDENTIAL)
+    })
 }
 
 fun SettingsImportValidationResult.sanitizedForPersistedSafWriteAccess(
     persistedSafTreeUrisWithWriteAccess: Set<String>,
     retainedProfileIds: RetainedSettingsProfileIds = RetainedSettingsProfileIds(),
     idFactory: SettingsImportIdFactory = collisionResistantSettingsImportIdFactory,
+    retainedUploadProfiles: List<NtripCasterUploadProfile> = emptyList(),
 ): SettingsImportValidationResult =
     when (this) {
         SettingsImportValidationResult.Loading,
@@ -381,10 +424,11 @@ fun SettingsImportValidationResult.sanitizedForPersistedSafWriteAccess(
         -> this
         is SettingsImportValidationResult.Valid -> {
             val plan = settingsBackupImportPlan(
-                backup = backup,
+                backup = sourceForConfirmation,
                 persistedSafTreeUrisWithWriteAccess = persistedSafTreeUrisWithWriteAccess,
                 retainedProfileIds = retainedProfileIds,
                 idFactory = idFactory,
+                retainedUploadProfiles = retainedUploadProfiles,
             )
             copy(
                 backup = plan.backup,
@@ -626,9 +670,9 @@ private fun profilePassword(
 ): String? {
     if (profileOwnedSecretId in passwords) return passwords.getValue(profileOwnedSecretId)
     if (profileOwnedSecretId.isNotBlank() && !allowLegacyAliases) return null
-    return legacySecretIds
-        .firstOrNull { secretId -> secretId.isNotBlank() && secretId in passwords }
-        ?.let(passwords::getValue)
+    val candidates = legacySecretIds.filter(String::isNotBlank).mapNotNull(passwords::get).distinct()
+    require(candidates.size <= 1) { "Conflicting legacy NTRIP passwords. Resolve the duplicate entries before importing." }
+    return candidates.singleOrNull()
 }
 
 private fun NtripCasterUploadOverride.hasEffectiveEndpointOrCredentialOverride(): Boolean =
@@ -807,6 +851,7 @@ fun readSettingsImportText(
         while (true) {
             val read = input.read(buffer)
             if (read < 0) break
+            require(read > 0) { "Settings backup provider returned no data." }
             output.write(buffer, 0, read)
             if (output.size() > maxBytes) error("Settings backup is too large.")
         }

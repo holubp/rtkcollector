@@ -6,6 +6,8 @@ import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
+import android.hardware.usb.UsbRequest
+import java.nio.ByteBuffer
 import org.rtkcollector.core.transport.SerialTransport
 import kotlin.math.min
 
@@ -14,11 +16,13 @@ class AndroidUsbSerialTransport(
     private val device: UsbDevice,
     private val options: UsbSerialOpenOptions,
 ) : SerialTransport {
+    private val io = UsbIoGate()
     @Volatile private var connection: UsbDeviceConnection? = null
     @Volatile private var ready = false
     private var claimedInterface: UsbInterface? = null
-    private var inEndpoint: UsbEndpoint? = null
-    private var outEndpoint: UsbEndpoint? = null
+    @Volatile private var completions: UsbCompletionQueue<UsbRequest>? = null
+    private var input: EndpointTransfer? = null
+    private var output: EndpointTransfer? = null
     private var ftdiMode: Boolean = false
     private var inMaxPacketSize: Int = 64
 
@@ -27,8 +31,8 @@ class AndroidUsbSerialTransport(
 
     internal val hasPendingConnection: Boolean get() = connection != null
 
-    override fun open() {
-        if (isOpen) return
+    override fun open() = io.exclusive {
+        if (isOpen) return@exclusive
         if (hasPendingConnection) close()
         val selected = selectEndpoint(device) ?: error("No usable USB serial IN endpoint found.")
         val opened = usbManager.openDevice(device) ?: error("Unable to open USB device.")
@@ -38,9 +42,11 @@ class AndroidUsbSerialTransport(
                 "Unable to claim USB interface ${selected.usbInterface.id}."
             }
             claimedInterface = selected.usbInterface
-            inEndpoint = selected.inEndpoint
-            outEndpoint = selected.outEndpoint
-            inMaxPacketSize = selected.inEndpoint.maxPacketSize.coerceAtLeast(64)
+            val queue = UsbCompletionQueue<UsbRequest>({ opened.requestWait(it) }, { it.cancel() })
+            completions = queue
+            input = EndpointTransfer(opened, selected.inEndpoint, queue, 16 * 1024)
+            output = selected.outEndpoint?.let { EndpointTransfer(opened, it, queue, MAX_WRITE_CHUNK) }
+            inMaxPacketSize = selected.inEndpoint.maxPacketSize.takeIf { it > 0 } ?: 64
             ftdiMode = device.vendorId == FTDI_VENDOR_ID
             if (ftdiMode) configureFtdi(opened, selected.usbInterface.id, options.baudRate)
             check(connection === opened) { "USB connection closed during initialization." }
@@ -52,8 +58,17 @@ class AndroidUsbSerialTransport(
     }
 
     override fun close() {
+        // A late open is retired again after the producer barrier.
+        if (connection == null) return
+        ready = false
+        completions?.cancelAll()
+        io.retire(maxOf(options.readTimeoutMillis, options.writeTimeoutMillis) + 250L) { closeHandle() }
+    }
+
+    private fun closeHandle() {
         ready = false
         val opened = connection ?: return
+        completions?.requireRetirable()
         val iface = claimedInterface
         val releaseFailure = if (iface != null) runCatching { opened.releaseInterface(iface) }.exceptionOrNull() else null
         try { opened.close() } catch (failure: Throwable) {
@@ -63,34 +78,32 @@ class AndroidUsbSerialTransport(
         if (connection === opened) {
             connection = null
             claimedInterface = null
-            inEndpoint = null
-            outEndpoint = null
+            completions = null
+            try { input?.close() } finally { output?.close() }
+            input = null
+            output = null
         }
     }
 
-    override fun readAvailable(maxBytes: Int): ByteArray {
+    override fun readAvailable(maxBytes: Int): ByteArray = io.transfer {
         require(maxBytes > 0) { "maxBytes must be positive" }
-        val opened = connection ?: error("USB serial transport is not open.")
-        val endpoint = inEndpoint ?: error("USB serial IN endpoint is not open.")
-        val buffer = ByteArray(maxBytes)
-        val count = opened.bulkTransfer(endpoint, buffer, buffer.size, options.readTimeoutMillis)
-        if (count < 0) {
-            error("USB serial read failed.")
-        }
-        if (count == 0) return byteArrayOf()
-        val received = buffer.copyOf(count)
-        return if (ftdiMode) stripFtdiStatus(received, inMaxPacketSize) else received
+        check(ready) { "USB serial transport is not ready." }
+        val endpoint = checkNotNull(input) { "USB serial IN endpoint is not open." }
+        val bytes = endpoint.read(if (ftdiMode) maxBytes else min(maxBytes, inMaxPacketSize), options.readTimeoutMillis)
+        if (ftdiMode) stripFtdiStatus(bytes, bytes.size, inMaxPacketSize) else bytes
     }
 
     override fun write(bytes: ByteArray) {
         if (bytes.isEmpty()) return
-        val opened = connection ?: error("USB serial transport is not open.")
-        val endpoint = outEndpoint ?: error("USB serial OUT endpoint is not available.")
+        val owner = connection ?: error("USB serial transport is not open.")
         var offset = 0
         while (offset < bytes.size) {
             val chunkSize = min(MAX_WRITE_CHUNK, bytes.size - offset)
-            val chunk = bytes.copyOfRange(offset, offset + chunkSize)
-            val written = opened.bulkTransfer(endpoint, chunk, chunk.size, options.writeTimeoutMillis)
+            val written = io.transfer {
+                check(ready && connection === owner) { "USB connection replaced during write." }
+                val endpoint = checkNotNull(output) { "USB serial OUT endpoint is not available." }
+                endpoint.write(bytes, offset, chunkSize, options.writeTimeoutMillis)
+            }
             if (written <= 0) {
                 error("USB serial write failed.")
             }
@@ -98,7 +111,45 @@ class AndroidUsbSerialTransport(
         }
     }
 
-    fun reconfigureBaud(baudRate: Int) {
+    /** One direct buffer per endpoint. Cancellation can race with a successful partial read. */
+    private class EndpointTransfer(
+        connection: UsbDeviceConnection,
+        endpoint: UsbEndpoint,
+        private val completions: UsbCompletionQueue<UsbRequest>,
+        capacity: Int,
+    ) {
+        private val buffer = ByteBuffer.allocateDirect(capacity)
+        private val request = UsbRequest()
+        init {
+            if (!request.initialize(connection, endpoint)) {
+                request.close()
+                error("Could not initialize USB endpoint request.")
+            }
+        }
+
+        @Synchronized fun read(maxBytes: Int, timeout: Int): ByteArray {
+            buffer.clear()
+            buffer.limit(min(maxBytes, buffer.capacity()))
+            completions.transfer(request, timeout) { request.queue(buffer) }
+            val received = ByteArray(buffer.position())
+            buffer.flip()
+            buffer.get(received)
+            return received
+        }
+
+        @Synchronized fun write(bytes: ByteArray, offset: Int, length: Int, timeout: Int): Int {
+            buffer.clear()
+            buffer.put(bytes, offset, length)
+            buffer.flip()
+            completions.transfer(request, timeout) { request.queue(buffer) }
+            return buffer.position()
+        }
+
+        fun close() = request.close()
+    }
+
+    fun reconfigureBaud(baudRate: Int) = io.exclusive {
+        check(ready) { "USB serial transport is not ready." }
         val opened = connection ?: error("USB serial transport is not open.")
         val iface = claimedInterface ?: error("USB serial interface is not open.")
         if (ftdiMode) {
@@ -189,20 +240,20 @@ class AndroidUsbSerialTransport(
             return selected
         }
 
-        private fun stripFtdiStatus(bytes: ByteArray, maxPacketSize: Int): ByteArray {
+        internal fun stripFtdiStatus(bytes: ByteArray, count: Int, maxPacketSize: Int): ByteArray {
             val packetSize = maxPacketSize.coerceAtLeast(64)
-            val payload = ArrayList<Byte>(bytes.size)
+            val payload = ByteArray(count - (count / packetSize) * 2 - min(2, count % packetSize))
             var offset = 0
-            while (offset < bytes.size) {
-                val packetLen = min(packetSize, bytes.size - offset)
+            var written = 0
+            while (offset < count) {
+                val packetLen = min(packetSize, count - offset)
                 if (packetLen > 2) {
-                    for (index in offset + 2 until offset + packetLen) {
-                        payload += bytes[index]
-                    }
+                    bytes.copyInto(payload, written, offset + 2, offset + packetLen)
+                    written += packetLen - 2
                 }
                 offset += packetLen
             }
-            return payload.toByteArray()
+            return payload
         }
 
         private fun ftdiBaudDivisor(baudRate: Int): Int {

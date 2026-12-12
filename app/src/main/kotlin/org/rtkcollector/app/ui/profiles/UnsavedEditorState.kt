@@ -9,6 +9,8 @@ data class UnsavedEditorState(
 
     val canLeaveWithoutPrompt: Boolean
         get() = !hasUnsavedChanges
+
+    override fun toString(): String = "UnsavedEditorState(hasUnsavedChanges=$hasUnsavedChanges)"
 }
 
 fun profileEditorFingerprint(values: Map<String, String>): String =

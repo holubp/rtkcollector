@@ -1,6 +1,36 @@
 # Superpowers Plan Status
 
-Last reviewed: 2026-11-02
+Last reviewed: 2026-12-12
+
+## Recording and credential safety audit
+
+Baseline RC13 (3977105). **Implemented, not field-tested**. Repairs keep the approved recording
+ownership, explicit transport selection and export consent model.
+
+| Scope | Implementation and checks | Remaining verification |
+| --- | --- | --- |
+| ARCH-RAW-001..004, ARCH-WRITER-001..003 | Direct RX writes, isolated sidecar buffering, bounded shutdown command admission; SessionWritersTest covers exact tails and interruption. | Kill during high-rate capture; compare app-private and SAF byte sequences. |
+| ANDROID-CAPTURE-001, ANDROID-STATE-002, ANDROID-USB-001..004 | Coalesced dashboard, parser progress fence, full-duplex USB retirement, identity and baud recovery. AdvisoryFanoutTest, ReceiverRecoveryOwnershipTest, StateBroadcastRateLimiterTest and maintenance probe tests. | Soak UM980/FTDI and u-blox with a hub reset, quiet intervals, deliberate Stop and delayed provider. Check raw bytes and alarm recovery, including background reconnect. |
+| SEC-SECRETS-001/002, SEC-SETTINGS-001 | Non-prefilled password edits, endpoint matching, no implicit device transfer, expiring read-only settings shares. NtripCredentialEditTest and SettingsBackupSharePolicyTest. | Verify Android Keystore loss, OEM transfer and recipient access across process death. |
+| SEC-IMPORT-001..006 | Original validated input retained through preview; restore preflight, anonymous routes and password re-entry after partial failures. SettingsImportModelsTest and LegacyProfileMigrationPlannerTest. | Transfer synthetic accounts between two installations, with and without passwords, legacy overrides and revoked SAF grants. |
+
+Follow-up review covers separate shutdown TX ownership, permission denial
+across ambiguous enumeration, processed input time versus parser lag, distinct
+loss/recovery snapshots, anonymous sources with dormant unreadable secrets and
+credential restore across Activity recreation and finish. A JVM halt without close or
+flush preserved all 1,244,006 synthetic bytes in the app-private writer test.
+Local JVM coverage includes cancellation racing USB submission, cross-endpoint
+completion, timeouts, lost advisory chunks and anonymous live source changes.
+The Termux suite covers additional detach cases: a pending completion, a
+completion arriving during cancellation, a delayed completion after cancel
+returns and an unresponsive cancellation callback. Android-only service and import tests
+are compile-checked locally; run those on a clean host. On hardware, compare
+the raw sequence at full data rate while correction TX and USB detach overlap;
+verify no stale data from the old handle is attributed to the next session.
+Use numbered synthetic receiver streams and disposable test accounts. No
+field, power-loss, provider or publication claim follows from local JVM tests.
+
+## Previous release notes
 
 Current Stop-dialog follow-up: **Implemented, not field-tested; updated RC12
 published.** Owner-approved replacement source `fa4c779`, stable build41534929128,

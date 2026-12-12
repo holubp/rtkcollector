@@ -7,6 +7,21 @@ import java.nio.file.Files
 import javax.xml.parsers.DocumentBuilderFactory
 
 class FileProviderPathsTest {
+    @Test fun `device transfer and cloud backup cannot copy keystore dependent preference data`() {
+        val manifest = TestFiles.locateProjectPath("src/main/AndroidManifest.xml").toFile().readText()
+        assertTrue(manifest.contains("android:allowBackup=\"false\""))
+        assertTrue(manifest.contains("android:dataExtractionRules=\"@xml/data_extraction_rules\""))
+        val rules = TestFiles.locateProjectPath("src/main/res/xml/data_extraction_rules.xml")
+        val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(rules.toFile())
+        for (mode in listOf("cloud-backup", "device-transfer")) {
+            val children = doc.getElementsByTagName(mode).item(0).childNodes
+            assertTrue((0 until children.length).map(children::item).any {
+                it.nodeName == "exclude" && it.attributes.getNamedItem("domain")?.nodeValue == "sharedpref" &&
+                    it.attributes.getNamedItem("path")?.nodeValue == "."
+            })
+        }
+    }
+
     @Test
     fun `file provider exposes temporary share zip cache directory`() {
         val xml = TestFiles.locateProjectPath("src/main/res/xml/file_paths.xml")

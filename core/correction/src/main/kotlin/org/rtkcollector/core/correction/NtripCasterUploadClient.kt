@@ -67,6 +67,8 @@ data class NtripSourceUploadRequest(
 ) {
     val normalizedMountpoint: String = normalizeSourceUploadMountpoint(mountpoint)
 
+    override fun toString(): String = "NtripSourceUploadRequest(redacted)"
+
     init {
         require(password.isNotBlank()) { "NTRIP v1 source upload requires a source password." }
         require(sourceAgent.isNotBlank()) { "NTRIP v1 source upload agent must not be blank." }

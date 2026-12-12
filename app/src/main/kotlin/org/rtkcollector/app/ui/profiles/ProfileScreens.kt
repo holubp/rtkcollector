@@ -892,6 +892,7 @@ fun ProfileEditorScreen(
                                 readOnly = field.readOnly,
                                 isError = field.hasError,
                                 secretHidden = field.secret && field.key !in visibleSecrets,
+                                secret = field.secret,
                             )
                             if (field.secret) {
                                 TextButton(

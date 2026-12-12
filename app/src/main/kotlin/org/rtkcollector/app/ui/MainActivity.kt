@@ -27,6 +27,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -121,6 +123,7 @@ import org.rtkcollector.app.profile.RetainedSettingsProfileIds
 import org.rtkcollector.app.profile.RtklibProfile
 import org.rtkcollector.app.profile.SatelliteTelemetryCapability
 import org.rtkcollector.app.profile.SettingsBackupFile
+import org.rtkcollector.app.profile.portableJson
 import org.rtkcollector.app.profile.SettingsBackupProfileFamily
 import org.rtkcollector.app.profile.SettingsImportValidationResult
 import org.rtkcollector.app.profile.SettingsSetExportOptions
@@ -156,8 +159,9 @@ import org.rtkcollector.app.recording.ProcessReceiverConnectionOwnership
 import org.rtkcollector.app.recording.RunningSetupSnapshot
 import org.rtkcollector.app.recording.SetupPatchRequest
 import org.rtkcollector.app.profile.isOptionLocked
-import org.rtkcollector.app.profile.ntripCasterUploadSecretId
-import org.rtkcollector.app.profile.ntripCasterSecretId
+import org.rtkcollector.app.ui.profiles.credentialEditorFields
+import org.rtkcollector.app.ui.profiles.credentialSubmission
+import org.rtkcollector.app.ui.profiles.sameCredentialOwner
 import org.rtkcollector.app.profile.ntripTlsVerificationFromStorage
 import org.rtkcollector.app.profile.readSettingsImportText
 import org.rtkcollector.app.profile.renameProfile
@@ -281,14 +285,15 @@ import org.rtkcollector.core.correction.NtripTlsVerification
 import org.rtkcollector.core.correction.NtripTransportMode
 import org.rtkcollector.core.rtklib.RtklibNativeBridge
 import org.rtkcollector.core.rtklib.RtklibPostprocessMode
-import org.rtkcollector.app.share.isSettingsBackupCacheFile
+import org.rtkcollector.app.share.cleanSettingsShares
+import org.rtkcollector.app.share.SETTINGS_SHARE_LIFETIME_MS
 import org.rtkcollector.app.share.settingsBackupFileName
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
+import org.rtkcollector.app.receiver.awaitUm980Reply
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -297,8 +302,8 @@ import java.nio.file.Paths
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val TEMP_SHARE_ZIP_CLEANUP_DELAY_MILLIS = 60L * 60L * 1000L
-private const val SETTINGS_BACKUP_SHARE_CLEANUP_DELAY_MILLIS = 5L * 60L * 1000L
-private const val SETTINGS_BACKUP_CACHE_TTL_MILLIS = 30L * 60L * 1000L
+private val settingsShareLock = Any()
+private var settingsShareCacheOpened = false
 private const val PERSISTENT_RECEIVER_COMMAND_DELAY_MILLIS = 100L
 private const val PERSISTENT_RECEIVER_SAVE_OK_TIMEOUT_MILLIS = 3_000L
 private const val DEVICE_CONSOLE_PERMISSION_REQUIRED = "USB permission is required before opening the device console."
@@ -336,16 +341,51 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class PendingSettingsImport(
+internal data class PendingSettingsImport(
     val source: String,
     val result: SettingsImportValidationResult,
     val returnScreen: AppScreen,
 )
 
-private data class SettingsImportOutcome(
+internal data class SettingsImportOutcome(
     val safTreeUriReselectionCount: Int,
     val secretStoreOutcome: SecretStoreImportOutcome,
 )
+
+/** A confirmed transaction outlives its Activity. Only its non-secret notice survives completion. */
+internal object SettingsImportOperation {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    var notice by mutableStateOf<PendingSettingsImport?>(null)
+        private set
+    var busy by mutableStateOf(false)
+        private set
+    var completed by mutableStateOf<Result<SettingsImportOutcome>?>(null)
+        private set
+
+    fun confirm(returnScreen: AppScreen = AppScreen.HOME, transaction: () -> SettingsImportOutcome) {
+        if (notice != null) return
+        busy = true
+        notice = PendingSettingsImport("Settings backup", SettingsImportValidationResult.Loading, returnScreen)
+        scope.launch {
+            completed = withContext(Dispatchers.IO) {
+                runCatching(transaction).recoverCatching { failure ->
+                    val message = when (failure) {
+                        is org.rtkcollector.app.profile.GraphRecoveryException ->
+                            "Settings recovery is uncertain. Check profiles and credentials before use."
+                        else -> "Settings backup could not be imported. Check the original backup and try again."
+                    }
+                    throw IllegalStateException(message)
+                }
+            }
+        }
+    }
+
+    fun consumed(warning: String?) {
+        notice = warning?.let { notice?.copy(result = SettingsImportValidationResult.Invalid(it)) }
+        completed = null
+        busy = false
+    }
+}
 
 private data class PendingStorageFolderSelection(
     val target: ProfileEditorTarget,
@@ -516,10 +556,16 @@ fun RtkCollectorApp(
     var includePlaintextPasswordsInBackup by remember { mutableStateOf(false) }
     var zipProgressText by remember { mutableStateOf<String?>(null) }
     var sessionProgressFraction by remember { mutableStateOf<Float?>(null) }
+    val importOperation = SettingsImportOperation
     var pendingSettingsImport by remember { mutableStateOf<PendingSettingsImport?>(null) }
     var pendingStorageFolderSelection by remember { mutableStateOf<PendingStorageFolderSelection?>(null) }
     var settingsImportRequestId by remember { mutableStateOf(0) }
     val settingsImportScope = rememberCoroutineScope()
+    val importingSettings = importOperation.busy
+    var exportingSettings by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { runCatching { settingsShareDirectory(context) } }
+    }
     var sessionBrowserState by remember { mutableStateOf(SessionBrowserState()) }
     var pendingNmeaSources by remember { mutableStateOf<List<SessionNmeaSource>>(emptyList()) }
     var pendingNmeaEntries by remember { mutableStateOf<List<SessionBrowserEntry>>(emptyList()) }
@@ -568,6 +614,7 @@ fun RtkCollectorApp(
     var fixedBaseProfileSelectionMode by remember { mutableStateOf<FixedBaseProfileSelectionMode?>(null) }
     var showReapplySettingsDialog by remember { mutableStateOf(false) }
     fun stageSettingsImport(uri: Uri) {
+        if (importOperation.notice != null) return
         val requestId = settingsImportRequestId + 1
         val returnScreen = screen
         settingsImportRequestId = requestId
@@ -576,6 +623,7 @@ fun RtkCollectorApp(
             result = SettingsImportValidationResult.Loading,
             returnScreen = returnScreen,
         )
+        val loading = pendingSettingsImport
         settingsImportScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -583,12 +631,13 @@ fun RtkCollectorApp(
                         .sanitizedForPersistedSafWriteAccess(
                             persistedSafTreeUrisWithWriteAccess = context.persistedSafTreeUrisWithWriteAccess(),
                             retainedProfileIds = profileStore.retainedSettingsProfileIds(),
+                            retainedUploadProfiles = profileStore.ntripCasterUploadProfiles(),
                         )
                 }.getOrElse { error ->
                     SettingsImportValidationResult.Invalid(error.message ?: "Settings backup could not be read.")
                 }
             }
-            if (settingsImportRequestId == requestId) {
+            if (settingsImportRequestId == requestId && pendingSettingsImport === loading) {
                 pendingSettingsImport = PendingSettingsImport(
                     source = uri.toString(),
                     result = result,
@@ -818,7 +867,8 @@ fun RtkCollectorApp(
                     )
                 }
                 val retry: (SetupPatchRequest) -> Intent = { attempt ->
-                    val password = caster.secretId.takeIf(String::isNotBlank)?.let(secretStore::getPassword)
+                    val password = caster.secretId.takeIf { caster.username.isNotBlank() && it.isNotBlank() }
+                        ?.let(secretStore::getPassword)
                     val token = RecordingSetupBridge.stageSourceUpdate(attempt, selectedSet.id, profile, caster, password)
                     Intent(context, RecordingForegroundService::class.java)
                         .setAction(RecordingForegroundService.ACTION_UPDATE_NTRIP)
@@ -1550,66 +1600,78 @@ fun RtkCollectorApp(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background,
         ) {
-            pendingSettingsImport?.let { pendingImport ->
+            (importOperation.notice ?: pendingSettingsImport)?.let { pendingImport ->
+                val valid = pendingImport.result as? SettingsImportValidationResult.Valid
+                LaunchedEffect(importOperation.completed) {
+                    val imported = importOperation.completed ?: return@LaunchedEffect
+                    var warning: String? = null
+                    imported.mapCatching { outcome ->
+                        val updatedSelectedSettingsSetId = profileStore.selectedSettingsSetId()
+                        val updatedSettingsSets = profileStore.settingsSets()
+                        val updatedSelectedWorkflowId = profileStore.selectedWorkflowId()
+                        settingsSets = updatedSettingsSets
+                        selectedSettingsSetId = updatedSelectedSettingsSetId
+                        selectedWorkflowId = updatedSelectedWorkflowId
+                        val planned = profileStore.plannedDashboardState(
+                            updatedSettingsSets,
+                            updatedSelectedSettingsSetId,
+                            updatedSelectedWorkflowId,
+                            baseCoordinateStore.coordinates(),
+                        )
+                        plannedState = planned
+                        state = state.withPlannedConfiguration(planned)
+                        profileRevision++
+                        pendingSettingsImport = null
+                        screen = pendingImport.returnScreen
+                        val totalSafTreeUriReselectionCount = outcome.safTreeUriReselectionCount
+                        val storageMessage = if (totalSafTreeUriReselectionCount == 0) {
+                            "Settings backup imported."
+                        } else {
+                            "Settings backup imported. Select ${
+                                if (totalSafTreeUriReselectionCount == 1) "the Android folder" else "Android folders"
+                            } again before use."
+                        }
+                        val failure = outcome.secretStoreOutcome.userMessage
+                        if (failure == null) {
+                            Toast.makeText(context, storageMessage, Toast.LENGTH_LONG).show()
+                        } else {
+                            warning = if (totalSafTreeUriReselectionCount == 0) failure else "$storageMessage $failure"
+                        }
+                    }.onFailure {
+                        warning = imported.exceptionOrNull()?.message
+                            ?: imported.getOrNull()?.secretStoreOutcome?.userMessage
+                            ?: "Settings could not be refreshed after import. Restart and check the restored profiles."
+                    }
+                    importOperation.consumed(warning)
+                }
                 SettingsImportScreen(
                     source = pendingImport.source,
                     result = pendingImport.result,
+                    importing = importingSettings,
                     recordingActive = state.isRecording || startInProgress,
                     onImport = {
                         if (!canChangeActiveSetup(state.isRecording, startInProgress)) {
                             Toast.makeText(context, "Stop recording before importing settings.", Toast.LENGTH_LONG).show()
                         } else {
-                            val valid = pendingImport.result as? SettingsImportValidationResult.Valid
                             if (valid != null) {
-                                runCatching {
-                                    importSettingsBackup(context, valid.backup)
-                                }.onSuccess { outcome ->
-                                    val updatedSelectedSettingsSetId = profileStore.selectedSettingsSetId()
-                                    val updatedSettingsSets = profileStore.settingsSets()
-                                    val updatedSelectedWorkflowId = profileStore.selectedWorkflowId()
-                                    settingsSets = updatedSettingsSets
-                                    selectedSettingsSetId = updatedSelectedSettingsSetId
-                                    selectedWorkflowId = updatedSelectedWorkflowId
-                                    val planned = profileStore.plannedDashboardState(
-                                        updatedSettingsSets,
-                                        updatedSelectedSettingsSetId,
-                                        updatedSelectedWorkflowId,
-                                        baseCoordinateStore.coordinates(),
-                                    )
-                                    plannedState = planned
-                                    state = state.withPlannedConfiguration(planned)
-                                    profileRevision++
-                                    pendingSettingsImport = null
-                                    screen = pendingImport.returnScreen
-                                    val totalSafTreeUriReselectionCount = maxOf(
-                                        valid.summary.safTreeUriReselectionCount,
-                                        outcome.safTreeUriReselectionCount,
-                                    )
-                                    val storageMessage = if (totalSafTreeUriReselectionCount == 0) {
-                                        "Settings backup imported."
-                                    } else {
-                                        "Settings backup imported. Select ${
-                                            if (totalSafTreeUriReselectionCount == 1) "the Android folder" else "Android folders"
-                                        } again before use."
-                                    }
-                                    val message = storageMessage + outcome.secretStoreOutcome.userMessage
-                                        ?.let { " $it" }
-                                        .orEmpty()
-                                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-                                }.onFailure { error ->
-                                    pendingSettingsImport = pendingImport.copy(
-                                        result = SettingsImportValidationResult.Invalid(
-                                            error.message ?: "Settings backup could not be imported.",
-                                        ),
-                                    )
+                                val application = context.applicationContext
+                                val backup = valid.sourceForConfirmation
+                                val previewCount = valid.summary.safTreeUriReselectionCount
+                                pendingSettingsImport = null
+                                importOperation.confirm(pendingImport.returnScreen) {
+                                    val result = importSettingsBackup(application, backup)
+                                    result.copy(safTreeUriReselectionCount = maxOf(previewCount, result.safTreeUriReselectionCount))
                                 }
                             }
                         }
                     },
                     onCancel = {
-                        settingsImportRequestId++
-                        pendingSettingsImport = null
-                        screen = pendingImport.returnScreen
+                        if (!importOperation.busy) {
+                            importOperation.consumed(null)
+                            settingsImportRequestId++
+                            pendingSettingsImport = null
+                            screen = pendingImport.returnScreen
+                        }
                     },
                 )
                 return@Surface
@@ -3110,7 +3172,7 @@ fun RtkCollectorApp(
                         val data = profileStore.profileEditorData(
                             target = target,
                             settingsSets = settingsSets,
-                            passwordLookup = secretStore::getPassword,
+                            hasPassword = secretStore::hasPassword,
                             usbDeviceChoices = usbDeviceChoices,
                             baseCoordinates = baseCoordinateStore.coordinates(),
                         )
@@ -3204,7 +3266,6 @@ fun RtkCollectorApp(
                                                     context = context,
                                                     casterProfileId = values["casterProfileId"].orEmpty(),
                                                     profileStore = profileStore,
-                                                    passwordLookup = secretStore::getPassword,
                                                     onSuccess = { count ->
                                                         refreshProfileUi()
                                                         Toast.makeText(context, "Fetched $count mountpoints.", Toast.LENGTH_LONG).show()
@@ -3688,10 +3749,19 @@ fun RtkCollectorApp(
                     onIncludePlaintextPasswordsChange = { includePlaintextPasswordsInBackup = it },
                     onExport = {
                         showSettingsExportDialog = false
-                        runCatching {
-                            shareSettingsBackup(context, includePlaintextPasswordsInBackup)
-                        }.onFailure { error ->
-                            Toast.makeText(context, "Cannot export settings backup: ${error.message}", Toast.LENGTH_LONG).show()
+                        val include = includePlaintextPasswordsInBackup
+                        includePlaintextPasswordsInBackup = false
+                        if (!exportingSettings) {
+                            exportingSettings = true
+                            settingsImportScope.launch {
+                                try {
+                                    shareSettingsBackup(context, include)
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    Toast.makeText(context, "Cannot export settings backup: ${error.message}", Toast.LENGTH_LONG).show()
+                                } finally { exportingSettings = false }
+                            }
                         }
                     },
                     onDismiss = { showSettingsExportDialog = false },
@@ -3904,7 +3974,6 @@ private fun refreshNtripCasterMountpoints(
     val host = values["host"].orEmpty().trim()
     val port = values["port"]?.toIntOrNull() ?: 2101
     val username = values["username"].orEmpty().trim()
-    val password = values["password"].orEmpty()
     if (host.isBlank()) {
         onFailure("NTRIP host is blank.")
         return
@@ -3923,14 +3992,21 @@ private fun refreshNtripCasterMountpoints(
             onFailure(error.message ?: "NTRIP TLS policy is invalid.")
             return
         }
-    val resolvedPassword = password
-    val credentials = username.takeIf(String::isNotBlank)?.let {
-        NtripCredentials(username = it, password = resolvedPassword)
+    if (!sameCredentialOwner(values, existing.host, existing.port, existing.username, existing.transportMode.name)) {
+        onFailure("Save the changed caster before refreshing its mountpoints.")
+        return
     }
 
     Thread(
         {
             runCatching {
+                val credentials = username.takeIf(String::isNotBlank)?.let { account ->
+                    val entered = credentialSubmission(values, existing.host, existing.port,
+                        existing.username, existing.transportMode.name)
+                    val password = entered ?: existing.secretId.takeIf(String::isNotBlank)
+                        ?.let(NtripSecretStore(context)::getPassword).orEmpty()
+                    NtripCredentials(username = account, password = password)
+                }
                 NtripSourcetableClient(
                     NtripSourcetableRequest(
                         policy = policy,
@@ -3939,17 +4015,18 @@ private fun refreshNtripCasterMountpoints(
                 ).fetch()
             }.onSuccess { result ->
                 runOnMain(context) {
-                    val updatedProfiles = profileStore.ntripCasterProfiles().map { profile ->
-                        if (profile.id == targetId) {
-                            profile.copy(
-                                sourcetableMountpoints = result.mountpoints,
-                            ).also(NtripCasterProfile::validate)
-                        } else {
-                            profile
+                    runCatching {
+                        profileStore.withRecoveredConfiguration {
+                            val profiles = profileStore.ntripCasterProfiles()
+                            require(profiles.singleOrNull { it.id == targetId } == existing) {
+                                "Caster changed during refresh. Try again."
+                            }
+                            profileStore.saveNtripCasterProfiles(profiles.map {
+                                if (it.id == targetId) it.copy(sourcetableMountpoints = result.mountpoints) else it
+                            })
                         }
-                    }
-                    profileStore.saveNtripCasterProfiles(updatedProfiles)
-                    onSuccess(result.mountpoints.size)
+                    }.onSuccess { onSuccess(result.mountpoints.size) }
+                        .onFailure { onFailure("Could not save this caster's mountpoints. Refresh again.") }
                 }
             }.onFailure { error ->
                 runOnMain(context) {
@@ -3965,7 +4042,6 @@ private fun refreshNtripCasterMountpointsForProfileId(
     context: Context,
     casterProfileId: String,
     profileStore: ProfileStores,
-    passwordLookup: (String) -> String?,
     onSuccess: (Int) -> Unit,
     onFailure: (String) -> Unit,
 ) {
@@ -3974,10 +4050,6 @@ private fun refreshNtripCasterMountpointsForProfileId(
         onFailure("Select an NTRIP caster profile first.")
         return
     }
-    val password = profile.secretId
-        .takeIf(String::isNotBlank)
-        ?.let(passwordLookup)
-        .orEmpty()
     refreshNtripCasterMountpoints(
         context = context,
         targetId = profile.id,
@@ -3985,7 +4057,6 @@ private fun refreshNtripCasterMountpointsForProfileId(
             "host" to profile.host,
             "port" to profile.port.toString(),
             "username" to profile.username,
-            "password" to password,
             "transportMode" to profile.transportMode.name,
             "tlsVerification" to profile.tlsVerification.storageValue,
             "unsafeTlsAcknowledged" to profile.unsafeTlsAcknowledged.toString(),
@@ -4009,24 +4080,41 @@ private fun buildSettingsBackup(
     )
 }
 
-private fun shareSettingsBackup(context: Context, includePlaintextPasswords: Boolean) {
-    val backup = buildSettingsBackup(context, includePlaintextPasswords)
-    val directory = context.cacheDir.resolve("settings-backups").also { it.mkdirs() }
-    val file = directory.resolve(
-        settingsBackupFileName(
-            epochMillis = System.currentTimeMillis(),
-            includesPlaintextPasswords = includePlaintextPasswords,
-        ),
-    )
-    file.writeText(backup.toJson().toString(2), Charsets.UTF_8)
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-    val intent = Intent(Intent.ACTION_SEND).apply {
-        type = "application/json"
-        putExtra(Intent.EXTRA_STREAM, uri)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+private fun settingsShareDirectory(context: Context): File = synchronized(settingsShareLock) {
+    val directory = context.cacheDir.resolve("settings-backups")
+    check(directory.isDirectory || directory.mkdirs()) { "Settings share cache unavailable." }
+    cleanSettingsShares(directory, System.currentTimeMillis(), newProcess = !settingsShareCacheOpened)
+    settingsShareCacheOpened = true
+    directory
+}
+
+private suspend fun shareSettingsBackup(context: Context, includePlaintextPasswords: Boolean) {
+    var pending: File? = null
+    try {
+        val uri = withContext(Dispatchers.IO) {
+            val backup = buildSettingsBackup(context, includePlaintextPasswords)
+            val text = backup.portableJson()
+            val file = settingsShareDirectory(context).resolve(
+                settingsBackupFileName(System.currentTimeMillis(), includePlaintextPasswords))
+            check(file.createNewFile()) { "Settings share file already exists. Try again." }
+            pending = file
+            file.writeText(text, Charsets.UTF_8)
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/json"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val shared = requireNotNull(pending)
+        check(Handler(Looper.getMainLooper()).postDelayed({
+            runCatching { shared.delete() }
+        }, SETTINGS_SHARE_LIFETIME_MS)) { "Could not schedule settings backup cleanup." }
+        context.startActivity(Intent.createChooser(intent, "Share RtkCollector settings"))
+        pending = null
+    } finally {
+        pending?.delete()
     }
-    context.startActivity(Intent.createChooser(intent, "Share RtkCollector settings"))
-    scheduleSettingsBackupCacheCleanup(directory, file)
 }
 
 private fun importSettingsBackup(context: Context, backup: SettingsBackupFile): SettingsImportOutcome {
@@ -4080,24 +4168,6 @@ private fun shareZip(context: Context, zipFile: File) {
     }
     context.startActivity(Intent.createChooser(intent, "Share recording ZIP"))
     scheduleTemporaryZipCleanup(listOf(zipFile))
-}
-
-private fun scheduleSettingsBackupCacheCleanup(cacheDirectory: File, justShared: File) {
-    Handler(Looper.getMainLooper()).postDelayed(
-        {
-            val now = System.currentTimeMillis()
-            runCatching {
-                cacheDirectory.listFiles { file ->
-                    file.isFile && isSettingsBackupCacheFile(file.name)
-                }?.forEach { file ->
-                    if (file == justShared || file.lastModified() < now - SETTINGS_BACKUP_CACHE_TTL_MILLIS) {
-                        runCatching { file.delete() }
-                    }
-                }
-            }
-        },
-        SETTINGS_BACKUP_SHARE_CLEANUP_DELAY_MILLIS,
-    )
 }
 
 private fun shareZipFiles(context: Context, zipFiles: List<File>) {
@@ -4602,7 +4672,7 @@ private fun cleanupTemporaryNmeaShares(cacheRoot: Path) {
 private fun ProfileStores.profileEditorData(
     target: ProfileEditorTarget,
     settingsSets: List<RecordingSettingsSet>,
-    passwordLookup: (String) -> String?,
+    hasPassword: (String) -> Boolean,
     usbDeviceChoices: List<UsbDeviceChoice> = emptyList(),
     baseCoordinates: List<AcceptedBaseCoordinate> = emptyList(),
 ): ProfileEditorData =
@@ -4696,7 +4766,6 @@ private fun ProfileStores.profileEditorData(
             ).asProtectedProfileView(set.isProtected)
         }
         ProfileKind.NTRIP_CASTER -> ntripCasterProfiles().first { it.id == target.id }.let { profile ->
-            val storedPassword = profile.secretId.takeIf(String::isNotBlank)?.let(passwordLookup).orEmpty()
             ProfileEditorData(
                 title = "Edit NTRIP caster",
                 fields = listOf(
@@ -4715,7 +4784,7 @@ private fun ProfileStores.profileEditorData(
                     ).toTypedArray(),
                     EditableProfileField("requiresTlsVerificationChoice", "", profile.requiresTlsVerificationChoice.toString(), hidden = true),
                     EditableProfileField("username", "Username", profile.username),
-                    EditableProfileField("password", "Password", storedPassword, secret = true),
+                    *credentialEditorFields("Password", hasPassword(profile.secretId)).toTypedArray(),
                     EditableProfileField(
                         key = "protocolPolicy",
                         label = "Protocol policy",
@@ -4732,7 +4801,6 @@ private fun ProfileStores.profileEditorData(
             ).asProtectedProfileView(profile.isProtected)
         }
         ProfileKind.NTRIP_CASTER_UPLOAD -> ntripCasterUploadProfiles().first { it.id == target.id }.let { profile ->
-            val storedPassword = profile.secretId.takeIf(String::isNotBlank)?.let(passwordLookup).orEmpty()
             ProfileEditorData(
                 title = "Edit NTRIP caster upload",
                 fields = listOf(
@@ -4754,12 +4822,7 @@ private fun ProfileStores.profileEditorData(
                         profile.username,
                         sourceUploadUsername = true,
                     ),
-                    EditableProfileField(
-                        "password",
-                        "Source password",
-                        storedPassword,
-                        secret = true,
-                    ),
+                    *credentialEditorFields("Source password", hasPassword(profile.secretId)).toTypedArray(),
                     EditableProfileField(
                         key = "protocolPolicy",
                         label = "Source upload protocol",
@@ -5166,7 +5229,7 @@ private fun ProfileStores.saveProfileEditorData(
             ntripCasterProfiles().map { profile ->
                 if (profile.id == target.id) {
                     require(!profile.isProtected) { "Protected NTRIP caster profiles cannot be edited." }
-                    val secretId = profile.secretId.ifBlank { ntripCasterSecretId(target.id) }
+                    val secretId = profile.secretId.ifBlank { "ntrip-edit-${java.util.UUID.randomUUID()}" }
                     val transportMode = values.optional("transportMode")?.let { value ->
                         runCatching { NtripTransportMode.valueOf(value) }.getOrDefault(profile.transportMode)
                     } ?: profile.transportMode
@@ -5199,7 +5262,10 @@ private fun ProfileStores.saveProfileEditorData(
                             ?.map(String::trim)
                             ?.filter(String::isNotBlank)
                             ?: profile.sourcetableMountpoints,
-                    ).let { stageNtripCredentialEdit(it, values["password"], savePassword) }
+                    ).let { edited ->
+                        stageNtripCredentialEdit(edited, credentialSubmission(values, profile.host, profile.port,
+                            profile.username, profile.transportMode.name), savePassword)
+                    }
                 } else {
                     profile
                 }
@@ -5211,7 +5277,7 @@ private fun ProfileStores.saveProfileEditorData(
             ntripCasterUploadProfiles().map { profile ->
                 if (profile.id == target.id) {
                     require(!profile.isProtected) { "Protected NTRIP caster upload profiles cannot be edited." }
-                    val secretId = profile.secretId.ifBlank { ntripCasterUploadSecretId(target.id) }
+                    val secretId = profile.secretId.ifBlank { "ntrip-upload-edit-${java.util.UUID.randomUUID()}" }
                     val transportMode = values.optional("transportMode")?.let { value ->
                         runCatching { NtripTransportMode.valueOf(value) }.getOrDefault(profile.transportMode)
                     } ?: profile.transportMode
@@ -5271,7 +5337,10 @@ private fun ProfileStores.saveProfileEditorData(
                             ?.coerceAtLeast(1)
                             ?: 500,
                         enabledByDefault = values.optional("enabledByDefault").toBooleanStrictOrFalse(),
-                    ).let { stageNtripCredentialEdit(it, values["password"], savePassword) }
+                    ).let { edited ->
+                        stageNtripCredentialEdit(edited, credentialSubmission(values, profile.host, profile.port,
+                            profile.username, profile.transportMode.name), savePassword)
+                    }
                 } else {
                     profile
                 }
@@ -6550,61 +6619,17 @@ private fun waitForMaintenanceCommandOk(
     transport: AndroidUsbSerialTransport,
     commandLabel: String,
 ) {
-    val response = collectMaintenanceCommandOkBytes(transport, PERSISTENT_RECEIVER_SAVE_OK_TIMEOUT_MILLIS)
-    require(isUm980CommandOkResponse(response)) {
+    require(awaitUm980Reply(PERSISTENT_RECEIVER_SAVE_OK_TIMEOUT_MILLIS,
+        { transport.readAvailable(4096) }, ::isUm980CommandOkResponse)) {
         "$commandLabel was not acknowledged by receiver."
     }
 }
 
-private fun collectMaintenanceCommandOkBytes(
-    transport: AndroidUsbSerialTransport,
-    timeoutMillis: Long,
-): ByteArray {
-    val deadline = System.currentTimeMillis() + timeoutMillis
-    val response = ByteArrayOutputStream()
-    while (System.currentTimeMillis() < deadline) {
-        val bytes = transport.readAvailable(4096)
-        if (bytes.isNotEmpty()) {
-            response.write(bytes)
-            val collected = response.toByteArray()
-            if (isUm980CommandOkResponse(collected)) {
-                return collected
-            }
-        } else {
-            Thread.sleep(50)
-        }
-    }
-    return response.toByteArray()
-}
-
-private fun collectMaintenanceReceiverBytes(
-    transport: AndroidUsbSerialTransport,
-    timeoutMillis: Long,
-): ByteArray {
-    val deadline = System.currentTimeMillis() + timeoutMillis
-    val response = ByteArrayOutputStream()
-    while (System.currentTimeMillis() < deadline) {
-        val bytes = transport.readAvailable(4096)
-        if (bytes.isNotEmpty()) {
-            response.write(bytes)
-            val collected = response.toByteArray()
-            if (isPlausibleUm980MaintenanceResponse(collected) || isUm980CommandOkResponse(collected)) {
-                return collected
-            }
-        } else {
-            Thread.sleep(50)
-        }
-    }
-    return response.toByteArray()
-}
-
 private fun verifyMaintenanceReceiverConnection(transport: AndroidUsbSerialTransport) {
-    val initialBytes = transport.readAvailable(4096)
-    if (isPlausibleUm980MaintenanceResponse(initialBytes)) return
+    val read = { transport.readAvailable(4096) }
+    if (awaitUm980Reply(300, read, ::isPlausibleUm980MaintenanceResponse)) return
     transport.write(um980VersionProbeBytes())
-    Thread.sleep(300)
-    val response = transport.readAvailable(4096)
-    require(isPlausibleUm980MaintenanceResponse(response)) {
+    require(awaitUm980Reply(1_200, read, ::isPlausibleUm980MaintenanceResponse)) {
         "Receiver did not respond at the selected initial baud."
     }
 }

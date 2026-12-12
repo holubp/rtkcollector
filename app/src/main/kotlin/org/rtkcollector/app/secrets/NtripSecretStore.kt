@@ -78,8 +78,8 @@ class NtripSecretStore(
         StoredNtripPassword.Unreadable -> throw IllegalStateException("Stored NTRIP password cannot be decrypted.")
     }
 
-    fun readPassword(secretId: String): StoredNtripPassword {
-        return try {
+    fun readPassword(secretId: String): StoredNtripPassword = synchronized(preferences) {
+        try {
             val ivText = preferences.getString("$secretId.iv", null)
             val ciphertextText = preferences.getString("$secretId.ciphertext", null)
             if (ivText == null && ciphertextText == null) return StoredNtripPassword.Missing
@@ -95,8 +95,10 @@ class NtripSecretStore(
         }
     }
 
-    fun hasPassword(secretId: String): Boolean =
-        preferences.contains("$secretId.iv") && preferences.contains("$secretId.ciphertext")
+    // A partial entry must also be replaceable or explicitly removable from the editor.
+    fun hasPassword(secretId: String): Boolean = synchronized(preferences) {
+        preferences.contains("$secretId.iv") || preferences.contains("$secretId.ciphertext")
+    }
 
     fun knownSecretIds(): Set<String> =
         preferences.all.keys

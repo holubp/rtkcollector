@@ -16,7 +16,9 @@ import javax.net.ssl.SSLSocketFactory
 data class NtripCredentials(
     val username: String,
     val password: String,
-)
+) {
+    override fun toString(): String = "NtripCredentials(redacted)"
+}
 
 enum class NtripProtocolVersion {
     NTRIP_V2,

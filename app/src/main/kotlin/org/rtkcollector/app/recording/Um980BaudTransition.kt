@@ -3,6 +3,12 @@ package org.rtkcollector.app.recording
 data class Um980BaudTransitionPlan(
     val steps: List<Um980BaudStep>,
 ) {
+    fun afterPersistentBaud(baud: Int): Um980BaudTransitionPlan {
+        val scripts = steps.filterIsInstance<Um980BaudStep.SendCommands>()
+        fun commands(stage: String) = scripts.filter { it.startupStage == stage }.flatMap { it.commands }
+        return build(baud, baud, commands("init-commands"), emptyList(), commands("mode-commands"))
+    }
+
     companion object {
         fun build(
             profileBaud: Int,

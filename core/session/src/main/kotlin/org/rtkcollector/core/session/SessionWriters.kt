@@ -372,9 +372,9 @@ fun exportSessionMetadata(metadata: SessionMetadata): String {
 
 private fun Path.appendStream(): OutputStream {
     // Android 10 Files streams close their underlying channel on thread interruption.
-    return BufferedOutputStream(
-        FileOutputStream(toFile(), true),
-    )
+    val stream = FileOutputStream(toFile(), true)
+    return if (fileName.toString() == SessionArtifactFile.RECEIVER_RX_RAW.fileName) stream
+        else BufferedOutputStream(stream)
 }
 
 private fun OutputStream?.writeBestEffort(bytes: ByteArray) {

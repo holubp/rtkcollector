@@ -92,11 +92,23 @@ class RunningSetupConfigurationTest {
     }
 
     @Test
+    fun `anonymous live source does not decrypt a dormant password`() {
+        val authority = authority()
+        val result = authority.updateSource(request(), source(), caster().copy(secretId = "unused")) {
+            error("anonymous request attempted credential lookup")
+        }
+        assertTrue(result is SetupPatchResult.Accepted)
+        val active = requireNotNull(authority.snapshot()).config.ntrip
+        assertEquals("NEXT", active.mountpoint)
+        assertEquals(null, active.password)
+    }
+
+    @Test
     fun `unreadable source secret rejects without exposing exception contents`() {
         val authority = authority()
         val before = authority.snapshot()
 
-        val result = authority.updateSource(request(), source(), caster().copy(secretId = "owner-secret")) {
+        val result = authority.updateSource(request(), source(), caster().copy(username = "user", secretId = "owner-secret")) {
             throw IllegalStateException("sensitive-value-must-not-appear")
         }
 
@@ -110,7 +122,7 @@ class RunningSetupConfigurationTest {
         val authority = authority()
         val before = authority.snapshot()
         val sentinel = "private-credential-sentinel"
-        val result = authority.updateSource(request(), source(), caster().copy(secretId = "owner-secret")) {
+        val result = authority.updateSource(request(), source(), caster().copy(username = "user", secretId = "owner-secret")) {
             throw IllegalArgumentException(sentinel)
         }
         assertTrue(result is SetupPatchResult.Rejected)

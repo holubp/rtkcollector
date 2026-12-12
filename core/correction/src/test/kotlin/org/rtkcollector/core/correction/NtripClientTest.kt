@@ -16,6 +16,15 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class NtripClientTest {
+    @Test fun `incidental debug strings never expose source or rover credentials`() {
+        val password = "test-secret-value"
+        val credentials = NtripCredentials("user", password)
+        val source = NtripSourceUploadRequest("mount", password, DEFAULT_NTRIP_USER_AGENT)
+        assertFalse(credentials.toString().contains(password))
+        assertFalse(source.toString().contains(password))
+        assertTrue(source.render().startsWith("SOURCE $password /mount"))
+    }
+
     @Test
     fun `sourcetable TLS failure does not expose handshake material`() {
         val markers = listOf(

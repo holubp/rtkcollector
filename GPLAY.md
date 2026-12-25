@@ -293,13 +293,19 @@ Complete all other App content declarations truthfully:
    market the app to children.
 5. **Permissions and foreground services:** confirm the release manifest only
    requests `INTERNET`, the normal connected-device eligibility permission
-   `CHANGE_NETWORK_STATE`, notification, wake-lock, and
+   `CHANGE_NETWORK_STATE`, notification, wake-lock, `ACCESS_MOCK_LOCATION` for
+   external receiver output, and
    `connectedDevice|mediaPlayback` foreground-service capabilities described in
    `docs/play-publication.md`. Complete the required foreground-service
    declaration for both types before review: declared type, user-facing core
    use case, why it cannot be deferred or interrupted, and a short video showing
    user-initiated USB recording with its persistent foreground notification,
    configured acoustic recording alarms and their automatic recovery/Stop.
+   Document optional external GPS output in the listing and reviewer notes.
+   With a USB receiver, select RtkCollector under Developer options > Select
+   mock location app, enable Mock GPS, and confirm fresh fixes in a compatible
+   second app. Confirm that stopping removes the provider and that denying
+   mock access leaves receiver recording intact. Test the Play-delivered build.
 
 ## 7. Test Through Google Play
 

@@ -151,22 +151,30 @@ Status: Normative
 
 The main release manifest MUST contain only permissions needed by shipped
 release functionality and documented in the publication checklist. Debug-only
-permissions such as `ACCESS_MOCK_LOCATION` MUST remain outside the main
-manifest.
+permissions MUST remain outside the main manifest. Both sideload and Google
+Play releases MUST declare `ACCESS_MOCK_LOCATION` in the release overlay
+so users can select RtkCollector as the external GNSS mock provider. Only
+this declaration may suppress the MockLocation lint check. It MUST NOT grant
+itself authorization: publishing requires Android's user selection and
+enabled recording-scoped mock output. Denial MUST NOT interrupt raw recording.
 
 Rationale:
-Google Play lint and review reject or flag permissions that are inappropriate
-for release builds.
+Mock output is an intentional operator feature, not a test injection.
+The Android mock-app picker checks the declaration separately from the
+user-controlled authorization. Other release permissions still need review.
 
 Applies to:
 - `app/src/main/AndroidManifest.xml`.
 - `app/src/debug/AndroidManifest.xml`.
+- `app/src/release/AndroidManifest.xml`.
 - `docs/play-publication.md`.
 
 Verification:
-- Automated: release lint or manifest tests where practical.
+- Automated: verify both distribution release manifests, the narrow lint
+  exception and absence of an application-level debug flag.
 - Review: permission list matches documented rationale.
-- Manual: Google Play pre-launch/report checks.
+- Manual: Google Play pre-launch/report checks. Verify clean-install picker
+  visibility, opt-in, denial, teardown and uninterrupted capture on both builds.
 
 Traceability:
 - Source: `docs/superpowers/plans/2026-06-14-google-play-readiness.md`.

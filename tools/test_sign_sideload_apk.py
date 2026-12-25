@@ -5,6 +5,7 @@ import subprocess
 import signal
 import sys
 import tempfile
+import textwrap
 import time
 import unittest
 from unittest.mock import patch
@@ -65,6 +66,40 @@ class SideloadSigningTest(unittest.TestCase):
         self.assertIn('"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"', workflow)
         bootstrap = (Path(__file__).resolve().parents[1] / ".github/workflows/android.yml").read_text()
         self.assertIn('"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"', bootstrap)
+
+    def test_release_selection_and_publication_boundary(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/release-debug-apk.yml").read_text()
+        selector = textwrap.dedent(workflow.split("- name: Validate requested tag", 1)[1]
+                                   .split("run: |", 1)[1].split("\n\n", 1)[0])
+        for tag, ref, expected in [
+            ("v1.0-RC16", "refs/heads/main", "debug"),
+            ("v1.0", "refs/heads/main", "release"),
+            ("v1.0", "refs/heads/other", None),
+            ("v1.0-RC", "refs/heads/main", None),
+            ("v1.0.1", "refs/heads/main", None),
+        ]:
+            with self.subTest(tag=tag, ref=ref):
+                output = self.root / "selection"
+                output.write_text("")
+                run = subprocess.run(
+                    ["bash", "-eo", "pipefail", "-c", selector],
+                    env=dict(os.environ, RELEASE_TAG=tag, GITHUB_REF=ref, GITHUB_SHA="a"*40,
+                             GITHUB_OUTPUT=str(output)), capture_output=True, text=True,
+                )
+                if expected is None:
+                    self.assertNotEqual(run.returncode, 0)
+                    continue
+                self.assertEqual(run.returncode, 0, run.stderr)
+                result = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(result["variant"], expected)
+                self.assertEqual(result["ref"], "a"*40 if expected == "release" else "refs/tags/"+tag)
+        self.assertIn("sh gradlew :app:assembleSideloadRelease", workflow)
+        self.assertIn("app-sideload-release-unsigned.apk", workflow)
+        self.assertIn("manifest debuggable", workflow)
+        self.assertIn("manifest version-code", workflow)
+        self.assertIn("librtkcollector_rtklib.so", workflow)
+        self.assertIn('archive --format=tar.gz --prefix=upstream/ "$REV" src license.txt', workflow)
+        self.assertIn("if: steps.selection.outputs.variant == 'debug'", workflow.split("- name: Attach APK", 1)[1])
 
     def sign(self):
         with patch.dict(os.environ, self.environment), patch("sign_sideload_apk.run_tool", self.runner):

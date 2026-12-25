@@ -5,9 +5,29 @@ It must be reviewed before every Play release.
 
 ## Current Intended Release Status
 
-The current source candidate is `1.0-RC10`. Its GitHub source release may be
-published before APK/AAB artifacts are attached. It is not ready for Play upload
-until the signed release build and manual checks below have passed.
+Prepare 1.0 on [GitHub](sideload-signing.md#stage-and-publish-github-10)
+independently of Google Play. A verified GitHub APK is not a Play bundle.
+**Play submission is blocked by [PLAY-DATA-001](specification/publication-readiness.md#play-data-001-data-safety-claims-must-be-truthful-per-build).**
+Do not upload the current build to a Play track pending resolution.
+
+1. Decide the update identity before Play App Signing enrollment. For in-place
+   updates of `org.rtkcollector.app` across both channels, provide the existing
+   app signing key to Play and use a separate upload key. A different signing
+   certificate with the same package name prevents normal cross-channel
+   upgrades. Do not select a Google-generated key by accident.
+2. Obtain authoritative clearance for the plaintext transfers or separately
+   approve and implement a revised transport contract for the Play variant.
+   Keep the GitHub variant independent. Publish the privacy policy, make it
+   accessible in the app, and review the exact variant's disclosures.
+3. Use a Play version code above the installed GitHub version for an upgrade
+   (for example 19 after 18, if unused). Follow [GPLAY.md](../GPLAY.md) to
+   build and validate a signed `googlePlayRelease` AAB, including native
+   libraries and 16 KB compatibility. Verify an installed Play build,
+   not just the AAB or the GitHub APK, before promoting to production.
+4. Complete listing, review access for USB hardware, Data safety, foreground
+   service declarations, and any required closed test. Newer personal
+   accounts must meet the [testing requirements](https://support.google.com/googleplay/android-developer/answer/14151465)
+   before applying for production access.
 
 RtkCollector remains experimental GNSS field-recording software. Store listing text
 must say that hardware support and receiver commands are experimental and that
@@ -19,7 +39,12 @@ Declare the following data handling based on current V1 behaviour:
 
 - Precise location: processed locally from external receiver streams; stored in
   user-controlled session files; optionally transmitted to the selected NTRIP
-  caster if GGA upload is enabled.
+  caster if GGA upload is enabled. Uploaded RTCM can also include the
+  precise base position, independently of rover GGA.
+  With the user's mock-app selection and Mock GPS enabled, Android can
+  also deliver precise fixes to other location apps on the same device
+  while recording. This does not require network access. Assess this
+  on-device transfer separately from NTRIP under the current Data safety rules.
 - Files and docs: user-created session files, session archives and settings
   backups can be shared through Android share targets selected by the user.
   Settings export excludes passwords unless explicitly selected. An opted-in
@@ -29,7 +54,8 @@ Declare the following data handling based on current V1 behaviour:
 - Device or other IDs: USB VID/PID, receiver identification and profile IDs are
   stored in session metadata/settings for app functionality.
 - Personal info/User IDs: NTRIP username may be stored locally and transmitted
-  to the selected NTRIP caster for authentication.
+  to the selected NTRIP caster for authentication. Configured credentials
+  can be sent when refreshing mountpoints, even before recording starts.
 - App info and performance: local recording status and error messages are shown
   in the app and session sidecars; no analytics SDK is present.
 
@@ -42,17 +68,27 @@ Security practice declarations:
   encrypted; verify the exact shipped variant before Play Console declarations.
   Google Play's [User Data policy](https://support.google.com/googleplay/android-developer/answer/10144311)
   requires modern cryptography when transmitting authentication information or
-  device location. Resolve this RC4 plaintext publication risk before submission;
+  device location. Resolve this plaintext publication risk before submission;
   an accurate Data safety answer alone may not satisfy the policy.
 - Data deletion: users can delete local sessions and archives in the app.
 - No advertising or analytics SDKs are included.
 
 ## Privacy Policy
 
-The Play listing must link to the published version of
-`../PRIVACY.md`.
+The Play listing must link to a public, active, non-geofenced web version of
+[PRIVACY.md](../PRIVACY.md) with a privacy contact. Provide the policy text
+or a working link in the app too. Test both without authentication.
 
 ## Permission Rationale
+
+- `ACCESS_MOCK_LOCATION`: in both release distributions, the release overlay
+  makes the external GNSS provider discoverable in Android Developer options.
+  The lint exception applies to this declaration only. The user must select
+  the app there and enable Mock GPS. The permission does not read the phone's
+  location or authorize publishing on its own. Disclose this feature in the
+  listing: "Optionally share the attached GNSS receiver's position with other
+  location apps through Android's mock GPS provider while recording."
+  Verify the picker, opt-in and teardown on the Play-installed app.
 
 - `INTERNET`: connects to user-configured NTRIP casters.
 - `CHANGE_NETWORK_STATE`: owner-approved normal-permission prerequisite for

@@ -252,6 +252,11 @@
       "reason": "Debug-only manifest configuration."
     },
     {
+      "pattern": "app/src/release/AndroidManifest.xml",
+      "category": "implementation",
+      "reason": "Enable external GNSS mock-provider discovery in both release distributions."
+    },
+    {
       "pattern": "app/src/main/res/mipmap-*/**",
       "category": "asset",
       "reason": "Android launcher branding assets."
@@ -3628,6 +3633,12 @@
           ]
         },
         {
+          "pattern": "app/src/release/AndroidManifest.xml",
+          "requirement_ids": [
+            "PLAY-PERM-001"
+          ]
+        },
+        {
           "pattern": "app/src/main/cpp/CMakeLists.txt",
           "requirement_ids": [
             "PLAY-BUILD-001"
@@ -3807,17 +3818,17 @@
     }
   ],
   "approval": {
+    "inventory_digest": "sha256:5b45baf7df1a929f271ccb2c7f3ddb753b5fa3fcd238f2eeb3fba55d40c2a943",
+    "state": "approved",
+    "approved_by": "human:holubp",
+    "approved_at": "2026-12-25T21:34:18Z",
+    "decision_ref": "1.0-external-gnss-mock-provider"
+  },
+  "previous_approval": {
     "inventory_digest": "sha256:d8c7b34695095a87de23f4467e8215850c87b535c1422b92ecb7159cb7b3eec1",
     "state": "approved",
     "approved_by": "human:holubp",
     "approved_at": "2026-12-12T13:47:15Z",
     "decision_ref": "2026-12-12-lossless-exports"
-  },
-  "previous_approval": {
-    "inventory_digest": "sha256:99ed6305f7c69e99930571f178a7c170094f93310967ea4da97efd57cff057b9",
-    "state": "approved",
-    "approved_by": "human:holubp",
-    "approved_at": "2026-11-02T07:47:58Z",
-    "decision_ref": "2026-11-02-stop-dialog-adjustments"
   }
 }

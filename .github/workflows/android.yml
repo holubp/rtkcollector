@@ -74,6 +74,17 @@ jobs:
           path: app/build/reports/lint-results-*
           if-no-files-found: warn
 
+      - name: Verify external GNSS provider declaration in both release APKs
+        shell: bash
+        run: |
+          sh gradlew :app:assembleSideloadRelease :app:assembleGooglePlayRelease --no-parallel
+          ANALYZER="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+          for flavor in sideload googlePlay; do
+            APK="app/build/outputs/apk/$flavor/release/app-$flavor-release-unsigned.apk"
+            test "$("$ANALYZER" manifest debuggable "$APK")" = false
+            "$ANALYZER" manifest permissions "$APK" | grep -Fx android.permission.ACCESS_MOCK_LOCATION
+          done
+
       - name: Assemble debug bootstrap
         run: sh gradlew assembleDebug --no-parallel
 

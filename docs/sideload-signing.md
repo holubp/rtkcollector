@@ -8,10 +8,10 @@ certificates and therefore could not update one another.
 
 ## Release Contract
 
-The GitHub sideload APK workflow signs the existing debug build with a dedicated
-persistent sideload key. This does **not** turn it into a production/Play build.
-It preserves the debug build's runtime behavior and uses a stable certificate
-for future updates. The workflow has no fallback to ephemeral debug signing.
+The GitHub sideload APK workflow signs RC debug builds and stages a separate
+non-debuggable 1.0 release build with the same dedicated persistent sideload
+key. Signing a debug build does **not** turn it into a production/Play build.
+The workflow has no fallback to ephemeral debug signing.
 It verifies the resulting signature against a pinned public SHA-256 fingerprint
 before uploading the APK, checksum and public signing-certificate receipt.
 
@@ -97,6 +97,32 @@ signing must therefore remain on ephemeral CI runners, never cached or uploaded.
 7. On Android, verify a subsequent higher-version APK updates in place without
    losing settings or recordings. Never describe matching certificates alone
    as a completed device-update test.
+
+## Stage and publish GitHub 1.0
+
+1. Integrate the reviewed candidate into `main` and wait for Android and
+   specification CI at the exact final commit. Confirm that the independent
+   signing-key backup remains accessible and that `v1.0` is unused.
+2. Dispatch `gh workflow run release-debug-apk.yml --ref main -f tag=v1.0`.
+   Here `v1.0` is a staging request, **not** an existing tag. The workflow
+   checks out the dispatch SHA, builds `:app:assembleSideloadRelease`, checks
+   the package, version, debug flag and both native ABIs, and stages the APK,
+   SHA-256 and signing receipt as a workflow artifact. It does not publish.
+3. Compare both receipt commits with the approved SHA. Repeat on the same
+   commit and verify both signatures and checksums as above. Independently
+   check the signed APK using `apkanalyzer manifest` (application-id
+   `org.rtkcollector.app`, version-name `1.0`, version-code `18`, debuggable
+   `false`). Test the exact publication APK over a backed-up matching-key
+   RC16 installation and on a clean device. Check retained settings and
+   recordings, USB record/reconnect/stop, NTRIP, export and RTKLIB replay.
+   Verify Android's mock location picker, opt-in publishing and Stop teardown.
+4. Only after acceptance, tag the verified SHA as `v1.0`. Use
+   `docs/releases/1.0.md` for a draft GitHub release. Attach the exact tested
+   APK, its checksum and receipt, plus all three `rtklib-ex-*` / `rtklib-ex.sha256`
+   files from the same run. Check the source links,
+   native source availability and the downloaded draft files, then publish
+   as the latest stable release. Do not rebuild after testing, replace an RC
+   tag, or repurpose an RC debug APK.
 
 ## Google Play Is Separate
 

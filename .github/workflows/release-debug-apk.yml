@@ -1,12 +1,11 @@
-name: Release Debug APK
+name: Sideload APK (RC upload or 1.0 staging)
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing prerelease tag to build and receive the APK
+        description: Existing RC tag to attach a debug APK, or v1.0 on main to stage a release APK only
         required: true
-        default: v1.0-RC10
         type: string
 
 permissions:
@@ -24,24 +23,35 @@ jobs:
 
     steps:
       - name: Validate requested tag
+        id: selection
         shell: bash
         run: |
-          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+-RC[0-9]+$ ]]; then
-            echo "Release tag must use the form v<major>.<minor>-RC<number>." >&2
+          if [[ "$RELEASE_TAG" == v1.0 && "$GITHUB_REF" == refs/heads/main ]]; then
+            echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            echo "variant=release" >> "$GITHUB_OUTPUT"
+          elif [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+-RC[0-9]+$ ]]; then
+            echo "ref=refs/tags/$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+            echo "variant=debug" >> "$GITHUB_OUTPUT"
+          else
+            echo "Specify an existing RC tag, or dispatch v1.0 from main for staging." >&2
             exit 1
           fi
 
-      - name: Check out exact release tag
+      - name: Check out selected source
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ steps.selection.outputs.ref }}
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Verify exact tag checkout
+      - name: Verify exact source checkout
         shell: bash
         run: |
-          test "$(git describe --exact-match --tags HEAD)" = "$RELEASE_TAG"
+          if [[ "$RELEASE_TAG" == v1.0 ]]; then
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          else
+            test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+          fi
 
       - name: Check out reviewed signing tooling
         uses: actions/checkout@v4
@@ -77,7 +87,24 @@ jobs:
             --metadata "$RUNNER_TEMP/rtklib-ex-snapshot.json"
 
       - name: Build sideload debug APK
+        if: steps.selection.outputs.variant == 'debug'
         run: sh gradlew :app:assembleSideloadDebug --no-parallel
+
+      - name: Build and verify 1.0 release candidate
+        if: steps.selection.outputs.variant == 'release'
+        shell: bash
+        run: |
+          sh gradlew :app:assembleSideloadRelease --no-parallel
+          APK=app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk
+          ANALYZER="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+          test "$("$ANALYZER" manifest application-id "$APK")" = org.rtkcollector.app
+          test "$("$ANALYZER" manifest version-code "$APK")" = 18
+          test "$("$ANALYZER" manifest version-name "$APK")" = 1.0
+          test "$("$ANALYZER" manifest debuggable "$APK")" = false
+          "$ANALYZER" manifest permissions "$APK" | grep -Fx android.permission.ACCESS_MOCK_LOCATION
+          for abi in armeabi-v7a arm64-v8a; do
+            unzip -p "$APK" "lib/$abi/librtkcollector_rtklib.so" | wc -c | grep -Eq '^[[:space:]]*[1-9][0-9]*$'
+          done
 
       - name: Sign APK with stable sideload identity
         env:
@@ -90,9 +117,13 @@ jobs:
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0" >/dev/null
           mkdir -p release-assets
-          ASSET="rtkcollector-${RELEASE_TAG}-sideload-debug.apk"
+          ASSET="rtkcollector-${RELEASE_TAG}-sideload-${{ steps.selection.outputs.variant }}.apk"
+          INPUT=app/build/outputs/apk/sideload/debug/app-sideload-debug.apk
+          if [[ "$RELEASE_TAG" == v1.0 ]]; then
+            INPUT=app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk
+          fi
           python3 .release-tooling/tools/sign_sideload_apk.py \
-            app/build/outputs/apk/sideload/debug/app-sideload-debug.apk \
+            "$INPUT" \
             "release-assets/$ASSET" \
             --apksigner "$ANDROID_HOME/build-tools/36.0.0/apksigner" \
             | tee "release-assets/$ASSET.signing.txt"
@@ -103,20 +134,33 @@ jobs:
       - name: Stage checksum
         shell: bash
         run: |
-          ASSET="rtkcollector-${RELEASE_TAG}-sideload-debug.apk"
+          ASSET="rtkcollector-${RELEASE_TAG}-sideload-${{ steps.selection.outputs.variant }}.apk"
           (
             cd release-assets
             sha256sum "$ASSET" | tee "$ASSET.sha256"
           )
 
+      - name: Include exact native source and license for 1.0
+        if: steps.selection.outputs.variant == 'release'
+        shell: bash
+        run: |
+          UPSTREAM=third_party/rtklib-ex/upstream
+          REV="$(python3 -c 'import json; print(json.load(open("third_party/rtklib-ex/snapshot.json"))["resolvedCommit"])')"
+          test "$(git -C "$UPSTREAM" rev-parse HEAD)" = "$REV"
+          git -C "$UPSTREAM" archive --format=tar.gz --prefix=upstream/ "$REV" src license.txt > release-assets/rtklib-ex-source.tar.gz
+          git -C "$UPSTREAM" show "$REV:license.txt" > release-assets/rtklib-ex-license.txt
+          cd release-assets
+          sha256sum rtklib-ex-source.tar.gz rtklib-ex-license.txt > rtklib-ex.sha256
+
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: rtkcollector-${{ inputs.tag }}-sideload-debug
+          name: rtkcollector-${{ inputs.tag }}-sideload-${{ steps.selection.outputs.variant }}
           path: release-assets/
           if-no-files-found: error
 
       - name: Attach APK to prerelease
+        if: steps.selection.outputs.variant == 'debug'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash

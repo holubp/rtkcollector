@@ -6,7 +6,7 @@ them according to your settings. Sounds use bundled tones or Android's sound
 provider; RtkCollector does not record microphone audio for alarms or upload
 alarm settings automatically.
 
-Effective date: 2026-06-14
+Effective date: 2026-12-25
 
 RtkCollector is an Android GNSS receiver companion for byte-exact receiver
 recording, NTRIP correction intake, receiver control and temporary-base
@@ -25,6 +25,14 @@ RtkCollector can process and store:
 - NTRIP passwords stored locally through Android Keystore-backed storage;
 - user-created receiver command scripts, storage profiles and settings sets;
 - session files, ZIP archives and settings backup JSON files selected by the user.
+
+## Optional Android GPS Output
+
+If you select RtkCollector as the mock location app in Android Developer
+options and enable Mock GPS, the app provides fresh receiver-derived positions
+to Android while recording. Other apps with location access can receive these
+positions instead of the phone's GPS fix. Turn Mock GPS off or stop recording
+to end this output. It does not require an NTRIP connection.
 
 ## Local Storage
 

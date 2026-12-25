@@ -6,6 +6,22 @@ import xml.etree.ElementTree as ET
 
 
 class AlarmManifestTest(unittest.TestCase):
+    def test_external_gnss_provider_is_selectable_without_enabling_debugging(self):
+        src = Path(__file__).resolve().parents[1] / "app/src"
+        name = "{http://schemas.android.com/apk/res/android}name"
+        ignore = "{http://schemas.android.com/tools}ignore"
+        permission = "android.permission.ACCESS_MOCK_LOCATION"
+        for variant in ("debug", "release"):
+            manifest = ET.parse(src / variant / "AndroidManifest.xml").getroot()
+            self.assertEqual(["uses-permission"], [node.tag for node in manifest])
+            self.assertEqual(permission, manifest[0].get(name))
+            if variant == "release":
+                self.assertEqual({name: permission, ignore: "MockLocation"}, manifest[0].attrib)
+        main = ET.parse(src / "main/AndroidManifest.xml").getroot()
+        self.assertNotIn(permission, [p.get(name) for p in main.findall("uses-permission")])
+        self.assertNotIn("{http://schemas.android.com/apk/res/android}debuggable",
+                         main.find("application").attrib)
+
     def test_connected_device_eligibility_survives_usb_permission_revocation(self):
         """The owner-approved normal qualifier must not rely on an attached USB device."""
         manifest = Path(__file__).resolve().parents[1] / "app/src/main/AndroidManifest.xml"

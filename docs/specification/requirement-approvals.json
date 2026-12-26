@@ -291,11 +291,11 @@
     },
     {
       "requirement_id": "ANDROID-CONFIG-001",
-      "requirement_digest": "sha256:4b48e0fc77aed93bd97057798b989a5f8f447236b7614498a952b509dce23b66",
+      "requirement_digest": "sha256:cca65532eecf0caadeb9b7302440b2e90d7190099aff143344c807cf06c5c983",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-10-30T18:06:55Z",
-      "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
+      "approved_at": "2026-12-26T16:21:31Z",
+      "decision_ref": "2026-12-26-mock-gps-lifecycle"
     },
     {
       "requirement_id": "ANDROID-STATE-001",
@@ -307,11 +307,11 @@
     },
     {
       "requirement_id": "ANDROID-MOCK-001",
-      "requirement_digest": "sha256:4798c796bd932f42229ff364daeabd5abfc631507546aef12253af21310fb90d",
+      "requirement_digest": "sha256:23a48ceed4c12b545d7fd968dcacffbbc79d28e25642efa70693a4db907c8292",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-09-23T14:02:05Z",
-      "decision_ref": "2026-09-23-specification-assurance-approval"
+      "approved_at": "2026-12-26T16:21:31Z",
+      "decision_ref": "2026-12-26-mock-gps-lifecycle"
     },
     {
       "requirement_id": "ANDROID-MOCK-004",
@@ -323,11 +323,11 @@
     },
     {
       "requirement_id": "ANDROID-MOCK-003",
-      "requirement_digest": "sha256:6631558a185340a1aaa6ab8332b6043888632a5ab23d46f3c8470f2843ef9f58",
+      "requirement_digest": "sha256:c34031744d91935efca70503d9bee8e84d09427f076f8b09d31e15bbb5904912",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-09-23T14:02:05Z",
-      "decision_ref": "2026-09-23-specification-assurance-approval"
+      "approved_at": "2026-12-26T16:21:31Z",
+      "decision_ref": "2026-12-26-mock-gps-lifecycle"
     },
     {
       "requirement_id": "ANDROID-STATE-002",
@@ -979,11 +979,11 @@
     },
     {
       "requirement_id": "UI-DASH-004",
-      "requirement_digest": "sha256:00a48c455237c33c18480cf685ee205969cee79180488f05339dbc70a23fb2e2",
+      "requirement_digest": "sha256:a23fabe907debdd3e3d71395cb3b8a14199107ee553e0d469f5f0873ac3aef9d",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-09-23T14:02:05Z",
-      "decision_ref": "2026-09-23-specification-assurance-approval"
+      "approved_at": "2026-12-26T16:21:31Z",
+      "decision_ref": "2026-12-26-mock-gps-lifecycle"
     },
     {
       "requirement_id": "UI-DASH-005",

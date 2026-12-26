@@ -2696,9 +2696,44 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/BestSolutionTickLogic.kt",
           "requirement_ids": [
-            "ANDROID-MOCK-003",
             "WF-SOLUTION-001"
           ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/RecordingServiceState.kt",
+          "requirement_ids": ["ANDROID-MOCK-003"]
+        },
+        {
+          "pattern": "core/capture/src/main/kotlin/org/rtkcollector/core/capture/AdvisoryFanout.kt",
+          "requirement_ids": ["ANDROID-MOCK-003"]
+        },
+        {
+          "pattern": "core/capture/src/main/kotlin/org/rtkcollector/core/capture/CaptureRuntime.kt",
+          "requirement_ids": ["ANDROID-MOCK-003"]
+        },
+        {
+          "pattern": "core/rtklib/src/main/kotlin/org/rtkcollector/core/rtklib/RtklibWorker.kt",
+          "requirement_ids": ["ANDROID-MOCK-003"]
+        },
+        {
+          "pattern": "core/rtklib/src/main/kotlin/org/rtkcollector/core/rtklib/RtklibNativeBridge.kt",
+          "requirement_ids": ["ANDROID-MOCK-003"]
+        },
+        {
+          "pattern": "core/rtklib/src/main/kotlin/org/rtkcollector/core/rtklib/RtklibInputModels.kt",
+          "requirement_ids": ["ANDROID-MOCK-003"]
+        },
+        {
+          "pattern": "core/rtklib/src/main/kotlin/org/rtkcollector/core/rtklib/RtklibOutputModels.kt",
+          "requirement_ids": ["ANDROID-MOCK-003"]
+        },
+        {
+          "pattern": "app/src/main/cpp/CMakeLists.txt",
+          "requirement_ids": ["ANDROID-MOCK-003"]
+        },
+        {
+          "pattern": "app/src/main/cpp/rtklib_bridge.cpp",
+          "requirement_ids": ["ANDROID-MOCK-003"]
         },
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/RtklibSessionPostprocessor.kt",
@@ -3488,6 +3523,7 @@
             "UI-BASE-001",
             "UI-DASH-002",
             "UI-DASH-003",
+            "UI-DASH-004",
             "UI-SETUP-003",
             "UI-SETUP-005",
             "UI-SETUP-006",
@@ -3497,6 +3533,7 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/dashboard/DashboardServiceMapper.kt",
           "requirement_ids": [
+            "UI-DASH-004",
             "UI-DASH-007"
           ]
         },

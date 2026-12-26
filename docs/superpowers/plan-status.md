@@ -4,11 +4,14 @@ Last reviewed: 2026-12-26
 
 ## Mock GPS lifecycle and live rate changes (2026-12-26)
 
-**Open.** [Design](specs/2026-12-26-mock-gps-lifecycle-design.md) and
-[plan](plans/2026-12-26-mock-gps-lifecycle.md) approved. Formal requirements
-are drafted and the API 29 regression fixture is unexecuted. Formal approval,
-provider and service implementation, hosted tests, an Astra xhigh recording
-safety review, and Android 10 and modern Android device checks remain.
+**In progress.** [Design](specs/2026-12-26-mock-gps-lifecycle-design.md) and
+[plan](plans/2026-12-26-mock-gps-lifecycle.md) approved. The owner approved the
+formal requirements and capability inventory. The controller and service are
+implemented in the work branch. Cached API 33 service tests reproduced the
+duplicate-add failure on RC18 and passed on the updated service, including
+RAWX playback with a fake native backend and a blocked mock-provider call.
+Dashboard integration, the final Astra recording and RTKLIB isolation review,
+hosted API 29 and native checks, and physical device checks remain.
 
 ## USB presence and read-only firmware (2026-12-26)
 

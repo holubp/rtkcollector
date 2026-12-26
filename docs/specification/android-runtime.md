@@ -828,8 +828,9 @@ The service MUST own the active mock lease. A process-scoped serial worker MUST
 order platform calls and scheduling across service instances, without calls,
 disk I/O, waits, parser work or retries on the USB or UI threads. Work MUST be
 bounded, obsolete ticks coalesced and catch-up bursts prevented. Rate changes
-replace the schedule, not the registered provider; healthy reapplication is
-idempotent and preserves the last published observation identity. Track add
+replace the schedule, not the registered provider, and MUST preserve the last
+successfully published observation identity across rate changes. Healthy
+reapplication is idempotent and preserves that identity. Track add
 separately from enable and publication. Bind work to session, connection and
 settings generations, invalidate obsolete work immediately, and recheck before
 platform calls and applying results. Retire a late add before new acquisition;
@@ -861,8 +862,9 @@ cleanup while Off and on later authorised activation while ownership is tracked.
 
 Before acquisition write a private non-backed-up pending-registration marker
 without position or receiver data; clear it only on confirmed retirement or
-definitive add failure. Process death does not establish ownership. Never sweep
-GPS on startup. A prior-process marker requires confirmation before replacement
+definitive add failure. A prior-process marker MUST surface pending cleanup on
+relaunch even when the accepted setting is Off. Process death does not establish
+ownership. Never sweep GPS on startup. A prior-process marker requires confirmation before replacement
 or removal. A valid authorised add rejected as a possible duplicate on older
 Android is a possible conflict, not proof of ownership; ordinary permission
 failures MUST NOT offer reset. For either recovery case offer a reset warning

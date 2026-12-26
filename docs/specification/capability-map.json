@@ -3949,17 +3949,17 @@
     }
   ],
   "approval": {
+    "inventory_digest": "sha256:72b887b5f50e7eefcdc1b55383298e6e4cb75fc7e84c81450acdd4d6d45f03fe",
+    "state": "approved",
+    "approved_by": "human:holubp",
+    "approved_at": "2026-12-26T23:02:29Z",
+    "decision_ref": "2026-12-27-rc19-parser-capability-map"
+  },
+  "previous_approval": {
     "inventory_digest": "sha256:1ad9b176df847187d35a182ebc9105ecba46e5f71d8ed39244143ec1bb6ac65e",
     "state": "approved",
     "approved_by": "human:holubp",
     "approved_at": "2026-12-26T20:02:54Z",
     "decision_ref": "2026-12-26-mock-gps-final-capability-map-76d26eb"
-  },
-  "previous_approval": {
-    "inventory_digest": "sha256:16a917dc9e3fe901b6619d5102129e90379e7194a75eb1f020fca6f337002c91",
-    "state": "approved",
-    "approved_by": "human:holubp",
-    "approved_at": "2026-12-26T16:21:31Z",
-    "decision_ref": "2026-12-26-mock-gps-lifecycle"
   }
 }

@@ -2,6 +2,13 @@
 
 Last reviewed: 2026-12-26
 
+## USB presence and read-only firmware (2026-12-26)
+
+**Implemented, not field-tested.** [Plan](plans/2026-12-26-receiver-firmware.md).
+Check the idle badge on USB changes and the offline query on real UM980 and
+u-blox hardware. Compare a confirmed UM980 against the third-party listing
+only on request; flashing is outside 1.0.
+
 ## RC17 field follow-up (2026-12-26)
 
 **Implemented, not field-tested.** Align the init profile highlight with the

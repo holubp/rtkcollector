@@ -6,7 +6,7 @@ them according to your settings. Sounds use bundled tones or Android's sound
 provider; RtkCollector does not record microphone audio for alarms or upload
 alarm settings automatically.
 
-Effective date: 2026-12-25
+Effective date: 2026-12-26
 
 RtkCollector is an Android GNSS receiver companion for byte-exact receiver
 recording, NTRIP correction intake, receiver control and temporary-base
@@ -56,6 +56,13 @@ device transfer. A saved password is not prefilled into the profile editor.
 
 ## Network Transfers
 
+Reading the firmware version over USB works offline. If you choose **Check
+firmware archive**, the app requests a public UM980 file listing from the
+GitHub API over HTTPS. GitHub receives ordinary connection information such
+as your IP address and the requested directory, not your receiver serial
+number, installed version, GNSS position or NTRIP credentials. The comparison
+is local. Opening the archive link separately uses your browser.
+
 When the user enables NTRIP, RtkCollector connects to the configured caster and
 mountpoint. The app sends NTRIP credentials to that caster when credentials are
 configured. If GGA upload is enabled, the app may send the receiver-derived
@@ -99,7 +106,7 @@ locations remain under the user's control.
 RtkCollector uses:
 
 - USB host access to communicate with GNSS receivers;
-- Internet access for NTRIP caster connections;
+- Internet access for NTRIP caster connections and optional firmware archive checks;
 - foreground service and wake lock access to keep recording active while the
   screen is off;
 - notification permission on Android versions that require it for foreground

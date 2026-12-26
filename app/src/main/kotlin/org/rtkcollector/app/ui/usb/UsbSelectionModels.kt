@@ -1,10 +1,39 @@
 package org.rtkcollector.app.ui.usb
 
+import org.rtkcollector.app.profile.UsbBaudProfile
+
+internal fun List<UsbDeviceChoice>.matchingReceivers(profile: UsbBaudProfile?): List<UsbDeviceChoice> =
+    if (profile == null) emptyList() else filter {
+        (profile.usbVid == null || it.vendorId == profile.usbVid) &&
+            (profile.usbPid == null || it.productId == profile.usbPid)
+    }
+
+internal fun receiverBadge(recording: Boolean, starting: Boolean, present: Boolean): String = when {
+    recording -> "RECORDING"
+    starting -> "STARTING"
+    !present -> "DEV DISCN"
+    else -> "READY"
+}
+
+internal enum class FirmwarePort { NATIVE_UBLOX, FTDI, BRIDGE }
+
+// Keep in sync with usb_device_filter.xml. A bridge does not identify its attached receiver.
+internal fun UsbDeviceChoice.firmwarePort(): FirmwarePort? = when {
+    !serialCandidate -> null
+    vendorId == 0x1546 && productId in 0x01a7..0x01a8 -> FirmwarePort.NATIVE_UBLOX
+    vendorId == 0x0403 && productId in setOf(0x6001, 0x6010, 0x6011, 0x6014, 0x6015) -> FirmwarePort.FTDI
+    vendorId == 0x10c4 && productId == 0xea60 ||
+        vendorId == 0x1a86 && productId == 0x7523 ||
+        vendorId == 0x067b && productId == 0x2303 -> FirmwarePort.BRIDGE
+    else -> null
+}
+
 data class UsbDeviceChoice(
     val vendorId: Int,
     val productId: Int,
     val deviceName: String,
     val productName: String? = null,
+    val serialCandidate: Boolean = true,
 ) {
     val label: String =
         listOfNotNull(

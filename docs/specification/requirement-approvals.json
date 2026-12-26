@@ -1440,6 +1440,22 @@
       "approved_by": "human:holubp",
       "approved_at": "2026-11-02T19:38:28.554599Z",
       "decision_ref": "2026-11-02-rc12-button-separation-rerelease"
+    },
+    {
+      "requirement_id": "UI-DEVICE-001",
+      "requirement_digest": "sha256:762cb6e00833b39e82931e0c81f16c62238b938429ed8768d2a1418cd7a3820a",
+      "state": "approved",
+      "approved_by": "human:holubp",
+      "approved_at": "2026-12-26T10:01:46Z",
+      "decision_ref": "1.0-usb-presence-read-only-firmware"
+    },
+    {
+      "requirement_id": "UI-FIRMWARE-001",
+      "requirement_digest": "sha256:8ca28c7103c85119cad2c56c3fa0ac5c5ffdd5d385075d2bf9641e1a0e2b9ee8",
+      "state": "approved",
+      "approved_by": "human:holubp",
+      "approved_at": "2026-12-26T10:01:46Z",
+      "decision_ref": "1.0-usb-presence-read-only-firmware"
     }
   ]
 }

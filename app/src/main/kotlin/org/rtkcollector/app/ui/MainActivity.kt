@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.app.PendingIntent
+import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.net.Uri
@@ -272,6 +273,9 @@ import org.rtkcollector.app.ui.sessions.SessionsScreen
 import org.rtkcollector.app.ui.settings.SettingsHub
 import org.rtkcollector.app.ui.satellite.SatelliteMonitorScreen
 import org.rtkcollector.app.ui.usb.UsbDeviceChoice
+import org.rtkcollector.app.ui.usb.matchingReceivers
+import org.rtkcollector.app.ui.usb.firmwarePort
+import org.rtkcollector.app.ui.receiver.FirmwareScreen
 import org.rtkcollector.app.ui.usb.UsbStartAccessAction
 import org.rtkcollector.app.ui.usb.UsbStartAccessDecision
 import org.rtkcollector.receiver.unicore.Um980PersistentBaudPlan
@@ -584,7 +588,8 @@ fun RtkCollectorApp(
     var baseCoordinateEditorId by rememberSaveable { mutableStateOf<String?>(null) }
     @Suppress("UNUSED_VARIABLE")
     val currentProfileRevision = profileRevision
-    val usbDeviceChoices = remember(currentProfileRevision) { context.currentUsbDeviceChoices() }
+    var usbRevision by remember { mutableStateOf(0) }
+    val usbDeviceChoices = remember(currentProfileRevision, usbRevision) { context.currentUsbDeviceChoices() }
     var selectedWorkflowId by remember {
         val initialWorkflowId = settingsSets.firstOrNull { it.id == selectedSettingsSetId }?.let {
             profileStore.resolvedActiveSetup(it, profileStore.selectedWorkflowId())
@@ -600,6 +605,13 @@ fun RtkCollectorApp(
             baseCoordinateStore.coordinates()))
     }
     var state by remember { mutableStateOf(plannedState) }
+    val receiverSetup = remember(currentProfileRevision, selectedSettingsSetId, selectedWorkflowId) {
+        settingsSets.firstOrNull { it.id == selectedSettingsSetId }
+            ?.let { profileStore.resolvedActiveSetup(it, selectedWorkflowId).resolvedProfiles }
+    }
+    val matchedReceivers = remember(usbDeviceChoices, receiverSetup) {
+        usbDeviceChoices.filter { it.serialCandidate }.matchingReceivers(receiverSetup?.usbBaud)
+    }
     val latestState = rememberUpdatedState(state)
     var startInProgress by rememberSaveable { mutableStateOf(false) }
     var startingLocks by remember { mutableStateOf<DashboardStatus?>(null) }
@@ -1482,6 +1494,7 @@ fun RtkCollectorApp(
         pendingSetupSelection = null
         refreshProfileUi()
     }
+    val currentScreen = rememberUpdatedState(screen)
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
@@ -1518,12 +1531,15 @@ fun RtkCollectorApp(
                     RecordingForegroundService.ACTION_ALARM_STATE -> applyAlarmIntent(intent)
                     UsbManager.ACTION_USB_DEVICE_ATTACHED,
                     UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                        usbRevision++
                         profileRevision++
                     }
                     ACTION_USB_PERMISSION -> {
                         profileRevision++
                         val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                        val message = if (granted) {
+                        val message = if (currentScreen.value == AppScreen.FIRMWARE) {
+                            if (granted) "USB permission granted. Tap Get firmware version again." else "USB access denied."
+                        } else if (granted) {
                             UsbStartAccessDecision.permissionGrantedMessage(state.isRecording)
                         } else {
                             UsbStartAccessDecision.permissionDeniedMessage(state.isRecording)
@@ -1561,10 +1577,14 @@ fun RtkCollectorApp(
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> if (!queryDispatchedForCurrentResume) {
+                    usbRevision++
                     queryDispatchedForCurrentResume = true
                     queryRecordingServiceState()
                 }
-                Lifecycle.Event.ON_PAUSE -> queryDispatchedForCurrentResume = false
+                Lifecycle.Event.ON_PAUSE -> {
+                    usbRevision++
+                    queryDispatchedForCurrentResume = false
+                }
                 else -> Unit
             }
         }
@@ -1871,6 +1891,7 @@ fun RtkCollectorApp(
                     Box(modifier = Modifier.weight(1f)) {
                         HomeDashboard(
                             state = homeState,
+                            receiverPresent = matchedReceivers.isNotEmpty(),
                             layoutPreference = dashboardLayout,
                             distanceUnitPreference = dashboardDistanceUnits,
                             satelliteMonitorThemePreference = satelliteMonitorCardTheme,
@@ -2141,6 +2162,7 @@ fun RtkCollectorApp(
                             importSettingsLauncher.launch(arrayOf("application/json", "text/json", "text/plain"))
                         },
                         onDeviceConsole = { screen = AppScreen.DEVICE_CONSOLE },
+                        onFirmware = { screen = AppScreen.FIRMWARE },
                         onAppDiagnostics = { screen = AppScreen.APP_DIAGNOSTICS },
                         onAlarms = { screen = AppScreen.ALARMS },
                         onBack = { screen = AppScreen.HOME },
@@ -3099,6 +3121,44 @@ fun RtkCollectorApp(
                         },
                         onBack = { screen = AppScreen.SETTINGS },
                     )
+                }
+                AppScreen.FIRMWARE -> {
+                    val device = matchedReceivers.singleOrNull()
+                    val generation = usbRevision
+                    val manager = context.getSystemService(Context.USB_SERVICE) as UsbManager
+                    fun selectedDevice(): UsbDevice? = device?.let { choice ->
+                        manager.deviceList[choice.deviceName]?.takeIf {
+                            it.vendorId == choice.vendorId && it.productId == choice.productId &&
+                                choice.firmwarePort() != null && it.isSerialCandidate(requireSinglePair = true)
+                        }
+                    }
+                    val busy = state.receiverBusy || startInProgress || ActiveRecordingSessionRegistry.isAnyActive()
+                    androidx.compose.runtime.key(receiverSetup?.command?.id, receiverSetup?.usbBaud, device, currentProfileRevision, generation, busy) {
+                        FirmwareScreen(
+                            family = receiverSetup?.command?.receiverFamily.orEmpty(),
+                            profile = receiverSetup?.usbBaud,
+                            deviceName = device?.label,
+                            port = device?.firmwarePort(),
+                            multiple = matchedReceivers.size > 1,
+                            busy = busy,
+                            current = {
+                                screen == AppScreen.FIRMWARE && usbRevision == generation &&
+                                    profileRevision == currentProfileRevision && !startInProgress && !state.receiverBusy
+                            },
+                            ensurePermission = {
+                                val selected = checkNotNull(selectedDevice()) { "Connect one supported USB serial interface." }
+                                manager.hasPermission(selected) || run {
+                                    requestUsbPermissionForDevice(context, selected)
+                                    false
+                                }
+                            },
+                            createPort = { baud ->
+                                val selected = checkNotNull(selectedDevice()) { "Receiver disconnected." }
+                                AndroidUsbSerialTransport(manager, selected, UsbSerialOpenOptions(baud, readTimeoutMillis = 250))
+                            },
+                            onBack = { screen = AppScreen.SETTINGS },
+                        )
+                    }
                 }
                 AppScreen.DEVICE_CONSOLE -> {
                     val profiles = remember(currentProfileRevision, selectedSettingsSetId) {
@@ -5681,6 +5741,7 @@ internal enum class AppScreen {
     BASE_COORDINATE_EDITOR,
     SESSIONS,
     DEVICE_CONSOLE,
+    FIRMWARE,
     APP_DIAGNOSTICS,
     ALARMS,
     SETTINGS_SETS,
@@ -6871,8 +6932,32 @@ private fun Context.currentUsbDeviceChoices(): List<UsbDeviceChoice> {
             productId = device.productId,
             deviceName = device.deviceName,
             productName = runCatching { device.productName }.getOrNull(),
+            serialCandidate = device.isSerialCandidate(),
         )
     }.sortedWith(compareBy<UsbDeviceChoice> { it.productName.orEmpty() }.thenBy { it.deviceName })
+}
+
+// Do not treat keyboards, hubs or mass storage as serial receivers on an unrestricted profile.
+private fun UsbDevice.isSerialCandidate(requireSinglePair: Boolean = false): Boolean {
+    var found = false
+    for (index in 0 until interfaceCount) {
+        val iface = getInterface(index)
+        val bulk = (0 until iface.endpointCount).map { iface.getEndpoint(it) }
+            .filter { it.type == UsbConstants.USB_ENDPOINT_XFER_BULK }
+        if (bulk.none { it.direction == UsbConstants.USB_DIR_IN }) continue
+        val serial = when (iface.interfaceClass) {
+            UsbConstants.USB_CLASS_PER_INTERFACE, UsbConstants.USB_CLASS_COMM,
+            UsbConstants.USB_CLASS_CDC_DATA, UsbConstants.USB_CLASS_VENDOR_SPEC -> true
+            else -> false
+        }
+        if (!requireSinglePair && serial) return true
+        // The transport prioritizes a bulk pair. Do not let a composite device
+        // route a firmware poll to a second, possibly unrelated interface.
+        if (requireSinglePair && (found || !serial || bulk.size != 2 ||
+                bulk.none { it.direction == UsbConstants.USB_DIR_OUT })) return false
+        found = serial
+    }
+    return found
 }
 
 private fun UsbManager.selectUsbDevice(profile: UsbBaudProfile): UsbDevice? {

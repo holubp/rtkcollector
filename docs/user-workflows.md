@@ -624,6 +624,34 @@ USB/baud profile's initial receiver baud, verifies communication with the
 receiver, and only then sends persistent commands. Normal recording startup and
 shutdown never append `SAVECONFIG` automatically.
 
+## Receiver Presence and Firmware
+
+On Home, **DEV DISCN** means no matching USB serial receiver is visible.
+Check the cable, power and USB/baud profile. **READY** means a matching
+interface is present, not that the receiver has a fix or that the baud is
+right. While recording, use the USB warnings and alarms to check interruptions.
+
+1. Stop recording and connect just the receiver you want to check. Select
+   the matching init/shutdown and USB/baud profiles.
+2. Open **Menu > Developer tools > Firmware**. For a USB adapter confirm
+   the receiver family: an adapter alone cannot identify the attached receiver.
+   Native u-blox USB needs no baud selection. Other non-FTDI bridges use
+   their existing speed. For FTDI, pick the current host speed:
+   typically 921600 for a UM980 still powered after a high-rate recording
+   or 230400 if it restarted at that initial rate. Use your actual profile.
+3. Tap **Get firmware version**. Grant USB permission if prompted and tap
+   again. Read the model and version below the button. No Internet is needed.
+   The query uses VERSIONA for UM980 and UBX-MON-VER for u-blox M8T, M8P
+   and F9P. A u-blox receiver may report only its software version. Generic
+   NMEA/RTCM profiles have no supported query. A timeout does not change
+   receiver settings: check the baud and that the port accepts that protocol.
+4. For a confirmed UM980, **Check firmware archive** requests the public
+   [UM980 listing](https://github.com/AlksSAV/gnss-firmware/tree/main/Firmware/Unicore/um980)
+   from GitHub. It compares build numbers in the same release series only.
+   A newer third-party listing does not establish compatibility. Confirm the
+   correct image with your supplier and use UPrecise outside RtkCollector
+   for any upgrade. RtkCollector does not download or flash firmware.
+
 ## Device Console
 
 The Device console is an idle-only manual receiver console. It is available

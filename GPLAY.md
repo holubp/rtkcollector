@@ -270,6 +270,7 @@ For this app, explicitly review these facts in the current Data safety form:
 | Session ZIPs and settings backups | Shared only when the user explicitly invokes Android sharing. Plaintext-password export is opt-in. |
 | Analytics, ads, crash reporting | None are intentionally included; re-check the final dependency graph. |
 | Network security | TLS uses normal system trust and hostname verification; explicit plaintext is available in both variants and exposes credentials and optional GGA position. Invalid TLS is unsupported. Real caster and shipped-bundle validation remain publication gates. |
+| Firmware | USB version lookup is offline. Optional **Check firmware archive** requests a public UM980 listing over HTTPS. Review GitHub request metadata (including IP) in Data safety. No firmware version, serial number, position or credentials are sent. |
 
 Treat transmission to an external NTRIP provider as **collection** in Data
 Safety whenever the user enables it, including when the provider is a third

@@ -37,6 +37,11 @@ users must validate recordings before operational use.
 
 Declare the following data handling based on current V1 behaviour:
 
+- Optional UM980 archive check: user-initiated HTTPS request for the public
+  GitHub directory. Assess request metadata such as IP address separately.
+  Version queries work offline. No serial number, firmware version, position
+  or credentials are sent to the archive. External links open in the browser.
+
 - Precise location: processed locally from external receiver streams; stored in
   user-controlled session files; optionally transmitted to the selected NTRIP
   caster if GGA upload is enabled. Uploaded RTCM can also include the

@@ -21,6 +21,48 @@ password, silently select a mountpoint or enable source upload.
 
 ## Dashboard
 
+### UI-DEVICE-001: Home USB Presence
+
+Status: Normative
+
+Idle Home MUST show DEV DISCN rather than READY when no matching USB receiver
+is present. It MUST refresh on USB attach, detach, setup change and app resume,
+without opening USB or prompting for permission. STARTING and RECORDING MUST
+take priority; unplugging MUST NOT imply that the service stopped.
+
+Verification:
+- Automated: matching, missing and busy badge state tests.
+- Manual: unplug, reconnect and resume with the selected receiver.
+
+Provenance: Operator request and approved design docs/superpowers/specs/2026-12-26-receiver-firmware-design.md
+
+Evidence obligations: EV-UI-DEVICE-001-AUTO, EV-UI-DEVICE-001-MANUAL
+
+### UI-FIRMWARE-001: Read-Only Firmware Inspection
+
+Status: Normative
+
+Developer tools MUST offer Firmware. Get firmware version MUST issue only an
+explicit offline, bounded, exclusive idle query at the selected host baud and
+show the result beneath it. Validate Unicore UM980 VERSIONA and u-blox M8T,
+M8P and F9P UBX-MON-VER replies. Generic or unknown devices MUST NOT be sent
+proprietary probes. Do not change receiver configuration, write session data,
+compete with recording or show stale results after device changes.
+
+For confirmed UM980 only, Check firmware archive MAY fetch the public UM980
+directory only on request, with no receiver identifiers or firmware version
+sent. Compare only unambiguous same-series package builds. Show the archive
+link and UPrecise guidance without claiming compatibility. No firmware
+download, installation or flashing in 1.0.
+
+Verification:
+- Automated: query ownership and cleanup, protocol validation, archive selection.
+- Manual: real receiver checks at current host baud, offline and archive failure.
+
+Provenance: Operator request and approved design docs/superpowers/specs/2026-12-26-receiver-firmware-design.md
+
+Evidence obligations: EV-UI-FIRMWARE-001-AUTO, EV-UI-FIRMWARE-001-MANUAL
+
 ### UI-STOP-001: Deliberate Session-Bound Stop Confirmation
 
 Status: Normative

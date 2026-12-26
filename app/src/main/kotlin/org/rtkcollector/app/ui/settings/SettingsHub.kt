@@ -73,6 +73,7 @@ fun SettingsHub(
     onExportSettings: () -> Unit,
     onImportSettings: () -> Unit,
     onDeviceConsole: () -> Unit,
+    onFirmware: () -> Unit,
     onAppDiagnostics: () -> Unit,
     onAlarms: () -> Unit = {},
     onBack: () -> Unit,
@@ -193,6 +194,8 @@ fun SettingsHub(
 
                 SettingsSection("Developer tools") {
                     SettingsRow("IO", "Device console", onDeviceConsole)
+                    SettingsDivider()
+                    SettingsRow("FW", "Firmware", onFirmware)
                     SettingsDivider()
                     SettingsRow("ADV", "Advanced settings", onAppDiagnostics)
                 }
@@ -334,6 +337,7 @@ private fun SettingsHubPreview() {
             onExportSettings = {},
             onImportSettings = {},
             onDeviceConsole = {},
+            onFirmware = {},
             onAppDiagnostics = {},
             onBack = {},
         )

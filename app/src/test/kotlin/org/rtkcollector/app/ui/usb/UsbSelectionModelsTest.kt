@@ -6,6 +6,27 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class UsbSelectionModelsTest {
+    @Test fun `unknown USB pairs do not admit a proprietary probe`() {
+        assertEquals(null, UsbDeviceChoice(0x1234, 0xabcd, "other").firmwarePort())
+        assertEquals(null, UsbDeviceChoice(0x1546, 0x01a8, "wrong", serialCandidate = false).firmwarePort())
+        assertEquals(FirmwarePort.NATIVE_UBLOX, UsbDeviceChoice(0x1546, 0x01a8, "F9").firmwarePort())
+        assertEquals(FirmwarePort.FTDI, UsbDeviceChoice(0x0403, 0x6015, "adapter").firmwarePort())
+        assertEquals(FirmwarePort.BRIDGE, UsbDeviceChoice(0x10c4, 0xea60, "bridge").firmwarePort())
+    }
+    @Test fun `idle status needs a matching serial endpoint but recording and startup take priority`() {
+        val profile = org.rtkcollector.app.profile.UsbBaudProfile("usb", "USB", usbVid = 1, usbPid = 2)
+        val wrong = UsbDeviceChoice(1, 3, "other")
+        val match = UsbDeviceChoice(1, 2, "receiver")
+        assertEquals("DEV DISCN", receiverBadge(false, false, false))
+        assertEquals("STARTING", receiverBadge(false, true, false))
+        assertEquals("RECORDING", receiverBadge(true, true, false))
+        assertEquals(emptyList<UsbDeviceChoice>(), listOf(wrong).matchingReceivers(profile))
+        assertEquals(emptyList<UsbDeviceChoice>(), listOf(match).matchingReceivers(null))
+        assertEquals(listOf(match), listOf(wrong, match).matchingReceivers(profile))
+        assertEquals(2, listOf(wrong, match).matchingReceivers(profile.copy(usbVid = null, usbPid = null)).size)
+        assertEquals("READY", receiverBadge(false, false, true))
+    }
+
     @Test fun `active recording permission guidance never asks user to restart recording`() {
         assertTrue(UsbStartAccessDecision.permissionRequestedMessage(true).contains("reconnect", ignoreCase = true))
         assertTrue(UsbStartAccessDecision.permissionGrantedMessage(true).contains("automatically"))

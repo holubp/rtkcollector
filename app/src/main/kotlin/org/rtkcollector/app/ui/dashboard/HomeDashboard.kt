@@ -106,6 +106,7 @@ fun HomeDashboard(
     satelliteMonitorThemePreference: SatelliteMonitorCardThemePreference = SatelliteMonitorCardThemePreference.default,
     setupExpandedPreference: Boolean = DefaultDashboardSetupExpanded,
     startInProgress: Boolean = false,
+    receiverPresent: Boolean = false,
     recordingReliabilityWarning: String? = null,
     loggingAdvisory: String? = null,
     alarmContent: (@Composable () -> Unit)? = null,
@@ -200,7 +201,7 @@ fun HomeDashboard(
                         fixed = state.status.fixedMockGps,
                         onClick = onMockGps,
                     )
-                    RecordingStateBadge(isRecording = state.isRecording, startInProgress = startInProgress)
+                    RecordingStateBadge(state.isRecording, startInProgress, receiverPresent)
                     Button(
                         onClick = onMenu,
                         colors = dashboardSecondaryButtonColors(),
@@ -331,18 +332,20 @@ private fun dashboardContextLine(status: DashboardStatus): String =
 private fun RecordingStateBadge(
     isRecording: Boolean,
     startInProgress: Boolean,
+    receiverPresent: Boolean,
 ) {
-    val label = when {
-        isRecording -> "RECORDING"
-        startInProgress -> "STARTING"
-        else -> "READY"
-    }
+    val label = org.rtkcollector.app.ui.usb.receiverBadge(isRecording, startInProgress, receiverPresent)
     val background = when {
         isRecording -> MaterialTheme.colorScheme.primary
         startInProgress -> MaterialTheme.colorScheme.surfaceVariant
+        !receiverPresent -> MaterialTheme.colorScheme.errorContainer
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
-    val foreground = if (isRecording) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+    val foreground = when {
+        isRecording -> MaterialTheme.colorScheme.onPrimary
+        !startInProgress && !receiverPresent -> MaterialTheme.colorScheme.onErrorContainer
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
     Surface(
         shape = MaterialTheme.shapes.small,
         color = background,
@@ -350,7 +353,9 @@ private fun RecordingStateBadge(
     ) {
         Text(
             text = label,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp).semantics {
+                if (label == "DEV DISCN") contentDescription = "USB receiver disconnected"
+            },
             style = MaterialTheme.typography.labelSmall,
             color = foreground,
             fontWeight = FontWeight.Bold,

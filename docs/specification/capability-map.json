@@ -3941,17 +3941,17 @@
     }
   ],
   "approval": {
+    "inventory_digest": "sha256:1ad9b176df847187d35a182ebc9105ecba46e5f71d8ed39244143ec1bb6ac65e",
+    "state": "approved",
+    "approved_by": "human:holubp",
+    "approved_at": "2026-12-26T20:02:54Z",
+    "decision_ref": "2026-12-26-mock-gps-final-capability-map-76d26eb"
+  },
+  "previous_approval": {
     "inventory_digest": "sha256:16a917dc9e3fe901b6619d5102129e90379e7194a75eb1f020fca6f337002c91",
     "state": "approved",
     "approved_by": "human:holubp",
     "approved_at": "2026-12-26T16:21:31Z",
     "decision_ref": "2026-12-26-mock-gps-lifecycle"
-  },
-  "previous_approval": {
-    "inventory_digest": "sha256:1e59a0754ae6dd31f0b0960e3f1e656ca78cc66aee15ba9571066c5a6ca72b0c",
-    "state": "approved",
-    "approved_by": "human:holubp",
-    "approved_at": "2026-12-26T10:01:46Z",
-    "decision_ref": "1.0-usb-presence-read-only-firmware"
   }
 }

@@ -198,6 +198,53 @@ class MockGpsServiceTest {
         }
     }
 
+    @Test fun recoveryProofDoesNotRefreshBestnavbOnReplay() = recoveryProofDoesNotRefreshOnReplay(ublox = false)
+
+    @Test fun recoveryProofDoesNotRefreshNavPvtOnReplay() = recoveryProofDoesNotRefreshOnReplay(ublox = true)
+
+    private fun recoveryProofDoesNotRefreshOnReplay(ublox: Boolean) = Fixture(ublox = ublox).use { f ->
+        val wallClock = AtomicLong(1_800_000_000_000L)
+        ReflectionHelpers.setField(f.service, "deviceSolutionWallClock", wallClock::get)
+        fun frame(second: Int) = if (ublox) navPvt(second, "07.038") else fix(second, "07.038")
+        fun sendAndCheckPrimary(bytes: ByteArray) {
+            val now = wallClock.incrementAndGet()
+            f.send(bytes)
+            f.await("frame still updates the primary solution") { f.deviceCandidateWallMillis() == now }
+        }
+
+        f.start()
+        val transport = f.runtime
+        val before = f.gps.published.size
+        sendAndCheckPrimary(frame(19))
+        f.await("A published") { f.gps.publishedTimes.drop(before) == listOf(utc(19)) }
+        val identity = ReflectionHelpers.getField<UsbReconnectIdentity>(f.service, "usbIdentity")
+        val lease = requireNotNull(identity.current())
+        val now = android.os.SystemClock.elapsedRealtime()
+        assertTrue(identity.claimAttempt(lease, now))
+        identity.finishAttempt(lease, now + 30_000)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
+        f.await("same-port soft stall") { f.mockStamp().readTag() < 0 }
+
+        val b = frame(20)
+        sendAndCheckPrimary(b)
+        f.await("B proved recovery without becoming eligible") { f.mockStamp().stamp() > 0L }
+        f.elapse(1500) // Allow at least one full GPS tick at 1 Hz.
+        assertEquals(listOf(utc(19)), f.gps.publishedTimes.drop(before))
+        ShadowSystemClock.advanceBy(Duration.ofMillis(5001))
+        sendAndCheckPrimary(b)
+        f.elapse(1500)
+        assertEquals("replaying B must not assign it a new receipt", listOf(utc(19)), f.gps.publishedTimes.drop(before))
+
+        sendAndCheckPrimary(frame(21))
+        f.await("new epoch C at the same coordinates published") {
+            f.gps.publishedTimes.drop(before) == listOf(utc(19), utc(21))
+        }
+        assertSame(transport, f.runtime)
+        f.stop()
+        f.assertRaw()
+        assertTrue(f.artifact("receiver-solution.nmea").contains("123520"))
+    }
+
     @Test fun incompleteDeviceAndNativeSamplesDoNotSpendProviderRetries() {
         for (native in listOf(false, true)) {
             val playback = if (native) Playback().also { it.withAccuracy = false } else null
@@ -502,8 +549,12 @@ class MockGpsServiceTest {
         f.await("proof and following prefix consumed") { f.mockStamp().stamp() > 0L }
         f.send(straddling.copyOfRange(12, straddling.size))
         f.await("navigation straddling mock boundary reached primary consumers") { f.hasCandidate("07.238") }
-        f.elapse(500)
+        f.elapse(1500)
         assertEquals("straddling navigation must not reach Android", published, f.gps.published.size)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(5001))
+        f.send(straddling)
+        f.elapse(1500)
+        assertEquals("replaying an unreceipted frame must not reach Android", published, f.gps.published.size)
         f.sendFixAndAwait(22, "07.338", "first whole navigation after proof")
     }
 
@@ -907,7 +958,7 @@ class MockGpsServiceTest {
         fun deviceCandidateWallMillis(): Long =
             ReflectionHelpers.getField<Map<String, org.rtkcollector.core.solution.SolutionCandidate>>(
                 service, "solutionCandidates",
-            ).values.single().updatedAtMillis
+            ).values.singleOrNull()?.updatedAtMillis ?: 0L
         val worker get() = ReflectionHelpers.getField<RtklibWorker>(service, "rtklibWorker")
         val dashboardIntents get() = shadowOf(service.application).broadcastIntents.filter {
             it.action == RecordingForegroundService.ACTION_STATE

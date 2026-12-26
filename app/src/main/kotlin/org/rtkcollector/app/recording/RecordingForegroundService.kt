@@ -5720,10 +5720,9 @@ private class MockAdvisoryRead(private val session: RecordingMockSession?) {
 
     inline fun offer(candidate: SolutionCandidate, sourceTime: () -> MockDeviceTime?) {
         val active = session?.takeIf { it.accepted?.enabled == true } ?: return
-        val received = frameReceivedMs ?: return
         // No provable fix UTC/epoch for this frame; leave primary/export data alone.
         val time = sourceTime() ?: return
-        active.feed.offer(candidate.copy(updatedAtMillis = time.utcMillis), generation, received, time.epoch)
+        active.feed.observeDevice(candidate, generation, frameReceivedMs, time)
     }
 
     fun recordRover(frame: ByteArray, worker: RtklibWorker?, receiverFamily: String) {

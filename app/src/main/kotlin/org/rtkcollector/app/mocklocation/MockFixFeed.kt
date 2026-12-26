@@ -25,12 +25,18 @@ class MockFixFeed(private val policy: SolutionSourcePolicy) {
         val receipt: MockRoverEpochs.Receipt?,
     )
     private class Track {
-        var seenEpoch: Long? = null
+        private var seenEpoch: Long? = null
         var sequence = 0L
         var invalidThrough = 0L
         var consumedEpoch: Long? = null
         var sample: Sample? = null
         var selected: Observation? = null
+
+        fun observeEpoch(epoch: Long): Boolean {
+            if (seenEpoch?.let { epoch <= it } == true) return false
+            seenEpoch = epoch
+            return true
+        }
     }
 
     internal enum class Phase { UNOWNED, ACTIVE, STALLED }
@@ -56,6 +62,19 @@ class MockFixFeed(private val policy: SolutionSourcePolicy) {
     fun offer(candidate: SolutionCandidate, generation: Long, receivedMs: Long) =
         offerSample(candidate, generation, receivedMs, epoch = null)
 
+    /** A qualified device epoch is seen even if its first frame cannot become a sample. */
+    @Synchronized
+    internal fun observeDevice(
+        candidate: SolutionCandidate, generation: Long, receivedMs: Long?, time: MockDeviceTime,
+    ) {
+        val track = trackFor(candidate) ?: return
+        // Recovery/straddling and buffered old-generation frames belong to this session,
+        // but only an original receipt in the current generation can confer freshness.
+        if (!track.observeEpoch(time.epoch)) return
+        if (receivedMs == null || receivedMs < 0 || generation != generation()) return
+        recordSample(track, candidate.copy(updatedAtMillis = time.utcMillis), generation, receivedMs, receipt = null)
+    }
+
     internal fun offerRover(candidate: SolutionCandidate, receipt: MockRoverEpochs.Receipt) =
         offerSample(candidate, receipt.generation, receipt.receivedMs, receipt.epochMs, receipt)
 
@@ -76,18 +95,25 @@ class MockFixFeed(private val policy: SolutionSourcePolicy) {
         candidate: SolutionCandidate, generation: Long, receivedMs: Long, epoch: Long?,
         receipt: MockRoverEpochs.Receipt? = null,
     ) {
-        if (generation != generation() || receivedMs < 0 || policy == SolutionSourcePolicy.OFF ||
-            receipt?.valid == false
-        ) return
+        if (generation != generation() || receivedMs < 0 || receipt?.valid == false) return
+        val track = trackFor(candidate) ?: return
+        if (epoch != null && !track.observeEpoch(epoch)) return
+        recordSample(track, candidate, generation, receivedMs, receipt)
+    }
+
+    private fun trackFor(candidate: SolutionCandidate): Track? {
+        if (policy == SolutionSourcePolicy.OFF) return null
         val key = Source(candidate.engine, candidate.receiverFamily, candidate.sourceId)
-        val track = tracks[key] ?: run {
-            if (tracks.size >= MAX_SOURCES) return
+        return tracks[key] ?: run {
+            if (tracks.size >= MAX_SOURCES) return null
             Track().also { tracks[key] = it }
         }
-        if (epoch != null) {
-            if (track.seenEpoch?.let { epoch <= it } == true) return
-            track.seenEpoch = epoch
-        }
+    }
+
+    private fun recordSample(
+        track: Track, candidate: SolutionCandidate, generation: Long, receivedMs: Long,
+        receipt: MockRoverEpochs.Receipt?,
+    ) {
         val sequence = ++track.sequence
         track.sample = if (
             candidate.fixClass != FixClass.NONE && candidate.updatedAtMillis > 0 &&

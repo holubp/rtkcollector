@@ -880,11 +880,15 @@ static void update_result_from_server(RtklibEngineHandle *engine, NativeResult *
             usage_entries++;
         }
     }
-    if (sol.qr[0] > 0.0 && sol.qr[1] > 0.0) {
-        result->h_acc_m = double_to_string(std::sqrt(sol.qr[0] + sol.qr[1]));
+    // Both callers start from latest; covariance is optional and belongs to this solution.
+    result->h_acc_m.clear();
+    result->v_acc_m.clear();
+    const double qx = sol.qr[0], qy = sol.qr[1], qz = sol.qr[2];
+    if (std::isfinite(qx) && qx > 0.0 && std::isfinite(qy) && qy > 0.0) {
+        result->h_acc_m = double_to_string(std::sqrt(qx + qy));
     }
-    if (sol.qr[2] > 0.0) {
-        result->v_acc_m = double_to_string(std::sqrt(sol.qr[2]));
+    if (std::isfinite(qz) && qz > 0.0) {
+        result->v_acc_m = double_to_string(std::sqrt(qz));
     }
 }
 

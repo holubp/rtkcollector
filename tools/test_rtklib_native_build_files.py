@@ -133,9 +133,15 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
             }
         };
     """)
-    provenance = bridge[bridge.index("struct MockInputRun {"):bridge.index("struct RtklibEngineHandle {")]
+    provenance = bridge[bridge.index("struct NativeResult {"):bridge.index("template <typename T>")]
+    provenance += bridge[bridge.index("struct MockInputRun {"):bridge.index("struct RtklibEngineHandle {")]
     provenance += textwrap.dedent(r"""
-        struct RtklibEngineHandle { rtksvr_t server{}; MockProvenance mock{}; };
+        struct RtklibEngineHandle {
+            rtksvr_t server{};
+            MockProvenance mock{};
+            NativeResult latest;
+            uint64_t decoded_rover_epochs = 0, decoded_correction_messages = 0;
+        };
         static RtklibEngineHandle engine;
         static MockProvenance *lookup_mock_provenance(rtksvr_t *server) {
             return server == &engine.server ? &engine.mock : nullptr;
@@ -143,6 +149,9 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
         extern "C" int rtkcollector_test_decode_rover(rtksvr_t *);
     """)
     for signature in (
+        "static std::string fix_class_for(", "static std::string double_to_string(",
+        "static std::string long_to_string(", "static long long solution_time_millis(",
+        "static void update_result_from_server(",
         "static int write_mock_stamped_rover(", 'extern "C" void rtkcollector_mock_rover_frame(',
         'extern "C" void rtkcollector_mock_rover_solved(',
     ):
@@ -176,6 +185,46 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
             assert(rtkcollector_write_membuf_observed(&stream, data, 3, note_write, &note) == 3);
             assert(note.first == 6 && note.written == 3 && note.contiguous);
             strclose(&stream);
+        }
+        static void check_current_covariance() {
+            auto &sol = engine.server.rtk.sol;
+            sol.stat = SOLQ_FIX;
+            sol.ns = 8;
+            // Inject successive solver outcomes; exercise the real construction
+            // shared by native feed and snapshot, copying latest on every step.
+            engine.mock = {};
+            engine.mock.solved.generation = 1;
+            auto update = [&](int tow, float x, float y, float z, const char *h, const char *v) {
+                sol.time = gpst2time(2400, tow);
+                const int height = tow - 100;
+                sol.rr[0] = RE_WGS84 + height;
+                sol.rr[1] = sol.rr[2] = 0.0;
+                sol.qr[0] = x; sol.qr[1] = y; sol.qr[2] = z;
+                engine.mock.solved_epoch = mock_time_millis(sol.time);
+                NativeResult result = engine.latest;
+                result.nmea = "current NMEA";
+                result.pos = "current POS";
+                update_result_from_server(&engine, &result);
+                assert(result.state == "RUNNING" && result.fix_class == "RTK_FIXED");
+                assert(result.h_acc_m == h && result.v_acc_m == v);
+                assert(result.lat_deg == "0" && result.lon_deg == "0");
+                assert(result.height_m == std::to_string(height));
+                assert(result.satellites_used == "8" && result.mock_generation == "1");
+                assert(result.timestamp_millis == std::to_string(mock_time_millis(sol.time)));
+                assert(result.mock_rover_epoch == result.timestamp_millis);
+                assert(result.mock_solution_utc == std::to_string(mock_time_millis(gpst2utc(sol.time))));
+                assert(result.nmea == "current NMEA" && result.pos == "current POS");
+                engine.latest = result;
+            };
+            const auto nan = std::numeric_limits<float>::quiet_NaN();
+            const auto inf = std::numeric_limits<float>::infinity();
+            update(100, 9, 16, 25, "5", "5");
+            update(101, 0, 16, 36, "", "6");
+            update(102, 9, 16, 49, "5", "7");
+            update(103, 9, 16, nan, "5", "");
+            update(104, 9, inf, 64, "", "8");
+            update(105, 9, 16, inf, "5", "");
+            update(106, nan, 16, 81, "", "9");
         }
         static void check_upstream_gap() {
             FILE *file = fopen("rawx.bin", "rb");
@@ -214,6 +263,7 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
                 assert(engine.mock.solved.generation == 1 && engine.mock.solved_epoch == 1767484801000LL);
                 strclose(rover);
             }
+            check_current_covariance();
             free_raw(svr.raw);
             rtksvrfree(&svr);
         }
@@ -1159,6 +1209,14 @@ def test_server_cmake_rejects_missing_or_duplicate_anchor_even_after_hash_gate(t
 def _c_function(source, signature):
     begin = source.index(signature)
     return source[begin:source.index("\n}", begin) + 2] + "\n"
+
+
+def test_native_result_resets_copied_accuracy_before_assigning_current_covariance():
+    """Source gate for the two callers that start from the previous result."""
+    update = _c_function(_bridge(), "static void update_result_from_server(")
+    for field in ("h_acc_m", "v_acc_m"):
+        assert f"result->{field}.clear();" in update, f"copied {field} can survive missing covariance"
+        assert update.index(f"result->{field}.clear();") < update.index(f"result->{field} =")
 
 
 @pytest.mark.parametrize("line_ending", [b"\n", b"\r\n"], ids=["LF", "Windows-CRLF"])

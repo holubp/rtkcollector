@@ -27,6 +27,27 @@ class MockFixFeedTest {
         assertEquals(1600000000000L, feed.select(5101)?.updatedAtMillis)
     }
 
+    @Test fun oldGenerationDeviceEpochIsRememberedWithoutReusingItsReceipt() {
+        val feed = MockFixFeed(SolutionSourcePolicy.DEVICE_INTERNAL_ONLY)
+        val source = candidate("D")
+        val old = feed.generation()
+        val a = MockDeviceTime(1, source.updatedAtMillis)
+        val b = MockDeviceTime(2, a.utcMillis + 1_000)
+        val c = MockDeviceTime(3, b.utcMillis + 1_000)
+        feed.observeDevice(source, old, 100, a)
+        feed.published(checkNotNull(feed.select(100)))
+
+        feed.disconnect()
+        feed.observeDevice(source, old, 200, b) // Buffered frame decoded after the fence.
+        assertNull(feed.select(200))
+        feed.observeDevice(source, feed.generation(), 5201, b)
+        assertNull(feed.select(5201))
+        feed.observeDevice(candidate("other"), feed.generation(), 5201, b)
+        assertEquals("other", feed.select(5201)?.sourceId) // The watermark is per source.
+        feed.observeDevice(source, feed.generation(), 5202, c)
+        assertEquals(c.utcMillis, feed.select(5202)?.updatedAtMillis)
+    }
+
     @Test fun autoPolicyKeepsTheFreshWinnerAfterPublishingAndFallsBackOnlyWhenItExpires() {
         val feed = MockFixFeed(SolutionSourcePolicy.AUTO_BEST)
         val generation = feed.generation()

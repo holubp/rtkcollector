@@ -45,6 +45,8 @@ class RtklibNativeBridge(
             solutionBufferBytes: Int,
         ): String?
         fun feed(handle: Long, streamKind: Int, bytes: ByteArray): Array<String>
+        fun feed(handle: Long, streamKind: Int, bytes: ByteArray, mockGeneration: Long): Array<String> =
+            feed(handle, streamKind, bytes)
         fun snapshot(handle: Long): Array<String>
         fun postprocess(
             preset: String,
@@ -102,6 +104,7 @@ class RtklibNativeBridge(
                 handle = handle,
                 streamKind = chunk.streamKind.nativeOrdinal(),
                 bytes = chunk.bytes,
+                mockGeneration = chunk.mockGeneration ?: 0,
             )
             values[3] = newNativeText(values.getOrNull(3).orEmpty(), previousNativeNmeaText).also {
                 previousNativeNmeaText = it.fullText
@@ -167,7 +170,9 @@ class RtklibNativeBridge(
             solutionBufferBytes,
         )
         override fun feed(handle: Long, streamKind: Int, bytes: ByteArray): Array<String> =
-            nativeRtklibFeed(handle, streamKind, bytes)
+            nativeRtklibFeed(handle, streamKind, bytes, 0)
+        override fun feed(handle: Long, streamKind: Int, bytes: ByteArray, mockGeneration: Long): Array<String> =
+            nativeRtklibFeed(handle, streamKind, bytes, mockGeneration)
         override fun snapshot(handle: Long): Array<String> = nativeRtklibSnapshot(handle)
         override fun postprocess(
             preset: String,
@@ -224,7 +229,7 @@ private external fun nativeRtklibStart(
     serverBufferBytes: Int,
     solutionBufferBytes: Int,
 ): String?
-private external fun nativeRtklibFeed(handle: Long, streamKind: Int, bytes: ByteArray): Array<String>
+private external fun nativeRtklibFeed(handle: Long, streamKind: Int, bytes: ByteArray, mockGeneration: Long): Array<String>
 private external fun nativeRtklibSnapshot(handle: Long): Array<String>
 private external fun nativeRtklibPostprocess(
     preset: String,
@@ -290,6 +295,9 @@ private data class NativeResult(
                 runCatching { RtklibFixClass.valueOf(it) }.getOrDefault(RtklibFixClass.INVALID)
             }
             val timestampMillis = value(6).toLongOrNull()
+            val generation = value(16).toLongOrNull()?.takeIf { it > 0 }
+            val roverEpoch = value(17).toLongOrNull()?.takeIf { it > 0 }
+            val solutionUtc = value(18).toLongOrNull()?.takeIf { it > 0 }
             val solution = if (fixClass != null && timestampMillis != null) {
                 RtklibSolutionSnapshot(
                     fixClass = fixClass,
@@ -301,6 +309,9 @@ private data class NativeResult(
                     verticalAccuracyM = value(11).toDoubleOrNull(),
                     satellitesUsed = value(12).toIntOrNull(),
                     satelliteUsages = parseSatelliteUsages(value(15)),
+                    mockProvenance = if (generation != null && roverEpoch != null && solutionUtc != null) {
+                        RtklibMockProvenance(generation, roverEpoch, solutionUtc)
+                    } else null,
                 )
             } else {
                 null

@@ -28,7 +28,11 @@ data class RtklibSolutionSnapshot(
     val verticalAccuracyM: Double? = null,
     val satellitesUsed: Int? = null,
     val satelliteUsages: List<RtklibSatelliteUsage> = emptyList(),
+    val mockProvenance: RtklibMockProvenance? = null,
 )
+
+/** Advisory only: full rover input provenance and UTC paired with this native solution. */
+data class RtklibMockProvenance(val generation: Long, val roverEpochMillis: Long, val solutionUtcMillis: Long)
 
 data class RtklibSatelliteUsage(
     val satelliteId: String,

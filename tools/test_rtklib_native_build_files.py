@@ -85,6 +85,19 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
         + frame(138, struct.pack("<I", 1) + compact(0x10400, 46, 22000000, 1, 50, 5), 103500)
     )
     (tmp_path / "rover.raw").write_bytes(valid)
+    rawx_payload = bytearray(48)
+    struct.pack_into("<dH", rawx_payload, 0, 604799.9989, 2399)
+    rawx_payload[11] = rawx_payload[13] = 1  # numMeas and version
+    struct.pack_into("<ddf", rawx_payload, 16, 24500000.125, 128747251.25, -234.5)
+    rawx_payload[37] = 5  # GPS PRN
+    rawx_payload[42] = 45  # C/N0
+    rawx_payload[46] = 7  # pseudorange, phase and half cycle valid
+    rawx_body = b"\x02\x15" + struct.pack("<H", len(rawx_payload)) + rawx_payload
+    ck_a = ck_b = 0
+    for byte in rawx_body:
+        ck_a = (ck_a + byte) & 255
+        ck_b = (ck_b + ck_a) & 255
+    (tmp_path / "rawx.bin").write_bytes(b"\xb5\x62" + rawx_body + bytes((ck_a, ck_b)))
     # The damaged length swallows the next good header, even at EOF.
     (tmp_path / "damaged.raw").write_bytes(valid[:31] + valid)
     (tmp_path / "short.raw").write_bytes(frame(138, bytes(300))[:31] + valid)
@@ -98,7 +111,7 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
     assert 0 < run.find("rtkcollector_reset_rmc_course();") < run.index("int status = postpos(")
     helpers = bridge[bridge.index("#include <algorithm>"):bridge.index("struct NativeResult")] + (
         bridge[bridge.index("static void configure_postprocess_options("):bridge.index("static void release_failed_server_start(")]
-    ) + "}\n"
+    ) + _c_function(bridge, "static long long mock_time_millis(") + "}\n"
     harness = tmp_path / "decode.cpp"
     observer = textwrap.dedent(r"""
         using jobject = void *;
@@ -115,6 +128,9 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
         #include <assert.h>
         static raw_t raw;
         static obsd_t observations[MAXOBS];
+        // This decoder executable does not run the live server.
+        extern "C" void rtkcollector_mock_rover_frame(rtksvr_t *, int, uint32_t, int) { std::abort(); }
+        extern "C" void rtkcollector_mock_rover_solved(rtksvr_t *, int, int) { std::abort(); }
         static void check_progress() {
             JNIEnv env;
             gtime_t a = gpst2time(2400, 100), b = timeadd(a, 100);
@@ -221,6 +237,14 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
         }
         int main(void) {
             check_progress();
+            FILE *rawx = fopen("rawx.bin", "rb");
+            assert(rawx);
+            raw.obs.data = observations;
+            int decoded = 0;
+            for (int byte; (byte = fgetc(rawx)) != EOF; ) decoded = input_ubx(&raw, byte);
+            fclose(rawx);
+            assert(decoded == 1 && raw.obs.n == 1);
+            assert(mock_time_millis(raw.obs.data[0].time) == 1767484799999LL);
             for (int stream = 0; stream <= 1; stream++) {
                 FILE *fp = fopen("frames.bin", "rb");
                 assert(fp);
@@ -230,6 +254,8 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
                 strcpy(raw.opt, "-RCVSTDS");
                 assert(next(fp, stream) == 1 && raw.obs.n == 2);
                 obsd_t *g = raw.obs.data, *r = g + 1;
+                assert(mock_time_millis(g->time) == 1767484900000LL);
+                assert(mock_time_millis(gpst2utc(g->time)) == 1767484882000LL);
                 assert(g->sat == satno(SYS_GPS,5) && g->code[0] == CODE_L1C);
                 assert(g->P[0] == 24500000.125 && g->L[0] == 128747251.25);
                 assert(g->D[0] == -234.5 && g->SNR[0] == 45);
@@ -239,6 +265,7 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
                 assert(r->P[0] == 22000000.5 && r->L[0] == 117478000.5 && r->D[0] == 125.25);
                 if (!stream) check_conversion();
                 assert(next(fp, stream) == 1 && raw.obs.n == 1);
+                assert(mock_time_millis(g->time) == 1767484900500LL);
                 assert(g->P[0] == 24500000.125 && g->L[0] == 128747251.25 && g->D[0] == -234.5);
                 for (int j = 0; j < 4; j++) assert(next(fp, stream) == -1);
                 assert(next(fp, stream) == 0);
@@ -631,7 +658,7 @@ def test_native_jni_allocation_failure_releases_locals_and_preserves_pending_exc
             jclass FindClass(const char *) { return allocate(); }
             jstring NewStringUTF(const char *value) { assert(value); return allocate(); }
             jobjectArray NewObjectArray(int count, jclass type, jobject) {
-                assert(count == 16 && type && type->live && !exception);
+                assert(count == 19 && type && type->live && !exception);
                 return allocate();
             }
             void DeleteLocalRef(jobject object) {
@@ -640,7 +667,7 @@ def test_native_jni_allocation_failure_releases_locals_and_preserves_pending_exc
                 --live;
             }
             void SetObjectArrayElement(jobjectArray array, int index, jstring item) {
-                assert(array && array->live && item && item->live && !exception && index < 16);
+                assert(array && array->live && item && item->live && !exception && index < 19);
                 ++sets;
                 if (index == set_fail_at) exception = "original array element exception";
             }
@@ -666,8 +693,8 @@ def test_native_jni_allocation_failure_releases_locals_and_preserves_pending_exc
         int main() {
             NativeResult result;
             for (bool throws : {false, true}) {
-                // FindClass, NewObjectArray and every one of the 16 NewStringUTF allocations.
-                for (int fail_at = 1; fail_at <= 18; ++fail_at) {
+                // FindClass, NewObjectArray and every NewStringUTF allocation.
+                for (int fail_at = 1; fail_at <= 21; ++fail_at) {
                     JNIEnv env;
                     env.fail_at = fail_at;
                     env.failure_throws = throws;
@@ -678,10 +705,10 @@ def test_native_jni_allocation_failure_releases_locals_and_preserves_pending_exc
             }
             JNIEnv success;
             jobjectArray array = to_java_result(&success, nullptr, result);
-            assert(array && success.live == 1 && success.sets == 16 && !success.ExceptionCheck());
+            assert(array && success.live == 1 && success.sets == 19 && !success.ExceptionCheck());
             success.DeleteLocalRef(array);
             assert(success.live == 0);
-            for (int index = 0; index < 16; ++index) {
+            for (int index = 0; index < 19; ++index) {
                 JNIEnv set_failure;
                 set_failure.set_fail_at = index;
                 assert(!to_java_result(&set_failure, nullptr, result));
@@ -769,6 +796,7 @@ def test_native_failed_start_rolls_back_actual_adapter_allocations(tmp_path):
         static std::unordered_set<void *> owned;
         static int calls = 0, fail_at = 0, frees = 0, joins = 0, raw_frees = 0;
         static bool worker_active = false;
+        static void unregister_mock_provenance(RtklibEngineHandle *) { assert(!worker_active); }
         static void *allocate() {
             if (++calls == fail_at) return nullptr;
             auto *p = std::malloc(1);
@@ -1008,6 +1036,13 @@ def test_server_cmake_normalizes_pinned_checkout_and_preserves_c_semicolons(tmp_
     assert b"for (cycle=0;rtkcollector_server_running(svr);cycle++)" in adapted
     assert adapted.count(b"rtkcollector_server_state(svr,1);") == 1
     assert b"rtkcollector_worker_cleanup:\n    rtkcollector_server_state(svr,0);\n    free(data);" in adapted
+    lock = b"rtksvrlock(svr);\n            extern void rtkcollector_mock_rover_solved"
+    assert lock in adapted
+    assert (b"const int solved=rtkpos(&svr->rtk,obs.data,obs.n,&svr->nav);\n"
+            b"            rtkcollector_mock_rover_solved(svr,i,solved);\n"
+            b"            rtksvrunlock(svr);") in adapted
+    assert b"raw->buff[2]==0x02 && raw->buff[3]==0x15" in adapted
+    assert b"(raw->buff[4]==12 || raw->buff[4]==138)) length=raw->len+4;" in adapted
 
 
 def test_server_cmake_rejects_real_pin_drift(tmp_path):
@@ -1036,6 +1071,80 @@ def test_server_cmake_rejects_missing_or_duplicate_anchor_even_after_hash_gate(t
 def _c_function(source, signature):
     begin = source.index(signature)
     return source[begin:source.index("\n}", begin) + 2] + "\n"
+
+
+def test_native_mock_provenance_whole_frame_and_retained_result_guards(tmp_path):
+    """Exercise the actual sidecar logic independently of Binder and GNSS inputs."""
+    compiler = shutil.which("clang++") or shutil.which("c++")
+    if not compiler:
+        pytest.skip("C++17 required for the native provenance fixture")
+    src = _pinned_native_sources()
+    bridge = _bridge()
+    state = bridge.split("struct MockProvenance {", 1)[1].split("struct RtklibEngineHandle", 1)[0]
+    source = textwrap.dedent(r"""
+        #include <array>
+        #include <cassert>
+        #include <cmath>
+        #include <limits>
+        #include "rtklib.h"
+        struct MockProvenance {
+    """) + state + textwrap.dedent(r"""
+        static MockProvenance mock;
+        static MockProvenance *lookup_mock_provenance(rtksvr_t *) { return &mock; }
+        static int stream_state = 2;
+        extern "C" int strstat(stream_t *, char *message) { assert(!message); return stream_state; }
+    """)
+    for signature in (
+        "static long long mock_time_millis(", 'extern "C" void rtkcollector_mock_rover_frame(',
+        'extern "C" void rtkcollector_mock_rover_solved(',
+    ):
+        source += _c_function(bridge, signature)
+    source += textwrap.dedent(r"""
+        int main() {
+            static rtksvr_t server{};
+            server.buffsize = 65536;
+            server.rtk.opt.mode = PMODE_KINEMA;
+            server.rtk.sol.stat = SOLQ_FIX;
+            obsd_t observation{};
+            observation.rcv = 1;
+            observation.time = {1700000000, 0.1239};
+            server.rtk.sol.time = {1700000000, 0.1041}; // Clock-corrected, not the rover epoch.
+            server.obs[0][0].data = &observation;
+            server.obs[0][0].n = 1;
+            mock.written = (1ULL << 32) + 100;
+            mock.run_start = mock.written - 80;
+            mock.generation = 2;
+            rtkcollector_mock_rover_frame(&server, 0, 90, 72); // Begins in old generation.
+            rtkcollector_mock_rover_solved(&server, 0, 1);
+            assert(!mock.solved_generation && !mock.solved_epoch);
+            observation.time.time++;
+            rtkcollector_mock_rover_frame(&server, 0, 98, 56);
+            rtkcollector_mock_rover_solved(&server, 0, 1);
+            assert(mock.solved_generation == 2 && mock.solved_epoch == 1700000001124LL);
+            assert(mock_time_millis(server.rtk.sol.time) == 1700000000104LL);
+            rtkcollector_mock_rover_solved(&server, 0, 1); // Duplicate/replayed rover epoch.
+            assert(!mock.solved_generation && !mock.solved_epoch);
+            observation.time.time++;
+            rtkcollector_mock_rover_solved(&server, 0, 0); // Solver retained its positive stat.
+            assert(!mock.solved_generation);
+            observation.time.time++;
+            server.rtk.opt.outsingle = 1;
+            rtkcollector_mock_rover_solved(&server, 0, 1); // Unproven fallback/retained result.
+            assert(!mock.solved_generation);
+            server.rtk.opt.outsingle = 0;
+            observation.time.time++;
+            stream_state = -1;
+            rtkcollector_mock_rover_frame(&server, 0, 99, 56);
+            rtkcollector_mock_rover_solved(&server, 0, 1);
+            assert(!mock.solved_generation);
+        }
+    """)
+    harness = tmp_path / "mock_provenance.cpp"
+    harness.write_text(source, encoding="utf-8")
+    executable = tmp_path / "mock_provenance"
+    subprocess.run([compiler, "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(src),
+                    str(harness), "-o", str(executable)], check=True, timeout=60)
+    subprocess.run([str(executable)], check=True, timeout=15)
 
 
 def test_generated_server_fault_cleanup_stop_ordering_and_failed_native_telemetry(tmp_path):
@@ -1123,6 +1232,7 @@ def test_generated_server_fault_cleanup_stop_ordering_and_failed_native_telemetr
             (void)o;(void)n;(void)v;(void)p;(void)s;(void)a;(void)t;(void)m; assert(0); return 0;
         }
         int rtkpos(rtk_t *r,const obsd_t *o,int n,const nav_t *v) { (void)r;(void)o;(void)n;(void)v; assert(0); return 0; }
+        void rtkcollector_mock_rover_solved(rtksvr_t *s,int i,int ok) { (void)s;(void)i;(void)ok; assert(0); }
     """)
     for filename, signatures in (
         ("rcvraw.c", ("extern int init_raw(", "extern void free_raw(")),
@@ -1209,6 +1319,7 @@ def test_generated_server_fault_cleanup_stop_ordering_and_failed_native_telemetr
             NativeResult latest;
             ~RtklibEngineHandle();
         };
+        static void unregister_mock_provenance(RtklibEngineHandle *) {}
     """) + rollback + observe + textwrap.dedent(r"""
         static void reset() {
             assert(owned.empty()); calls=fail_at=creates=joins=0;

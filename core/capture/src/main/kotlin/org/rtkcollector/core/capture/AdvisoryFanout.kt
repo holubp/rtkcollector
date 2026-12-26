@@ -42,14 +42,19 @@ class AsyncAdvisoryFanout(
     private val eventSink: CaptureEventSink,
     queueCapacity: Int = 64,
     private val elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000L },
+    // Reset partial frames here on a drop or a change of receiver generation.
     private val onGap: (Long) -> Unit = {},
     private val onProcessing: (Int, Long) -> Unit = { _, _ -> },
+    // The supplier runs on the producer: it must be a cheap atomic/volatile read.
+    private val generation: () -> Long = { 0L },
+    // Runs only on the advisory worker, before the delegate sees these bytes.
+    private val onChunk: (Long, Long) -> Unit = { _, _ -> },
 ) : ReceiverBytesConsumer, Closeable {
     init {
         require(queueCapacity > 0) { "queueCapacity must be positive" }
     }
 
-    private class Chunk(val bytes: ByteArray, val receivedMillis: Long, val dropsBefore: Long)
+    private class Chunk(val bytes: ByteArray, val receivedMillis: Long, val dropsBefore: Long, val generation: Long)
     private val queue = ArrayBlockingQueue<Chunk>(queueCapacity)
     private val droppedChunks = AtomicLong(0)
     // Measure protocol silence on the input timeline, not time spent queued for parsing.
@@ -67,6 +72,7 @@ class AsyncAdvisoryFanout(
     private val worker = Thread(
         {
             var previousDrops = 0L
+            var previousGeneration: Long? = null
             while (true) {
                 val chunk = queue.poll()
                 if (chunk == null) {
@@ -83,12 +89,23 @@ class AsyncAdvisoryFanout(
                     continue
                 }
                 processingMillis = chunk.receivedMillis
-                if (chunk.dropsBefore != previousDrops) {
-                    runCatching { onGap(chunk.receivedMillis) }
+                val changed = previousGeneration != null && previousGeneration != chunk.generation
+                if (chunk.dropsBefore != previousDrops || changed) {
+                    val reset = runCatching { onGap(chunk.receivedMillis) }
+                    if (changed && reset.isFailure) {
+                        // Do not attribute a new-generation chunk to a parser that failed to reset.
+                        processedThroughMillis = chunk.receivedMillis
+                        recordOverflow()
+                        continue
+                    }
                     previousDrops = chunk.dropsBefore
                 }
+                previousGeneration = chunk.generation
                 runCatching { onProcessing(chunk.bytes.size, chunk.receivedMillis) }
-                runCatching { delegate.accept(chunk.bytes) }
+                runCatching {
+                    onChunk(chunk.generation, chunk.receivedMillis)
+                    delegate.accept(chunk.bytes)
+                }
                     .onFailure { error ->
                         eventSink.recordBestEffort(
                             CaptureEvent(
@@ -113,7 +130,9 @@ class AsyncAdvisoryFanout(
             if (!accepting) {
                 return
             }
-            queue.offer(Chunk(bytes.copyOf(), elapsedMillis(), droppedChunks.get())).also {
+            val stamp = generation()
+            val received = elapsedMillis()
+            queue.offer(Chunk(bytes.copyOf(), received, droppedChunks.get(), stamp)).also {
                 if (!it) droppedChunks.incrementAndGet()
             }
         }

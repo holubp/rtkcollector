@@ -7,6 +7,11 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import org.junit.Assert.*
 import org.junit.Test
+import org.rtkcollector.core.rtklib.*
+import org.rtkcollector.core.solution.SolutionSourcePolicy
+import org.rtkcollector.core.workflow.ReceiverCapabilityFixtures
+import org.rtkcollector.core.workflow.RtklibInputRouter
+import org.rtkcollector.core.workflow.WorkflowExamples
 
 class MockGpsControllerTest {
     @Test fun rc18AddAddActuallyRejectsDuplicateOnStrictPlatform() {
@@ -265,6 +270,126 @@ class MockGpsControllerTest {
         f.offer(revision = 2, receivedMs = f.clock.now - 5001)
         f.clock.runReady()
         assertEquals(1, f.gps.calls.count { it == "publish:A" })
+    }
+
+    @Test fun slowInputAtFiveHz() {
+        val f = Fixture()
+        f.request(rate = 5)
+        val successfulTimes = mutableListOf<Long>()
+        f.gps.afterCall = { if (it == "publish") successfulTimes += f.clock.now }
+        repeat(15) { step ->
+            if (step % 5 == 0) f.offer()
+            f.clock.runReady()
+            f.clock.advance(200)
+        }
+        assertEquals(listOf(0L, 1000L, 2000L), successfulTimes)
+        assertEquals(1000L, f.status.intervalMs)
+        f.clock.advance(4001)
+        assertEquals(MockGpsPhase.WAITING_FOR_FIX, f.status.phase)
+        assertNull(f.status.intervalMs)
+        assertNull(f.status.ageMs)
+    }
+
+    @Test fun successfulOldRequestCannotReplayInNewCadence() {
+        val f = Fixture().start()
+        f.offer(observationId = 7)
+        f.block("publish") {
+            f.request(revision = 2, rate = 5)
+            f.offer(revision = 2, observationId = 7)
+        }
+        f.clock.advance(1000)
+        assertEquals(listOf(FIX), f.gps.injected)
+        assertFalse(f.statuses.any { it.phase == MockGpsPhase.PUBLISHED })
+    }
+
+    @Test fun retryCannotPublishAfterObservationExpires() {
+        val f = Fixture().start()
+        f.clock.advance(4500)
+        f.gps.fail("publish", MockGpsNotApplied(IOException()))
+        f.offer(receivedMs = 0)
+        f.clock.runReady()
+        assertEquals(1, f.gps.calls.count { it == "publish:A" })
+        f.clock.advance(1000)
+        assertEquals(1, f.gps.calls.count { it == "publish:A" })
+        assertTrue(f.gps.injected.isEmpty())
+    }
+
+    @Test fun supportedRatesSpaceAfterStallWithoutCatchUp() {
+        for (rate in listOf(1, 2, 5, 10)) {
+            val f = Fixture()
+            val times = mutableListOf<Long>()
+            f.gps.afterCall = { if (it == "publish") times += f.clock.now }
+            f.request(rate = rate)
+            f.offer()
+            f.clock.runReady()
+            f.offer(observationId = 1)
+            f.clock.runReady()
+            f.clock.advance(3000)
+            f.offer(observationId = 2)
+            f.clock.runReady()
+            val interval = 1000L / rate
+            f.clock.advance(interval - 1)
+            assertEquals(listOf(0L, 3000L), times)
+            f.clock.advance(1)
+            assertEquals(listOf(0L, 3000L, 3000L + interval), times)
+        }
+    }
+
+    @Test fun blockedAndFailedMockPublishDoesNotHoldRtkWorkerOrItsSinks() {
+        val f = Fixture().start()
+        val feed = MockFixFeed(SolutionSourcePolicy.RTKLIB_ONLY)
+        val epochs = MockRoverEpochs { f.clock.now }
+        val generation = feed.generation()
+        val rtk = MockRoverEpochsTest.rtk
+        val epoch1 = MockRoverEpochsTest.gpst(2300, 1000)
+        val epoch2 = MockRoverEpochsTest.gpst(2300, 2000)
+        epochs.record(MockRoverEpochsTest.rawx(2300, 1.0), generation, 0)
+        epochs.offerNative(feed, rtk, RtklibMockProvenance(generation, epoch1, epoch1 - 18_000))
+        assertTrue(f.controller.offerFeed("A", 1, feed))
+        val roverPos = CountDownLatch(1)
+        val correctionNmea = CountDownLatch(1)
+        val backend = object : RtklibBackend {
+            override fun start(config: RtklibConfig) = RtklibStartResult.started()
+            override fun stop() = Unit
+            override fun snapshot() = RtklibEngineSnapshot(state = RtklibEngineState.RUNNING)
+            override fun feed(chunk: RtklibInputChunk): RtklibNativeOutputBatch {
+                val tag = chunk.mockGeneration
+                return if (chunk.streamKind == RtklibInputStreamKind.ROVER && tag != null) {
+                    epochs.offerNative(feed, rtk, RtklibMockProvenance(tag, epoch2, epoch2 - 18_000))
+                    check(f.controller.offerFeed("A", 1, feed))
+                    RtklibNativeOutputBatch(posLines = listOf("rover pos"))
+                } else RtklibNativeOutputBatch(nmeaLines = listOf("correction nmea"))
+            }
+        }
+        val worker = RtklibWorker(
+            object : RtklibBackendFactory { override fun create() = backend },
+            RtklibOutputWriters.fromCallbacks({ correctionNmea.countDown() }, { roverPos.countDown() }),
+        )
+        try {
+            val workflow = WorkflowExamples.roverWithRtklibRealtime(ReceiverCapabilityFixtures.ubloxM8p0())
+            assertTrue(worker.startAsync(RtklibConfig(
+                RtklibInputRouter().plan(workflow), RtklibPreset.ROVER_KINEMATIC_RTK, "receiver", "caster",
+            )).started)
+            f.barrier({ hook ->
+                f.gps.afterCall = { if (it == "publish") { hook(); throw MockGpsUncertainMutation(IOException()) } }
+            }) {
+                feed.disconnect()
+                val restored = feed.generation()
+                val frame = MockRoverEpochsTest.rawx(2300, 2.0)
+                epochs.record(frame, restored, 0)
+                assertTrue(worker.offerRoverBytes(frame, 0, null, mockGeneration = restored).accepted)
+                assertTrue(worker.offerCorrectionBytes(byteArrayOf(1), 0).accepted)
+                assertTrue("rover position sink completed before Binder returned", roverPos.await(2, TimeUnit.SECONDS))
+                assertTrue("correction sink completed before Binder returned", correctionNmea.await(2, TimeUnit.SECONDS))
+            }
+            f.gps.afterCall = {}
+            f.clock.advance(1000)
+            assertEquals(listOf(epoch1 - 18_000, epoch2 - 18_000), f.gps.injected.map { it.timeMillis })
+            assertNull(f.status.intervalMs)
+            assertFalse(f.statuses.any { it.phase == MockGpsPhase.FAILED })
+        } finally {
+            assertTrue(worker.shutdown(2000))
+        }
     }
 
     @Test fun markerWriteFailureAndOrdinaryDenialNeverAddOrOfferReset() {

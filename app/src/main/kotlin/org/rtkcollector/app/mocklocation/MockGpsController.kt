@@ -30,16 +30,22 @@ class MockGpsController(
         val enabled get() = !retired && request?.enabled == true
     }
 
-    private class Fix(val target: Target, val receivedMs: Long, val update: MockLocationUpdate, val observationId: Long)
+    private class Fix(
+        val target: Target, val receivedMs: Long, val update: MockLocationUpdate, val observationId: Long,
+        val feed: MockFixFeed? = null, val observation: MockFixFeed.Observation? = null,
+    )
     private class Recovery(val target: Target, val action: MockGpsRecoveryAction, val token: Long)
     private class Command(val recovery: Recovery, val confirmed: Boolean)
 
-    // Admission mailbox. The only external operation under this lock is enqueue on the non-inline scheduler.
+    // Admission mailbox: clock/atomic reads and enqueue on the non-inline scheduler only.
     private val lock = Any()
     private var target = Target(null, 0, 0)
     private var queued = false
     private var timerPending = false
     private var offered: Fix? = null
+    private var feed: MockFixFeed? = null
+    private var announcedGeneration: Long? = null
+    private var statusFix: Fix? = null
     private var recovery: Recovery? = null
     private var command: Command? = null
     private var tokenSequence = 0L
@@ -72,6 +78,8 @@ class MockGpsController(
 
     private var activeLease = -1L
     private var activeCadence = -1L
+    private var activeFeed: MockFixFeed? = null
+    private var activeGeneration: Long? = null
     private var initialized = false
     private var resetRequired = false
     private var resetAttemptLease: Long? = null
@@ -82,14 +90,17 @@ class MockGpsController(
     private val publishing = Attempt()
     private var cleanupActivation: Long? = null
     private var nextPublishAt = 0L
+    private var lastCompletedAt: Long? = null
     private var lastSuccessAt: Long? = null
     private var intervalMs: Long? = null
-    private var lastPublishedReceipt: Long? = null
+    private var lastPublished: Fix? = null
     private var retryFix: Fix? = null
     // Independent of metrics and cadence: Android might have injected these observations.
-    private val possiblySent = mutableMapOf<Long, Long>()
+    private val possiblySent = mutableMapOf<Pair<String, Long>, Long>()
+    private val sent = mutableMapOf<Pair<String, Long>, Long>()
     private var timer: MockGpsScheduledTask? = null
     private var wakeAt: Long? = null
+    private var absorbOffersAt: Long? = null
 
     init {
         synchronized(lock) { enqueueLocked() }
@@ -129,7 +140,31 @@ class MockGpsController(
         }
     }
 
-    fun status(): MockGpsStatus = synchronized(lock) { latest }
+    fun status(): MockGpsStatus = synchronized(lock) {
+        val fix = statusFix ?: return latest
+        val age = nowMs() - fix.receivedMs
+        if (age !in 0..MAX_AGE_MS || !sameConnection(fix)) {
+            latest.copy(phase = MockGpsPhase.WAITING_FOR_FIX, ageMs = null, intervalMs = null)
+        } else {
+            latest.copy(ageMs = age)
+        }
+    }
+
+    /**
+     * Attach/notify after an advisory offer, or after disconnect invalidates a feed.
+     * Selection occurs at the opportunity, on the same worker as platform calls.
+     */
+    fun offerFeed(sessionId: String, revision: Long, value: MockFixFeed): Boolean = synchronized(lock) {
+        val request = target.request ?: return false
+        if (!target.enabled || request.sessionId != sessionId || request.revision != revision) return false
+        val generation = value.generation()
+        val changed = feed !== value || announcedGeneration != generation
+        if ((changed || !timerPending) && !enqueueLocked()) return false
+        feed = value
+        announcedGeneration = generation
+        offered = null
+        true
+    }
 
     /**
      * The caller qualifies provenance and keeps an observation's original receipt and identity stable
@@ -146,7 +181,7 @@ class MockGpsController(
         synchronized(lock) {
             val work = target
             val request = work.request ?: return false
-            if (!work.enabled || request.sessionId != sessionId || request.revision != revision) return false
+            if (!work.enabled || request.sessionId != sessionId || request.revision != revision || feed != null) return false
             if (!timerPending && !enqueueLocked()) return false
             offered = Fix(work, receivedMs, update, observationId)
             true
@@ -154,6 +189,10 @@ class MockGpsController(
 
     private fun setTargetLocked(value: Target) {
         val sameCadence = target.cadence == value.cadence
+        if (target.lease != value.lease) {
+            feed = null
+            announcedGeneration = null
+        }
         target = value
         offered = null
         recovery = null
@@ -165,6 +204,7 @@ class MockGpsController(
                 recoveryAction = null, recoveryToken = null,
             )
         } else {
+            statusFix = null
             MockGpsStatus(request?.sessionId, request?.revision, MockGpsPhase.PENDING)
         }
     }
@@ -191,13 +231,14 @@ class MockGpsController(
         timer?.cancel()
         timer = null
         wakeAt = null
+        absorbOffersAt = null
         reconcile(work, action)
         wakeAt?.let { due ->
             val delay = (due - nowMs()).coerceAtLeast(0)
             synchronized(lock) {
                 try {
                     timer = scheduler.schedule(delay) { pump(fromMailbox = false) }
-                    timerPending = true
+                    timerPending = absorbOffersAt == due
                 } catch (_: RejectedExecutionException) {
                     // This scheduler is process-lifetime in production. Invalidation still works.
                 }
@@ -208,12 +249,15 @@ class MockGpsController(
     private fun reconcile(work: Target, action: Command?) {
         if (activeLease != work.lease) {
             activeLease = work.lease
+            activeFeed = null
+            activeGeneration = null
+            lastCompletedAt = null
             setup.reset()
             publishing.reset()
         }
         if (activeCadence != work.cadence) {
             activeCadence = work.cadence
-            nextPublishAt = 0
+            nextPublishAt = lastCompletedAt?.let { it + 1000 / checkNotNull(work.request).rateHz } ?: 0L
             clearMetrics()
         }
         if (!initialized) {
@@ -411,23 +455,40 @@ class MockGpsController(
     }
 
     private fun publish(work: Target) {
+        val input = synchronized(lock) { if (target === work) feed else return }
+        val generation = input?.generation()
+        if (activeFeed !== input || activeGeneration != generation) {
+            activeFeed = input
+            activeGeneration = generation
+            clearMetrics()
+        }
         if (!ready(publishing)) {
+            absorbOffersAt = publishing.due
             report(work, MockGpsPhase.FAILED, publishing.issue)
             return
         }
         val now = nowMs()
+        if (lastPublished?.let { !fresh(it) } == true) clearSamples()
         if (nextPublishAt > now) {
-            if (retryFix != null || synchronized(lock) { offered != null }) wake(nextPublishAt)
+            if (input != null || retryFix != null || synchronized(lock) { offered != null }) {
+                wake(nextPublishAt)
+                absorbOffersAt = nextPublishAt
+            }
             reportCadence(work)
             return
         }
-        val fix = retryFix?.takeIf { it.target === work && fresh(it) } ?: synchronized(lock) {
-            if (target !== work) null else offered.also { offered = null }
-        }
+        val fix = retryFix?.takeIf { it.target === work && fresh(it) && eligible(it) }
+            ?: if (input != null) input.selectObservation(now)?.let { Fix(work, it.receivedMs, it.toUpdate(), 0, input, it) }
+            else synchronized(lock) { if (target !== work) null else offered.also { offered = null } }
         retryFix = null
         possiblySent.entries.removeAll { it.value < now }
+        sent.entries.removeAll { it.value < now }
         // Never evict a live entry to make room: even rapid Off/On must not make an old fix eligible.
-        if (fix == null || !fresh(fix) || fix.observationId in possiblySent || possiblySent.size >= MAX_POSSIBLY_SENT) {
+        val key = fix?.takeIf { it.feed == null }?.let { checkNotNull(work.request).sessionId to it.observationId }
+        if (fix == null || !fresh(fix) || !eligible(fix) ||
+            (key != null && (key in possiblySent || key in sent ||
+                possiblySent.size >= MAX_POSSIBLY_SENT || sent.size >= MAX_POSSIBLY_SENT))
+        ) {
             reportCadence(work)
             return
         }
@@ -436,24 +497,31 @@ class MockGpsController(
             if (!current(work)) return
             authorize()
             if (!current(work)) return
-            if (!fresh(fix)) {
+            if (!fresh(fix) || !eligible(fix)) {
                 reportCadence(work)
                 return
             }
             publishStarted = true
             platform.publish(fix.update)
-            publishing.reset()
             val completed = nowMs()
+            consume(fix)
+            if (key != null) sent[key] = maxOf(completed, fix.receivedMs) + MAX_AGE_MS
+            publishing.reset()
+            lastCompletedAt = completed
             nextPublishAt = completed + 1000 / checkNotNull(work.request).rateHz
-            if (current(work)) {
+            if (synchronized(lock) { target === work && sameConnection(fix) }) {
                 intervalMs = lastSuccessAt?.let { completed - it }
                 lastSuccessAt = completed
-                lastPublishedReceipt = fix.receivedMs
+                lastPublished = fix
                 reportCadence(work)
             }
         } catch (error: Exception) {
             val uncertain = publishStarted && error !is MockGpsNotApplied
-            if (uncertain) possiblySent[fix.observationId] = nowMs() + MAX_AGE_MS
+            if (uncertain) {
+                consume(fix)
+                if (key != null) possiblySent[key] = nowMs() + MAX_AGE_MS
+            }
+            if (fix.feed != null && !synchronized(lock) { target === work && sameConnection(fix) }) return
             clearMetrics()
             if (permissionFailure(error)) {
                 setup.fail(nowMs(), MockGpsIssue.PERMISSION, retryable = false)
@@ -466,19 +534,36 @@ class MockGpsController(
             }
         }
         // A retry or a newer offer can survive this call, but never schedule a catch-up burst.
-        if (!publishing.exhausted && current(work) && synchronized(lock) { offered != null }) {
-            wake(publishing.due ?: nextPublishAt)
+        if (!publishing.exhausted && current(work) && (input != null || synchronized(lock) { offered != null })) {
+            val due = publishing.due ?: nextPublishAt
+            wake(due)
+            absorbOffersAt = due
         }
         publishing.due?.let(::wake)
     }
 
     private fun fresh(fix: Fix) = nowMs() - fix.receivedMs in 0..MAX_AGE_MS
 
+    private fun sameConnection(fix: Fix) = feed === fix.feed &&
+        fix.feed?.generation() == fix.observation?.generation
+
+    private fun eligible(fix: Fix) =
+        (fix.observation == null || checkNotNull(fix.feed).isEligible(fix.observation)) &&
+            synchronized(lock) { target === fix.target && sameConnection(fix) }
+
+    private fun consume(fix: Fix) {
+        fix.observation?.let { checkNotNull(fix.feed).consumed(it) }
+    }
+
     private fun clearMetrics() {
+        clearSamples()
+        retryFix = null
+    }
+
+    private fun clearSamples() {
         lastSuccessAt = null
         intervalMs = null
-        lastPublishedReceipt = null
-        retryFix = null
+        lastPublished = null
     }
 
     private fun authorize() {
@@ -531,10 +616,15 @@ class MockGpsController(
     }
 
     private fun reportCadence(work: Target) {
-        val age = lastPublishedReceipt?.let { nowMs() - it }?.takeIf { it in 0..MAX_AGE_MS }
+        val now = nowMs()
+        val fix = lastPublished?.takeIf {
+            now - it.receivedMs in 0..MAX_AGE_MS && synchronized(lock) { sameConnection(it) }
+        }
+        val age = fix?.let { now - it.receivedMs }
+        if (fix != null) wake(fix.receivedMs + MAX_AGE_MS + 1) else clearSamples()
         report(
             work, if (age == null) MockGpsPhase.WAITING_FOR_FIX else MockGpsPhase.PUBLISHED,
-            interval = intervalMs.takeIf { age != null }, age = age,
+            interval = intervalMs.takeIf { age != null }, age = age, displayedFix = fix,
         )
     }
 
@@ -545,9 +635,12 @@ class MockGpsController(
         action: MockGpsRecoveryAction? = null,
         interval: Long? = null,
         age: Long? = null,
+        displayedFix: Fix? = null,
     ) {
         val status = synchronized(lock) {
             if (target !== work) return
+            if (displayedFix != null && !sameConnection(displayedFix)) return
+            statusFix = displayedFix
             val pendingAction = recovery?.takeIf { it.action == action }
             recovery = if (action == null || command != null) null else
                 pendingAction ?: Recovery(work, action, ++tokenSequence)
@@ -572,4 +665,11 @@ class MockGpsController(
         const val MAX_AGE_MS = 5000L
         const val MAX_POSSIBLY_SENT = 64
     }
+}
+
+private fun MockFixFeed.Observation.toUpdate() = with(snapshot) {
+    MockLocationUpdate(
+        latDeg, lonDeg, ellipsoidalHeightM, mslAltitudeM, horizontalAccuracyM?.toFloat(),
+        verticalAccuracyM?.toFloat(), updatedAtMillis, satellitesUsed, satellitesInView,
+    )
 }

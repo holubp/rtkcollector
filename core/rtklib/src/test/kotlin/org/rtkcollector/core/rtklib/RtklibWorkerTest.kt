@@ -6,6 +6,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import org.rtkcollector.core.workflow.ReceiverCapabilityFixtures
@@ -13,6 +14,42 @@ import org.rtkcollector.core.workflow.RtklibInputRouter
 import org.rtkcollector.core.workflow.WorkflowExamples
 
 class RtklibWorkerTest {
+    @Test
+    fun `native provenance is additional and complete or absent`() {
+        val api = object : FakeNativeApi() {
+            var receivedGeneration: Long? = null
+            override fun feed(handle: Long, streamKind: Int, bytes: ByteArray, mockGeneration: Long): Array<String> {
+                receivedGeneration = mockGeneration
+                return values().apply {
+                    this[16] = "6" // Snapshot may still be of the previous native input generation.
+                    this[17] = "1700000000124"
+                    this[18] = "1699999981987"
+                }
+            }
+
+            override fun snapshot(handle: Long): Array<String> = values().apply { this[16] = "6" }
+
+            private fun values() = Array(19) { "" }.apply {
+                this[0] = "RUNNING"
+                this[4] = "legacy.pos"
+                this[5] = "RTK_FIXED"
+                this[6] = "1700000000004"
+                this[7] = "50"
+                this[8] = "14"
+            }
+        }
+        RtklibNativeBridge(loadLibrary = {}, nativeApi = api).create().use { backend ->
+            assertTrue(backend.start(validConfig()).started)
+            val chunk = RtklibInputChunk(RtklibInputStreamKind.ROVER, byteArrayOf(1), 0, mockGeneration = 7)
+            val result = backend.feed(chunk)
+            assertEquals(7L, api.receivedGeneration)
+            assertEquals(listOf("legacy.pos"), result.posLines)
+            assertEquals(1700000000004L, result.solution?.timestampMillis)
+            assertEquals(RtklibMockProvenance(6, 1700000000124, 1699999981987), result.solution?.mockProvenance)
+            assertNull(backend.snapshot().latestSolution?.mockProvenance)
+        }
+    }
+
     @Test
     fun `failed native snapshot fences input and publishes failure without blocking producers`() {
         val sampling = CountDownLatch(1)

@@ -186,7 +186,16 @@ class RtklibWorker(
         timestampMillis: Long,
         sessionOffsetBytes: Long?,
     ): RtklibOfferResult =
-        offer(RtklibInputChunk(RtklibInputStreamKind.ROVER, bytes.copyOf(), timestampMillis, sessionOffsetBytes))
+        offerRoverBytes(bytes, timestampMillis, sessionOffsetBytes, mockGeneration = null)
+
+    /** Accepts the advisory enqueue stamp, not a generation sampled at native execution time. */
+    fun offerRoverBytes(
+        bytes: ByteArray,
+        timestampMillis: Long,
+        sessionOffsetBytes: Long?,
+        mockGeneration: Long?,
+    ): RtklibOfferResult =
+        offer(RtklibInputChunk(RtklibInputStreamKind.ROVER, bytes.copyOf(), timestampMillis, sessionOffsetBytes, mockGeneration))
 
     override fun offerCorrectionBytes(
         bytes: ByteArray,

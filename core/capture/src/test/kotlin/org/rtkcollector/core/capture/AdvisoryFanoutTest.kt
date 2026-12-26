@@ -14,6 +14,54 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 class AdvisoryFanoutTest {
+    @Test fun `queued chunks keep their enqueue generation and cannot complete a frame across reconnect`() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val done = CountDownLatch(1)
+        val stamps = mutableListOf<Pair<Long, Long>>()
+        val frames = mutableListOf<List<Byte>>()
+        val partial = mutableListOf<Byte>()
+        var generation = 1L
+        var clock = 25L
+        val fanout = AsyncAdvisoryFanout(
+            delegate = ReceiverBytesConsumer { bytes ->
+                if (bytes[0] == 1.toByte()) {
+                    entered.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                }
+                for (byte in bytes) {
+                    if (byte == 1.toByte()) partial.clear()
+                    if (byte == 1.toByte() || partial.isNotEmpty()) partial += byte
+                    if (byte == 2.toByte() && partial.isNotEmpty()) {
+                        frames += partial.toList()
+                        partial.clear()
+                    }
+                }
+                if (stamps.size == 4) done.countDown()
+            },
+            eventSink = object : CaptureEventSink { override fun recordEvent(event: CaptureEvent) {} },
+            elapsedMillis = { clock },
+            onGap = { partial.clear() },
+            generation = { generation },
+            onChunk = { gen, received -> stamps += gen to received },
+        )
+        try {
+            fanout.accept(byteArrayOf(1))
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            clock = 30
+            fanout.accept(byteArrayOf(3))
+            generation = 2
+            clock = 40
+            fanout.accept(byteArrayOf(2))
+            clock = 45
+            fanout.accept(byteArrayOf(1, 2))
+            release.countDown()
+            assertTrue(done.await(2, TimeUnit.SECONDS))
+            assertEquals(listOf(1L to 25L, 1L to 30L, 2L to 40L, 2L to 45L), stamps)
+            assertEquals(listOf(listOf<Byte>(1, 2)), frames)
+        } finally { release.countDown(); fanout.close() }
+    }
+
     @Test fun `a dropped valid chunk breaks the evidence for a protocol stall`() {
         val release = CountDownLatch(1)
         val first = CountDownLatch(1)

@@ -161,6 +161,9 @@ struct NativeResult {
     std::string v_acc_m;
     std::string satellites_used;
     std::string satellite_usage;
+    std::string mock_generation;
+    std::string mock_rover_epoch;
+    std::string mock_solution_utc;
 };
 
 template <typename T>
@@ -244,6 +247,17 @@ static jstring jni_input_error(JNIEnv *env, const char *message) {
     return new_java_string(env, message);
 }
 
+struct MockProvenance {
+    uint64_t written = 0;
+    uint64_t run_start = 0;
+    int64_t generation = 0;
+    bool offsets_broken = false;
+    std::array<int64_t, MAXOBSBUF> decoded{};
+    int64_t solved_generation = 0;
+    long long frontier = 0;
+    long long solved_epoch = 0;
+};
+
 struct RtklibEngineHandle {
     std::mutex mutex;
     bool destroyed = false;
@@ -257,9 +271,81 @@ struct RtklibEngineHandle {
     bool output_pos = true;
     uint64_t decoded_rover_epochs = 0;
     uint64_t decoded_correction_messages = 0;
+    MockProvenance mock;
     NativeResult latest;
     ~RtklibEngineHandle();
 };
+
+// Register before starting the server and erase only after join. Lookup never
+// acquires an engine lock or retains a reference that could join its own worker.
+static std::mutex mock_registry_mutex;
+static std::unordered_map<rtksvr_t *, MockProvenance *> mock_registry;
+
+static void register_mock_provenance(RtklibEngineHandle *engine) {
+    engine->mock = {};
+    std::lock_guard<std::mutex> lock(mock_registry_mutex);
+    try {
+        mock_registry.emplace(&engine->server, &engine->mock);
+    } catch (const std::bad_alloc &) {
+        // Optional provenance; the legacy solver still runs.
+    }
+}
+
+static void unregister_mock_provenance(RtklibEngineHandle *engine) {
+    std::lock_guard<std::mutex> lock(mock_registry_mutex);
+    mock_registry.erase(&engine->server);
+}
+
+static MockProvenance *lookup_mock_provenance(rtksvr_t *server) {
+    std::lock_guard<std::mutex> lock(mock_registry_mutex);
+    const auto entry = mock_registry.find(server);
+    return entry == mock_registry.end() ? nullptr : entry->second;
+}
+
+static long long mock_time_millis(gtime_t time) {
+    if (time.time <= 0 || static_cast<uint64_t>(time.time) >=
+        static_cast<uint64_t>(std::numeric_limits<long long>::max()) / 1000 ||
+        !std::isfinite(time.sec) || time.sec < 0 || time.sec >= 1) return 0;
+    return static_cast<long long>(time.time) * 1000LL + std::llround(time.sec * 1000.0);
+}
+
+}  // namespace
+
+extern "C" void rtkcollector_mock_rover_frame(rtksvr_t *server, int slot, uint32_t end, int length) {
+    auto *mock = lookup_mock_provenance(server);
+    if (!mock || slot < 0 || slot >= MAXOBSBUF) return;
+    mock->decoded[slot] = 0;
+    if (length <= 0 || mock->generation <= 0 || mock->offsets_broken) return;
+    // The pinned memory stream reports overflow even when it returned a full write.
+    if (strstat(server->stream, nullptr) < 0) return;
+    const uint32_t tail = static_cast<uint32_t>(mock->written) - end;
+    const uint64_t available = mock->written - mock->run_start;
+    if (tail > INT32_MAX || static_cast<uint64_t>(tail) > 2ULL * server->buffsize ||
+        static_cast<uint64_t>(tail) + length > available) return;
+    mock->decoded[slot] = mock->generation;
+}
+
+extern "C" void rtkcollector_mock_rover_solved(rtksvr_t *server, int slot, int solved) {
+    auto *mock = lookup_mock_provenance(server);
+    if (!mock || slot < 0 || slot >= MAXOBSBUF) return;
+    mock->solved_generation = 0;
+    mock->solved_epoch = 0;
+    const obs_t &rover = server->obs[0][slot];
+    if (rover.n <= 0 || !rover.data || rover.data[0].rcv != 1) return;
+    const auto epoch = mock_time_millis(rover.data[0].time);
+    if (epoch <= mock->frontier) return;
+    mock->frontier = epoch;
+    const auto &rtk = server->rtk;
+    // In the pinned relative modes with outsingle disabled, rtkpos clears stat
+    // before relpos; a positive stat can only come from this epoch's solution.
+    if (!solved || !mock->decoded[slot] || rtk.opt.outsingle || rtk.sol.stat == SOLQ_NONE ||
+        (rtk.opt.mode != PMODE_KINEMA && rtk.opt.mode != PMODE_STATIC &&
+         rtk.opt.mode != PMODE_STATIC_START)) return;
+    mock->solved_generation = mock->decoded[slot];
+    mock->solved_epoch = epoch;
+}
+
+namespace {
 
 static std::mutex engine_registry_mutex;
 static std::unordered_map<jlong, std::shared_ptr<RtklibEngineHandle>> engine_registry;
@@ -623,6 +709,7 @@ static void release_rtklib_state(RtklibEngineHandle *engine) {
         engine->server_started = false;
     }
     if (engine->server_initialized) {
+        unregister_mock_provenance(engine);
         if (engine->server_start_pending) {
             release_failed_server_start(&engine->server);
             engine->server_start_pending = false;
@@ -678,6 +765,9 @@ static bool observe_server_failure(RtklibEngineHandle *engine, NativeResult *res
     release_rtklib_state(engine);
     result->state = "FAILED";
     result->error = "RTKLIB server worker stopped";
+    result->mock_generation.clear();
+    result->mock_rover_epoch.clear();
+    result->mock_solution_utc.clear();
     engine->latest = *result;
     return true;
 }
@@ -689,7 +779,10 @@ static void update_result_from_server(RtklibEngineHandle *engine, NativeResult *
     uint64_t base_messages = 0;
 
     rtksvrlock(&engine->server);
+    const auto &mock = engine->mock;
     sol = engine->server.rtk.sol;
+    const auto mock_generation = mock.offsets_broken ? 0 : mock.solved_generation;
+    const auto mock_epoch = mock.solved_epoch;
     std::memcpy(satellite_status, engine->server.rtk.ssat, sizeof(satellite_status));
     for (int i = 0; i < 10; i++) {
         rover_messages += static_cast<uint64_t>(engine->server.nmsg[SERVER_STREAM_ROVER][i]);
@@ -699,6 +792,9 @@ static void update_result_from_server(RtklibEngineHandle *engine, NativeResult *
 
     engine->decoded_rover_epochs = rover_messages;
     engine->decoded_correction_messages = base_messages;
+    result->mock_generation.clear();
+    result->mock_rover_epoch.clear();
+    result->mock_solution_utc.clear();
 
     if (sol.stat <= SOLQ_NONE) return;
 
@@ -706,6 +802,14 @@ static void update_result_from_server(RtklibEngineHandle *engine, NativeResult *
     ecef2pos(sol.rr, pos);
     result->fix_class = fix_class_for(sol.stat);
     result->timestamp_millis = long_to_string(solution_time_millis(&sol));
+    if (mock_generation > 0 && mock_epoch > 0 && mock_time_millis(sol.time) > 0) {
+        const auto utc = mock_time_millis(gpst2utc(sol.time));
+        if (utc > 0) {
+            result->mock_generation = long_to_string(mock_generation);
+            result->mock_rover_epoch = long_to_string(mock_epoch);
+            result->mock_solution_utc = long_to_string(utc);
+        }
+    }
     result->lat_deg = double_to_string(pos[0] * R2D);
     result->lon_deg = double_to_string(pos[1] * R2D);
     result->height_m = double_to_string(pos[2]);
@@ -742,7 +846,27 @@ static void update_result_from_server(RtklibEngineHandle *engine, NativeResult *
     }
 }
 
-static NativeResult feed_server_bytes(RtklibEngineHandle *engine, int stream_kind, const uint8_t *bytes, int length) {
+static int write_mock_stamped_rover(RtklibEngineHandle *engine, uint8_t *bytes, int length, int64_t generation) {
+    // The pinned input is an in-memory stream. Publish its byte range before
+    // decoderaw (which uses the same server lock) can attribute a whole frame.
+    // The reader drops its stream lock before trying the server lock.
+    auto *server = &engine->server;
+    rtksvrlock(server);
+    const int written = strwrite(server->stream, bytes, length);
+    auto &mock = engine->mock;
+    if (generation != mock.generation) mock.run_start = mock.written;
+    mock.generation = generation;
+    mock.written += std::max(written, 0);
+    if (written != length || (generation > 0 && strstat(server->stream, nullptr) < 0)) {
+        mock.offsets_broken = true;
+    }
+    rtksvrunlock(server);
+    return written;
+}
+
+static NativeResult feed_server_bytes(
+    RtklibEngineHandle *engine, int stream_kind, const uint8_t *bytes, int length, int64_t generation
+) {
     NativeResult result = engine->latest;
     result.nmea.clear();
     result.pos.clear();
@@ -767,7 +891,9 @@ static NativeResult feed_server_bytes(RtklibEngineHandle *engine, int stream_kin
     }
 
     int written = length > 0
-        ? strwrite(engine->server.stream + stream_index, const_cast<uint8_t *>(bytes), length)
+        ? (stream_kind == STREAM_ROVER
+            ? write_mock_stamped_rover(engine, const_cast<uint8_t *>(bytes), length, generation)
+            : strwrite(engine->server.stream + stream_index, const_cast<uint8_t *>(bytes), length))
         : 0;
     if (written < length) {
         result.warning = "RTKLIB memory stream accepted fewer bytes than offered";
@@ -801,12 +927,16 @@ static jobjectArray to_java_result(JNIEnv *env, const RtklibEngineHandle *engine
         decoded_rover,
         decoded_correction,
         result.satellite_usage,
+        result.mock_generation,
+        result.mock_rover_epoch,
+        result.mock_solution_utc,
     };
     ScopedLocalRef<jclass> string_class(env, env->FindClass("java/lang/String"));
     if (!jni_allocation_ok(env, string_class.get())) return nullptr;
-    ScopedLocalRef<jobjectArray> array(env, env->NewObjectArray(16, string_class.get(), nullptr));
+    constexpr int count = sizeof(values) / sizeof(values[0]);
+    ScopedLocalRef<jobjectArray> array(env, env->NewObjectArray(count, string_class.get(), nullptr));
     if (!jni_allocation_ok(env, array.get())) return nullptr;
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < count; i++) {
         ScopedLocalRef<jstring> item(env, new_java_string(env, values[i].c_str()));
         if (!jni_allocation_ok(env, item.get())) return nullptr;
         env->SetObjectArrayElement(array.get(), i, item.get());
@@ -916,6 +1046,7 @@ Java_org_rtkcollector_core_rtklib_RtklibNativeBridgeKt_nativeRtklibStart(
         char errmsg[2048] = {0};
 
         engine->server_start_pending = true;
+        register_mock_provenance(engine);
         if (!rtksvrstart(
                 &engine->server,
                 clamp_positive(server_cycle_millis, 1),
@@ -960,7 +1091,8 @@ Java_org_rtkcollector_core_rtklib_RtklibNativeBridgeKt_nativeRtklibFeed(
     jclass,
     jlong handle,
     jint stream_kind,
-    jbyteArray bytes
+    jbyteArray bytes,
+    jlong mock_generation
 ) try {
     if (env->ExceptionCheck()) return nullptr;
     EngineAccess access(handle);
@@ -984,7 +1116,7 @@ Java_org_rtkcollector_core_rtklib_RtklibNativeBridgeKt_nativeRtklibFeed(
         env->GetByteArrayRegion(bytes, 0, length, reinterpret_cast<jbyte *>(buffer.data()));
         if (env->ExceptionCheck()) return nullptr;
     }
-    NativeResult result = feed_server_bytes(engine, stream_kind, buffer.data(), length);
+    NativeResult result = feed_server_bytes(engine, stream_kind, buffer.data(), length, std::max<jlong>(0, mock_generation));
     return to_java_result(env, engine, result);
 } catch (...) {
     translate_native_exception(env);
@@ -1157,7 +1289,11 @@ Java_org_rtkcollector_core_rtklib_RtklibNativeBridgeKt_nativeRtklibStop(JNIEnv *
         rtksvrstop(&engine->server, cmds);
         engine->server_started = false;
     }
+    unregister_mock_provenance(engine);
     engine->latest.state = "STOPPED";
+    engine->latest.mock_generation.clear();
+    engine->latest.mock_rover_epoch.clear();
+    engine->latest.mock_solution_utc.clear();
 } catch (...) {
     translate_native_exception(env);
 }

@@ -10,6 +10,7 @@ data class RtklibInputChunk(
     val bytes: ByteArray,
     val timestampMillis: Long,
     val sessionOffsetBytes: Long? = null,
+    val mockGeneration: Long? = null,
 ) {
     init {
         require(bytes.isNotEmpty()) { "RTKLIB input chunk must not be empty" }
@@ -24,7 +25,7 @@ data class RtklibInputChunk(
         if (streamKind != other.streamKind) return false
         if (!bytes.contentEquals(other.bytes)) return false
         if (timestampMillis != other.timestampMillis) return false
-        return sessionOffsetBytes == other.sessionOffsetBytes
+        return sessionOffsetBytes == other.sessionOffsetBytes && mockGeneration == other.mockGeneration
     }
 
     override fun hashCode(): Int {
@@ -32,6 +33,7 @@ data class RtklibInputChunk(
         result = 31 * result + bytes.contentHashCode()
         result = 31 * result + timestampMillis.hashCode()
         result = 31 * result + (sessionOffsetBytes?.hashCode() ?: 0)
+        result = 31 * result + (mockGeneration?.hashCode() ?: 0)
         return result
     }
 }

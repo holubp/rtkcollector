@@ -223,6 +223,25 @@ rtkcollector_patch_server(1 [=[        sprintf(errmsg,"thread create error\n");]
 rtkcollector_patch_server(1 "    svr->state=0;" "    rtkcollector_server_state(svr,0);")
 rtkcollector_patch_server(1 "if (svr->state)" "if (rtkcollector_server_running(svr))")
 rtkcollector_patch_server(4 "!svr->state" "!rtkcollector_server_running(svr)")
+# Passive mock provenance. Neither hook changes decoder buffers, solver inputs,
+# return handling, or the legacy solution. Both run under the server lock.
+rtkcollector_patch_server(1 [=[        if (ret==1) {
+            if (fobs<MAXOBSBUF) fobs++; else svr->prcout++;]=] [=[        if (ret==1) {
+            if (index==0 && fobs<MAXOBSBUF) {
+                extern void rtkcollector_mock_rover_frame(rtksvr_t *, int, uint32_t, int);
+                const raw_t *raw=svr->raw;
+                int length=0;
+                if (svr->format[0]==STRFMT_UBX && raw->len>=24 &&
+                    raw->buff[2]==0x02 && raw->buff[3]==0x15) length=raw->len;
+                if (svr->format[0]==STRFMT_UNICORE && raw->len>=28 && raw->buff[5]==0 &&
+                    (raw->buff[4]==12 || raw->buff[4]==138)) length=raw->len+4;
+                rtkcollector_mock_rover_frame(svr,fobs,svr->stream[0].inb-svr->nb[0]+i+1,length);
+            }
+            if (fobs<MAXOBSBUF) fobs++; else svr->prcout++;]=])
+rtkcollector_patch_server(1 [=[            rtkpos(&svr->rtk,obs.data,obs.n,&svr->nav);]=] [=[
+            extern void rtkcollector_mock_rover_solved(rtksvr_t *, int, int);
+            const int solved=rtkpos(&svr->rtk,obs.data,obs.n,&svr->nav);
+            rtkcollector_mock_rover_solved(svr,i,solved);]=])
 file(WRITE "${RTKLIB_GENERATED_DIR}/rtksvr.c" "${RTKCOLLECTOR_RTKSVR_SOURCE}")
 # RC10_PINNED_SERVER_ADAPTATION_END
 

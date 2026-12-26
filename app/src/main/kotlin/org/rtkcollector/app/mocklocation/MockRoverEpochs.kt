@@ -1,0 +1,97 @@
+package org.rtkcollector.app.mocklocation
+
+import org.rtkcollector.core.rtklib.RtklibMockProvenance
+import org.rtkcollector.core.solution.BestSolutionSelector
+import org.rtkcollector.core.solution.SolutionCandidate
+import org.rtkcollector.core.solution.SolutionEngine
+import org.rtkcollector.receiver.ublox.UbloxFrame
+import org.rtkcollector.receiver.unicore.Um980BinaryParser
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.roundToLong
+
+/** Advisory receipt index. Epochs use Unix-origin GPST internally, never for Android Location.time. */
+class MockRoverEpochs(private val nowMs: () -> Long) {
+    private data class Receipt(val generation: Long, val receivedMs: Long)
+    private val receipts = linkedMapOf<Long, Receipt>()
+    private var newestGeneration = 0L
+    private var frontier = Long.MIN_VALUE
+
+    fun record(frame: ByteArray, generation: Long, receivedMs: Long) {
+        val epoch = when {
+            frame.size >= 24 && frame[0] == 0xb5.toByte() -> rawxEpoch(frame)
+            else -> unicoreEpoch(frame)
+        } ?: return
+        synchronized(this) {
+            if (generation > newestGeneration) {
+                receipts.clear()
+                newestGeneration = generation
+            }
+            if (epoch <= frontier) {
+                // A repeated bucket is ambiguous, including duplicates of a previous connection.
+                receipts.remove(epoch)
+                return
+            }
+            frontier = epoch
+            if (generation <= 0 || generation != newestGeneration || receivedMs < 0) return
+            receipts.entries.removeAll { receivedMs - it.value.receivedMs > MAX_AGE_MS }
+            if (receipts.size == MAX_EPOCHS) receipts.remove(receipts.keys.first())
+            receipts[epoch] = Receipt(generation, receivedMs)
+        }
+    }
+
+    @Synchronized
+    fun receipt(epochMs: Long, generation: Long): Long? =
+        receipts[epochMs]?.takeIf {
+            it.generation == generation && nowMs() - it.receivedMs in 0..MAX_AGE_MS
+        }?.receivedMs
+
+    /** Use only the metadata carried by this native snapshot, never the callback's current connection. */
+    fun offerNative(feed: MockFixFeed, candidate: SolutionCandidate, provenance: RtklibMockProvenance?) {
+        if (provenance == null || candidate.engine != SolutionEngine.RTKLIB_REALTIME) return
+        val received = receipt(provenance.roverEpochMillis, provenance.generation) ?: return
+        feed.offer(
+            candidate.copy(updatedAtMillis = provenance.solutionUtcMillis),
+            provenance.generation, received, provenance.roverEpochMillis,
+        )
+    }
+
+    private fun rawxEpoch(frame: ByteArray): Long? {
+        if (frame[2] != 2.toByte() || frame[3] != 0x15.toByte() || !UbloxFrame.isValid(frame)) return null
+        val count = frame[17].toInt() and 0xff
+        if (count == 0 || frame.size != 24 + count * 32) return null
+        val data = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN)
+        val week = data.getShort(14).toInt() and 0xffff
+        val tow = data.getDouble(6)
+        if (week == 0 || !tow.isFinite() || tow < 0 || tow >= WEEK_SECONDS) return null
+        val seconds = tow.toLong()
+        val millis = seconds * 1000 + ((tow - seconds) * 1000).roundToLong()
+        return unixGpst(week, millis)
+    }
+
+    private fun unicoreEpoch(frame: ByteArray): Long? {
+        val stride = when (Um980BinaryParser.messageId(frame)) {
+            12 -> 40
+            138 -> 24
+            else -> return null
+        }
+        if (frame.size < 32 + stride || !Um980BinaryParser.isValidFrame(frame)) return null
+        val data = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN)
+        val count = data.getInt(24)
+        if (count <= 0 || count.toLong() * stride != frame.size - 32L) return null
+        val week = data.getShort(10).toInt() and 0xffff
+        val millis = data.getInt(12).toLong() and 0xffff_ffffL
+        if (week == 0 || millis >= WEEK_MILLIS || (frame[9].toInt() and 0xff) == 201) return null
+        return unixGpst(week, millis)
+    }
+
+    private fun unixGpst(week: Int, towMillis: Long) = GPS_EPOCH_MILLIS + week * WEEK_MILLIS + towMillis
+
+    private companion object {
+        const val GPS_EPOCH_MILLIS = 315_964_800_000L
+        const val WEEK_SECONDS = 604_800L
+        const val WEEK_MILLIS = WEEK_SECONDS * 1000
+        const val MAX_AGE_MS = BestSolutionSelector.DEFAULT_MAX_AGE_MILLIS
+        const val MAX_EPOCHS = 256
+    }
+}

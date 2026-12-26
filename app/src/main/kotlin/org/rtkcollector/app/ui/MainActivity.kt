@@ -219,6 +219,9 @@ import org.rtkcollector.app.ui.dashboard.ProfilesCardState
 import org.rtkcollector.app.ui.dashboard.RtklibCardState
 import org.rtkcollector.app.ui.dashboard.HomeDashboard
 import org.rtkcollector.app.ui.dashboard.MockGpsDashboardState
+import org.rtkcollector.app.ui.dashboard.matchesPendingMockSnapshot
+import org.rtkcollector.app.ui.dashboard.matchesPendingMockReceipt
+import org.rtkcollector.app.ui.dashboard.isCurrentMockRecovery
 import org.rtkcollector.app.ui.dashboard.baseCoordinateCandidateOrNull
 import org.rtkcollector.app.ui.dashboard.coordinatePairOrNull
 import org.rtkcollector.app.ui.dashboard.dashboardUploadSelectorRows
@@ -414,6 +417,7 @@ private data class PendingSetupSelection(
     val retry: (SetupPatchRequest) -> Intent,
     val canPublishSelection: () -> Boolean,
     val failure: String? = null,
+    val expectedOutput: RecordingPolicyProfile? = null,
 )
 
 @Composable
@@ -559,6 +563,16 @@ fun RtkCollectorApp(
     var showActiveChoicesDialog by remember { mutableStateOf(false) }
     var activeOptionSelector by remember { mutableStateOf<ActiveSetupOptionKey?>(null) }
     var pendingSetupSelection by remember { mutableStateOf<PendingSetupSelection?>(null) }
+    var pendingMockIdentity by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
+    var pendingMockRestoreError by remember { mutableStateOf(false) }
+    val mockController = remember(context) { org.rtkcollector.app.mocklocation.ProcessMockGps.controller(context) }
+    var processMockStatus by remember { mutableStateOf(mockController.status()) }
+    LaunchedEffect(mockController) {
+        while (true) {
+            delay(1_000)
+            processMockStatus = mockController.status()
+        }
+    }
     var activeAttemptSettingsSetId by rememberSaveable {
         mutableStateOf(RecordingSetupBridge.current()?.settingsSetId)
     }
@@ -1181,10 +1195,19 @@ fun RtkCollectorApp(
         ).show()
     }
     fun updateMockGpsSelection(enabled: Boolean, rateHz: Int) {
-        if (rejectFixedOption(ActiveSetupOptionKey.RECORDING_OUTPUT)) return
+        if (pendingMockIdentity != null) {
+            Toast.makeText(context, "Wait for or discard the pending change first.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val currentRunning = RecordingSetupBridge.current()
+        if (currentRunning?.lockedOptions?.contains(ActiveSetupOptionKey.RECORDING_OUTPUT) == true) {
+            Toast.makeText(context, "Mock output is fixed for this recording.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (currentRunning == null && rejectFixedOption(ActiveSetupOptionKey.RECORDING_OUTPUT)) return
         runCatching {
             val set = requireNotNull(settingsSets.firstOrNull { it.id == selectedSettingsSetId })
-            val running = RecordingSetupBridge.current().takeIf { state.isRecording }
+            val running = currentRunning
             val owner = running?.recordingOutputProfile ?: requireNotNull(
                 profileStore.resolvedActiveSetup(set, selectedWorkflowId).resolvedProfiles?.output)
             val candidate = owner.copy(enableMockLocation = enabled, mockLocationRateHz = rateHz)
@@ -1197,7 +1220,7 @@ fun RtkCollectorApp(
             if (reusable == null) profileStore.saveRecordingPolicyProfiles(profiles + derived)
             val choices = profileStore.activeSelections(set)
                 .choose(set, ActiveSetupOptionKey.RECORDING_OUTPUT, SelectionChoice.profile(derived.id))
-            if (state.isRecording) {
+            if (state.isRecording || running != null) {
                 require(pendingSetupSelection == null) { "Wait for or discard the pending change first." }
                 requireNotNull(running) { "Recording configuration is unavailable." }
                 require(running.settingsSetId == set.id) { "The selected settings set does not own this recording." }
@@ -1240,7 +1263,12 @@ fun RtkCollectorApp(
                     intent = intent,
                     retry = retry,
                     canPublishSelection = { canPublishAtDispatch && selectionStillOwned() },
+                    expectedOutput = derived,
                 )
+                pendingMockIdentity = arrayListOf(request.requestId, request.sessionId,
+                    request.expectedRevision.toString(), request.selectionRevision.toString(), set.id,
+                    owner.id, owner.toJson().toString(), derived.id, derived.toJson().toString(),
+                    canPublishAtDispatch.toString())
                 context.startService(intent)
             } else {
                 profileStore.saveActiveSelections(choices)
@@ -1473,9 +1501,15 @@ fun RtkCollectorApp(
         }
     }
     fun reconcilePendingSetup(pending: PendingSetupSelection, receipt: org.rtkcollector.app.recording.SetupBridgeReceipt) {
-        if (!receipt.accepted || receipt.sessionId != pending.request.sessionId ||
+        val running = RecordingSetupBridge.current()
+        if (receipt.requestId != pending.request.requestId || !receipt.accepted || receipt.sessionId != pending.request.sessionId ||
             receipt.settingsSetId != pending.settingsSetId) {
             pendingSetupSelection = pending.copy(failure = receipt.message ?: "Recording update was rejected.")
+            return
+        }
+        if (pending.expectedOutput != null && !matchesPendingMockReceipt(
+                pending.request, pending.settingsSetId, pending.expectedOutput, running, receipt)) {
+            pendingSetupSelection = pending.copy(failure = "Recording state changed; discard this update and review the current setting.")
             return
         }
         if (pending.canPublishSelection()) {
@@ -1492,7 +1526,52 @@ fun RtkCollectorApp(
                 "Recording change accepted; newer next-start choices were retained.", Toast.LENGTH_LONG).show()
         }
         pendingSetupSelection = null
+        if (pending.expectedOutput != null) pendingMockIdentity = null
         refreshProfileUi()
+    }
+    fun reconcileMissingMockReceipt(pending: PendingSetupSelection): Boolean {
+        val expected = pending.expectedOutput ?: return false
+        val current = RecordingSetupBridge.current() ?: return false
+        if (!matchesPendingMockSnapshot(pending.request, pending.settingsSetId, expected, current)) return false
+        pendingSetupSelection = pending.copy(failure =
+            "The recording matches this change, but its acknowledgement is unavailable. Discard and review the next-start selection.")
+        return true
+    }
+    LaunchedEffect(Unit) {
+        val saved = pendingMockIdentity ?: return@LaunchedEffect
+        val restored = withContext(Dispatchers.IO) { runCatching {
+            require(saved.size == 10)
+            val request = SetupPatchRequest(saved[0], saved[1], saved[2].toLong(), saved[3].toLong())
+            val set = requireNotNull(profileStore.settingsSets().singleOrNull { it.id == saved[4] })
+            val derived = requireNotNull(profileStore.recordingPolicyProfiles().singleOrNull { it.id == saved[7] })
+            require(derived.toJson().toString() == saved[8])
+            val choices = profileStore.activeSelections(set)
+                .choose(set, ActiveSetupOptionKey.RECORDING_OUTPUT, SelectionChoice.profile(derived.id))
+            val retry: (SetupPatchRequest) -> Intent = { attempt ->
+                Intent(context, RecordingForegroundService::class.java)
+                    .setAction(RecordingForegroundService.ACTION_UPDATE_MOCK_LOCATION)
+                    .putExtra(RecordingForegroundService.EXTRA_SETUP_TOKEN,
+                        RecordingSetupBridge.stageMockUpdate(attempt, set.id, derived))
+            }
+            val canPublish = {
+                val next = profileStore.resolvedActiveSetup(set, selectedWorkflowId).resolvedProfiles?.output
+                val patched = profileStore.recordingPolicyProfiles().singleOrNull { it.id == derived.id }
+                saved[9] == "true" && profileStore.selectionRevision(set.id) == request.selectionRevision &&
+                    next?.id == saved[5] && next.toJson().toString() == saved[6] &&
+                    patched?.toJson()?.toString() == saved[8]
+            }
+            PendingSetupSelection(request, set.id, ActiveSetupOptionKey.RECORDING_OUTPUT, choices,
+                derived.name, Intent(), retry, canPublish, expectedOutput = derived)
+        }.getOrNull() }
+        if (pendingMockIdentity != saved) return@LaunchedEffect
+        if (restored == null) {
+            pendingMockRestoreError = true
+        } else {
+            pendingSetupSelection = restored
+            val receipt = RecordingSetupBridge.result(restored.request.requestId)
+            if (receipt != null) reconcilePendingSetup(restored, receipt)
+            else reconcileMissingMockReceipt(restored)
+        }
     }
     val currentScreen = rememberUpdatedState(screen)
     DisposableEffect(context) {
@@ -1501,6 +1580,9 @@ fun RtkCollectorApp(
 
             override fun onReceive(context: Context, intent: Intent) {
                 when (intent.action) {
+                    org.rtkcollector.app.mocklocation.ProcessMockGps.ACTION_STATUS_CHANGED -> {
+                        processMockStatus = mockController.status()
+                    }
                     RecordingForegroundService.ACTION_STATE -> {
                         if (!RecordingForegroundService.isCurrentDashboardPublication(intent, lastRecordingPublication)) return
                         lastRecordingPublication = intent.getLongExtra(RecordingForegroundService.EXTRA_STATE_PUBLICATION_SEQUENCE, 0L)
@@ -1514,13 +1596,14 @@ fun RtkCollectorApp(
                         if (nextState.isRecording) activeAttemptSettingsSetId = RecordingSetupBridge.current()?.settingsSetId
                             ?: activeAttemptSettingsSetId
                         pendingSetupSelection?.let { pending ->
-                            RecordingSetupBridge.result(pending.request.requestId)?.let { receipt ->
-                                reconcilePendingSetup(pending, receipt)
-                            }
+                            val receipt = RecordingSetupBridge.result(pending.request.requestId)
+                            if (receipt != null) reconcilePendingSetup(pending, receipt)
+                            else reconcileMissingMockReceipt(pending)
                         }
                         if (!nextState.isRecording && (wasRecording || wasStarting && nextState.lastError != null)) {
                             activeAttemptSettingsSetId = null
                             pendingSetupSelection = null
+                            pendingMockIdentity = null
                             refreshProfileUi()
                         }
                         if (intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_LIFECYCLE) in
@@ -1554,6 +1637,7 @@ fun RtkCollectorApp(
             }
         }
         val filter = IntentFilter().apply {
+            addAction(org.rtkcollector.app.mocklocation.ProcessMockGps.ACTION_STATUS_CHANGED)
             addAction(RecordingForegroundService.ACTION_STATE)
             addAction(RecordingForegroundService.ACTION_ALARM_STATE)
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
@@ -1581,6 +1665,7 @@ fun RtkCollectorApp(
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> if (!queryDispatchedForCurrentResume) {
+                    processMockStatus = mockController.status()
                     usbRevision++
                     queryDispatchedForCurrentResume = true
                     queryRecordingServiceState()
@@ -1614,9 +1699,12 @@ fun RtkCollectorApp(
                 .setAction(RecordingForegroundService.ACTION_QUERY))
         }
         delay(8_000)
-        if (pendingSetupSelection?.request?.requestId == pending.request.requestId &&
-            pendingSetupSelection?.failure == null && RecordingSetupBridge.result(pending.request.requestId) == null) {
-            pendingSetupSelection = pending.copy(failure = "No acknowledgement received. Retry checks the accepted recording state first.")
+        if (pendingSetupSelection?.request?.requestId == pending.request.requestId && pendingSetupSelection?.failure == null) {
+            val receipt = RecordingSetupBridge.result(pending.request.requestId)
+            if (receipt != null) reconcilePendingSetup(pending, receipt)
+            else if (!reconcileMissingMockReceipt(pending)) {
+                pendingSetupSelection = pending.copy(failure = "No acknowledgement received. Retry checks the accepted recording state first.")
+            }
         }
     }
     val powerManager = remember(context) { context.getSystemService(PowerManager::class.java) }
@@ -1883,7 +1971,8 @@ fun RtkCollectorApp(
             when (screen) {
                 AppScreen.HOME -> Column(modifier = Modifier.fillMaxSize()) {
                     val alarmAudioWarning = rememberAlarmAudibilityWarning(state.isRecording)
-                    val homeState = when (pendingSetupSelection?.option) {
+                    val projectedState = when (pendingSetupSelection?.option ?: if (pendingMockIdentity != null)
+                        ActiveSetupOptionKey.RECORDING_OUTPUT else null) {
                         ActiveSetupOptionKey.NTRIP_MOUNTPOINT -> state.copy(status = state.status.copy(
                             mountpoint = "${state.status.mountpoint} · Change pending",
                         ))
@@ -1892,6 +1981,7 @@ fun RtkCollectorApp(
                         ))
                         else -> state
                     }
+                    val homeState = projectedState.withCurrentMockStatus(processMockStatus, RecordingSetupBridge.current())
                     Box(modifier = Modifier.weight(1f)) {
                         HomeDashboard(
                             state = homeState,
@@ -1998,9 +2088,18 @@ fun RtkCollectorApp(
                                 profileRevision++
                             },
                             onMockGps = {
-                                if (!rejectFixedOption(ActiveSetupOptionKey.RECORDING_OUTPUT)) {
+                                val live = RecordingSetupBridge.current()
+                                if (live != null && ActiveSetupOptionKey.RECORDING_OUTPUT !in live.lockedOptions ||
+                                    live == null && !rejectFixedOption(ActiveSetupOptionKey.RECORDING_OUTPUT)) {
                                     showMockGpsDialog = true
                                 }
+                            },
+                            onMockRecovery = { token, confirmed ->
+                                val current = mockController.status()
+                                if (isCurrentMockRecovery(current, token, confirmed)) {
+                                    mockController.recover(token, confirmed)
+                                }
+                                processMockStatus = mockController.status()
                             },
                             onSettingsSet = {
                                 if (!canChangeActiveSetup(state.isRecording, startInProgress)) {
@@ -3461,14 +3560,38 @@ fun RtkCollectorApp(
                     onDismiss = { activeOptionSelector = null; showActiveChoicesDialog = true },
                 )
             }
-            pendingSetupSelection?.takeIf { it.failure != null }?.let { pending ->
+            if (pendingMockRestoreError) {
                 AlertDialog(
-                    onDismissRequest = { pendingSetupSelection = null },
+                    onDismissRequest = { pendingMockRestoreError = false; pendingMockIdentity = null },
+                    title = { Text("Recording change needs review") },
+                    text = { Text("The pending mock change could not be restored. Review the current recording and next-start settings.") },
+                    confirmButton = {
+                        TextButton(onClick = { pendingMockRestoreError = false; pendingMockIdentity = null }) { Text("Discard") }
+                    },
+                )
+            }
+            pendingSetupSelection?.takeIf { it.failure != null }?.let { pending ->
+                val receipt = RecordingSetupBridge.result(pending.request.requestId)
+                val current = RecordingSetupBridge.current()
+                val retryAllowed = pending.expectedOutput == null || receipt != null ||
+                    current?.let { it.sessionId == pending.request.sessionId &&
+                        it.settingsSetId == pending.settingsSetId && it.revision == pending.request.expectedRevision } == true
+                AlertDialog(
+                    onDismissRequest = { pendingSetupSelection = null; pendingMockIdentity = null },
                     title = { Text("Recording change not applied") },
                     text = { Text("${pending.targetLabel}: ${pending.failure}") },
                     confirmButton = {
-                        TextButton(onClick = {
+                        TextButton(enabled = retryAllowed, onClick = {
                             val storedReceipt = RecordingSetupBridge.result(pending.request.requestId)
+                            val currentSetup = RecordingSetupBridge.current()
+                            if (storedReceipt == null && reconcileMissingMockReceipt(pending)) return@TextButton
+                            if (storedReceipt == null && pending.expectedOutput != null &&
+                                (currentSetup == null || currentSetup.sessionId != pending.request.sessionId ||
+                                    currentSetup.settingsSetId != pending.settingsSetId ||
+                                    currentSetup.revision != pending.request.expectedRevision)) {
+                                pendingSetupSelection = pending.copy(failure = "Recording state changed without an acknowledgement. Discard and review the current setting.")
+                                return@TextButton
+                            }
                             val retryDecision = planLiveSetupRetry(
                                 original = LiveSetupRequest(
                                     pending.request.requestId,
@@ -3507,13 +3630,23 @@ fun RtkCollectorApp(
                                         intent = retryIntent,
                                         failure = null,
                                     )
+                                    if (pending.expectedOutput != null) {
+                                        pendingMockIdentity = pendingMockIdentity?.let { saved ->
+                                            ArrayList(saved).apply {
+                                                this[0] = attempt.requestId
+                                                this[1] = attempt.sessionId
+                                                this[2] = attempt.expectedRevision.toString()
+                                                this[3] = attempt.selectionRevision.toString()
+                                            }
+                                        }
+                                    }
                                 }.onFailure {
                                     pendingSetupSelection = pending.copy(failure = "Retry could not be dispatched.")
                                 }
                             }
                         }) { Text("Retry") }
                     },
-                    dismissButton = { TextButton(onClick = { pendingSetupSelection = null }) { Text("Discard") } },
+                    dismissButton = { TextButton(onClick = { pendingSetupSelection = null; pendingMockIdentity = null }) { Text("Discard") } },
                 )
             }
             dashboardSelector?.let { selector ->

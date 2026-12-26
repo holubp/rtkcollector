@@ -108,14 +108,15 @@ class DashboardServiceMapperTest {
     fun `maps mock provider monitor with last interval and solution age`() {
         val intent = Intent()
             .putExtra(RecordingForegroundService.EXTRA_STATE_RUNNING, true)
-            .putExtra(RecordingForegroundService.EXTRA_STATE_MOCK_LOCATION_STATE, "PUBLISHED")
-            .putExtra(RecordingForegroundService.EXTRA_STATE_MOCK_LOCATION_INTERVAL_MS, 250L)
-            .putExtra(RecordingForegroundService.EXTRA_STATE_MOCK_LOCATION_SOLUTION_AGE_MS, 80L)
+            .putExtra(RecordingForegroundService.EXTRA_STATE_MOCK_GPS_PHASE, "PUBLISHED")
+            .putExtra(RecordingForegroundService.EXTRA_STATE_MOCK_GPS_ENABLED, true)
+            .putExtra(RecordingForegroundService.EXTRA_STATE_MOCK_LOCATION_INTERVAL_MS, 1000L)
+            .putExtra(RecordingForegroundService.EXTRA_STATE_MOCK_LOCATION_SOLUTION_AGE_MS, 120L)
             .putExtra(RecordingForegroundService.EXTRA_STATE_MOCK_LOCATION_RATE_HZ, 5)
 
         val state = dashboardStateFromRecordingIntent(intent)
 
-        assertEquals("PUBLISHED · 4.0 Hz · last 250 ms · age 80 ms", state.fix.mockLocation)
+        assertEquals("Published 1.0 Hz | last 1000 ms | age 120 ms", state.fix.mockLocation)
         assertEquals(MockGpsDashboardState(enabled = true, rateHz = 5), state.mockGps)
     }
 
@@ -123,14 +124,50 @@ class DashboardServiceMapperTest {
     fun `mock provider monitor does not use primary dashboard solution age`() {
         val intent = Intent()
             .putExtra(RecordingForegroundService.EXTRA_STATE_RUNNING, true)
-            .putExtra(RecordingForegroundService.EXTRA_STATE_MOCK_LOCATION_STATE, "PUBLISHED")
+            .putExtra(RecordingForegroundService.EXTRA_STATE_MOCK_GPS_PHASE, "PUBLISHED")
             .putExtra(RecordingForegroundService.EXTRA_STATE_MOCK_LOCATION_INTERVAL_MS, 1000L)
             .putExtra(RecordingForegroundService.EXTRA_STATE_MOCK_LOCATION_SOLUTION_AGE_MS, 80L)
             .putExtra("bestSolutionAgeMs", 900L)
 
         val state = dashboardStateFromRecordingIntent(intent)
 
-        assertEquals("PUBLISHED · 1.0 Hz · last 1000 ms · age 80 ms", state.fix.mockLocation)
+        assertEquals("Published 1.0 Hz | last 1000 ms | age 80 ms", state.fix.mockLocation)
+    }
+
+    @Test
+    fun `non-published status hides obsolete timing and does not infer enabled`() {
+        val intent = Intent()
+            .putExtra(RecordingForegroundService.EXTRA_STATE_RUNNING, true)
+            .putExtra(RecordingForegroundService.EXTRA_STATE_MOCK_GPS_PHASE, "CLEANUP_PENDING")
+            .putExtra(RecordingForegroundService.EXTRA_STATE_MOCK_LOCATION_INTERVAL_MS, 1000L)
+            .putExtra(RecordingForegroundService.EXTRA_STATE_MOCK_LOCATION_SOLUTION_AGE_MS, 80L)
+            .putExtra(RecordingForegroundService.EXTRA_STATE_MOCK_GPS_RECOVERY_ACTION, "RETRY_CLEANUP")
+            .putExtra(RecordingForegroundService.EXTRA_STATE_MOCK_GPS_RECOVERY_TOKEN, 9L)
+
+        val state = dashboardStateFromRecordingIntent(intent)
+        assertEquals("Cleanup pending", state.fix.mockLocation)
+        assertEquals(MockGpsDashboardState(recoveryToken = 9L, recoveryAction = "RETRY_CLEANUP", cleanupPending = true), state.mockGps)
+    }
+
+    @Test
+    fun `first publication does not show measured rate`() {
+        val intent = Intent()
+            .putExtra(RecordingForegroundService.EXTRA_STATE_RUNNING, true)
+            .putExtra(RecordingForegroundService.EXTRA_STATE_MOCK_GPS_PHASE, "PUBLISHED")
+            .putExtra(RecordingForegroundService.EXTRA_STATE_MOCK_LOCATION_SOLUTION_AGE_MS, 0L)
+        assertEquals("Published | age 0 ms", dashboardStateFromRecordingIntent(intent).fix.mockLocation)
+    }
+
+    @Test
+    fun `permission failure shows guidance instead of publication metrics`() {
+        val intent = Intent()
+            .putExtra(RecordingForegroundService.EXTRA_STATE_RUNNING, true)
+            .putExtra(RecordingForegroundService.EXTRA_STATE_MOCK_GPS_ENABLED, true)
+            .putExtra(RecordingForegroundService.EXTRA_STATE_MOCK_GPS_PHASE, "NOT_PERMITTED")
+            .putExtra(RecordingForegroundService.EXTRA_STATE_MOCK_LOCATION_INTERVAL_MS, 1000L)
+        val state = dashboardStateFromRecordingIntent(intent)
+        assertTrue(state.mockGps.enabled)
+        assertEquals("Select mock location app in Developer options", state.fix.mockLocation)
     }
 
     @Test

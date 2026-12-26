@@ -11,8 +11,97 @@ import org.rtkcollector.app.profile.ActiveSetupOptionKey
 import org.rtkcollector.app.profile.RecordingSettingsSet
 import org.rtkcollector.app.profile.SettingsSetOptionPolicies
 import org.rtkcollector.app.profile.SettingsSetOptionPolicy
+import org.rtkcollector.app.profile.RecordingPolicyProfile
+import org.rtkcollector.app.recording.SetupBridgeState
+import org.rtkcollector.app.recording.SetupBridgeReceipt
+import org.rtkcollector.app.recording.SetupPatchRequest
+import org.rtkcollector.app.mocklocation.MockGpsPhase
+import org.rtkcollector.app.mocklocation.MockGpsIssue
+import org.rtkcollector.app.mocklocation.MockGpsRecoveryAction
+import org.rtkcollector.app.mocklocation.MockGpsStatus
 
 class DashboardStateTest {
+    @Test
+    fun `missing mock receipt reconciles only exact running snapshot`() {
+        val request = SetupPatchRequest("request", "session", 4, 8)
+        val output = RecordingPolicyProfile(id = "output", name = "Output", enableMockLocation = true, mockLocationRateHz = 5)
+        val snapshot = SetupBridgeState("session", 5, "set", mapOf(ActiveSetupOptionKey.RECORDING_OUTPUT to output.id), output)
+        assertTrue(matchesPendingMockSnapshot(request, "set", output, snapshot))
+        assertFalse(matchesPendingMockSnapshot(request, "set", output, snapshot.copy(sessionId = "other")))
+        assertFalse(matchesPendingMockSnapshot(request, "set", output, snapshot.copy(settingsSetId = "other")))
+        assertFalse(matchesPendingMockSnapshot(request, "set", output, snapshot.copy(revision = 6)))
+        assertFalse(matchesPendingMockSnapshot(request, "set", output, snapshot.copy(recordingOutputProfile = output.copy(mockLocationRateHz = 1))))
+        assertFalse(matchesPendingMockSnapshot(request, "set", output, snapshot.copy(profileIds = emptyMap())))
+        val receipt = SetupBridgeReceipt("request", "session", true, 5, 8, snapshot.profileIds, null, "set")
+        assertTrue(matchesPendingMockReceipt(request, "set", output, snapshot, receipt))
+        assertTrue(matchesPendingMockReceipt(request, "set", output, snapshot.copy(revision = 6), receipt))
+        assertFalse(matchesPendingMockReceipt(request, "set", output, snapshot.copy(revision = 6,
+            recordingOutputProfile = output.copy(mockLocationRateHz = 1)), receipt))
+        assertFalse(matchesPendingMockReceipt(request, "set", output, snapshot, receipt.copy(accepted = false)))
+        assertFalse(matchesPendingMockReceipt(request, "set", output, snapshot, receipt.copy(requestId = "other")))
+        assertFalse(matchesPendingMockReceipt(request, "set", output, snapshot, receipt.copy(selectionRevision = 9)))
+    }
+
+    @Test
+    fun `idle cleanup remains visible and unrelated error survives recovery`() {
+        val initial = DashboardState.planned(workflow = "Rover", mountpoint = "n/a", initProfile = "Receiver",
+            storage = "App", lastError = "USB disconnected")
+        val pending = initial.withCurrentMockStatus(MockGpsStatus(null, null, MockGpsPhase.CLEANUP_PENDING,
+            recoveryAction = MockGpsRecoveryAction.RETRY_CLEANUP, recoveryToken = 7), null)
+        assertTrue(pending.mockGps.cleanupPending)
+        assertEquals(7L, pending.mockGps.recoveryToken)
+        assertEquals("Cleanup pending", pending.fix.mockLocation)
+        val after = pending.withCurrentMockStatus(MockGpsStatus(null, null, MockGpsPhase.OFF), null)
+        assertEquals("USB disconnected", after.lastError)
+        assertNull(after.mockGps.recoveryToken)
+        assertFalse(after.mockGps.cleanupPending)
+        assertEquals("Off", after.fix.mockLocation)
+        assertTrue(initial.withCurrentMockStatus(MockGpsStatus(null, null, MockGpsPhase.CLEANUP_PENDING,
+            issue = MockGpsIssue.PERMISSION), null).mockGps.permissionRequired)
+    }
+
+    @Test
+    fun `reset needs confirmation and stale recovery tokens cannot act`() {
+        val reset = MockGpsStatus(null, null, MockGpsPhase.RESET_REQUIRED,
+            recoveryAction = MockGpsRecoveryAction.RESET, recoveryToken = 7)
+        assertFalse(isCurrentMockRecovery(reset, 7, false))
+        assertFalse(isCurrentMockRecovery(reset, 6, true))
+        assertTrue(isCurrentMockRecovery(reset, 7, true))
+        val cleanup = reset.copy(recoveryAction = MockGpsRecoveryAction.RETRY_CLEANUP)
+        assertTrue(isCurrentMockRecovery(cleanup, 7, false))
+        assertFalse(isCurrentMockRecovery(cleanup, 7, true))
+        assertFalse(isCurrentMockRecovery(cleanup.copy(recoveryToken = null), 7, false))
+    }
+
+    @Test
+    fun `live bridge retains accepted mock selection and lock before recreated activity receives state`() {
+        val planned = DashboardState.planned(workflow = "Rover", mountpoint = "n/a", initProfile = "Receiver", storage = "App")
+        val setup = SetupBridgeState("session", 3, "set", emptyMap(),
+            lockedOptions = setOf(ActiveSetupOptionKey.RECORDING_OUTPUT), mockEnabled = true, mockRateHz = 5)
+        val projected = planned.withCurrentMockStatus(MockGpsStatus("session", 3, MockGpsPhase.WAITING_FOR_FIX), setup)
+        assertTrue(projected.mockGps.enabled)
+        assertEquals(5, projected.mockGps.rateHz)
+        assertTrue(projected.status.fixedMockGps)
+        val nextStartLocked = planned.copy(status = planned.status.copy(fixedMockGps = true))
+        assertFalse(nextStartLocked.withCurrentMockStatus(MockGpsStatus("session", 3, MockGpsPhase.WAITING_FOR_FIX),
+            setup.copy(lockedOptions = emptySet())).status.fixedMockGps)
+    }
+
+    @Test
+    fun `current mock age refreshes and stale session or revision clears metrics`() {
+        val initial = DashboardState.planned(workflow = "Rover", mountpoint = "n/a", initProfile = "Receiver", storage = "App")
+            .copy(isRecording = true, mockGps = MockGpsDashboardState(enabled = true, rateHz = 5,
+                sessionId = "session", revision = 2))
+        val setup = SetupBridgeState("session", 3, "set", emptyMap(), mockEnabled = true, mockRateHz = 5)
+        val published = MockGpsStatus("session", 2, MockGpsPhase.PUBLISHED, intervalMs = 1000, ageMs = 120)
+        assertEquals("Published 1.0 Hz | last 1000 ms | age 120 ms", initial.withCurrentMockStatus(published, setup).fix.mockLocation)
+        assertEquals("Waiting for fresh fix", initial.withCurrentMockStatus(published.copy(
+            phase = MockGpsPhase.WAITING_FOR_FIX, intervalMs = null, ageMs = null), setup).fix.mockLocation)
+        assertEquals("Pending", initial.withCurrentMockStatus(published.copy(revision = 1), setup).fix.mockLocation)
+        assertEquals("Pending", initial.withCurrentMockStatus(published, setup.copy(mockRateHz = 1)).fix.mockLocation)
+        assertEquals("Off", initial.withCurrentMockStatus(published, setup.copy(mockEnabled = false)).fix.mockLocation)
+    }
+
     @Test
     fun `fixed settings disable only affected home controls`() {
         val set = RecordingSettingsSet.builtInRoverNtrip().copy(

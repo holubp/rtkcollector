@@ -89,7 +89,7 @@ fun dashboardStateFromRecordingIntent(intent: Intent): DashboardState {
         receiverMode = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_UM980_MODE) ?: "n/a",
         bestSolution = "$bestSolutionFix from $bestSolutionSource",
         mockLocation = displayMockLocationMonitor(
-            state = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_MOCK_LOCATION_STATE) ?: "Disabled",
+            state = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_MOCK_GPS_PHASE) ?: "OFF",
             lastIntervalMs = positiveLongExtra(intent, RecordingForegroundService.EXTRA_STATE_MOCK_LOCATION_INTERVAL_MS),
             solutionAgeMs = positiveLongExtra(
                 intent,
@@ -134,11 +134,16 @@ fun dashboardStateFromRecordingIntent(intent: Intent): DashboardState {
         nmeaBytes = formatBytes(intent.getLongExtra(RecordingForegroundService.EXTRA_STATE_NMEA_BYTES, 0)),
         zipShareEnabled = !running,
     )
-    val mockLocationState = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_MOCK_LOCATION_STATE)
-        ?: "Disabled"
     val mockGps = MockGpsDashboardState(
-        enabled = running && !mockLocationState.equals("Disabled", ignoreCase = true),
+        enabled = running && intent.getBooleanExtra(RecordingForegroundService.EXTRA_STATE_MOCK_GPS_ENABLED, false),
         rateHz = intent.getIntExtra(RecordingForegroundService.EXTRA_STATE_MOCK_LOCATION_RATE_HZ, 1),
+        recoveryToken = positiveLongExtra(intent, RecordingForegroundService.EXTRA_STATE_MOCK_GPS_RECOVERY_TOKEN),
+        recoveryAction = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_MOCK_GPS_RECOVERY_ACTION),
+        cleanupPending = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_MOCK_GPS_PHASE) in
+            setOf("CLEANUP_PENDING", "RESET_REQUIRED"),
+        permissionRequired = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_MOCK_GPS_ISSUE) == "PERMISSION",
+        sessionId = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_MOCK_GPS_SESSION_ID),
+        revision = positiveLongExtra(intent, RecordingForegroundService.EXTRA_STATE_MOCK_GPS_REVISION),
     )
     val profiles = ProfilesCardState(
         settingsSet = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_SETTINGS_SET_LABEL) ?: "n/a",
@@ -497,17 +502,24 @@ internal fun displayMockLocationMonitor(
     lastIntervalMs: Long?,
     solutionAgeMs: Long?,
 ): String {
-    val status = state.takeIf { it.isNotBlank() } ?: "Disabled"
-    if (!status.equals("PUBLISHED", ignoreCase = true)) {
-        return status
+    val status = when (state) {
+        "PUBLISHED" -> "Published"
+        "PENDING" -> "Pending"
+        "WAITING_FOR_FIX" -> "Waiting for fresh fix"
+        "NOT_PERMITTED" -> "Select mock location app in Developer options"
+        "FAILED" -> "Provider failure"
+        "CLEANUP_PENDING" -> "Cleanup pending"
+        "RESET_REQUIRED" -> "Reset required"
+        else -> "Off"
     }
+    if (state != "PUBLISHED") return status
     val parts = mutableListOf(status)
     lastIntervalMs?.takeIf { it > 0L }?.let {
-        parts += "%.1f Hz".format(java.util.Locale.US, 1000.0 / it.toDouble())
+        parts[0] += " %.1f Hz".format(java.util.Locale.US, 1000.0 / it.toDouble())
         parts += "last ${it} ms"
     }
     solutionAgeMs?.let { parts += "age ${it} ms" }
-    return parts.joinToString(" · ")
+    return parts.joinToString(" | ")
 }
 
 private fun displayFixType(

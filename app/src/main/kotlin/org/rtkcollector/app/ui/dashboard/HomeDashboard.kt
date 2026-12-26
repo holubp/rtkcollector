@@ -83,7 +83,7 @@ private val PositionMajorValueHeight = 42.dp
 private val DashboardMetricRowHeight = 16.dp
 private val DashboardSeparatorHeight = 4.dp
 private val PositionDashboardCardHeight = 180.dp
-private val FixDashboardCardHeight = 282.dp
+private val FixDashboardCardHeight = 298.dp
 private val RtklibDashboardCardHeight = 206.dp
 private val SatelliteDashboardCardHeight = 150.dp
 private val SatelliteMonitorFrequencyGap = 5.dp
@@ -118,6 +118,7 @@ fun HomeDashboard(
     onNtrip: () -> Unit,
     onUsbPermission: () -> Unit,
     onMockGps: () -> Unit,
+    onMockRecovery: (Long, Boolean) -> Unit = { _, _ -> },
     onWorkflow: () -> Unit,
     onSettingsSet: () -> Unit,
     onDevice: () -> Unit,
@@ -133,6 +134,7 @@ fun HomeDashboard(
     onCasterUploadDetails: () -> Unit = {},
 ) {
     var helpTopic by remember { mutableStateOf<HelpTopic?>(null) }
+    var resetToken by remember { mutableStateOf<Long?>(null) }
     val context = LocalContext.current
     val copyErrorToClipboard = {
         state.errorClipboardText()?.let { text ->
@@ -181,7 +183,8 @@ fun HomeDashboard(
 
     Scaffold(
         topBar = {
-            TopAppBar(
+            Column {
+                TopAppBar(
                 title = {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -209,7 +212,23 @@ fun HomeDashboard(
                         Text("Menu")
                     }
                 },
-            )
+                )
+                val token = state.mockGps.recoveryToken
+                val recovery = state.mockGps.recoveryAction
+                if (state.mockGps.cleanupPending || token != null && recovery in setOf("RETRY_CLEANUP", "RESET")) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 8.dp)) {
+                        Text(if (state.mockGps.permissionRequired)
+                            "Select mock location app in Developer options to finish cleanup"
+                        else "Mock GPS cleanup pending", modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelMedium)
+                        if (token != null && recovery in setOf("RETRY_CLEANUP", "RESET")) {
+                            TextButton(onClick = {
+                                if (recovery == "RESET") resetToken = token else onMockRecovery(token, false)
+                            }) { Text(if (recovery == "RESET") "Reset mock GPS" else "Retry cleanup") }
+                        }
+                    }
+                }
+            }
         },
         bottomBar = {
             BottomActionBar(
@@ -301,6 +320,22 @@ fun HomeDashboard(
                 onDismiss = { helpTopic = null },
             )
         }
+    }
+    resetToken?.let { token ->
+        AlertDialog(
+            onDismissRequest = { resetToken = null },
+            title = { Text("Reset mock GPS?") },
+            text = { Text("This may remove another app's test GPS provider. Recording continues.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    resetToken = null
+                    if (state.mockGps.recoveryToken == token && state.mockGps.recoveryAction == "RESET") {
+                        onMockRecovery(token, true)
+                    }
+                }) { Text("Reset mock GPS") }
+            },
+            dismissButton = { TextButton(onClick = { resetToken = null }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -1376,7 +1411,13 @@ private fun FixCard(
         Metric("PPP", state.fix.pppStatus)
         Metric("RTK", state.fix.rtkStatus)
         Metric("Best", state.fix.bestSolution)
-        Metric("Mock loc", state.fix.mockLocation)
+        Row(modifier = Modifier.fillMaxWidth().heightIn(min = DashboardMetricRowHeight)) {
+            Text("Mock loc", modifier = Modifier.width(64.dp), style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(state.fix.mockLocation, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.End)
+        }
         DashedSeparator()
         Metric("Mode", state.fix.receiverMode)
         Text(

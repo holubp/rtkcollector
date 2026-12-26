@@ -354,6 +354,22 @@ profiles default to `1 Hz` unless another supported rate is selected. This
 monitor reports RtkCollector's publishing cadence; downstream apps may still
 apply their own display smoothing or throttling.
 
+The chip shows the accepted requested rate, an upper bound rather than a way to
+increase the receiver's fix rate. The Fix card measures successful calls to
+Android, not delivery to other apps; its age belongs to the mock source and its
+interval appears only after two current successful publications. Auto Best and
+RTKLIB-only policies can use a fresh RTKLIB solution even without a receiver
+navigation fix. After USB loss or uncertain provenance, publishing waits for
+fresh observations. Other apps may continue displaying a cached last-known fix.
+
+Permission and provider failures do not stop recording. Restore RtkCollector as
+the mock location app in Developer options when permission is required. Cleanup
+may remain pending even when the chip is Off. **Retry cleanup** retries a known
+registration without enabling GPS. **Reset mock GPS** is offered only for
+uncertain ownership and requires confirmation because it may remove another
+app's test GPS provider; Cancel leaves it untouched. Neither action stops
+recording, and a reset while idle or Off does not start it.
+
 Open **Sessions** and tick the recordings you want. Only the live session
 shows **Recording**. **Stopped** means a stop was recorded. **Incomplete**
 means there is no reliable finalization record; **Close failed** means a

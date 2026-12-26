@@ -99,6 +99,16 @@ Mock-location publishing, when enabled, is owned by the same foreground service
 as recording. It is not an Activity-owned feature and must stop when the
 recording/session stops.
 
+Off and confirmed Stop retire mock output without waiting for Android provider
+cleanup to finish. Cleanup failures are reported independently of receiver
+recording; a known registration can be retried while Off. A pending marker or
+possible provider conflict requires explicit reset confirmation because the
+test GPS provider could belong to another app. Process death cannot guarantee
+cleanup, and Android or client apps may retain a last-known location. Diagnostic
+events describe transitions and sanitised causes, not coordinates or per-fix
+updates. The displayed measured cadence describes successful Android calls,
+not delivery to clients.
+
 ## Limits
 
 Receiver initialization runs on an owned startup worker, not Android's main

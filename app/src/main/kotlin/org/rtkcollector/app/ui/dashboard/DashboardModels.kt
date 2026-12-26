@@ -5,6 +5,12 @@ import org.rtkcollector.app.profile.ActiveSetupOptionKey
 import org.rtkcollector.app.profile.RecordingSettingsSet
 import org.rtkcollector.app.profile.StorageProfile
 import org.rtkcollector.app.profile.StorageProfileOverride
+import org.rtkcollector.app.profile.RecordingPolicyProfile
+import org.rtkcollector.app.recording.SetupBridgeState
+import org.rtkcollector.app.recording.SetupBridgeReceipt
+import org.rtkcollector.app.recording.SetupPatchRequest
+import org.rtkcollector.app.mocklocation.MockGpsStatus
+import org.rtkcollector.app.mocklocation.MockGpsRecoveryAction
 import org.rtkcollector.app.profile.effectiveBaseCasterUploadEnabled
 import org.rtkcollector.app.profile.effectiveNtripCasterUploadProfileRef
 import org.rtkcollector.app.profile.isOptionLocked
@@ -32,6 +38,35 @@ data class DashboardState(
     val uploadTransport: NtripTransportMode? = null,
     val receiverBusy: Boolean = isRecording,
 ) {
+    fun withCurrentMockStatus(status: MockGpsStatus, setup: SetupBridgeState?): DashboardState {
+        val running = setup
+        val pendingCleanup = status.phase.name in setOf("CLEANUP_PENDING", "RESET_REQUIRED")
+        val currentStatus = isRecording && mockGps.sessionId != null && mockGps.revision != null &&
+            status.sessionId == mockGps.sessionId && status.revision == mockGps.revision &&
+            running?.sessionId == mockGps.sessionId && running.mockEnabled == mockGps.enabled &&
+            running.mockRateHz == mockGps.rateHz
+        return copy(
+            mockGps = mockGps.copy(
+                enabled = running?.mockEnabled ?: mockGps.enabled,
+                rateHz = running?.mockRateHz ?: mockGps.rateHz,
+                recoveryToken = status.recoveryToken,
+                recoveryAction = status.recoveryAction?.name,
+                cleanupPending = pendingCleanup,
+                permissionRequired = status.issue?.name == "PERMISSION",
+            ),
+            status = this.status.copy(fixedMockGps = running?.lockedOptions?.contains(
+                ActiveSetupOptionKey.RECORDING_OUTPUT) ?: this.status.fixedMockGps),
+            fix = when {
+                !isRecording -> fix.copy(mockLocation = displayMockLocationMonitor(status.phase.name, null, null))
+                currentStatus -> fix.copy(mockLocation = displayMockLocationMonitor(status.phase.name,
+                    status.intervalMs, status.ageMs))
+                running?.mockEnabled == false -> fix.copy(mockLocation = "Off")
+                mockGps.enabled || running?.mockEnabled == true -> fix.copy(mockLocation = "Pending")
+                else -> fix
+            },
+        )
+    }
+
     fun withRecordingLocks(previous: DashboardState, planned: DashboardState): DashboardState =
         if (!isRecording) this else {
             val source = if (previous.isRecording) previous.status else planned.status
@@ -179,6 +214,39 @@ data class DashboardState(
             )
     }
 }
+
+internal fun matchesPendingMockSnapshot(
+    request: SetupPatchRequest,
+    settingsSetId: String,
+    expected: RecordingPolicyProfile,
+    current: SetupBridgeState?,
+): Boolean = current != null && current.sessionId == request.sessionId &&
+    current.settingsSetId == settingsSetId && request.expectedRevision != Long.MAX_VALUE &&
+    current.revision == request.expectedRevision + 1 &&
+    current.recordingOutputProfile == expected &&
+    current.profileIds[ActiveSetupOptionKey.RECORDING_OUTPUT] == expected.id
+
+internal fun isCurrentMockRecovery(status: MockGpsStatus, token: Long, confirmed: Boolean): Boolean =
+    status.recoveryToken == token && when (status.recoveryAction) {
+        MockGpsRecoveryAction.RETRY_CLEANUP -> !confirmed
+        MockGpsRecoveryAction.RESET -> confirmed
+        null -> false
+    }
+
+internal fun matchesPendingMockReceipt(
+    request: SetupPatchRequest,
+    settingsSetId: String,
+    expected: RecordingPolicyProfile,
+    current: SetupBridgeState?,
+    receipt: SetupBridgeReceipt,
+): Boolean = receipt.accepted && receipt.requestId == request.requestId &&
+    receipt.sessionId == request.sessionId && receipt.settingsSetId == settingsSetId &&
+    receipt.selectionRevision == request.selectionRevision && request.expectedRevision != Long.MAX_VALUE &&
+    receipt.revision == request.expectedRevision + 1 && current != null &&
+    current.sessionId == request.sessionId && current.settingsSetId == settingsSetId &&
+    current.revision >= receipt.revision && current.recordingOutputProfile == expected &&
+    current.profileIds[ActiveSetupOptionKey.RECORDING_OUTPUT] == expected.id &&
+    receipt.profileIds[ActiveSetupOptionKey.RECORDING_OUTPUT] == expected.id
 
 fun DashboardState.errorClipboardText(): String? {
     val message = lastError?.takeIf { it.isNotBlank() } ?: return null
@@ -788,6 +856,12 @@ data class MockGpsDashboardState(
     val enabled: Boolean = false,
     val rateHz: Int = 1,
     val changePending: Boolean = false,
+    val recoveryToken: Long? = null,
+    val recoveryAction: String? = null,
+    val cleanupPending: Boolean = false,
+    val permissionRequired: Boolean = false,
+    val sessionId: String? = null,
+    val revision: Long? = null,
 ) {
     val label: String
         get() = (if (enabled) "Mock GPS ${rateHz} Hz" else "Mock GPS off") +

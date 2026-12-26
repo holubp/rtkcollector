@@ -6,6 +6,8 @@ data class Um980StreamRecord(
     val kind: String,
     val bytes: ByteArray,
     val text: String? = null,
+    /** Frame start relative to this call's input; negative for a retained prefix. */
+    val startInInput: Int = 0,
 )
 
 /** Strict service admission and health validation; standalone text parsers stay permissive. */
@@ -96,6 +98,7 @@ class Um980StreamParser {
         var offset = 0
         while (offset < input.size || (eof && start < end)) {
             makeRoom()
+            val inputOrigin = offset - end
             val count = minOf(input.size - offset, buffer.size - end)
             input.copyInto(buffer, end, offset, offset + count)
             end += count
@@ -146,7 +149,7 @@ class Um980StreamParser {
                             start = lineEnd
                             continue@parse
                         }
-                        Um980StreamRecord(if (isNmea) "nmea" else "unicore_ascii", bytes, bytes.decodeToString())
+                        Um980StreamRecord(if (isNmea) "nmea" else "unicore_ascii", bytes, bytes.decodeToString(), inputOrigin + start)
                     }
                     0xAA.toByte() -> {
                         val remaining = end - start
@@ -176,7 +179,7 @@ class Um980StreamParser {
                             } else {
                                 val bytes = buffer.copyOfRange(start, start + length)
                                 if (Um980BinaryParser.isValidFrame(bytes)) {
-                                    Um980StreamRecord("unicore_binary", bytes)
+                                    Um980StreamRecord("unicore_binary", bytes, startInInput = inputOrigin + start)
                                 } else null
                             }
                         } else null

@@ -103,6 +103,20 @@ class DashboardStateTest {
     }
 
     @Test
+    fun `new service receiver fence wins over held process publication status`() {
+        val waiting = DashboardState.planned(workflow = "Rover", mountpoint = "n/a", initProfile = "Receiver", storage = "App")
+            .let { it.copy(isRecording = true, fix = it.fix.copy(mockLocation = "Waiting for fresh fix"),
+                mockGps = MockGpsDashboardState(enabled = true, rateHz = 5, sessionId = "s", revision = 2,
+                    receiverGeneration = 4)) }
+        val setup = SetupBridgeState("s", 2, "set", emptyMap(), mockEnabled = true, mockRateHz = 5)
+        val held = MockGpsStatus("s", 2, MockGpsPhase.PUBLISHED, intervalMs = 1000, ageMs = 120, receiverGeneration = 3)
+        assertEquals("Waiting for fresh fix", waiting.withCurrentMockStatus(held, setup).fix.mockLocation)
+        val fresh = held.copy(intervalMs = 200, ageMs = 20, receiverGeneration = 4)
+        assertEquals("Published 5.0 Hz | last 200 ms | age 20 ms",
+            waiting.withCurrentMockStatus(fresh, setup).fix.mockLocation)
+    }
+
+    @Test
     fun `fixed settings disable only affected home controls`() {
         val set = RecordingSettingsSet.builtInRoverNtrip().copy(
             optionPolicies = SettingsSetOptionPolicies.defaults()

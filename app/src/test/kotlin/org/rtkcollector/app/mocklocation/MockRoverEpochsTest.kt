@@ -88,6 +88,7 @@ class MockRoverEpochsTest {
         epochs.record(rawx(2300, Double.NaN), 2, 6)
         epochs.record(rawx(0, 4.0), 2, 7)
         epochs.record(unicore(12, 2300, 4000, status = 201), 2, 8)
+        epochs.record(unicore(12, 2300, 4000, timeRef = 1), 2, 8)
         assertNull(epochs.receipt(gpst(2300, 4000), 2))
         epochs.record(unicore(12, 2300, 4000), 2, 9)
         assertEquals(9L, epochs.receipt(gpst(2300, 4000), 2))
@@ -109,12 +110,12 @@ class MockRoverEpochsTest {
         }
     }
 
-    private fun unicore(id: Int, week: Int, tow: Int, status: Int = 0): ByteArray {
+    private fun unicore(id: Int, week: Int, tow: Int, status: Int = 160, timeRef: Int = 0): ByteArray {
         val payload = 4 + if (id == 12) 40 else 24
         val buffer = ByteBuffer.allocate(24 + payload + 4).order(ByteOrder.LITTLE_ENDIAN)
         buffer.put(0, 0xaa.toByte()).put(1, 0x44).put(2, 0xb5.toByte())
         buffer.putShort(4, id.toShort()).putShort(6, payload.toShort())
-        buffer.put(9, status.toByte()).putShort(10, week.toShort()).putInt(12, tow).putInt(24, 1)
+        buffer.put(8, timeRef.toByte()).put(9, status.toByte()).putShort(10, week.toShort()).putInt(12, tow).putInt(24, 1)
         var crc = 0u
         for (index in 0 until buffer.capacity() - 4) {
             crc = crc xor (buffer[index].toUInt() and 0xffu)
@@ -127,7 +128,7 @@ class MockRoverEpochsTest {
     companion object {
         internal val rtk = SolutionCandidate(
             "RTKLIB", "receiver", SolutionEngine.RTKLIB_REALTIME, FixClass.RTK_FIXED, 1,
-            latDeg = 50.0, lonDeg = 14.0, ellipsoidalHeightM = 300.0,
+            latDeg = 50.0, lonDeg = 14.0, ellipsoidalHeightM = 300.0, horizontalAccuracyM = 0.15,
         )
         internal fun gpst(week: Int, tow: Long) = 315964800000L + week * 604800000L + tow
         internal fun rawx(week: Int, tow: Double): ByteArray {

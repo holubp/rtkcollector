@@ -43,7 +43,7 @@ internal class AndroidMockGpsPlatform(private val app: Context) : MockGpsPlatfor
             )
         } catch (error: IllegalArgumentException) {
             if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
-                if (!authorized()) throw SecurityException()
+                if (!authorized()) throw MockGpsNotApplied(SecurityException())
                 throw MockGpsPossibleConflict()
             }
             throw error
@@ -104,6 +104,9 @@ object ProcessMockGps {
     fun controller(context: Context): MockGpsController = owner ?: synchronized(this) {
         owner ?: create(context.applicationContext).also { owner = it }
     }
+
+    fun controllerOrNull(context: Context): MockGpsController? = runCatching { controller(context) }.getOrNull()
+    fun existingController(): MockGpsController? = owner
 
     private fun create(app: Context): MockGpsController {
         val worker = ScheduledThreadPoolExecutor(1) { action ->

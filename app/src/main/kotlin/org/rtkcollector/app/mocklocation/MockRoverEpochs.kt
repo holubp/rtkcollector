@@ -89,7 +89,7 @@ class MockRoverEpochs(private val nowMs: () -> Long) {
         if (count <= 0 || count.toLong() * stride != frame.size - 32L) return null
         val week = data.getShort(10).toInt() and 0xffff
         val millis = data.getInt(12).toLong() and 0xffff_ffffL
-        if (week == 0 || millis >= WEEK_MILLIS || (frame[9].toInt() and 0xff) == 201) return null
+        if (week !in 1 until 65535 || millis >= WEEK_MILLIS || !MockDeviceTime.hasQualifiedUnicoreGpst(frame)) return null
         return unixGpst(week, millis)
     }
 

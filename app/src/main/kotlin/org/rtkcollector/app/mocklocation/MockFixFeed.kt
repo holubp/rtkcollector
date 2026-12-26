@@ -91,6 +91,7 @@ class MockFixFeed(private val policy: SolutionSourcePolicy) {
         val sequence = ++track.sequence
         track.sample = if (
             candidate.fixClass != FixClass.NONE && candidate.updatedAtMillis > 0 &&
+            candidate.horizontalAccuracyM?.let { it >= 0 && it.toFloat().isMockAccuracy() } == true &&
             candidate.latDeg in -90.0..90.0 && candidate.lonDeg in -180.0..180.0
         ) Sample(candidate, generation, receivedMs, sequence, receipt) else null
         if (track.sample == null) track.invalidThrough = sequence

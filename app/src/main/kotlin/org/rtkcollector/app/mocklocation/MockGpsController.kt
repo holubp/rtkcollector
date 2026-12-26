@@ -5,7 +5,7 @@ import java.util.concurrent.RejectedExecutionException
 data class MockGpsRequest(val sessionId: String, val revision: Long, val enabled: Boolean, val rateHz: Int)
 
 enum class MockGpsPhase { OFF, PENDING, WAITING_FOR_FIX, PUBLISHED, NOT_PERMITTED, FAILED, CLEANUP_PENDING, RESET_REQUIRED }
-enum class MockGpsIssue { PERMISSION, ADD, ENABLE, PUBLISH, REMOVE, MARKER, OWNERSHIP_UNCERTAIN, ACTIVATION_REQUIRED }
+enum class MockGpsIssue { PERMISSION, ADD, ENABLE, PUBLISH, REMOVE, MARKER, OWNERSHIP_UNCERTAIN, ACTIVATION_REQUIRED, UNAVAILABLE }
 enum class MockGpsRecoveryAction { RETRY_CLEANUP, RESET }
 
 data class MockGpsStatus(
@@ -17,6 +17,7 @@ data class MockGpsStatus(
     val issue: MockGpsIssue? = null,
     val recoveryAction: MockGpsRecoveryAction? = null,
     val recoveryToken: Long? = null,
+    val receiverGeneration: Long? = null,
 )
 
 class MockGpsController(
@@ -488,7 +489,7 @@ class MockGpsController(
         sent.entries.removeAll { it.value < now }
         // Never evict a live entry to make room: even rapid Off/On must not make an old fix eligible.
         val key = fix?.takeIf { it.feed == null }?.let { checkNotNull(work.request).sessionId to it.observationId }
-        if (fix == null || !fresh(fix) || !eligible(fix) ||
+        if (fix == null || !fix.update.isCompleteForMock() || !fresh(fix) || !eligible(fix) ||
             (key != null && (key in possiblySent || key in sent ||
                 possiblySent.size >= MAX_POSSIBLY_SENT || sent.size >= MAX_POSSIBLY_SENT))
         ) {
@@ -652,6 +653,7 @@ class MockGpsController(
                 pendingAction ?: Recovery(work, action, ++tokenSequence)
             val result = MockGpsStatus(
                 work.request?.sessionId, work.request?.revision, phase, interval, age, issue, action, recovery?.token,
+                displayedFix?.observation?.generation ?: feed?.generation(),
             )
             if (latest == result) return
             latest = result

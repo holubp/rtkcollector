@@ -24,6 +24,7 @@ import org.rtkcollector.app.mocklocation.MockGpsRecoveryStore
 import org.rtkcollector.app.mocklocation.MockRoverEpochsTest
 import org.rtkcollector.app.mocklocation.ProcessMockGps
 import org.rtkcollector.core.capture.ReceiverBytesConsumer
+import org.rtkcollector.core.capture.RawRecorder
 import org.rtkcollector.core.capture.RecordingHealthEvent
 import org.rtkcollector.core.capture.RecordingHealthMonitor
 import org.rtkcollector.core.rtklib.*
@@ -52,7 +53,10 @@ class MockGpsServiceTest {
         @Volatile var successfulRemovals = 0
         @Volatile var rejectedDuplicates = 0
         @Volatile var publishGate: Barrier? = null
+        @Volatile var beforeDuplicateRejection: (() -> Unit)? = null
+        @Volatile var incompleteCalls = 0
         val published = java.util.concurrent.CopyOnWriteArrayList<Pair<Double, Double>>()
+        val publishedTimes = java.util.concurrent.CopyOnWriteArrayList<Long>()
 
         @Implementation fun addTestProvider(provider: String, requiresNetwork: Boolean, requiresSatellite: Boolean,
             requiresCell: Boolean, monetaryCost: Boolean, altitude: Boolean, speed: Boolean, bearing: Boolean,
@@ -61,6 +65,7 @@ class MockGpsServiceTest {
             addCalls++
             if (registered) {
                 rejectedDuplicates++
+                beforeDuplicateRejection?.invoke()
                 throw IllegalArgumentException("GPS already registered")
             }
             registered = true
@@ -70,7 +75,14 @@ class MockGpsServiceTest {
         }
         @Implementation fun setTestProviderLocation(provider: String, location: Location) {
             check(registered)
+            if (!location.hasAccuracy() || !location.accuracy.isFinite() || location.accuracy < 0 ||
+                location.time <= 0 || location.elapsedRealtimeNanos <= 0 || location.provider != provider
+            ) {
+                incompleteCalls++
+                throw IllegalArgumentException("Incomplete test provider location")
+            }
             publishGate?.block()
+            publishedTimes.add(location.time)
             published.add(location.latitude to location.longitude)
         }
         @Implementation fun removeTestProvider(provider: String) {
@@ -115,6 +127,201 @@ class MockGpsServiceTest {
         f.send(fix(19, "07.038"))
         f.stop()
         f.assertRaw()
+    }
+
+    @Test
+    @Config(sdk = [29])
+    fun legacyAddRejectionDuringDenialIsNotAResetRequest() = Fixture().use { f ->
+        f.gps.registered = true // Another app's registration, not this lease's.
+        f.gps.beforeDuplicateRejection = { RecordingAlarmServiceTest.setMockAppOp(f.service, false) }
+        try {
+            f.start()
+            f.await("rejected add reported definite permission denial") { f.status.phase == MockGpsPhase.NOT_PERMITTED }
+            assertNull(f.status.status?.recoveryToken)
+            assertTrue(f.gps.registered)
+            assertFalse(MockGpsRecoveryStore { f.service.noBackupFilesDir }.isPending())
+            f.send(fix(19, "07.038"))
+            f.stop()
+            f.assertRaw()
+            assertEquals(0, f.gps.successfulRemovals)
+        } finally {
+            // Only the fixture clears the simulated external registration.
+            f.gps.registered = false
+        }
+    }
+
+    @Test fun optionalObserverCannotPreventRecordingOnOrOff() {
+        for (enabled in listOf(false, true)) Fixture(enabled = enabled, failMockObserver = true).use { f ->
+            f.start()
+            f.send(fix(19, "07.038"))
+            f.await("ordinary navigation remains available") { f.hasCandidate("07.038") }
+            val dashboard = f.queryDashboard()
+            assertEquals(if (enabled) "FAILED" else "OFF",
+                dashboard.getStringExtra(RecordingForegroundService.EXTRA_STATE_MOCK_GPS_PHASE))
+            assertEquals(if (enabled) "UNAVAILABLE" else null,
+                dashboard.getStringExtra(RecordingForegroundService.EXTRA_STATE_MOCK_GPS_ISSUE))
+            assertNull(f.state.lastError)
+            assertEquals(0, f.gps.addCalls)
+            f.stop()
+            f.assertRaw()
+        }
+    }
+
+    @Test fun replayedDeviceEpochAcrossRateAndReopenKeepsOriginalUtc() {
+        for (ublox in listOf(false, true)) Fixture(ublox = ublox).use { f ->
+            fun frame(second: Int) = if (ublox) navPvt(second, "07.038") else fix(second, "07.038")
+            val before = f.gps.published.size
+            val wallClock = AtomicLong(1_800_000_000_000L)
+            ReflectionHelpers.setField(f.service, "deviceSolutionWallClock", wallClock::get)
+            f.start()
+            f.send(frame(19))
+            f.await("first device fix") { f.gps.published.size == before + 1 }
+            assertTrue(f.patch(true, 5).accepted)
+            f.send(frame(19))
+            f.elapse(1200)
+            assertEquals(listOf(utc(19)), f.gps.publishedTimes.drop(before))
+            val prior = f.runtime
+            val device = f.service.getSystemService(UsbManager::class.java).deviceList.values.single()
+            f.service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
+            f.await("replacement port") { f.runtime !== prior }
+            f.send(frame(19))
+            f.elapse(1200)
+            assertEquals(listOf(utc(19)), f.gps.publishedTimes.drop(before))
+            // Change the clock used to stamp the primary candidate, not the USB receipt clock.
+            val resetWall = wallClock.addAndGet(-3_600_000L)
+            f.send(frame(20))
+            f.await("new epoch at the same coordinates") { f.gps.published.size == before + 2 }
+            assertEquals(resetWall, f.deviceCandidateWallMillis())
+            assertEquals(listOf(utc(19), utc(20)), f.gps.publishedTimes.drop(before))
+            f.stop()
+            f.assertRaw()
+        }
+    }
+
+    @Test fun incompleteDeviceAndNativeSamplesDoNotSpendProviderRetries() {
+        for (native in listOf(false, true)) {
+            val playback = if (native) Playback().also { it.withAccuracy = false } else null
+            Fixture(playback = playback, policy = if (native) SolutionSourcePolicy.RTKLIB_ONLY
+                else SolutionSourcePolicy.DEVICE_INTERNAL_ONLY).use { f ->
+                val before = f.gps.published.size
+                val addsBefore = f.gps.addCalls
+                f.start()
+                f.await("provider ready") { f.gps.registered }
+                for (second in 19..21) {
+                    if (native) f.sendRover(second) else f.send(gga(second, "07.038"))
+                    f.elapse(1200)
+                }
+                assertEquals(0, f.gps.incompleteCalls)
+                assertEquals(before, f.gps.published.size)
+                assertEquals(MockGpsPhase.WAITING_FOR_FIX, f.status.phase)
+                if (playback == null) f.sendFixAndAwait(22, "07.138", "complete receiver fix")
+                else {
+                    assertTrue(f.worker.snapshot().outputPosLines >= 3)
+                    playback.withAccuracy = true
+                    f.sendRover(22)
+                    f.await("complete native fix without reactivation") { f.gps.published.size == before + 1 }
+                }
+                assertEquals(addsBefore + 1, f.gps.addCalls)
+                f.stop()
+                f.assertRaw()
+            }
+        }
+    }
+
+    @Test fun incompleteTimeStaysInPrimaryOutputButNeverReachesMock() {
+        for (ublox in listOf(false, true)) Fixture(ublox = ublox).use { f ->
+            val before = f.gps.published.size
+            f.start()
+            f.await("provider ready") { f.gps.registered }
+            f.send(if (ublox) navPvt(19, "07.038", validTime = 3) else fix(19, "07.038", timeStatus = 201))
+            f.await("unqualified time did not suppress primary position") { f.hasCandidate("07.038") }
+            f.elapse(500)
+            assertEquals(before, f.gps.published.size)
+            f.send(if (ublox) navPvt(20, "07.138") else fix(20, "07.138"))
+            f.await("qualified device time") { f.gps.publishedTimes.drop(before) == listOf(utc(20)) }
+            f.stop()
+            f.assertRaw()
+        }
+    }
+
+    @Test fun advisoryOverflowCarriesGapIntoRoverQueueWithoutDroppingRaw() {
+        val playback = Playback()
+        Fixture(playback = playback, policy = SolutionSourcePolicy.RTKLIB_ONLY).use { f ->
+            f.start()
+            val fanout = f.advisory
+            val delegate = ReflectionHelpers.getField<ReceiverBytesConsumer>(fanout, "delegate")
+            val gate = Barrier()
+            val first = AtomicBoolean(true)
+            ReflectionHelpers.setField(fanout, "delegate", ReceiverBytesConsumer { bytes ->
+                if (first.getAndSet(false)) gate.block()
+                delegate.accept(bytes)
+            })
+            try {
+                f.send(byteArrayOf(0x55))
+                f.await("advisory stopped before rover offer") { gate.entered.count == 0L }
+                f.send(ByteArray(65 * 64) { 0x55 })
+                val drops = ReflectionHelpers.getField<AtomicLong>(fanout, "droppedChunks")
+                assertEquals(1L, drops.get())
+                gate.release.countDown()
+                f.await("all earlier accepted bytes reached solver unchanged") {
+                    playback.receivedBytes.get() == 1L + 64 * 64
+                }
+                assertTrue(playback.gapChunks.isEmpty())
+                val firstRover = MockRoverEpochsTest.rawx(2300, 1.0)
+                f.send(firstRover)
+                f.await("the chunk after the queue hole retains its bytes and marks the gap") {
+                    playback.gapChunks.singleOrNull()?.contentEquals(firstRover) == true
+                }
+                f.sendRover(2)
+                f.await("whole post-gap frames still publish") {
+                    f.gps.publishedTimes.contains(MockRoverEpochsTest.gpst(2300, 2000) - 18_000)
+                }
+                f.stop()
+                f.assertRaw()
+            } finally { gate.release.countDown() }
+        }
+    }
+
+    @Test fun delayedSuccessfulRawAppendDoesNotRefreshDeviceOrRoverInput() {
+        for (native in listOf(false, true)) {
+            val playback = if (native) Playback() else null
+            Fixture(playback = playback).use { f ->
+                val before = f.gps.published.size
+                f.start()
+                f.await("provider ready") { f.gps.registered }
+                val runtime = requireNotNull(f.runtime)
+                val raw = ReflectionHelpers.getField<RawRecorder>(runtime, "recorder")
+                val gate = Barrier()
+                val first = AtomicBoolean(true)
+                ReflectionHelpers.setField(runtime, "recorder", object : RawRecorder by raw {
+                    override fun appendReceiverBytes(bytes: ByteArray) {
+                        if (first.getAndSet(false)) gate.block()
+                        raw.appendReceiverBytes(bytes)
+                    }
+                })
+                try {
+                    val expected = f.enqueue(if (native) MockRoverEpochsTest.rawx(2300, 1.0) else fix(19, "07.038"))
+                    f.await("raw append blocked") { gate.entered.count == 0L }
+                    assertEquals(0L, f.state.receiverRxBytes)
+                    ShadowSystemClock.advanceBy(Duration.ofMillis(5001))
+                    gate.release.countDown()
+                    f.await("raw and ordinary outputs survived storage delay") {
+                        f.state.receiverRxBytes == expected && if (native) f.worker.snapshot().outputPosLines == 1L
+                        else f.hasCandidate("07.038")
+                    }
+                    f.elapse(500)
+                    assertEquals("old input never reached GPS (native=$native)", before, f.gps.published.size)
+                    if (native) {
+                        f.sendRover(2)
+                        f.await("fresh rover input published") { f.gps.published.size == before + 1 }
+                        assertEquals(listOf(MockRoverEpochsTest.gpst(2300, 2_000) - 18_000), f.gps.publishedTimes.drop(before))
+                    } else f.sendFixAndAwait(20, "07.138", "fresh device input")
+                    f.stop()
+                    f.assertRaw()
+                    if (!native) assertTrue(f.artifact("receiver-solution.nmea").contains("123519"))
+                } finally { gate.release.countDown() }
+            }
+        }
     }
 
     @Test fun blockedPublishDoesNotBlockRxOrConfirmedStop() = Fixture().use { f ->
@@ -265,17 +472,56 @@ class MockGpsServiceTest {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
         f.await("RX stall processed") { f.state.lastError.orEmpty().contains("produced no bytes") }
         val published = f.gps.published.size
-        f.send(fix(20, "07.138"))
+        val straddlingNav = fix(21, "07.238")
+        val straddlingRtcm = rtcmFrame()
+        f.send(fix(20, "07.138") + straddlingRtcm.copyOfRange(0, 4))
         val stamp = f.mockStamp()
         f.await("recovery frame consumed") { f.state.rawRecordingActive && stamp.stamp() > 0L }
         assertEquals("proof read must not be restamped", published, f.gps.published.size)
-        f.sendFixAndAwait(21, "07.238", "after same-transport proof")
+        f.send(straddlingRtcm.copyOfRange(4, straddlingRtcm.size))
+        f.await("RTCM straddling mock boundary extracted") { f.state.rtcmFrames == 1L }
+
+        // Establish a second soft stall on this same transport for a navigation boundary.
+        sidecarRecoveryNav(f, straddlingNav, published)
         assertSame(transport, f.runtime)
         assertEquals(1, f.io.successfulOpens.get())
         f.stop()
         f.assertRaw()
+        assertArrayEquals(straddlingRtcm, f.artifactBytes("rtcm-extracted.rtcm3"))
+        assertTrue(f.artifact("receiver-solution.nmea").contains("123521"))
     }
 
+    private fun sidecarRecoveryNav(f: Fixture, straddling: ByteArray, published: Int) {
+        val identity = ReflectionHelpers.getField<UsbReconnectIdentity>(f.service, "usbIdentity")
+        val lease = requireNotNull(identity.current())
+        val now = android.os.SystemClock.elapsedRealtime()
+        identity.finishAttempt(lease, now + 30_000)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
+        f.await("second soft stall") { f.mockStamp().readTag() < 0 }
+        f.send(fix(20, "07.138") + straddling.copyOfRange(0, 12))
+        f.await("proof and following prefix consumed") { f.mockStamp().stamp() > 0L }
+        f.send(straddling.copyOfRange(12, straddling.size))
+        f.await("navigation straddling mock boundary reached primary consumers") { f.hasCandidate("07.238") }
+        f.elapse(500)
+        assertEquals("straddling navigation must not reach Android", published, f.gps.published.size)
+        f.sendFixAndAwait(22, "07.338", "first whole navigation after proof")
+    }
+
+    @Test fun initialPromotionRetainsPartialNavigationWithMockOnAndOff() {
+        for (enabled in listOf(false, true)) Fixture(enabled = enabled, baudTransition = true).use { f ->
+            val nav = fix(19, "07.038")
+            f.enqueue(nav.copyOfRange(0, 25))
+            f.start()
+            f.send(nav.copyOfRange(25, nav.size))
+            f.await("navigation spanning startup drain and promotion reached primary output") { f.hasCandidate("07.038") }
+            f.elapse(500)
+            assertTrue(f.gps.published.isEmpty())
+            if (enabled) f.sendFixAndAwait(20, "07.138", "whole navigation after promotion")
+            f.stop()
+            f.assertRaw()
+            assertTrue(f.artifact("receiver-solution.nmea").contains("123519"))
+        }
+    }
     @Test fun stalledCaptureAndAdvisoryDoNotWaitForMockAdmissionOrMailbox() = Fixture().use { f ->
         f.start()
         f.sendFixAndAwait(19, "07.038", "before lock contention")
@@ -523,6 +769,9 @@ class MockGpsServiceTest {
                     f.sendRover(4)
                     f.await("new proof published; neither old solve replayed") { f.gps.published.size >= publishedBefore + 2 }
                     assertEquals(listOf(51.0, 54.0), f.gps.published.drop(publishedBefore).map { it.first })
+                    assertEquals(listOf(1_000L, 4_000L).map { MockRoverEpochsTest.gpst(2300, it) - 18_000 },
+                        f.gps.publishedTimes.drop(publishedBefore))
+                    assertEquals(0, f.gps.incompleteCalls)
                     f.stop()
                     f.assertRaw()
                     assertTrue(f.artifact("rtklib-solution.pos").contains("playback 2000"))
@@ -563,7 +812,10 @@ class MockGpsServiceTest {
         private val parser = UbloxStreamParser()
         @Volatile var latest: RtklibSolutionSnapshot? = null
         @Volatile var retainOldSolution = false
+        @Volatile var withAccuracy = true
         val generations = java.util.concurrent.CopyOnWriteArrayList<Long>()
+        val gapChunks = java.util.concurrent.CopyOnWriteArrayList<ByteArray>()
+        val receivedBytes = AtomicLong()
 
         override fun create() = this
         override fun start(config: RtklibConfig): RtklibStartResult {
@@ -574,13 +826,17 @@ class MockGpsServiceTest {
         override fun snapshot() = RtklibEngineSnapshot(state = RtklibEngineState.RUNNING, latestSolution = latest)
         override fun feed(chunk: RtklibInputChunk): RtklibNativeOutputBatch {
             assertEquals(RtklibInputStreamKind.ROVER, chunk.streamKind)
-            val frame = parser.accept(chunk.bytes).singleOrNull() ?: return RtklibNativeOutputBatch(solution = latest)
+            if (chunk.mockGapBefore) gapChunks += chunk.bytes
+            receivedBytes.addAndGet(chunk.bytes.size.toLong())
+            val frame = parser.accept(chunk.bytes).singleOrNull { it.kind == "ubx" }
+                ?: return RtklibNativeOutputBatch(solution = latest)
             val data = ByteBuffer.wrap(frame.bytes).order(ByteOrder.LITTLE_ENDIAN)
             val tow = (data.getDouble(6) * 1_000).toLong()
             val epoch = MockRoverEpochsTest.gpst(data.getShort(14).toInt(), tow)
             val generation = requireNotNull(chunk.mockGeneration)
             if (!retainOldSolution) {
                 latest = RtklibSolutionSnapshot(RtklibFixClass.RTK_FIXED, epoch, 50.0 + tow / 1_000, 14.0, 300.0,
+                    horizontalAccuracyM = if (withAccuracy) 0.15 else null,
                     mockProvenance = RtklibMockProvenance(generation, epoch, epoch - 18_000))
             }
             generations.add(generation)
@@ -604,13 +860,18 @@ class MockGpsServiceTest {
         resetProcess: Boolean = true,
         playback: Playback? = null,
         policy: SolutionSourcePolicy = SolutionSourcePolicy.AUTO_BEST,
+        ublox: Boolean = playback != null,
+        failMockObserver: Boolean = false,
+        baudTransition: Boolean = false,
     ) : java.io.Closeable {
         val io = RecordingAlarmServiceTest.StartupIo(usbPhase).also { RecordingAlarmServiceTest.startupIo = it }
         val helpers = RecordingAlarmServiceTest()
         private val owner = run {
             // Robolectric can reuse a sandbox with a new Application between methods.
             if (resetProcess) ReflectionHelpers.setStaticField(ProcessMockGps::class.java, "owner", null)
-            Robolectric.buildService(RecordingForegroundService::class.java).create()
+            Robolectric.buildService(RecordingForegroundService::class.java).apply {
+                if (failMockObserver) get().scheduleMockObserver = { throw OutOfMemoryError("optional thread only") }
+            }.create()
         }
         val service: RecordingForegroundService = owner.get()
         val gps = org.robolectric.shadow.api.Shadow.extract<StrictGps>(
@@ -620,14 +881,16 @@ class MockGpsServiceTest {
         val snapshot: RunningSetupSnapshot = base.copy(sessionId = UUID.randomUUID().toString(),
             recordingOutputProfile = base.recordingOutputProfile.copy(enableMockLocation = enabled, mockLocationRateHz = 1),
             config = base.config.copy(recording = base.config.recording.copy(enableMockLocation = enabled, mockLocationRateHz = 1),
-                initCommands = emptyList(), baudSwitchCommands = emptyList(), modeCommands = emptyList(), shutdownCommands = emptyList(),
-                commandReceiverFamily = if (playback == null) base.config.commandReceiverFamily else "ublox",
+                initCommands = emptyList(),
+                baudSwitchCommands = if (baudTransition) listOf("CONFIG COM1 921600") else emptyList(),
+                modeCommands = emptyList(), shutdownCommands = emptyList(),
+                commandReceiverFamily = if (ublox) "ublox" else base.config.commandReceiverFamily,
                 solutionPolicy = base.config.solutionPolicy.copy(mockPolicy = policy, screenPolicy = SolutionSourcePolicy.DEVICE_INTERNAL_ONLY),
                 rtklib = if (playback == null) base.config.rtklib else base.config.rtklib.copy(
                     enabled = true, routePlan = "input_ubx", validationErrors = emptyList(),
                     outputPos = true, outputNmea = true, frequencyCount = 1,
                 ),
-                profileBaud = 230400, serialBaud = 230400))
+                profileBaud = 230400, serialBaud = if (baudTransition) 921600 else 230400))
         val state get() = ReflectionHelpers.getField<RecordingServiceState>(service, "state")
         val status get() = ReflectionHelpers.getField<ScopedMockGpsStatus>(service, "cachedMockStatus")
         val runtime get() = ReflectionHelpers.getField<org.rtkcollector.core.capture.CaptureRuntime?>(service, "runtime")
@@ -641,6 +904,10 @@ class MockGpsServiceTest {
             val lat = 48.0 + latitudeMinutes.toDouble() / 60.0
             return candidates.values.any { kotlin.math.abs(it.latDeg - lat) < 1e-7 }
         }
+        fun deviceCandidateWallMillis(): Long =
+            ReflectionHelpers.getField<Map<String, org.rtkcollector.core.solution.SolutionCandidate>>(
+                service, "solutionCandidates",
+            ).values.single().updatedAtMillis
         val worker get() = ReflectionHelpers.getField<RtklibWorker>(service, "rtklibWorker")
         val dashboardIntents get() = shadowOf(service.application).broadcastIntents.filter {
             it.action == RecordingForegroundService.ACTION_STATE
@@ -660,6 +927,14 @@ class MockGpsServiceTest {
 
         fun sendRover(second: Int) = send(MockRoverEpochsTest.rawx(2300, second.toDouble()))
         fun artifact(name: String) = java.io.File(raw.parentFile, name).readText()
+        fun artifactBytes(name: String) = java.io.File(raw.parentFile, name).readBytes()
+
+        fun elapse(millis: Long) {
+            repeat((millis / 50).toInt()) {
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
+                Thread.sleep(15)
+            }
+        }
 
         fun await(label: String, condition: () -> Boolean) {
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
@@ -669,6 +944,7 @@ class MockGpsServiceTest {
             }
             assertTrue("$label; GPS adds=${gps.addCalls}, rejectedDuplicates=${gps.rejectedDuplicates}, " +
                 "registered=${gps.registered}, published=${gps.published}, USB opens=${io.successfulOpens.get()}, " +
+                "incompleteCalls=${gps.incompleteCalls}, mock=${status.status}, " +
                 "recording=${state.lifecycle}, raw=${state.receiverRxBytes}, error=${state.lastError}", condition())
         }
 
@@ -739,7 +1015,58 @@ class MockGpsServiceTest {
     }
 
     companion object {
-        private fun fix(second: Int, latitudeMinutes: String): ByteArray {
+        private fun latitude(minutes: String) = 48.0 + minutes.toDouble() / 60.0
+        private fun tow(second: Int) = ((12 * 60 + 35) * 60 + second + 18) * 1000
+        private fun utc(second: Int) = MockRoverEpochsTest.gpst(2300, tow(second).toLong()) - 18_000
+
+        private fun fix(second: Int, latitudeMinutes: String, timeStatus: Int = 160): ByteArray {
+            val bytes = ByteArray(24 + 120 + 4)
+            val frame = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            bytes[0] = 0xaa.toByte()
+            bytes[1] = 0x44
+            bytes[2] = 0xb5.toByte()
+            frame.putShort(4, 2118)
+            frame.putShort(6, 120)
+            bytes[9] = timeStatus.toByte()
+            frame.putShort(10, 2300)
+            frame.putInt(12, tow(second))
+            bytes[21] = 18
+            frame.putInt(28, 16)
+            frame.putDouble(32, latitude(latitudeMinutes))
+            frame.putDouble(40, 11.0 + 31.0 / 60.0)
+            frame.putDouble(48, 545.4)
+            frame.putFloat(56, 46.9f)
+            frame.putFloat(64, 0.8f)
+            frame.putFloat(68, 0.7f)
+            frame.putFloat(72, 1.2f)
+            bytes[89] = 8
+            var crc = 0u
+            for (index in 0 until bytes.size - 4) {
+                crc = crc xor bytes[index].toUByte().toUInt()
+                repeat(8) { crc = (crc shr 1) xor if (crc and 1u != 0u) 0xedb88320u else 0u }
+            }
+            frame.putInt(bytes.size - 4, crc.toInt())
+            return bytes
+        }
+
+        private fun navPvt(second: Int, latitudeMinutes: String, validTime: Int = 7): ByteArray {
+            val body = ByteBuffer.allocate(92).order(ByteOrder.LITTLE_ENDIAN)
+            body.putInt(0, tow(second))
+            body.putShort(4, 2024)
+            body.put(6, 2).put(7, 4).put(8, 12).put(9, 35).put(10, second.toByte()).put(11, validTime.toByte())
+            body.put(20, 3).put(21, 1).put(23, 8)
+            body.putInt(24, ((11.0 + 31.0 / 60.0) * 1e7).toInt()).putInt(28, (latitude(latitudeMinutes) * 1e7).toInt())
+            body.putInt(32, 592_300).putInt(36, 545_400).putInt(40, 800).putInt(44, 1200)
+            return org.rtkcollector.receiver.ublox.UbloxFrame.build(1, 7, body.array())
+        }
+
+        private fun rtcmFrame(): ByteArray {
+            val body = byteArrayOf(0xd3.toByte(), 0, 2, 0x3e, 0xd0.toByte())
+            val crc = org.rtkcollector.core.correction.Rtcm3Extractor.crc24q(body, body.size)
+            return body + byteArrayOf((crc shr 16).toByte(), (crc shr 8).toByte(), crc.toByte())
+        }
+
+        private fun gga(second: Int, latitudeMinutes: String): ByteArray {
             val body = "GPGGA,1235${second.toString().padStart(2, '0')},48$latitudeMinutes,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,"
             val checksum = body.fold(0) { value, char -> value xor char.code }
             return "\$$body*${checksum.toString(16).uppercase().padStart(2, '0')}\r\n".toByteArray(Charsets.US_ASCII)

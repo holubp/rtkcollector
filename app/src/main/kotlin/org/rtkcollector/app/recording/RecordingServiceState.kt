@@ -17,10 +17,11 @@ internal data class ScopedMockGpsStatus(
 
     fun forScope(current: MockGpsRequest?, currentGeneration: Long?): ScopedMockGpsStatus {
         if (request != current) return ScopedMockGpsStatus(current, currentGeneration)
-        if (generation == currentGeneration || status?.phase != MockGpsPhase.PUBLISHED) return this
-        return ScopedMockGpsStatus(current, currentGeneration, status.copy(
-            phase = MockGpsPhase.WAITING_FOR_FIX, intervalMs = null, ageMs = null,
-        ))
+        val scopedStatus = if (status?.phase == MockGpsPhase.PUBLISHED &&
+            (generation != currentGeneration || status.receiverGeneration != currentGeneration)
+        ) status.copy(phase = MockGpsPhase.WAITING_FOR_FIX, intervalMs = null, ageMs = null)
+        else status
+        return ScopedMockGpsStatus(current, currentGeneration, scopedStatus)
     }
 }
 

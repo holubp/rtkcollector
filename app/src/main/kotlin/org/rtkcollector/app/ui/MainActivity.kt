@@ -565,12 +565,15 @@ fun RtkCollectorApp(
     var pendingSetupSelection by remember { mutableStateOf<PendingSetupSelection?>(null) }
     var pendingMockIdentity by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
     var pendingMockRestoreError by remember { mutableStateOf(false) }
-    val mockController = remember(context) { org.rtkcollector.app.mocklocation.ProcessMockGps.controller(context) }
-    var processMockStatus by remember { mutableStateOf(mockController.status()) }
-    LaunchedEffect(mockController) {
+    val mockOwner = org.rtkcollector.app.mocklocation.ProcessMockGps
+    val initialMockController = remember(context) { mockOwner.controllerOrNull(context) }
+    fun readProcessMockStatus() = (initialMockController ?: mockOwner.existingController())?.status()
+        ?: org.rtkcollector.app.mocklocation.MockGpsStatus(null, null, org.rtkcollector.app.mocklocation.MockGpsPhase.OFF)
+    var processMockStatus by remember { mutableStateOf(readProcessMockStatus()) }
+    LaunchedEffect(context) {
         while (true) {
             delay(1_000)
-            processMockStatus = mockController.status()
+            processMockStatus = readProcessMockStatus()
         }
     }
     var activeAttemptSettingsSetId by rememberSaveable {
@@ -1581,11 +1584,12 @@ fun RtkCollectorApp(
             override fun onReceive(context: Context, intent: Intent) {
                 when (intent.action) {
                     org.rtkcollector.app.mocklocation.ProcessMockGps.ACTION_STATUS_CHANGED -> {
-                        processMockStatus = mockController.status()
+                        processMockStatus = readProcessMockStatus()
                     }
                     RecordingForegroundService.ACTION_STATE -> {
                         if (!RecordingForegroundService.isCurrentDashboardPublication(intent, lastRecordingPublication)) return
                         lastRecordingPublication = intent.getLongExtra(RecordingForegroundService.EXTRA_STATE_PUBLICATION_SEQUENCE, 0L)
+                        processMockStatus = readProcessMockStatus()
                         applyAlarmIntent(intent)
                         val wasRecording = state.isRecording
                         val wasStarting = startInProgress
@@ -1665,7 +1669,7 @@ fun RtkCollectorApp(
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> if (!queryDispatchedForCurrentResume) {
-                    processMockStatus = mockController.status()
+                    processMockStatus = readProcessMockStatus()
                     usbRevision++
                     queryDispatchedForCurrentResume = true
                     queryRecordingServiceState()
@@ -2095,11 +2099,11 @@ fun RtkCollectorApp(
                                 }
                             },
                             onMockRecovery = { token, confirmed ->
-                                val current = mockController.status()
+                                val current = readProcessMockStatus()
                                 if (isCurrentMockRecovery(current, token, confirmed)) {
-                                    mockController.recover(token, confirmed)
+                                    mockOwner.existingController()?.recover(token, confirmed)
                                 }
-                                processMockStatus = mockController.status()
+                                processMockStatus = readProcessMockStatus()
                             },
                             onSettingsSet = {
                                 if (!canChangeActiveSetup(state.isRecording, startInProgress)) {

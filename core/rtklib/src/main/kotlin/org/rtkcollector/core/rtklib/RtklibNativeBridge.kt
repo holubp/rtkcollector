@@ -45,7 +45,7 @@ class RtklibNativeBridge(
             solutionBufferBytes: Int,
         ): String?
         fun feed(handle: Long, streamKind: Int, bytes: ByteArray): Array<String>
-        fun feed(handle: Long, streamKind: Int, bytes: ByteArray, mockGeneration: Long): Array<String> =
+        fun feed(handle: Long, streamKind: Int, bytes: ByteArray, mockGeneration: Long, mockGapBefore: Boolean): Array<String> =
             feed(handle, streamKind, bytes)
         fun snapshot(handle: Long): Array<String>
         fun postprocess(
@@ -105,6 +105,7 @@ class RtklibNativeBridge(
                 streamKind = chunk.streamKind.nativeOrdinal(),
                 bytes = chunk.bytes,
                 mockGeneration = chunk.mockGeneration ?: 0,
+                mockGapBefore = chunk.mockGapBefore,
             )
             values[3] = newNativeText(values.getOrNull(3).orEmpty(), previousNativeNmeaText).also {
                 previousNativeNmeaText = it.fullText
@@ -170,9 +171,10 @@ class RtklibNativeBridge(
             solutionBufferBytes,
         )
         override fun feed(handle: Long, streamKind: Int, bytes: ByteArray): Array<String> =
-            nativeRtklibFeed(handle, streamKind, bytes, 0)
-        override fun feed(handle: Long, streamKind: Int, bytes: ByteArray, mockGeneration: Long): Array<String> =
-            nativeRtklibFeed(handle, streamKind, bytes, mockGeneration)
+            nativeRtklibFeed(handle, streamKind, bytes, 0, false)
+        override fun feed(
+            handle: Long, streamKind: Int, bytes: ByteArray, mockGeneration: Long, mockGapBefore: Boolean,
+        ): Array<String> = nativeRtklibFeed(handle, streamKind, bytes, mockGeneration, mockGapBefore)
         override fun snapshot(handle: Long): Array<String> = nativeRtklibSnapshot(handle)
         override fun postprocess(
             preset: String,
@@ -229,7 +231,9 @@ private external fun nativeRtklibStart(
     serverBufferBytes: Int,
     solutionBufferBytes: Int,
 ): String?
-private external fun nativeRtklibFeed(handle: Long, streamKind: Int, bytes: ByteArray, mockGeneration: Long): Array<String>
+private external fun nativeRtklibFeed(
+    handle: Long, streamKind: Int, bytes: ByteArray, mockGeneration: Long, mockGapBefore: Boolean,
+): Array<String>
 private external fun nativeRtklibSnapshot(handle: Long): Array<String>
 private external fun nativeRtklibPostprocess(
     preset: String,

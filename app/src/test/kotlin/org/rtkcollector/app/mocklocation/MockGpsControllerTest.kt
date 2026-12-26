@@ -383,7 +383,7 @@ class MockGpsControllerTest {
         val epochA = MockRoverEpochsTest.gpst(2300, 1000)
         val epochB = MockRoverEpochsTest.gpst(2300, 2000)
         val a = RtklibSolutionSnapshot(
-            RtklibFixClass.RTK_FIXED, epochA - 1, latDeg = 50.0, lonDeg = 14.0,
+            RtklibFixClass.RTK_FIXED, epochA - 1, latDeg = 50.0, lonDeg = 14.0, horizontalAccuracyM = 0.15,
             mockProvenance = RtklibMockProvenance(generation, epochA, epochA - 18_001),
         )
         val b = a.copy(

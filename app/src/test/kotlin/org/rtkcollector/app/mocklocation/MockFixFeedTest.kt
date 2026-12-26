@@ -5,6 +5,17 @@ import org.junit.Test
 import org.rtkcollector.core.solution.*
 
 class MockFixFeedTest {
+    @Test fun unicoreTimeUsesReportedLeapSecondsAndRequiresQualifiedGpsTime() {
+        val header = java.nio.ByteBuffer.allocate(28).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        header.put(9, 160.toByte()).putShort(10, 1900).putInt(12, 4321).put(21, 17)
+        val epoch = MockRoverEpochsTest.gpst(1900, 4321)
+        assertEquals(MockDeviceTime(epoch, epoch - 17_000), MockDeviceTime.unicoreBinary(header.array()))
+        header.put(21, 0)
+        assertNull(MockDeviceTime.unicoreBinary(header.array()))
+        header.put(21, 17).put(8, 1)
+        assertNull(MockDeviceTime.unicoreBinary(header.array()))
+    }
+
     @Test fun ageUsesReceiptAndPreservesSourceTimeAcrossUtcJump() {
         val feed = MockFixFeed(SolutionSourcePolicy.AUTO_BEST)
         feed.offer(candidate("A", time = 1700000000000), feed.generation(), 100, 1)
@@ -52,6 +63,21 @@ class MockFixFeedTest {
         assertEquals("B", feed.select(101)?.sourceId)
     }
 
+    @Test fun autoRanksOnlyCompleteCandidatesWithoutChangingTheirFields() {
+        val feed = MockFixFeed(SolutionSourcePolicy.AUTO_BEST)
+        val generation = feed.generation()
+        val complete = candidate("D")
+        val highQuality = candidate("R", fix = FixClass.RTK_FIXED, engine = SolutionEngine.RTKLIB_REALTIME)
+        feed.offer(highQuality.copy(horizontalAccuracyM = null), generation, 0, 1)
+        feed.offer(complete, generation, 0, 1)
+        assertEquals("D", feed.select(0)?.sourceId)
+        feed.offer(highQuality.copy(horizontalAccuracyM = Double.NaN), generation, 1, 2)
+        assertEquals("D", feed.select(1)?.sourceId)
+        feed.offer(highQuality, generation, 2, 3)
+        assertEquals("R", feed.select(2)?.sourceId)
+        assertEquals(highQuality.horizontalAccuracyM, feed.select(2)?.horizontalAccuracyM)
+    }
+
     @Test fun orderedNativeInvalidationRevokesPendingSelectionButLeavesDeviceSource() {
         val feed = MockFixFeed(SolutionSourcePolicy.AUTO_BEST)
         val generation = feed.generation()
@@ -71,5 +97,5 @@ class MockFixFeedTest {
         time: Long = 1700000000000,
         fix: FixClass = FixClass.SINGLE,
         engine: SolutionEngine = SolutionEngine.DEVICE_INTERNAL,
-    ) = SolutionCandidate(id, "receiver", engine, fix, time, latDeg = 50.0, lonDeg = 14.0)
+    ) = SolutionCandidate(id, "receiver", engine, fix, time, latDeg = 50.0, lonDeg = 14.0, horizontalAccuracyM = 0.8)
 }

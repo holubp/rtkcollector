@@ -41,26 +41,32 @@ data class DashboardState(
     fun withCurrentMockStatus(status: MockGpsStatus, setup: SetupBridgeState?): DashboardState {
         val running = setup
         val pendingCleanup = status.phase.name in setOf("CLEANUP_PENDING", "RESET_REQUIRED")
-        val currentStatus = isRecording && mockGps.sessionId != null && mockGps.revision != null &&
-            status.sessionId == mockGps.sessionId && status.revision == mockGps.revision &&
+        val currentSetup = isRecording && mockGps.sessionId != null &&
             running?.sessionId == mockGps.sessionId && running.mockEnabled == mockGps.enabled &&
             running.mockRateHz == mockGps.rateHz
+        val currentStatus = currentSetup && mockGps.revision != null &&
+            status.sessionId == mockGps.sessionId && status.revision == mockGps.revision &&
+            status.receiverGeneration == mockGps.receiverGeneration
+        val useRecovery = !isRecording || currentStatus || pendingCleanup
         return copy(
             mockGps = mockGps.copy(
                 enabled = running?.mockEnabled ?: mockGps.enabled,
                 rateHz = running?.mockRateHz ?: mockGps.rateHz,
-                recoveryToken = status.recoveryToken,
-                recoveryAction = status.recoveryAction?.name,
-                cleanupPending = pendingCleanup,
-                permissionRequired = status.issue?.name == "PERMISSION",
+                recoveryToken = if (useRecovery) status.recoveryToken else mockGps.recoveryToken,
+                recoveryAction = if (useRecovery) status.recoveryAction?.name else mockGps.recoveryAction,
+                cleanupPending = if (useRecovery) pendingCleanup else mockGps.cleanupPending,
+                permissionRequired = if (useRecovery) status.issue?.name == "PERMISSION" else mockGps.permissionRequired,
             ),
             status = this.status.copy(fixedMockGps = running?.lockedOptions?.contains(
                 ActiveSetupOptionKey.RECORDING_OUTPUT) ?: this.status.fixedMockGps),
             fix = when {
-                !isRecording -> fix.copy(mockLocation = displayMockLocationMonitor(status.phase.name, null, null))
+                !isRecording -> fix.copy(mockLocation = displayMockLocationMonitor(
+                    status.phase.name, null, null, issue = status.issue?.name,
+                ))
                 currentStatus -> fix.copy(mockLocation = displayMockLocationMonitor(status.phase.name,
-                    status.intervalMs, status.ageMs))
+                    status.intervalMs, status.ageMs, issue = status.issue?.name))
                 running?.mockEnabled == false -> fix.copy(mockLocation = "Off")
+                currentSetup && mockGps.receiverGeneration != null -> fix
                 mockGps.enabled || running?.mockEnabled == true -> fix.copy(mockLocation = "Pending")
                 else -> fix
             },
@@ -862,6 +868,7 @@ data class MockGpsDashboardState(
     val permissionRequired: Boolean = false,
     val sessionId: String? = null,
     val revision: Long? = null,
+    val receiverGeneration: Long? = null,
 ) {
     val label: String
         get() = (if (enabled) "Mock GPS ${rateHz} Hz" else "Mock GPS off") +

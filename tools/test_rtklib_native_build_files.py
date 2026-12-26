@@ -43,7 +43,12 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
         'set(RTKLIB_SRC "${RTKLIB_ROOT}/src")', f'set(RTKLIB_SRC [=[{src.resolve().as_posix()}]=])'
     ).replace("add_library(", "add_executable(").replace("    SHARED\n    rtklib_bridge.cpp", "    decode.cpp")
     (tmp_path / "CMakeLists.txt").write_text(
-        cmake + "target_link_libraries(rtkcollector_rtklib PRIVATE m pthread)\n", encoding="utf-8"
+        cmake + textwrap.dedent(r"""
+            file(APPEND "${RTKLIB_GENERATED_DIR}/rtksvr.c" [=[
+            int rtkcollector_test_decode_rover(rtksvr_t *svr) { return decoderaw(svr,0); }
+            ]=])
+            target_link_libraries(rtkcollector_rtklib PRIVATE m pthread)
+        """), encoding="utf-8"
     )
 
     def frame(message, payload, tow=100000):
@@ -92,12 +97,16 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
     rawx_payload[37] = 5  # GPS PRN
     rawx_payload[42] = 45  # C/N0
     rawx_payload[46] = 7  # pseudorange, phase and half cycle valid
-    rawx_body = b"\x02\x15" + struct.pack("<H", len(rawx_payload)) + rawx_payload
-    ck_a = ck_b = 0
-    for byte in rawx_body:
-        ck_a = (ck_a + byte) & 255
-        ck_b = (ck_b + ck_a) & 255
-    (tmp_path / "rawx.bin").write_bytes(b"\xb5\x62" + rawx_body + bytes((ck_a, ck_b)))
+    def rawx(tow, week):
+        struct.pack_into("<dH", rawx_payload, 0, tow, week)
+        body = b"\x02\x15" + struct.pack("<H", len(rawx_payload)) + rawx_payload
+        ck_a = ck_b = 0
+        for byte in body:
+            ck_a = (ck_a + byte) & 255
+            ck_b = (ck_b + ck_a) & 255
+        return b"\xb5\x62" + body + bytes((ck_a, ck_b))
+
+    (tmp_path / "rawx.bin").write_bytes(rawx(604799.9989, 2399) + rawx(1.0, 2400))
     # The damaged length swallows the next good header, even at EOF.
     (tmp_path / "damaged.raw").write_bytes(valid[:31] + valid)
     (tmp_path / "short.raw").write_bytes(frame(138, bytes(300))[:31] + valid)
@@ -124,13 +133,24 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
             }
         };
     """)
-    harness.write_text(observer + helpers + textwrap.dedent(r"""
+    provenance = bridge[bridge.index("struct MockInputRun {"):bridge.index("struct RtklibEngineHandle {")]
+    provenance += textwrap.dedent(r"""
+        struct RtklibEngineHandle { rtksvr_t server{}; MockProvenance mock{}; };
+        static RtklibEngineHandle engine;
+        static MockProvenance *lookup_mock_provenance(rtksvr_t *server) {
+            return server == &engine.server ? &engine.mock : nullptr;
+        }
+        extern "C" int rtkcollector_test_decode_rover(rtksvr_t *);
+    """)
+    for signature in (
+        "static int write_mock_stamped_rover(", 'extern "C" void rtkcollector_mock_rover_frame(',
+        'extern "C" void rtkcollector_mock_rover_solved(',
+    ):
+        provenance += _c_function(bridge, signature)
+    harness.write_text(observer + helpers + provenance + textwrap.dedent(r"""
         #include <assert.h>
         static raw_t raw;
         static obsd_t observations[MAXOBS];
-        // This decoder executable does not run the live server.
-        extern "C" void rtkcollector_mock_rover_frame(rtksvr_t *, int, uint32_t, int) { std::abort(); }
-        extern "C" void rtkcollector_mock_rover_solved(rtksvr_t *, int, int) { std::abort(); }
         extern "C" int rtkcollector_write_membuf_observed(
             stream_t *, uint8_t *, int, void (*)(void *, uint32_t, int, int), void *);
         struct RingWrite { uint32_t first; int written; int contiguous; };
@@ -156,6 +176,46 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
             assert(rtkcollector_write_membuf_observed(&stream, data, 3, note_write, &note) == 3);
             assert(note.first == 6 && note.written == 3 && note.contiguous);
             strclose(&stream);
+        }
+        static void check_upstream_gap() {
+            FILE *file = fopen("rawx.bin", "rb");
+            uint8_t frames[112]{}, buffer[128]{};
+            assert(file && fread(frames, 1, sizeof(frames), file) == sizeof(frames));
+            fclose(file);
+            auto &svr = engine.server;
+            assert(rtksvrinit(&svr));
+            auto *rover = svr.stream;
+            svr.buff[0] = buffer;
+            svr.buffsize = sizeof(buffer);
+            svr.format[0] = STRFMT_UBX;
+            svr.rtk.opt.mode = PMODE_KINEMA;
+            svr.rtk.opt.outsingle = 0;
+            assert(init_raw(svr.raw, STRFMT_UBX));
+            auto decode = [&](uint8_t *bytes, int size, bool gap_before) {
+                assert(write_mock_stamped_rover(&engine, bytes, size, 1, gap_before) == size);
+                svr.nb[0] = strread(rover, buffer, sizeof(buffer));
+                assert(svr.nb[0] == size && !memcmp(buffer, bytes, size));
+                return rtkcollector_test_decode_rover(&svr);
+            };
+            for (const bool gap : {false, true}) {
+                assert(stropen(rover, STR_MEMBUF, STR_MODE_RW, "256"));
+                engine.mock = {};
+                assert(decode(frames, 23, false) == 0);
+                // In the gap case an intervening read was dropped upstream. The
+                // bytes reaching the real decoder still form a valid same-epoch
+                // RAWX frame, with adjacent ring offsets and the same generation.
+                assert(decode(frames + 23, 33, gap) == 1);
+                assert(mock_time_millis(svr.obs[0][0].data[0].time) == 1767484799999LL);
+                svr.rtk.sol.stat = SOLQ_FIX; // Simulate solve success; decoder and frame hook are real.
+                rtkcollector_mock_rover_solved(&svr, 0, 1);
+                assert(engine.mock.solved.generation == (gap ? 0 : 1));
+                assert(decode(frames + 56, 56, false) == 1);
+                rtkcollector_mock_rover_solved(&svr, 0, 1);
+                assert(engine.mock.solved.generation == 1 && engine.mock.solved_epoch == 1767484801000LL);
+                strclose(rover);
+            }
+            free_raw(svr.raw);
+            rtksvrfree(&svr);
         }
         static void check_progress() {
             JNIEnv env;
@@ -264,11 +324,12 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
         int main(void) {
             check_progress();
             check_ring_boundary();
+            check_upstream_gap();
             FILE *rawx = fopen("rawx.bin", "rb");
             assert(rawx);
             raw.obs.data = observations;
             int decoded = 0;
-            for (int byte; (byte = fgetc(rawx)) != EOF; ) decoded = input_ubx(&raw, byte);
+            for (int i = 0; i < 56; i++) decoded = input_ubx(&raw, fgetc(rawx));
             fclose(rawx);
             assert(decoded == 1 && raw.obs.n == 1);
             assert(mock_time_millis(raw.obs.data[0].time) == 1767484799999LL);

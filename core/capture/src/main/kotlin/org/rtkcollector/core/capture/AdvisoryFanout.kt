@@ -50,7 +50,7 @@ class AsyncAdvisoryFanout(
     private val eventSink: CaptureEventSink,
     queueCapacity: Int = 64,
     private val elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000L },
-    // Reset partial frames here on a drop or a change of receiver generation.
+    // Reset partial frames here on a drop or a physical origin change.
     private val onGap: (Long) -> Unit = {},
     private val onProcessing: (Int, Long) -> Unit = { _, _ -> },
     // The supplier runs on the producer: it must be a cheap atomic/volatile read.
@@ -64,7 +64,8 @@ class AsyncAdvisoryFanout(
     }
 
     private class Chunk(
-        val bytes: ByteArray, val receivedMillis: Long, val dropsBefore: Long, val generation: Long, val origin: Any?,
+        val bytes: ByteArray, val receivedMillis: Long, val dropsBefore: Long, val generation: Long,
+        val origin: Any?, val continuityOrigin: Any?,
     )
     private val queue = ArrayBlockingQueue<Chunk>(queueCapacity)
     private val droppedChunks = AtomicLong(0)
@@ -83,7 +84,7 @@ class AsyncAdvisoryFanout(
     private val worker = Thread(
         {
             var previousDrops = 0L
-            var previousGeneration: Long? = null
+            var processedChunk = false
             var previousOrigin: Any? = null
             while (true) {
                 val chunk = queue.poll()
@@ -101,21 +102,20 @@ class AsyncAdvisoryFanout(
                     continue
                 }
                 processingMillis = chunk.receivedMillis
-                val changed = previousGeneration != null &&
-                    (previousGeneration != chunk.generation || previousOrigin !== chunk.origin)
+                val changed = processedChunk && previousOrigin !== chunk.continuityOrigin
                 val gap = chunk.dropsBefore != previousDrops || changed
                 if (gap) {
                     val reset = runCatching { onGap(chunk.receivedMillis) }
-                    if (changed && reset.isFailure) {
-                        // Do not attribute a new-generation chunk to a parser that failed to reset.
+                    if (reset.isFailure) {
+                        // Keep the gap pending rather than joining bytes across a failed reset.
                         processedThroughMillis = chunk.receivedMillis
                         recordOverflow()
                         continue
                     }
                     previousDrops = chunk.dropsBefore
                 }
-                previousGeneration = chunk.generation
-                previousOrigin = chunk.origin
+                processedChunk = true
+                previousOrigin = chunk.continuityOrigin
                 val context = AdvisoryReadContext(chunk.origin, chunk.generation, chunk.receivedMillis, chunk.bytes.size, gap)
                 runCatching { onProcessing(chunk.bytes.size, chunk.receivedMillis) }
                 runCatching {
@@ -145,13 +145,15 @@ class AsyncAdvisoryFanout(
     override fun accept(bytes: ByteArray) = accept(bytes, generation())
 
     /** The caller can bind the stamp to the particular runtime that performed the read. */
-    fun accept(bytes: ByteArray, generation: Long, origin: Any? = null) {
+    fun accept(
+        bytes: ByteArray, generation: Long, origin: Any? = null,
+        receivedMillis: Long = elapsedMillis(), continuityOrigin: Any? = origin,
+    ) {
         val accepted = synchronized(shutdownLock) {
             if (!accepting) {
                 return
             }
-            val received = elapsedMillis()
-            queue.offer(Chunk(bytes.copyOf(), received, droppedChunks.get(), generation, origin)).also {
+            queue.offer(Chunk(bytes.copyOf(), receivedMillis, droppedChunks.get(), generation, origin, continuityOrigin)).also {
                 if (!it) droppedChunks.incrementAndGet()
             }
         }

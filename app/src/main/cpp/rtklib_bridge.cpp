@@ -273,6 +273,7 @@ struct MockProvenance {
 struct MockWriteContext {
     MockInputRun &run;
     int64_t generation;
+    bool gap_before = false;
     bool observed = false;
 };
 
@@ -280,12 +281,12 @@ static void observe_mock_write(void *opaque, uint32_t first, int written, int co
     auto &write = *static_cast<MockWriteContext *>(opaque);
     write.observed = true;
     auto &run = write.run;
-    if (!contiguous) {
+    if (write.gap_before || !contiguous) {
         ++run.gap;
         run.length = 0;
         run.generation = 0;
-        return;
     }
+    if (!contiguous) return;
     if (write.generation != run.generation || first != run.end) run.length = 0;
     run.generation = write.generation;
     run.end = first + written;
@@ -887,9 +888,11 @@ static void update_result_from_server(RtklibEngineHandle *engine, NativeResult *
     }
 }
 
-static int write_mock_stamped_rover(RtklibEngineHandle *engine, uint8_t *bytes, int length, int64_t generation) {
+static int write_mock_stamped_rover(
+    RtklibEngineHandle *engine, uint8_t *bytes, int length, int64_t generation, bool gap_before
+) {
     auto *stream = engine->server.stream;
-    MockWriteContext write{engine->mock.input, generation};
+    MockWriteContext write{engine->mock.input, generation, gap_before};
     const int written = rtkcollector_write_membuf_observed(stream, bytes, length, observe_mock_write, &write);
     if (!write.observed) {
         strlock(stream);
@@ -900,7 +903,7 @@ static int write_mock_stamped_rover(RtklibEngineHandle *engine, uint8_t *bytes, 
 }
 
 static NativeResult feed_server_bytes(
-    RtklibEngineHandle *engine, int stream_kind, const uint8_t *bytes, int length, int64_t generation
+    RtklibEngineHandle *engine, int stream_kind, const uint8_t *bytes, int length, int64_t generation, bool gap_before
 ) {
     NativeResult result = engine->latest;
     result.nmea.clear();
@@ -927,7 +930,7 @@ static NativeResult feed_server_bytes(
 
     int written = length > 0
         ? (stream_kind == STREAM_ROVER
-            ? write_mock_stamped_rover(engine, const_cast<uint8_t *>(bytes), length, generation)
+            ? write_mock_stamped_rover(engine, const_cast<uint8_t *>(bytes), length, generation, gap_before)
             : strwrite(engine->server.stream + stream_index, const_cast<uint8_t *>(bytes), length))
         : 0;
     if (written < length) {
@@ -1127,7 +1130,8 @@ Java_org_rtkcollector_core_rtklib_RtklibNativeBridgeKt_nativeRtklibFeed(
     jlong handle,
     jint stream_kind,
     jbyteArray bytes,
-    jlong mock_generation
+    jlong mock_generation,
+    jboolean mock_gap_before
 ) try {
     if (env->ExceptionCheck()) return nullptr;
     EngineAccess access(handle);
@@ -1151,7 +1155,8 @@ Java_org_rtkcollector_core_rtklib_RtklibNativeBridgeKt_nativeRtklibFeed(
         env->GetByteArrayRegion(bytes, 0, length, reinterpret_cast<jbyte *>(buffer.data()));
         if (env->ExceptionCheck()) return nullptr;
     }
-    NativeResult result = feed_server_bytes(engine, stream_kind, buffer.data(), length, std::max<jlong>(0, mock_generation));
+    NativeResult result = feed_server_bytes(
+        engine, stream_kind, buffer.data(), length, std::max<jlong>(0, mock_generation), mock_gap_before == JNI_TRUE);
     return to_java_result(env, engine, result);
 } catch (...) {
     translate_native_exception(env);

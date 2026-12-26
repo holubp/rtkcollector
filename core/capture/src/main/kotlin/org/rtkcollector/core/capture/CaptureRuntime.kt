@@ -10,7 +10,8 @@ class CaptureRuntime(
     private val advisoryFanout: ReceiverBytesConsumer? = null,
     private val advisoryReceiverBytes: (ByteArray) -> Unit = {},
     private val advisoryReadStamp: () -> Long = { 0L },
-    private val stampedAdvisoryFanout: ((ByteArray, Long) -> Unit)? = null,
+    private val stampedAdvisoryFanout: ((ByteArray, Long, Long) -> Unit)? = null,
+    private val elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     fun open() {
         if (!transport.isOpen) {
@@ -35,9 +36,10 @@ class CaptureRuntime(
             return bytes
         }
 
+        val receivedMillis = if (stampedAdvisoryFanout != null) elapsedMillis() else 0L
         recorder.appendReceiverBytes(bytes)
         runAdvisory("advisory-fanout-error") {
-            if (stampedAdvisoryFanout != null) stampedAdvisoryFanout.invoke(bytes, stamp)
+            if (stampedAdvisoryFanout != null) stampedAdvisoryFanout.invoke(bytes, stamp, receivedMillis)
             else advisoryFanout?.accept(bytes)
         }
         runAdvisory("advisory-error") {

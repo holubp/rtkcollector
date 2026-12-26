@@ -234,6 +234,7 @@ rtkcollector_patch_server(1 [=[        if (ret==1) {
                 if (svr->format[0]==STRFMT_UBX && raw->len>=24 &&
                     raw->buff[2]==0x02 && raw->buff[3]==0x15) length=raw->len;
                 if (svr->format[0]==STRFMT_UNICORE && raw->len>=28 && raw->buff[5]==0 &&
+                    raw->buff[8]==0 && raw->buff[9]==160 &&
                     (raw->buff[4]==12 || raw->buff[4]==138)) length=raw->len+4;
                 rtkcollector_mock_rover_frame(svr,fobs,svr->stream[0].inb-svr->nb[0]+i+1,length);
             }

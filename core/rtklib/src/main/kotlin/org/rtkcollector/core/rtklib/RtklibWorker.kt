@@ -13,15 +13,16 @@ class RtklibWorker(
 
     private var backend: RtklibBackend? = null
     private var workerThread: Thread? = null
-    private var accepting = false
+    @Volatile private var accepting = false
     private var roverQueueBytes = 0
     private var correctionQueueBytes = 0
     private var droppedRoverBytes = 0L
+    private var roverGapPending = false
     private var droppedCorrectionBytes = 0L
     private var outputNmeaLines = 0L
     private var outputPosLines = 0L
     private var latestSolution: RtklibSolutionSnapshot? = null
-    private var latestMockSolution: RtklibSolutionSnapshot? = null
+    @Volatile private var latestMockSolution: RtklibSolutionSnapshot? = null
     private var lastWarning: String? = null
     private var lastError: String? = null
     private var lastWrittenNmeaLine: String? = null
@@ -195,8 +196,11 @@ class RtklibWorker(
         timestampMillis: Long,
         sessionOffsetBytes: Long?,
         mockGeneration: Long?,
+        mockGapBefore: Boolean = false,
     ): RtklibOfferResult =
-        offer(RtklibInputChunk(RtklibInputStreamKind.ROVER, bytes.copyOf(), timestampMillis, sessionOffsetBytes, mockGeneration))
+        offer(RtklibInputChunk(
+            RtklibInputStreamKind.ROVER, bytes.copyOf(), timestampMillis, sessionOffsetBytes, mockGeneration, mockGapBefore,
+        ))
 
     override fun offerCorrectionBytes(
         bytes: ByteArray,
@@ -233,6 +237,7 @@ class RtklibWorker(
             if (chunk.bytes.size > limit - currentBytes) {
                 if (chunk.streamKind == RtklibInputStreamKind.ROVER) {
                     droppedRoverBytes += chunk.bytes.size.toLong()
+                    roverGapPending = true
                 } else {
                     droppedCorrectionBytes += chunk.bytes.size.toLong()
                 }
@@ -243,10 +248,12 @@ class RtklibWorker(
                     message = "RTKLIB ${chunk.streamKind.name.lowercase()} queue is full",
                 )
             }
-            queue.addLast(chunk)
             if (chunk.streamKind == RtklibInputStreamKind.ROVER) {
+                queue.addLast(if (roverGapPending) chunk.copy(mockGapBefore = true) else chunk)
+                roverGapPending = false
                 roverQueueBytes += chunk.bytes.size
             } else {
+                queue.addLast(chunk)
                 correctionQueueBytes += chunk.bytes.size
             }
             monitor.notifyAll()
@@ -420,7 +427,7 @@ class RtklibWorker(
 
     /** Read the ordered mock slot without building a dashboard snapshot or entering native code. */
     fun latestMockSolution(): RtklibSolutionSnapshot? =
-        synchronized(monitor) { latestMockSolution.takeIf { accepting } }
+        latestMockSolution.takeIf { accepting }
 
     override fun snapshot(): RtklibEngineSnapshot =
         synchronized(monitor) {

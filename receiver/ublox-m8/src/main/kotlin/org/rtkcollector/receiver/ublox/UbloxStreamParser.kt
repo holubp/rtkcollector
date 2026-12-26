@@ -4,6 +4,8 @@ data class UbloxStreamRecord(
     val kind: String,
     val bytes: ByteArray,
     val text: String? = null,
+    /** Frame start relative to this call's input; negative for a retained prefix. */
+    val startInInput: Int = 0,
 )
 
 /**
@@ -18,6 +20,7 @@ class UbloxStreamParser {
     private var discardingOversizedNmea = false
 
     fun accept(input: ByteArray): List<UbloxStreamRecord> {
+        val retained = pending.size
         val data = pending + input
         pending = ByteArray(0)
         val records = mutableListOf<UbloxStreamRecord>()
@@ -40,7 +43,7 @@ class UbloxStreamParser {
                         pending = data.copyOfRange(index, data.size)
                         index = data.size
                     } else if (end > 0 && UbloxFrame.isValid(data.copyOfRange(index, end))) {
-                        records += UbloxStreamRecord("ubx", data.copyOfRange(index, end))
+                        records += UbloxStreamRecord("ubx", data.copyOfRange(index, end), startInInput = index - retained)
                         index = end
                     } else {
                         records += UbloxStreamRecord("noise", data.copyOfRange(index, index + 1))
@@ -60,7 +63,7 @@ class UbloxStreamParser {
                         index = end
                     } else {
                         val bytes = data.copyOfRange(index, end)
-                        records += UbloxStreamRecord("nmea", bytes, bytes.decodeToString())
+                        records += UbloxStreamRecord("nmea", bytes, bytes.decodeToString(), index - retained)
                         index = end
                     }
                 }

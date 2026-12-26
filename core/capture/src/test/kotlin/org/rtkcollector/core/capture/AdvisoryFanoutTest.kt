@@ -34,7 +34,7 @@ class AdvisoryFanoutTest {
         val stamps = mutableListOf<Long>()
         val runtime = CaptureRuntime(transport, raw, MemoryEvents(),
             advisoryReadStamp = generation::get,
-            stampedAdvisoryFanout = { _, stamp ->
+            stampedAdvisoryFanout = { _, stamp, _ ->
                 assertEquals(stamps.size + 1, raw.receiverBytes().size)
                 stamps += stamp
             })
@@ -62,6 +62,8 @@ class AdvisoryFanoutTest {
         val frames = mutableListOf<List<Byte>>()
         val partial = mutableListOf<Byte>()
         var generation = 1L
+        val firstPort = Any()
+        val secondPort = Any()
         var clock = 25L
         val fanout = AsyncAdvisoryFanout(
             delegate = ReceiverBytesConsumer { bytes ->
@@ -86,20 +88,43 @@ class AdvisoryFanoutTest {
             onChunk = { read -> stamps += read.generation to read.receivedMillis },
         )
         try {
-            fanout.accept(byteArrayOf(1))
+            fanout.accept(byteArrayOf(1), generation, firstPort)
             assertTrue(entered.await(2, TimeUnit.SECONDS))
             clock = 30
-            fanout.accept(byteArrayOf(3))
+            fanout.accept(byteArrayOf(3), generation, firstPort)
             generation = 2
             clock = 40
-            fanout.accept(byteArrayOf(2))
+            fanout.accept(byteArrayOf(2), generation, secondPort)
             clock = 45
-            fanout.accept(byteArrayOf(1, 2))
+            fanout.accept(byteArrayOf(1, 2), generation, secondPort)
             release.countDown()
             assertTrue(done.await(2, TimeUnit.SECONDS))
             assertEquals(listOf(1L to 25L, 1L to 30L, 2L to 40L, 2L to 45L), stamps)
             assertEquals(listOf(listOf<Byte>(1, 2)), frames)
         } finally { release.countDown(); fanout.close() }
+    }
+
+    @Test fun `eligibility and promotion do not reset contiguous bytes`() {
+        val physical = Any()
+        val prePromotion = Any()
+        val chunks = mutableListOf<AdvisoryReadContext>()
+        val done = CountDownLatch(3)
+        var resets = 0
+        val fanout = AsyncAdvisoryFanout(
+            delegate = ReceiverBytesConsumer {},
+            eventSink = MemoryEvents(),
+            onGap = { resets++ },
+            onChunkProcessed = { chunks += it; done.countDown() },
+        )
+        try {
+            fanout.accept(byteArrayOf(1), 0, prePromotion, continuityOrigin = physical)
+            fanout.accept(byteArrayOf(2), -2, physical)
+            fanout.accept(byteArrayOf(3), 2, physical)
+            assertTrue(done.await(2, TimeUnit.SECONDS))
+            assertEquals(0, resets)
+            assertEquals(listOf(0L, -2L, 2L), chunks.map { it.generation })
+            assertEquals(listOf(prePromotion, physical, physical), chunks.map { it.origin })
+        } finally { fanout.close() }
     }
 
     @Test fun `physical boundaries are reported even when both mock stamps are zero`() {

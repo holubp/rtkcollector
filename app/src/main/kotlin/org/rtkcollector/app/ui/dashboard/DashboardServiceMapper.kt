@@ -95,6 +95,7 @@ fun dashboardStateFromRecordingIntent(intent: Intent): DashboardState {
                 intent,
                 RecordingForegroundService.EXTRA_STATE_MOCK_LOCATION_SOLUTION_AGE_MS,
             ),
+            issue = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_MOCK_GPS_ISSUE),
         ),
     )
     val ntrip = NtripCardState(
@@ -144,6 +145,7 @@ fun dashboardStateFromRecordingIntent(intent: Intent): DashboardState {
         permissionRequired = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_MOCK_GPS_ISSUE) == "PERMISSION",
         sessionId = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_MOCK_GPS_SESSION_ID),
         revision = positiveLongExtra(intent, RecordingForegroundService.EXTRA_STATE_MOCK_GPS_REVISION),
+        receiverGeneration = positiveLongExtra(intent, RecordingForegroundService.EXTRA_STATE_MOCK_GPS_GENERATION),
     )
     val profiles = ProfilesCardState(
         settingsSet = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_SETTINGS_SET_LABEL) ?: "n/a",
@@ -501,13 +503,14 @@ internal fun displayMockLocationMonitor(
     state: String,
     lastIntervalMs: Long?,
     solutionAgeMs: Long?,
+    issue: String? = null,
 ): String {
     val status = when (state) {
         "PUBLISHED" -> "Published"
         "PENDING" -> "Pending"
         "WAITING_FOR_FIX" -> "Waiting for fresh fix"
         "NOT_PERMITTED" -> "Select mock location app in Developer options"
-        "FAILED" -> "Provider failure"
+        "FAILED" -> if (issue == "UNAVAILABLE") "Mock GPS unavailable" else "Provider failure"
         "CLEANUP_PENDING" -> "Cleanup pending"
         "RESET_REQUIRED" -> "Reset required"
         else -> "Off"

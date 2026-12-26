@@ -18,7 +18,10 @@ class RtklibWorkerTest {
     fun `native provenance is additional and complete or absent`() {
         val api = object : FakeNativeApi() {
             var receivedGeneration: Long? = null
-            override fun feed(handle: Long, streamKind: Int, bytes: ByteArray, mockGeneration: Long): Array<String> {
+            override fun feed(
+                handle: Long, streamKind: Int, bytes: ByteArray, mockGeneration: Long, mockGapBefore: Boolean,
+            ): Array<String> {
+                assertTrue(mockGapBefore)
                 receivedGeneration = mockGeneration
                 return values().apply {
                     this[16] = "6" // Snapshot may still be of the previous native input generation.
@@ -40,7 +43,7 @@ class RtklibWorkerTest {
         }
         RtklibNativeBridge(loadLibrary = {}, nativeApi = api).create().use { backend ->
             assertTrue(backend.start(validConfig()).started)
-            val chunk = RtklibInputChunk(RtklibInputStreamKind.ROVER, byteArrayOf(1), 0, mockGeneration = 7)
+            val chunk = RtklibInputChunk(RtklibInputStreamKind.ROVER, byteArrayOf(1), 0, mockGeneration = 7, mockGapBefore = true)
             val result = backend.feed(chunk)
             assertEquals(7L, api.receivedGeneration)
             assertEquals(listOf("legacy.pos"), result.posLines)
@@ -145,6 +148,7 @@ class RtklibWorkerTest {
         val releaseInit = CountDownLatch(1)
         val offered = CountDownLatch(1)
         val fed = CountDownLatch(4)
+        val fedAfterGap = CountDownLatch(7)
         val received = java.util.concurrent.CopyOnWriteArrayList<RtklibInputChunk>()
         val producerFailure = java.util.concurrent.atomic.AtomicReference<Throwable?>()
         val nativeSnapshots = java.util.concurrent.atomic.AtomicInteger()
@@ -157,6 +161,7 @@ class RtklibWorkerTest {
             override fun feed(chunk: RtklibInputChunk): RtklibNativeOutputBatch {
                 received.add(chunk)
                 fed.countDown()
+                fedAfterGap.countDown()
                 return RtklibNativeOutputBatch()
             }
             override fun snapshot(): RtklibEngineSnapshot {
@@ -202,6 +207,15 @@ class RtklibWorkerTest {
                 RtklibInputStreamKind.ROVER, RtklibInputStreamKind.CORRECTION), received.map { it.streamKind })
             assertEquals(listOf(11L, 12L, 13L, 14L), received.map { it.timestampMillis })
             assertEquals(listOf(0L, 3L, 2L, 4L), received.map { it.sessionOffsetBytes })
+            assertTrue(received.none { it.mockGapBefore }, "A later drop cannot taint queued earlier chunks")
+            assertTrue(worker.offerCorrectionBytes(byteArrayOf(11), 17).accepted)
+            assertTrue(worker.offerRoverBytes(byteArrayOf(12), 18, null, mockGeneration = 4).accepted)
+            assertTrue(worker.offerRoverBytes(byteArrayOf(13), 19, null, mockGeneration = 4).accepted)
+            assertTrue(fedAfterGap.await(2, TimeUnit.SECONDS))
+            assertFalse(received[4].mockGapBefore, "Correction traffic does not carry or spend the rover gap")
+            assertTrue(received[5].mockGapBefore, "First accepted rover chunk identifies the skipped bytes")
+            assertEquals(4L, received[5].mockGeneration)
+            assertFalse(received[6].mockGapBefore, "Next contiguous rover chunk is not another gap")
             assertEquals(0, worker.snapshot().roverQueueBytes)
             assertEquals(0, worker.snapshot().correctionQueueBytes)
         } finally {

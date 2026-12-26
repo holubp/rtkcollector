@@ -17,6 +17,12 @@ data class MockLocationUpdate(
     val satellitesInView: Int?,
 )
 
+internal fun Float?.isMockAccuracy() = this != null && isFinite() && this >= 0f
+
+internal fun MockLocationUpdate.isCompleteForMock() =
+    horizontalAccuracyM.isMockAccuracy() && timeMillis > 0 &&
+        latDeg in -90.0..90.0 && lonDeg in -180.0..180.0
+
 interface MockLocationSink {
     fun publish(update: MockLocationUpdate)
 }
@@ -45,7 +51,9 @@ class MockLocationPublisher(
     fun publish(snapshot: BestSolutionSnapshot?, enabled: Boolean): MockLocationPublishResult {
         if (!enabled) return MockLocationPublishResult.DISABLED
         val current = snapshot ?: return MockLocationPublishResult.STALE
-        if (!current.isFreshFor(maxAgeMillis = BestSolutionSelector.DEFAULT_MAX_AGE_MILLIS)) {
+        if (!current.isFreshFor(maxAgeMillis = BestSolutionSelector.DEFAULT_MAX_AGE_MILLIS) ||
+            !current.horizontalAccuracyM?.toFloat().isMockAccuracy()
+        ) {
             return MockLocationPublishResult.STALE
         }
         return runCatching {

@@ -68,7 +68,7 @@ class BestSolutionTickLogicTest {
 
     @Test fun retiredOrDisconnectedStatusCannotCarryOldMetrics() {
         val request = MockGpsRequest("session", 1, true, 5)
-        val status = MockGpsStatus("session", 1, MockGpsPhase.PUBLISHED, 1_000, 120)
+        val status = MockGpsStatus("session", 1, MockGpsPhase.PUBLISHED, 1_000, 120, receiverGeneration = 3)
         val scoped = ScopedMockGpsStatus(request, 3, status)
         assertEquals(status, scoped.forScope(request, 3).status)
         val lost = scoped.forScope(request, 4)
@@ -96,9 +96,9 @@ class BestSolutionTickLogicTest {
         assertEquals(0L, old.stamp())
         assertEquals(0L, canceledTransition.stamp())
         assertEquals(3L, restored.stamp())
-        feed.offer(candidate("old", FixClass.RTK_FIXED, 1_000L), delayedRead, 1_000L)
+        feed.offer(candidate("old", FixClass.RTK_FIXED, 1_000L, horizontalAccuracyM = 0.8), delayedRead, 1_000L)
         assertNull(feed.select(1_100L))
-        feed.offer(candidate("restored", FixClass.SINGLE, 1_000L), restored.stamp(), 1_000L)
+        feed.offer(candidate("restored", FixClass.SINGLE, 1_000L, horizontalAccuracyM = 0.8), restored.stamp(), 1_000L)
         assertEquals("restored", feed.select(1_100L)?.sourceId)
     }
 
@@ -148,6 +148,7 @@ class BestSolutionTickLogicTest {
                     assertEquals(generation, chunk.mockGeneration)
                     val roverEpoch = if (chunk.bytes.contentEquals(first)) epoch else epoch + 1_000
                     latest = RtklibSolutionSnapshot(RtklibFixClass.RTK_FIXED, roverEpoch, 50.0, 14.0, 300.0,
+                        horizontalAccuracyM = 0.15,
                         mockProvenance = RtklibMockProvenance(generation, roverEpoch, roverEpoch - 18_000))
                     return RtklibNativeOutputBatch(posLines = listOf("rover $roverEpoch"), solution = latest)
                 }

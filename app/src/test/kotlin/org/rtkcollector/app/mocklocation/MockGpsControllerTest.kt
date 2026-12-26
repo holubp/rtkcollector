@@ -1,0 +1,515 @@
+package org.rtkcollector.app.mocklocation
+
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+import org.junit.Assert.*
+import org.junit.Test
+
+class MockGpsControllerTest {
+    @Test fun rc18AddAddActuallyRejectsDuplicateOnStrictPlatform() {
+        // RC18 invokes add on Start and again on live rate change; no controller involved.
+        val gps = FakeMockGpsPlatform(rejectsDuplicate = true)
+        gps.add()
+        gps.enable()
+        assertThrows(MockGpsPossibleConflict::class.java) { gps.add() }
+        assertEquals(listOf("add:A", "enable:A", "add:A"), gps.calls)
+        assertEquals("A", gps.owner)
+        assertTrue(gps.enabled)
+    }
+
+    @Test fun oldBlockedAddThenStopAndRestart() {
+        for (strict in listOf(true, false)) {
+            val f = Fixture(strict)
+            f.request()
+            f.block("add") {
+                f.controller.retire("A")
+                f.request(session = "B")
+                assertTrue(f.store.pending)
+            }
+            f.clock.runReady()
+            assertEquals(listOf("add:A", "disable:A", "remove:A", "add:B", "enable:B"), f.gps.calls)
+            assertEquals(1, f.gps.maxConcurrentCalls)
+            assertFalse(f.statuses.any { it.sessionId == "A" && it.phase == MockGpsPhase.WAITING_FOR_FIX })
+            f.controller.retire("A")
+            f.clock.runReady()
+            assertEquals("B", f.gps.owner)
+        }
+    }
+
+    @Test fun rateChangesDuringAddAndWhileEnabledReuseProvider() {
+        for (strict in listOf(true, false)) {
+            val f = Fixture(strict)
+            f.request()
+            f.block("add") { f.request(revision = 2, rate = 5) }
+            f.clock.runReady()
+            f.request(revision = 3)
+            f.request(revision = 3)
+            assertFalse(f.controller.request(MockGpsRequest("A", 4, true, 3)))
+            assertFalse(f.controller.request(MockGpsRequest("A", 2, true, 5)))
+            assertFalse(f.controller.request(MockGpsRequest("A", 3, true, 2)))
+            f.clock.runReady()
+            assertEquals(listOf("add:A", "enable:A"), f.gps.calls)
+            assertEquals(3L, f.status.revision)
+        }
+    }
+
+    @Test fun rapidOffOnCannotCoalesceAwayRetirement() {
+        val f = Fixture().start()
+        f.request(revision = 2, enabled = false)
+        for (revision in 3L..100L) f.request(revision = revision)
+        assertEquals(1, f.clock.queued)
+        f.clock.runReady()
+        assertEquals(listOf("add:A", "enable:A", "disable:A", "remove:A", "add:A", "enable:A"), f.gps.calls)
+    }
+
+    @Test fun unschedulableRequestDoesNotReplaceCurrentRevision() {
+        val f = Fixture().start()
+        f.clock.reject = true
+        assertFalse(f.controller.request(MockGpsRequest("A", 2, false, 1)))
+        assertEquals(1L, f.status.revision)
+        assertTrue(f.gps.enabled)
+    }
+
+    @Test fun enableRetriesOnlyEnableThenCleansUpAfterExhaustion() {
+        val f = Fixture()
+        f.gps.fail("enable", IOException(), IOException())
+        f.start()
+        assertEquals(listOf("add:A", "enable:A"), f.gps.calls)
+        assertTrue(f.store.pending)
+        f.clock.advance(999)
+        assertEquals(2, f.gps.calls.size)
+        f.clock.advance(1)
+        assertEquals(listOf("add:A", "enable:A", "enable:A", "disable:A", "remove:A"), f.gps.calls)
+        assertFalse(f.store.pending)
+        assertEquals(MockGpsPhase.FAILED, f.status.phase)
+        f.request(revision = 2, rate = 5)
+        f.clock.advance(10000)
+        assertEquals(5, f.gps.calls.size)
+        f.request(revision = 3, enabled = false)
+        f.request(revision = 4)
+        f.clock.runReady()
+        assertTrue(f.gps.enabled)
+    }
+
+    @Test fun stopDuringBlockedEnableAccountsForRegistration() {
+        val f = Fixture()
+        f.request()
+        f.block("enable") { f.controller.retire("A") }
+        f.clock.runReady()
+        assertEquals(listOf("add:A", "enable:A", "disable:A", "remove:A"), f.gps.calls)
+        assertFalse(f.store.pending)
+        assertEquals(MockGpsPhase.OFF, f.status.phase)
+        assertFalse(f.statuses.any { it.phase == MockGpsPhase.WAITING_FOR_FIX })
+    }
+
+    @Test fun revokedDuringCleanupThenRetryWhileOff() {
+        val f = Fixture().start()
+        f.gps.beforeCall = { if (it == "remove") f.gps.allowed = false }
+        f.request(revision = 2, enabled = false)
+        f.clock.runReady()
+        assertEquals(MockGpsPhase.CLEANUP_PENDING, f.status.phase)
+        assertTrue(f.store.pending)
+        val token = f.status.recoveryToken!!
+        f.clock.advance(10000)
+        assertEquals(4, f.gps.calls.size)
+        f.gps.allowed = true
+        f.gps.beforeCall = {}
+        f.controller.recover(token, confirmedReset = false)
+        f.clock.runReady()
+        assertEquals(listOf("add:A", "enable:A", "disable:A", "remove:A", "remove:A"), f.gps.calls)
+        assertFalse(f.store.pending)
+        assertEquals(MockGpsPhase.OFF, f.status.phase)
+    }
+
+    @Test fun failedDisableStillRemovesAndClearFailureDoesNotRemoveTwice() {
+        val f = Fixture().start()
+        f.gps.fail("disable", IOException())
+        f.store.failClear = true
+        f.controller.retire("A")
+        f.clock.runReady()
+        assertEquals(listOf("add:A", "enable:A", "disable:A", "remove:A"), f.gps.calls)
+        assertTrue(f.store.pending)
+        f.store.failClear = false
+        f.clock.advance(1000)
+        assertFalse(f.store.pending)
+        assertEquals(4, f.gps.calls.size)
+    }
+
+    @Test fun retirementDuringBlockedMarkerWritePreventsAdd() {
+        val f = Fixture()
+        f.request()
+        f.barrier({ hook -> f.store.beforeWrite = hook }) { f.controller.retire("A") }
+        f.clock.runReady()
+        assertTrue(f.gps.calls.isEmpty())
+        assertFalse(f.store.pending)
+        assertEquals(MockGpsPhase.OFF, f.status.phase)
+    }
+
+    @Test fun blockedStatusCallbackDoesNotHoldAdmissionLock() {
+        val f = Fixture()
+        f.request()
+        f.barrier({ hook -> f.onStatus = hook }) { f.controller.retire("A") }
+        f.clock.runReady()
+        assertEquals(listOf("add:A", "enable:A", "disable:A", "remove:A"), f.gps.calls)
+        assertEquals(MockGpsPhase.OFF, f.status.phase)
+    }
+
+    @Test fun cleanupRetriesOnceAndDefersNewRegistrationUntilResolved() {
+        val f = Fixture().start()
+        f.gps.fail("remove", IOException(), IOException())
+        f.controller.retire("A")
+        f.clock.runReady()
+        f.clock.advance(999)
+        assertEquals(1, f.gps.calls.count { it == "remove:A" })
+        f.clock.advance(1)
+        f.clock.advance(10000)
+        assertEquals(2, f.gps.calls.count { it == "remove:A" })
+        assertEquals(MockGpsPhase.CLEANUP_PENDING, f.status.phase)
+        f.gps.nextOwner = "B"
+        f.request(session = "B")
+        f.clock.runReady()
+        assertEquals(listOf("remove:A", "add:B", "enable:B"), f.gps.calls.takeLast(3))
+    }
+
+    @Test fun explicitCleanupDoesNotEnableEvenWhenNewSessionWantsMockGps() {
+        val f = Fixture().start()
+        f.gps.allowed = false
+        f.request(session = "B")
+        f.clock.runReady()
+        f.gps.allowed = true
+        f.controller.recover(f.status.recoveryToken!!, confirmedReset = false)
+        f.clock.runReady()
+        assertEquals(listOf("add:A", "enable:A", "disable:A", "remove:A"), f.gps.calls)
+        assertEquals(MockGpsIssue.ACTIVATION_REQUIRED, f.status.issue)
+        assertFalse(f.store.pending)
+    }
+
+    @Test fun blockedRemovalOrdersRestartWithoutParallelPlatformCalls() {
+        val f = Fixture().start()
+        f.controller.retire("A")
+        f.block("remove") { f.request(session = "B") }
+        f.clock.runReady()
+        assertEquals(listOf("add:A", "enable:A", "disable:A", "remove:A", "add:B", "enable:B"), f.gps.calls)
+        assertEquals(1, f.gps.maxConcurrentCalls)
+    }
+
+    @Test fun blockedPublishDoesNotReportLateSuccessOrPublishQueuedOldRequest() {
+        val f = Fixture().start()
+        f.offer()
+        f.block("publish") {
+            f.offer()
+            f.controller.retire("A")
+            f.request(session = "B")
+            assertFalse(f.offer())
+        }
+        f.clock.runReady()
+        assertEquals(listOf("publish:A", "disable:A", "remove:A", "add:B", "enable:B"), f.gps.calls.drop(2))
+        assertFalse(f.statuses.any { it.phase == MockGpsPhase.PUBLISHED })
+    }
+
+    @Test fun permissionLossWhilePublishingBlocksOutputWithoutOfferingReset() {
+        val f = Fixture().start()
+        f.gps.allowed = false
+        f.offer()
+        f.clock.runReady()
+        assertEquals(listOf("add:A", "enable:A"), f.gps.calls)
+        assertEquals(MockGpsPhase.CLEANUP_PENDING, f.status.phase)
+        assertEquals(MockGpsRecoveryAction.RETRY_CLEANUP, f.status.recoveryAction)
+        f.gps.allowed = true
+        f.controller.recover(f.status.recoveryToken!!, confirmedReset = false)
+        f.clock.runReady()
+        assertEquals(listOf("disable:A", "remove:A"), f.gps.calls.takeLast(2))
+        assertEquals(MockGpsPhase.NOT_PERMITTED, f.status.phase)
+    }
+
+    @Test fun transientPublishRetriesOnceWithoutReaddingAndClearsMetrics() {
+        val f = Fixture().start()
+        f.offer()
+        f.clock.runReady()
+        f.clock.advance(1000)
+        f.offer()
+        f.clock.runReady()
+        assertEquals(1000L, f.status.intervalMs)
+        f.clock.advance(1000)
+        f.gps.fail("publish", IOException(), IOException())
+        f.offer()
+        f.clock.runReady()
+        assertNull(f.status.intervalMs)
+        assertNull(f.status.ageMs)
+        f.clock.advance(999)
+        assertEquals(3, f.gps.calls.count { it == "publish:A" })
+        f.clock.advance(1)
+        f.offer()
+        f.clock.advance(5000)
+        assertEquals(4, f.gps.calls.count { it == "publish:A" })
+        assertEquals("A", f.gps.owner)
+        assertEquals(MockGpsPhase.FAILED, f.status.phase)
+    }
+
+    @Test fun repeatedOffersCoalesceAndObsoleteOrStaleWorkDoesNotPublish() {
+        val f = Fixture().start()
+        repeat(30) { f.offer() }
+        assertEquals(1, f.clock.queued)
+        f.clock.runReady()
+        assertEquals(1, f.gps.calls.count { it == "publish:A" })
+        f.offer()
+        f.clock.runReady()
+        repeat(30) { f.offer() }
+        assertEquals("Pending cadence timer absorbs new offers", 1, f.clock.queued)
+        f.request(revision = 2, rate = 5)
+        f.clock.advance(1000)
+        assertFalse(f.offer())
+        f.offer(revision = 2, receivedMs = f.clock.now - 5001)
+        f.clock.runReady()
+        assertEquals(1, f.gps.calls.count { it == "publish:A" })
+    }
+
+    @Test fun markerWriteFailureAndOrdinaryDenialNeverAddOrOfferReset() {
+        val f = Fixture()
+        f.store.failWrite = true
+        f.start()
+        f.clock.advance(1000)
+        assertEquals(MockGpsPhase.FAILED, f.status.phase)
+        assertNull(f.status.recoveryToken)
+        assertTrue(f.gps.calls.isEmpty())
+        val denied = Fixture()
+        denied.gps.allowed = false
+        denied.start()
+        assertEquals(MockGpsPhase.NOT_PERMITTED, denied.status.phase)
+        assertNull(denied.status.recoveryToken)
+        assertTrue(denied.gps.calls.isEmpty())
+        assertFalse(denied.store.pending)
+    }
+
+    @Test fun definiteAddRejectionClearsMarkerAndSafeTransientAddCanRetry() {
+        val denied = Fixture()
+        denied.gps.fail("add", SecurityException())
+        denied.start()
+        assertFalse(denied.store.pending)
+        assertEquals(MockGpsPhase.NOT_PERMITTED, denied.status.phase)
+        assertNull(denied.status.recoveryToken)
+
+        val transient = Fixture()
+        transient.gps.fail("add", MockGpsAddNotRegistered())
+        transient.start()
+        assertFalse(transient.store.pending)
+        transient.clock.advance(999)
+        assertEquals(listOf("add:A"), transient.gps.calls)
+        transient.clock.advance(1)
+        assertEquals(listOf("add:A", "add:A", "enable:A"), transient.gps.calls)
+        assertTrue(transient.store.pending)
+    }
+
+    @Test fun uncertainRemovalDoesNotRetryAgainstPossibleReplacement() {
+        val f = Fixture().start()
+        f.gps.fail("remove", MockGpsUncertainMutation(SecurityException()))
+        f.controller.retire("A")
+        f.clock.runReady()
+        f.clock.advance(10000)
+        f.request(session = "B")
+        f.clock.runReady()
+        assertEquals(listOf("add:A", "enable:A", "disable:A", "remove:A"), f.gps.calls)
+        assertTrue(f.store.pending)
+        assertEquals(MockGpsPhase.CLEANUP_PENDING, f.status.phase)
+        assertNull(f.status.recoveryToken)
+    }
+
+    @Test fun rateRevisionInvalidatesFailedPublishEvenIfCadenceIsUnchanged() {
+        val f = Fixture().start()
+        f.gps.fail("publish", IOException())
+        f.offer()
+        f.clock.runReady()
+        f.request(revision = 2)
+        f.clock.advance(1000)
+        assertEquals(1, f.gps.calls.count { it == "publish:A" })
+        f.offer(revision = 2)
+        f.clock.runReady()
+        assertEquals(2, f.gps.calls.count { it == "publish:A" })
+    }
+
+    @Test fun confirmedOrphanResetWhileOffDoesNotAcquireAndTokenIsSingleUse() {
+        val f = Fixture(marker = true)
+        f.gps.owner = "orphan"
+        f.clock.runReady()
+        assertEquals(MockGpsRecoveryAction.RESET, f.status.recoveryAction)
+        assertTrue(f.gps.calls.isEmpty())
+        val token = f.status.recoveryToken!!
+        f.controller.recover(token, confirmedReset = true)
+        f.controller.recover(token, confirmedReset = true)
+        f.clock.runReady()
+        assertEquals(listOf("remove:orphan"), f.gps.calls)
+        assertFalse(f.store.pending)
+        assertEquals(MockGpsPhase.OFF, f.status.phase)
+    }
+
+    @Test fun priorProcessMarkerDoesNotAutoReplaceEvenOnModernPlatform() {
+        val f = Fixture(strict = false, marker = true).start()
+        assertTrue(f.gps.calls.isEmpty())
+        val cancelled = f.status.recoveryToken!!
+        f.controller.recover(cancelled, confirmedReset = false)
+        f.controller.recover(cancelled, confirmedReset = true)
+        f.clock.runReady()
+        assertTrue(f.gps.calls.isEmpty())
+        val stale = f.status.recoveryToken!!
+        assertNotEquals(cancelled, stale)
+        f.controller.recover(stale, confirmedReset = true)
+        f.request(revision = 2, rate = 5)
+        f.clock.runReady()
+        assertTrue(f.gps.calls.isEmpty())
+        assertTrue(f.store.pending)
+    }
+
+    @Test fun duplicateWithoutMarkerRequiresConfirmationAndReacquiresOnce() {
+        val f = Fixture()
+        f.gps.owner = "orphan"
+        f.start()
+        assertEquals(listOf("add:A"), f.gps.calls)
+        assertEquals(MockGpsRecoveryAction.RESET, f.status.recoveryAction)
+        f.controller.recover(f.status.recoveryToken!!, confirmedReset = true)
+        f.clock.runReady()
+        assertEquals(listOf("add:A", "remove:orphan", "add:A", "enable:A"), f.gps.calls)
+        assertTrue(f.store.pending)
+    }
+
+    @Test fun ambiguousAddKeepsMarkerWithoutAutomaticallyRemovingOrRetrying() {
+        val f = Fixture()
+        f.gps.fail("add", IOException())
+        f.start()
+        f.clock.advance(10000)
+        f.request(revision = 2, enabled = false)
+        f.request(revision = 3)
+        f.clock.runReady()
+        assertEquals(listOf("add:A"), f.gps.calls)
+        assertTrue(f.store.pending)
+        assertNull(f.status.recoveryToken)
+    }
+
+    @Test fun confirmationRechecksPermissionAndRevisionAfterBlockedAuthorization() {
+        val f = Fixture(marker = true).start()
+        f.gps.allowed = false
+        f.controller.recover(f.status.recoveryToken!!, confirmedReset = true)
+        f.clock.runReady()
+        assertTrue(f.gps.calls.isEmpty())
+        assertTrue(f.store.pending)
+        f.gps.allowed = true
+        val token = f.status.recoveryToken!!
+        f.controller.recover(token, confirmedReset = true)
+        f.barrier({ hook -> f.gps.beforeAuthorization = hook }) {
+            f.request(revision = 2, enabled = false)
+        }
+        f.clock.runReady()
+        assertTrue(f.gps.calls.isEmpty())
+        assertTrue(f.store.pending)
+    }
+
+    @Test fun failedResetDoesNotAutomaticallyRepeat() {
+        val f = Fixture(marker = true).start()
+        f.gps.fail("remove", IOException())
+        val token = f.status.recoveryToken!!
+        f.controller.recover(token, confirmedReset = true)
+        f.clock.runReady()
+        f.controller.recover(token, confirmedReset = true)
+        f.clock.advance(10000)
+        assertEquals(listOf("remove:null"), f.gps.calls)
+        assertTrue(f.store.pending)
+        assertNull(f.status.recoveryToken)
+    }
+
+    private class Fixture(strict: Boolean = true, marker: Boolean = false) {
+        val clock = ManualScheduler()
+        val gps = FakeMockGpsPlatform(strict)
+        val store = MemoryMarker(marker)
+        val statuses = mutableListOf<MockGpsStatus>()
+        var onStatus: () -> Unit = {}
+        val controller = MockGpsController(gps, { clock.now }, clock, store) {
+            statuses += it
+            onStatus()
+        }
+        val status get() = controller.status()
+
+        fun start() = apply { request(); clock.runReady() }
+
+        fun request(session: String = "A", revision: Long = 1, enabled: Boolean = true, rate: Int = 1) {
+            assertTrue(controller.request(MockGpsRequest(session, revision, enabled, rate)))
+        }
+
+        fun offer(revision: Long = 1, receivedMs: Long = clock.now) =
+            controller.offer("A", revision, receivedMs, FIX)
+
+        fun block(operation: String, whileBlocked: () -> Unit) {
+            barrier({ hook -> gps.beforeCall = { op -> if (op == operation) hook() } }, whileBlocked)
+            if (controller.status().sessionId == "B") gps.nextOwner = "B"
+        }
+
+        fun barrier(install: (() -> Unit) -> Unit, whileBlocked: () -> Unit) {
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            var failure: Throwable? = null
+            install {
+                entered.countDown()
+                assertTrue("admission returned while worker was blocked", release.await(5, TimeUnit.SECONDS))
+            }
+            // Execute only the in-flight pump; admittances can queue another one.
+            val worker = thread {
+                try { clock.runOne() } catch (error: Throwable) { failure = error }
+            }
+            try {
+                assertTrue("worker reached barrier", entered.await(5, TimeUnit.SECONDS))
+                whileBlocked()
+            } finally {
+                release.countDown()
+                worker.join(5000)
+                install {}
+                check(!worker.isAlive)
+            }
+            failure?.let { throw AssertionError(it) }
+        }
+    }
+
+    private class MemoryMarker(var pending: Boolean) : MockGpsMarker {
+        var failWrite = false
+        var failClear = false
+        var beforeWrite: () -> Unit = {}
+        override fun isPending() = pending
+        override fun markPending() {
+            beforeWrite()
+            if (failWrite) throw IOException()
+            pending = true
+        }
+        override fun clearPending() { if (failClear) throw IOException(); pending = false }
+    }
+
+    private class ManualScheduler : MockGpsScheduler {
+        private class Job(val time: Long, val action: () -> Unit)
+        private val jobs = mutableListOf<Job>()
+        var now = 0L
+            private set
+        var reject = false
+        val queued get() = synchronized(jobs) { jobs.size }
+
+        override fun schedule(delayMs: Long, action: () -> Unit): MockGpsScheduledTask {
+            if (reject) throw RejectedExecutionException()
+            val job = Job(now + delayMs, action)
+            synchronized(jobs) { jobs.add(job) }
+            return MockGpsScheduledTask { synchronized(jobs) { jobs.remove(job) } }
+        }
+
+        fun runOne(): Boolean {
+            val job = synchronized(jobs) {
+                jobs.filter { it.time <= now }.minByOrNull { it.time }?.also { jobs.remove(it) }
+            } ?: return false
+            job.action()
+            return true
+        }
+
+        fun runReady() { repeat(100) { if (!runOne()) return }; error("Unbounded pump") }
+        fun advance(ms: Long) { now += ms; runReady() }
+    }
+
+    private companion object {
+        val FIX = MockLocationUpdate(50.0, 14.0, 300.0, null, 1.0f, null, 123L, null, null)
+    }
+}

@@ -9,6 +9,8 @@ class CaptureRuntime(
     private val eventSink: CaptureEventSink,
     private val advisoryFanout: ReceiverBytesConsumer? = null,
     private val advisoryReceiverBytes: (ByteArray) -> Unit = {},
+    private val advisoryReadStamp: () -> Long = { 0L },
+    private val stampedAdvisoryFanout: ((ByteArray, Long) -> Unit)? = null,
 ) {
     fun open() {
         if (!transport.isOpen) {
@@ -20,7 +22,13 @@ class CaptureRuntime(
         return readReceiverBytesOnce(maxBytes).size
     }
 
-    fun readReceiverBytesOnce(maxBytes: Int): ByteArray {
+    /** Use the caller's pre-read stamp when it also attributes health events to this read. */
+    fun readOnce(maxBytes: Int, stamp: Long): Int = readReceiverBytesOnce(maxBytes, stamp).size
+
+    fun readReceiverBytesOnce(maxBytes: Int): ByteArray =
+        readReceiverBytesOnce(maxBytes, if (stampedAdvisoryFanout != null) advisoryReadStamp() else 0L)
+
+    private fun readReceiverBytesOnce(maxBytes: Int, stamp: Long): ByteArray {
         require(maxBytes > 0) { "maxBytes must be positive" }
         val bytes = transport.readAvailable(maxBytes)
         if (bytes.isEmpty()) {
@@ -29,7 +37,8 @@ class CaptureRuntime(
 
         recorder.appendReceiverBytes(bytes)
         runAdvisory("advisory-fanout-error") {
-            advisoryFanout?.accept(bytes)
+            if (stampedAdvisoryFanout != null) stampedAdvisoryFanout.invoke(bytes, stamp)
+            else advisoryFanout?.accept(bytes)
         }
         runAdvisory("advisory-error") {
             advisoryReceiverBytes(bytes)

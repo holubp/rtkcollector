@@ -273,6 +273,12 @@ open class RecordingSetupAuthority {
     fun currentOutputProfile(): RecordingPolicyProfile? = running.snapshot()?.recordingOutputProfile
 
     @Synchronized
+    internal fun isCurrentDashboardSetup(sessionId: String?, revision: Long): Boolean {
+        val snapshot = running.snapshot()
+        return sessionId == snapshot?.sessionId && revision == (snapshot?.revision ?: -1L)
+    }
+
+    @Synchronized
     internal fun serviceSnapshot(sessionId: String): RunningSetupSnapshot? =
         running.snapshot()?.takeIf { it.sessionId == sessionId }
 

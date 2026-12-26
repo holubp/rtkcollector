@@ -84,6 +84,16 @@ class RecordingHealthMonitor(
     }
 
     @Synchronized
+    fun receiverReopened(nowMillis: Long) {
+        // Give the new runtime its own observation window without declaring
+        // recovery or changing the correction stream's independent clock.
+        lastReceiverBytesAtMillis = nowMillis
+        breakProtocolContinuity(nowMillis)
+        lastReceiverStallEventAtMillis = null
+        lastReceiverProtocolStallEventAtMillis = null
+    }
+
+    @Synchronized
     fun recordReceiverProtocolBytes(byteCount: Int, nowMillis: Long) {
         if (byteCount > 0) {
             receiverBytesSinceLastProtocolFrame += byteCount.toLong()

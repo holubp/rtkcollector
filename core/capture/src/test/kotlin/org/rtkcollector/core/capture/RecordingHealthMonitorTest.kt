@@ -5,6 +5,23 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class RecordingHealthMonitorTest {
+    @Test fun `reopen resets receiver timers but does not claim recovery or reset corrections`() {
+        val monitor = RecordingHealthMonitor(receiverStallMillis = 1_000,
+            receiverProtocolStallMillis = 1_000, correctionStallMillis = 1_000)
+        monitor.reset(0)
+        monitor.recordReceiverProtocolBytes(3, 500)
+        assertTrue(monitor.recordReceiverRead(0, 1_000).single() is RecordingHealthEvent.ReceiverRxStalled)
+        assertTrue(monitor.checkReceiverProtocol(1_000, true, "um980").single() is RecordingHealthEvent.ReceiverProtocolStalled)
+        monitor.receiverReopened(1_100)
+        monitor.recordReceiverProtocolBytes(3, 1_101)
+        assertTrue(monitor.recordReceiverRead(0, 1_101).isEmpty())
+        assertTrue(monitor.checkReceiverProtocol(1_101, true, "um980").isEmpty())
+        assertTrue(monitor.checkCorrections(1_101, true).single() is RecordingHealthEvent.CorrectionsStalled)
+        assertEquals(RecordingHealthEvent.ReceiverRxRecovered, monitor.recordReceiverRead(3, 1_102).single())
+        assertEquals(RecordingHealthEvent.ReceiverProtocolRecovered("um980"),
+            monitor.recordValidReceiverProtocolFrame(1_102, "um980").single())
+    }
+
     @Test fun `protocol recovery during reopen invalidates an already queued stall event`() {
         val monitor = RecordingHealthMonitor(receiverProtocolStallMillis = 1_000)
         monitor.reset(0)

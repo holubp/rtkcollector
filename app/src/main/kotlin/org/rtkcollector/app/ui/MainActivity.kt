@@ -1497,9 +1497,13 @@ fun RtkCollectorApp(
     val currentScreen = rememberUpdatedState(screen)
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
+            private var lastRecordingPublication = 0L
+
             override fun onReceive(context: Context, intent: Intent) {
                 when (intent.action) {
                     RecordingForegroundService.ACTION_STATE -> {
+                        if (!RecordingForegroundService.isCurrentDashboardPublication(intent, lastRecordingPublication)) return
+                        lastRecordingPublication = intent.getLongExtra(RecordingForegroundService.EXTRA_STATE_PUBLICATION_SEQUENCE, 0L)
                         applyAlarmIntent(intent)
                         val wasRecording = state.isRecording
                         val wasStarting = startInProgress

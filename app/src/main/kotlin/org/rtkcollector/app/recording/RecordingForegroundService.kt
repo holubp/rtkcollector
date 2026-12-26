@@ -102,6 +102,7 @@ import org.rtkcollector.core.quality.SatelliteMonitorSource
 import org.rtkcollector.core.quality.SatelliteSignalKey
 import org.rtkcollector.core.quality.SatelliteSignalObservation
 import org.rtkcollector.core.rtklib.RtklibConfig
+import org.rtkcollector.core.rtklib.RtklibBackendFactory
 import org.rtkcollector.core.rtklib.RtklibEngineSnapshot
 import org.rtkcollector.core.rtklib.RtklibNativeBridge
 import org.rtkcollector.core.rtklib.RtklibOutputWriters
@@ -351,8 +352,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private var writers: RecordingSessionWriters? = null
     private var advisoryFanout: AsyncAdvisoryFanout? = null
     private var activeSessionMetadata: SessionMetadata? = null
-    private var activeSetupSessionId: String? = null
-    private var lastSetupReceipt: SetupBridgeReceipt? = null
+    @Volatile private var activeSetupSessionId: String? = null
+    @Volatile private var lastSetupReceipt: SetupBridgeReceipt? = null
     private var startedSetupState: SetupBridgeState? = null
     private var latestAcceptedSetupState: SetupBridgeState? = null
     private var activeRecorder: SessionRawRecorder? = null
@@ -370,6 +371,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     @Volatile private var activeCasterUploadSecurityPolicy: org.rtkcollector.core.correction.NtripEndpointSecurityPolicy? = null
     private var casterUploadController: NtripCasterUploadController? = null
     @Volatile private var rtklibWorker: RtklibWorker? = null
+    private var rtklibBackendFactory: () -> RtklibBackendFactory = { RtklibNativeBridge() }
     private var activeWorkflowUsesNtrip: Boolean = false
     private var activeNtripSendToReceiver: Boolean = true
     private var activeSatelliteTelemetry: SatelliteTelemetryCapability = SatelliteTelemetryCapability.NONE
@@ -457,10 +459,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private lateinit var mockGps: MockGpsController
     private val mockAdmissionLock = Any()
     @Volatile private var mockSession: RecordingMockSession? = null
+    @Volatile private var mockReadStamp: MockReceiverReadStamp? = null
     @Volatile private var cachedMockStatus = ScopedMockGpsStatus()
     private var screenSolutionPolicy: SolutionSourcePolicy = SolutionSourcePolicy.AUTO_BEST
     private var ubloxStreamParser = UbloxStreamParser()
-    private var ubloxFrequencyTracker = UbloxMessageFrequencyTracker()
+    @Volatile private var ubloxFrequencyDisplay: Pair<Long, String>? = null
     private var lastUbloxNavSatAtMillis: Long? = null
     private val routineStateBroadcastRateLimiter =
         StateBroadcastRateLimiter(ROUTINE_STATE_BROADCAST_INTERVAL_MILLIS)
@@ -513,7 +516,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             usbConsent.detached(device.deviceId)
             if (running.get() && usbIdentity.matches(device.deviceId)) {
                 usbReadFence.detached {
-                    mockSession?.disconnect()
+                    invalidateMockConnection()
                     usbRecoveryNeeded.set(true)
                     alarmReceiverLost.set(true)
                     state = state.copy(rawRecordingActive = false)
@@ -1411,7 +1414,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             activeUsbPid = usbDevice.productId
             solutionCandidates.clear()
             ubloxStreamParser = UbloxStreamParser()
-            ubloxFrequencyTracker = UbloxMessageFrequencyTracker()
+            ubloxFrequencyDisplay = null
             sharedNmeaGgaParser = NmeaGgaParser()
             screenSolutionPolicy = intent.solutionSourcePolicyExtra(EXTRA_SOLUTION_SCREEN_POLICY)
             val mockRead = MockAdvisoryRead(mock)
@@ -1447,7 +1450,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 transport = usbTransport,
                 recorder = recorder,
                 eventSink = eventSink,
-                advisoryFanout = { bytes -> asyncAdvisoryFanout.accept(bytes, firstRead?.stamp() ?: 0L) },
+                advisoryReadStamp = { firstRead?.readTag() ?: 0L },
+                stampedAdvisoryFanout = asyncAdvisoryFanout::accept,
             )
             runtime = captureRuntime
             requireStartup(lease)
@@ -1469,6 +1473,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             if (!startupOwner.publish(lease) {
                 activeSerialBaud = serialBaud
                 firstRead?.promote()
+                mockReadStamp = firstRead
             }) return
             casterUploadConfig?.let { config ->
                 if (!startupOwner.publish(lease) { uploadController?.start(config) }) return
@@ -1603,9 +1608,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
             val readRevision = usbReadFence.beforeRead()
             val parser = advisoryFanout
+            var observedStamp: MockReceiverReadStamp? = null
+            var observedTag = 0L
             val bytesRead = try {
                 synchronized(runtimeLock) {
-                    runtime?.readOnce(READ_BUFFER_BYTES) ?: 0
+                    observedStamp = mockReadStamp
+                    observedTag = observedStamp?.readTag() ?: 0L
+                    runtime?.readOnce(READ_BUFFER_BYTES, observedTag) ?: 0
                 }
             } catch (failure: Throwable) {
                 handleCaptureReadOrRawFlushFailure(failure, recorder)
@@ -1633,7 +1642,24 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     correctionsExpected = shouldExpectCorrectionBytes(),
                 )
                 var recovered = false
+                fun stillStalled() =
+                    receiverHealthEvents.any {
+                        it is RecordingHealthEvent.ReceiverRxStalled && recordingHealthMonitor.isCurrent(it)
+                    } || receiverProtocolHealthEvents.any {
+                        it is RecordingHealthEvent.ReceiverProtocolStalled && recordingHealthMonitor.isCurrent(it)
+                    }
+                val reopen = stillStalled()
+                val stamp = observedStamp
+                val tag = observedTag
                 val published = usbReadFence.publish(readRevision, { !usbRecoveryNeeded.get() }) {
+                    if (reopen && stamp != null && stamp === mockReadStamp && tag > 0L && stillStalled()) {
+                        synchronized(mockAdmissionLock) {
+                            if (stamp.readTag() == tag) {
+                                dashboardPublicationEpoch.incrementAndGet()
+                                stamp.suspendForStall(tag)
+                            }
+                        }
+                    }
                     if (bytesRead > 0 && alarmReceiverLost.getAndSet(false)) {
                         usbRecoveryStage = null
                         recovered = true
@@ -1659,9 +1685,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     recordRuntimeDiagnostic(DiagnosticCategory.USB, "NOTICE", { "USB recovery: receiver bytes resumed." })
                     broadcastState()
                 }
-                handleRecordingHealthEvents(receiverHealthEvents, recorder)
-                handleRecordingHealthEvents(receiverProtocolHealthEvents, recorder)
-                handleRecordingHealthEvents(correctionHealthEvents, recorder)
+                handleRecordingHealthEvents(receiverHealthEvents)
+                handleRecordingHealthEvents(receiverProtocolHealthEvents)
+                handleRecordingHealthEvents(correctionHealthEvents)
+                if (reopen && stillStalled() && !tryReconnectUsb(recorder)) {
+                    recordSessionEvent("usb-reconnect-pending", "USB receiver reconnect attempt did not succeed yet.")
+                }
                 broadcastRoutineState()
                 updateForegroundNotification()
             }.onFailure(::recordCaptureSidecarOrAdvisoryFailure)
@@ -1669,7 +1698,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     private fun handleCaptureReadOrRawFlushFailure(failure: Throwable, recorder: SessionRawRecorder) {
-        mockSession?.disconnect()
+        invalidateMockConnection()
         if (stopForFatalRawStorageFailure(failure)) return
         if (!running.get()) return
         markUsbReadLoss()
@@ -1711,6 +1740,25 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             alarmReceiverLost.set(true)
             usbRecoveryNeeded.set(true)
             raiseReceiverLossAlarm("USB capture unavailable; reconnecting.")
+        }
+    }
+
+    private fun invalidateMockConnection() = synchronized(mockAdmissionLock) {
+        mockSession?.let {
+            dashboardPublicationEpoch.incrementAndGet()
+            it.disconnect()
+        }
+    }
+
+    private fun proveMockRecovery(readTag: Long) {
+        if (readTag >= 0L) return
+        usbReadFence.publish(usbReadFence.beforeRead(), { running.get() && !usbRecoveryNeeded.get() }) {
+            synchronized(mockAdmissionLock) {
+                if (mockReadStamp?.readTag() == readTag) {
+                    dashboardPublicationEpoch.incrementAndGet()
+                    mockReadStamp?.resumeAfterProof(readTag)
+                }
+            }
         }
     }
 
@@ -1770,7 +1818,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             val eventSink = activeEventSink ?: return@attempt false
             val fanout = advisoryFanout ?: return@attempt false
             val reconnectRevision = usbReadFence.beforeRead()
-            val resumedRead = mockSession?.newReadStamp()
             val usbManager = getSystemService(USB_SERVICE) as UsbManager
             val candidates = usbManager.deviceList.values.filter { candidate ->
                 candidate.vendorId == vid && candidate.productId == pid
@@ -1802,6 +1849,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             synchronized(runtimeLock) {
                 receiverTx.run({ running.get() && usbIdentity.isCurrent(lease) }) {
                     val plan = checkNotNull(activeBaudPlan) { "Receiver initialization plan unavailable." }
+                    var resumedRead: MockReceiverReadStamp? = null
+                    check(usbReadFence.publish(reconnectRevision, running::get) {
+                        // A pending stall may have recovered on the old port while
+                        // checking access. Fence it before actually replacing it.
+                        if ((mockReadStamp?.readTag() ?: 0L) > 0L) invalidateMockConnection()
+                        mockReadStamp = null
+                        resumedRead = mockSession?.newReadStamp()
+                    }) { "USB changed before reopening." }
                     transport?.close()
                     reconnectTransport?.close()
                     reconnectTransport = null
@@ -1811,9 +1866,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     reconnectTransport = usbTransport
                     var promoted = false
                     try {
-                        val captureRuntime = CaptureRuntime(usbTransport, recorder, eventSink, { bytes ->
-                            fanout.accept(bytes, resumedRead?.stamp() ?: 0L)
-                        })
+                        val readStamp = resumedRead
+                        val captureRuntime = CaptureRuntime(usbTransport, recorder, eventSink,
+                            advisoryReadStamp = { readStamp?.readTag() ?: 0L },
+                            stampedAdvisoryFanout = fanout::accept)
                         val current = { running.get() && usbIdentity.isCurrent(lease) && reconnectTransport === usbTransport }
                         captureRuntime.open()
                         check(current()) { "Recording stopped during USB reconnect." }
@@ -1824,9 +1880,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                 activeSerialBaud = activeTargetBaud
                                 transport = usbTransport
                                 runtime = captureRuntime
-                                resumedRead?.promote()
+                                readStamp?.promote()
+                                mockReadStamp = readStamp
+                                val reopenedAt = SystemClock.elapsedRealtime()
+                                recordingHealthMonitor.receiverReopened(reopenedAt)
                                 receiverAlarmRecovery.reopened(plan.steps.any { it is Um980BaudStep.SendCommands },
-                                    SystemClock.elapsedRealtime())
+                                    reopenedAt)
                                 usbRecoveryNeeded.set(false)
                             }
                         }
@@ -1948,7 +2007,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     state = updatedState
                     if (txResult.isSuccess) recoverAlarm(RecordingAlarmEvidence.CORRECTIONS)
                     else raiseAlarm(RecordingAlarmEvidence.CORRECTIONS, "Correction delivery interrupted; receiver recording continues.")
-                    handleRecordingHealthEvents(healthEvents, recorder)
+                    handleRecordingHealthEvents(healthEvents)
                     if (txResult.isFailure) broadcastState() else broadcastRoutineState()
                     updateForegroundNotification()
                 }
@@ -2265,15 +2324,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         runCatching { updateForegroundNotification(force = true) }
     }
 
-    private fun handleRecordingHealthEvents(
-        events: List<RecordingHealthEvent>,
-        recorder: SessionRawRecorder?,
-    ) {
+    private fun handleRecordingHealthEvents(events: List<RecordingHealthEvent>) {
         events.forEach { event ->
             if (!recordingHealthMonitor.isCurrent(event)) return@forEach
             when (event) {
                 is RecordingHealthEvent.ReceiverRxStalled -> {
-                    mockSession?.disconnect()
                     alarmReceiverLost.set(true)
                     raiseReceiverLossAlarm("No receiver bytes; reconnecting.")
                     val message = "USB receiver produced no bytes for ${event.staleForMillis / 1000}s; reconnecting."
@@ -2290,9 +2345,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         message = { message },
                     )
                     broadcastState()
-                    if (recorder != null && !tryReconnectUsb(recorder)) {
-                        recordSessionEvent("usb-reconnect-pending", "USB receiver reconnect attempt did not succeed yet.")
-                    }
                     updateForegroundNotification(force = true)
                 }
                 RecordingHealthEvent.ReceiverRxRecovered -> {
@@ -2304,7 +2356,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     updateForegroundNotification(force = true)
                 }
                 is RecordingHealthEvent.ReceiverProtocolStalled -> {
-                    mockSession?.disconnect()
                     alarmProtocolLost.set(true)
                     raiseAlarm(RecordingAlarmEvidence.PROTOCOL, "Receiver protocol unavailable; raw bytes continue to be stored.")
                     val message = "Receiver bytes are arriving but no valid ${event.receiverFamily} protocol frames " +
@@ -2330,9 +2381,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         },
                     )
                     broadcastState()
-                    if (recorder != null && !tryReconnectUsb(recorder)) {
-                        recordSessionEvent("usb-reconnect-pending", "USB receiver reconnect attempt did not succeed yet.")
-                    }
                     updateForegroundNotification(force = true)
                 }
                 is RecordingHealthEvent.ReceiverProtocolRecovered -> {
@@ -2404,7 +2452,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             receiverFamily = activeReceiverFamily,
         )
         if (events.isNotEmpty()) {
-            handleRecordingHealthEvents(events, activeRecorder)
+            handleRecordingHealthEvents(events)
         }
     }
 
@@ -2481,7 +2529,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             ),
         )
         val worker = RtklibWorker(
-            backendFactory = RtklibNativeBridge(),
+            backendFactory = rtklibBackendFactory(),
             outputWriters = RtklibOutputWriters.fromCallbacks(
                 appendNmeaLine = if (outputNmea) sessionWriters::appendRtklibSolutionNmea else null,
                 appendPosLine = if (outputPos) sessionWriters::appendRtklibSolutionPos else null,
@@ -2720,9 +2768,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val receipt = RecordingSetupBridge.acceptMock(intent.getStringExtra(EXTRA_SETUP_TOKEN)) { snapshot ->
             synchronized(mockAdmissionLock) {
                 val session = mockSession
-                running.get() && !stopping.get() && !alarmDestroyed &&
+                val admitted = running.get() && !stopping.get() && !alarmDestroyed &&
                     state.lifecycle == RecordingLifecycleState.RECORDING &&
                     session?.initial?.sessionId == snapshot.sessionId && session.admit(snapshot.mockRequest())
+                if (admitted) dashboardPublicationEpoch.incrementAndGet()
+                admitted
             }
         }
         lastSetupReceipt = receipt
@@ -2733,6 +2783,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun beginMockSession(snapshot: RunningSetupSnapshot) = synchronized(mockAdmissionLock) {
         if (!running.get() || stopping.get() || alarmDestroyed) return@synchronized
         val request = snapshot.mockRequest()
+        dashboardPublicationEpoch.incrementAndGet()
         mockSession = RecordingMockSession(
             request, snapshot.config.solutionPolicy.mockPolicy, snapshot.config.rtklib.enabled,
             mockGps, SystemClock::elapsedRealtime,
@@ -2741,6 +2792,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun retireMockSession(expectedSessionId: String? = null) = synchronized(mockAdmissionLock) {
         mockSession?.takeIf { expectedSessionId == null || it.initial.sessionId == expectedSessionId }?.let {
+            dashboardPublicationEpoch.incrementAndGet()
             it.disconnect()
             mockGps.retire(it.initial.sessionId)
             mockSession = null
@@ -2749,6 +2801,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun observeMockGps() {
         if (alarmDestroyed) return
+        val epoch = dashboardPublicationEpoch.get()
         val session = mockSession
         val request = session?.accepted
         val generation = session?.feed?.generation()
@@ -2779,7 +2832,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     { "Mock GPS: ${it.phase.name}${it.issue?.let { issue -> " (${issue.name})" }.orEmpty()}." })
             }
         }
-        if (!alarmDestroyed && previous.transition() != scoped.transition()) publishDashboardSafely(state)
+        if (!alarmDestroyed && previous.transition() != scoped.transition()) publishDashboardSafely(state, epoch)
     }
 
     private fun authorizedNtripUpdateIntent(snapshot: RunningSetupSnapshot): Intent =
@@ -3018,7 +3071,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             } catch (failure: Throwable) {
                 // This probe also owns an active read under runtimeLock. Let the capture
                 // worker reopen a lost connection after the command operation releases it.
-                mockSession?.disconnect()
+                invalidateMockConnection()
                 if (running.get() && failure !is RawRecordingStorageException) markUsbReadLoss()
                 throw failure
             }
@@ -3486,6 +3539,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
         activeSessionLocation = null
         runtime = null
+        mockReadStamp = null
+        ubloxFrequencyDisplay = null
         transport = null
         reconnectTransport = null
         writers = null
@@ -3953,7 +4008,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
     }
 
-    private fun recordPerformanceDiagnosticIfDue() {
+    private fun recordPerformanceDiagnosticIfDue(mockIntervalMs: Long?) {
         runCatching {
             if (!diagnosticsSettings.performanceMonitoringEnabled || !performanceDiagnostics.isEnabled) return
             val now = System.currentTimeMillis()
@@ -3968,7 +4023,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     heapUsedBytes = runtime.totalMemory() - runtime.freeMemory(),
                     heapMaxBytes = runtime.maxMemory(),
                     threadCount = Thread.activeCount(),
-                    mockLastIntervalMs = state.mockLocationLastIntervalMs,
+                    mockLastIntervalMs = mockIntervalMs,
                 )
             }
         }
@@ -3988,14 +4043,19 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun broadcastState() {
         val caller = Thread.currentThread()
         if (caller === captureThread) {
+            val epoch = dashboardPublicationEpoch.get()
             val transition = state
-            captureDashboard.transition(caller) { publishDashboardSafely(transition) }
+            captureDashboard.transition(caller) { publishDashboardSafely(transition, epoch) }
         } else publishDashboardSafely()
     }
 
-    private fun publishDashboardSafely(transition: RecordingServiceState? = null) {
+    private fun publishDashboardSafely(
+        transition: RecordingServiceState? = null,
+        epoch: Long = dashboardPublicationEpoch.get(),
+    ) {
         try {
-            if (transition != null) sendDashboard(transition) else publishDashboard()
+            if (epoch != dashboardPublicationEpoch.get()) return
+            if (transition != null) sendDashboard(transition, epoch) else publishDashboard(epoch)
         } catch (failure: Exception) {
             runCatching {
                 recordRuntimeDiagnostic(DiagnosticCategory.SERVICE, "ERROR",
@@ -4004,7 +4064,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
     }
 
-    private fun publishDashboard() {
+    private fun publishDashboard(epoch: Long) {
         casterUploadController?.snapshot()?.let { snapshot ->
             if (running.get()) {
                 if (snapshot.state in setOf("AUTH_ERROR", "TLS_ERROR", "DEGRADED", "RECONNECT_WAIT", "STOPPED") &&
@@ -4067,26 +4127,58 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             val now = System.currentTimeMillis()
             applyTickStateDelta(BestSolutionTickLogic.compute(solutionCandidates.values, now, screenSolutionPolicy), now)
         }
-        sendDashboard(state)
+        sendDashboard(state, epoch)
     }
 
-    private fun sendDashboard(state: RecordingServiceState) {
-        val satelliteMonitor = satelliteMonitorBroadcastPayload()
-        val mock = mockSession
+    private data class DashboardPublication(
+        val epoch: Long, val sequence: Long, val setup: SetupBridgeState?,
+        val mock: ScopedMockGpsStatus, val receipt: SetupBridgeReceipt?,
+    )
+
+    private fun dashboardPublication(recording: Boolean, epoch: Long): DashboardPublication? {
         val setup = RecordingSetupBridge.current()
-        val mockRequest = mock?.accepted ?: mock?.initial
-        val mockStatus = if (setup == null || setup.sessionId == mockRequest?.sessionId) {
-            cachedMockStatus.forScope(mockRequest, mock?.feed?.generation())
-        } else ScopedMockGpsStatus()
-        sendBroadcast(
+        return synchronized(mockAdmissionLock) {
+            if (epoch != dashboardPublicationEpoch.get()) return null
+            val session = mockSession
+            val request = session?.accepted ?: session?.initial
+            val cached = cachedMockStatus
+            val scoped = if (setup == null) {
+                // Null setup is idle, never a match for a previously live lease.
+                if (recording || session != null) return null
+                cached.forScope(null, null)
+            } else {
+                if (setup.sessionId != activeSetupSessionId) return null
+                if (request == null) {
+                    if (recording || state.lifecycle != RecordingLifecycleState.STARTING) return null
+                    ScopedMockGpsStatus()
+                } else {
+                    if (request.sessionId != setup.sessionId || request.revision > setup.revision ||
+                        request.enabled != setup.mockEnabled || request.rateHz != setup.mockRateHz
+                    ) return null
+                    cached.forScope(request, session?.feed?.generation())
+                }
+            }
+            val receipt = lastSetupReceipt?.takeIf { setup?.sessionId == it.sessionId && setup.revision == it.revision }
+            DashboardPublication(epoch, dashboardPublicationSequence.incrementAndGet(), setup, scoped, receipt)
+        }
+    }
+
+    private fun sendDashboard(state: RecordingServiceState, epoch: Long) {
+        val publication = dashboardPublication(state.running, epoch) ?: return
+        val satelliteMonitor = satelliteMonitorBroadcastPayload()
+        val setup = publication.setup
+        val mockStatus = publication.mock
+        val intent =
             Intent(ACTION_STATE).apply {
                 setPackage(packageName)
                 putAlarmState()
+                putExtra(EXTRA_STATE_PUBLICATION_EPOCH, publication.epoch)
+                putExtra(EXTRA_STATE_PUBLICATION_SEQUENCE, publication.sequence)
                 putExtra(EXTRA_STATE_SETUP_SESSION_ID, setup?.sessionId)
                 putExtra(EXTRA_STATE_SETUP_REVISION, setup?.revision ?: -1L)
-                putExtra(EXTRA_STATE_SETUP_REQUEST_ID, lastSetupReceipt?.requestId)
-                putExtra(EXTRA_STATE_SETUP_ACCEPTED, lastSetupReceipt?.accepted ?: false)
-                putExtra(EXTRA_STATE_SETUP_MESSAGE, lastSetupReceipt?.message)
+                putExtra(EXTRA_STATE_SETUP_REQUEST_ID, publication.receipt?.requestId)
+                putExtra(EXTRA_STATE_SETUP_ACCEPTED, publication.receipt?.accepted ?: false)
+                putExtra(EXTRA_STATE_SETUP_MESSAGE, publication.receipt?.message)
                 putExtra(EXTRA_STATE_RUNNING, state.running)
                 putExtra(EXTRA_STATE_WORKFLOW_LABEL, state.workflowLabel)
                 putExtra(EXTRA_STATE_RECEIVER_LABEL, state.receiverLabel)
@@ -4231,10 +4323,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 putExtra(EXTRA_STATE_MOCK_GPS_ISSUE, mockStatus.status?.issue?.name)
                 putExtra(EXTRA_STATE_MOCK_GPS_RECOVERY_ACTION, mockStatus.status?.recoveryAction?.name)
                 putExtra(EXTRA_STATE_MOCK_GPS_RECOVERY_TOKEN, mockStatus.status?.recoveryToken ?: -1L)
-                putExtra(EXTRA_STATE_UBLOX_FREQUENCY, state.ubloxFrequency)
-            },
-        )
-        recordPerformanceDiagnosticIfDue()
+                putExtra(EXTRA_STATE_UBLOX_FREQUENCY, currentUbloxFrequency())
+            }
+        if (!isCurrentDashboardPublication(intent)) return
+        sendBroadcast(intent)
+        recordPerformanceDiagnosticIfDue(mockStatus.status?.intervalMs)
     }
 
     private fun broadcastRoutineState() {
@@ -4319,11 +4412,15 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         exportNmea: Boolean,
         exportJsonSolution: Boolean,
         mockRead: MockAdvisoryRead,
+        ubloxFrequencyTracker: UbloxMessageFrequencyTracker,
     ) {
+        var observedFrame = false
         ubloxStreamParser.accept(bytes).forEach { record ->
             val validProtocolFrame = record.kind == "ubx" ||
                 (record.kind == "nmea" && org.rtkcollector.receiver.unicore.ReceiverProtocolHealth.isValidNmea(record.bytes))
             if (!validProtocolFrame) return@forEach
+            observedFrame = true
+            proveMockRecovery(mockRead.readTag)
             markValidReceiverProtocolFrame(SystemClock.elapsedRealtime())
             if (record.kind == "ubx") {
                 when {
@@ -4398,7 +4495,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 }
             }
         }
+        if (observedFrame) {
+            ubloxFrequencyDisplay = nowMillis to ubloxFrequencyTracker.display(nowMillis)
+        }
     }
+
+    private fun currentUbloxFrequency(nowMillis: Long = System.currentTimeMillis()): String =
+        ubloxFrequencyDisplay?.takeIf { nowMillis - it.first in 0 until 5_000L }?.second
+            ?: DEFAULT_UBLOX_FREQUENCY_DISPLAY
 
     private fun freshUbloxSatellitesInView(nowMillis: Long): Int? {
         val updatedAt = lastUbloxNavSatAtMillis ?: return null
@@ -4412,7 +4516,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     ) {
         state = state.applyBestSolutionDisplayDelta(
             delta = delta,
-            ubloxFrequency = ubloxFrequencyTracker.display(nowMillis),
+            ubloxFrequency = currentUbloxFrequency(nowMillis),
             formatLatLon = ::latLonDisplay,
             formatMeters = ::metersDisplay,
             formatSatellites = ::satelliteDisplay,
@@ -4562,6 +4666,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         var obsvmaParser = Um980ObsvmaParser()
         var streamParser = Um980StreamParser()
         val frequencyTracker = Um980MessageFrequencyTracker()
+        val ubloxFrequencyTracker = UbloxMessageFrequencyTracker()
         var rtcmExtractor = Rtcm3Extractor(validateCrc = true)
         return AdvisoryFanout(
             eventSink = eventSink,
@@ -4600,6 +4705,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                             else -> false
                         }
                         if (!validProtocolFrame) return@forEach
+                        proveMockRecovery(mockRead.readTag)
                         markValidReceiverProtocolFrame(SystemClock.elapsedRealtime())
                         when (record.kind) {
                             "nmea" -> {
@@ -4833,6 +4939,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                             exportNmea = exportNmea,
                             exportJsonSolution = exportJsonSolution,
                             mockRead = mockRead,
+                            ubloxFrequencyTracker = ubloxFrequencyTracker,
                         )
                     }
                 },
@@ -5136,6 +5243,21 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         const val ACTION_STOP_COORDINATE_AVERAGING =
             "org.rtkcollector.app.recording.STOP_COORDINATE_AVERAGING"
         const val ACTION_STATE = "org.rtkcollector.app.recording.STATE"
+        private const val EXTRA_STATE_PUBLICATION_EPOCH = "dashboardPublicationEpoch"
+        internal const val EXTRA_STATE_PUBLICATION_SEQUENCE = "dashboardPublicationSequence"
+        private val dashboardPublicationEpoch = java.util.concurrent.atomic.AtomicLong()
+        private val dashboardPublicationSequence = java.util.concurrent.atomic.AtomicLong()
+
+        /** Revalidate after Android delivery: a patch or Stop can overtake a queued broadcast. */
+        internal fun isCurrentDashboardPublication(intent: Intent, afterSequence: Long = 0): Boolean {
+            val sequence = intent.getLongExtra(EXTRA_STATE_PUBLICATION_SEQUENCE, 0)
+            val epoch = intent.getLongExtra(EXTRA_STATE_PUBLICATION_EPOCH, -1)
+            if (sequence <= afterSequence || epoch != dashboardPublicationEpoch.get()) return false
+            val sessionId = intent.getStringExtra(EXTRA_STATE_SETUP_SESSION_ID)
+            val revision = intent.getLongExtra(EXTRA_STATE_SETUP_REVISION, -1)
+            return RecordingSetupBridge.isCurrentDashboardSetup(sessionId, revision) &&
+                epoch == dashboardPublicationEpoch.get()
+        }
 
         const val EXTRA_USB_DEVICE = "usbDevice"
         const val EXTRA_SERIAL_BAUD = "serialBaud"
@@ -5425,11 +5547,27 @@ private fun RunningSetupSnapshot.mockRequest() = MockGpsRequest(
 
 /** One stamp per runtime. A detached runtime can never borrow its successor's generation. */
 internal class MockReceiverReadStamp(private val feed: MockFixFeed) {
-    private val generation = feed.generation()
-    @Volatile private var promoted = false
+    private val initialGeneration = feed.generation()
+    @Volatile private var tag = 0L
 
-    fun promote() { promoted = true }
-    fun stamp(): Long = if (promoted && generation == feed.generation()) generation else 0L
+    fun promote() { tag = initialGeneration }
+    fun stamp(): Long = readTag().coerceAtLeast(0L)
+    fun readTag(): Long {
+        val observed = tag
+        return if (kotlin.math.abs(observed) == feed.generation()) observed else 0L
+    }
+
+    // Negative tags only identify a recovery proof on this runtime. Neither
+    // the frame proving recovery nor other reads already in flight are eligible.
+    fun suspendForStall(observed: Long) {
+        if (observed <= 0 || readTag() != observed) return
+        feed.disconnect()
+        tag = -feed.generation()
+    }
+
+    fun resumeAfterProof(observed: Long) {
+        if (observed < 0 && readTag() == observed) tag = -observed
+    }
 }
 
 internal class RecordingMockSession(
@@ -5486,12 +5624,13 @@ internal class RecordingMockSession(
 
 /** Advisory-worker-only context; set by AsyncAdvisoryFanout before processing a chunk. */
 private class MockAdvisoryRead(private val session: RecordingMockSession?) {
-    var generation = 0L
+    var readTag = 0L
         private set
+    val generation get() = readTag.coerceAtLeast(0L)
     private var receivedMs = 0L
 
     fun beginChunk(generation: Long, receivedMs: Long) {
-        this.generation = generation
+        this.readTag = generation
         this.receivedMs = receivedMs
     }
 

@@ -1330,6 +1330,7 @@ class RecordingAlarmServiceTest {
         val closes = java.util.concurrent.atomic.AtomicInteger()
         val incoming = java.util.concurrent.ConcurrentLinkedQueue<ByteArray>()
         @Volatile var disconnected = false
+        @Volatile var beforeRead: (() -> Unit)? = null
         val closeFailures = java.util.concurrent.atomic.AtomicInteger()
         @Volatile var failClaim = false
         val streams = java.util.concurrent.ConcurrentHashMap<String, java.io.ByteArrayOutputStream>()
@@ -1403,6 +1404,7 @@ class RecordingAlarmServiceTest {
                 if (String(bytes, 0, length, Charsets.US_ASCII).startsWith(io.phase)) io.block()
                 return length
             }
+            io.beforeRead?.invoke()
             if (io.disconnected) {
                 io.readFailures.incrementAndGet()
                 throw java.io.IOException("Receiver disconnected for test")
@@ -1641,8 +1643,8 @@ class RecordingAlarmServiceTest {
             lost.set(true)
             (field("usbRecoveryNeeded").get(service) as java.util.concurrent.atomic.AtomicBoolean).set(true)
             val before = field("state").get(service)
-            RecordingForegroundService::class.java.declaredMethods.single { it.name == "handleRecordingHealthEvents" && it.parameterCount == 2 }
-                .apply { isAccessible = true }.invoke(service, recovered, null)
+            RecordingForegroundService::class.java.getDeclaredMethod("handleRecordingHealthEvents", List::class.java)
+                .apply { isAccessible = true }.invoke(service, recovered)
             assertTrue(lost.get())
             assertSame(before, field("state").get(service))
         } finally { owner.destroy() }

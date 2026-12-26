@@ -7,11 +7,11 @@ import android.location.LocationManager
 import android.location.LocationManager.GPS_PROVIDER
 import android.location.provider.ProviderProperties
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -109,7 +109,9 @@ object ProcessMockGps {
         val worker = ScheduledThreadPoolExecutor(1) { action ->
             Thread(action, "mock-gps-platform").apply { isDaemon = true }
         }.apply { removeOnCancelPolicy = true }
-        val main = Handler(Looper.getMainLooper())
+        val signals = ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(1)) { action ->
+            Thread(action, "mock-gps-status-signal").apply { isDaemon = true }
+        }
         val signalPending = AtomicBoolean()
         var previous: MockGpsStatus? = null // Platform worker only.
         return MockGpsController(
@@ -124,9 +126,13 @@ object ProcessMockGps {
                 val transition = status.copy(ageMs = null, intervalMs = status.intervalMs?.let { 0L })
                 if (previous != transition) {
                     previous = transition
-                    if (signalPending.compareAndSet(false, true)) main.post {
-                        signalPending.set(false)
-                        runCatching { app.sendBroadcast(Intent(ACTION_STATUS_CHANGED).setPackage(app.packageName)) }
+                    if (signalPending.compareAndSet(false, true)) {
+                        signals.execute {
+                            // At most this send and one pending signal; listeners pull
+                            // the latest status rather than replaying outcomes.
+                            signalPending.set(false)
+                            runCatching { app.sendBroadcast(Intent(ACTION_STATUS_CHANGED).setPackage(app.packageName)) }
+                        }
                     }
                 }
             },

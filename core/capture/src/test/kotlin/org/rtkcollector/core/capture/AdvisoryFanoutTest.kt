@@ -14,6 +14,45 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 class AdvisoryFanoutTest {
+    @Test fun `promotion during transport read cannot restamp that read`() {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val generation = java.util.concurrent.atomic.AtomicLong(-2)
+        val transport = object : SerialTransport {
+            override val isOpen = true
+            override fun open() = Unit
+            override fun close() = Unit
+            override fun write(bytes: ByteArray) = Unit
+            override fun readAvailable(maxBytes: Int): ByteArray {
+                started.countDown()
+                check(release.await(3, TimeUnit.SECONDS))
+                return byteArrayOf(1)
+            }
+        }
+        val raw = OrderedRecorder()
+        val stamps = mutableListOf<Long>()
+        val runtime = CaptureRuntime(transport, raw, MemoryEvents(),
+            advisoryReadStamp = generation::get,
+            stampedAdvisoryFanout = { _, stamp ->
+                assertEquals(stamps.size + 1, raw.receiverBytes().size)
+                stamps += stamp
+            })
+        val error = AtomicReference<Throwable?>()
+        val reader = Thread { runCatching { runtime.readOnce(1) }.onFailure { error.set(it) } }.apply { start() }
+        try {
+            assertTrue(started.await(2, TimeUnit.SECONDS))
+            generation.set(2)
+        } finally {
+            release.countDown()
+            reader.join(3_000)
+        }
+        assertFalse(reader.isAlive)
+        assertNull(error.get())
+        runtime.readOnce(1)
+        assertEquals(listOf(-2L, 2L), stamps)
+        raw.assertReceiverBytes(byteArrayOf(1, 1))
+    }
+
     @Test fun `queued chunks keep their enqueue generation and cannot complete a frame across reconnect`() {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)

@@ -114,6 +114,13 @@ class SideloadSigningTest(unittest.TestCase):
         self.assertIn('archive --format=tar.gz --prefix=upstream/ "$REV" src license.txt', workflow)
         self.assertIn("if: steps.selection.outputs.variant == 'debug'", workflow.split("- name: Attach APK", 1)[1])
 
+    def test_android_ci_tests_before_apk_assembly(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/android.yml").read_text()
+        for job in ("release-variant", "debug-apk"):
+            with self.subTest(job=job):
+                header = workflow.split(f"\n  {job}:\n", 1)[1].split("\n    steps:", 1)[0]
+                self.assertIn("\n    needs: kotlin-tests\n", f"\n{header}\n")
+
     def sign(self):
         with patch.dict(os.environ, self.environment), patch("sign_sideload_apk.run_tool", self.runner):
             return sign_apk(self.source, self.output, Path("apksigner"))

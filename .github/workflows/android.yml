@@ -70,6 +70,7 @@ jobs:
             tools/test_rtklib_native_server_backend.py
 
   release-variant:
+    needs: kotlin-tests
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -122,6 +123,7 @@ jobs:
           "$ANALYZER" manifest permissions "$APK" | grep -Fx android.permission.ACCESS_MOCK_LOCATION
 
   debug-apk:
+    needs: kotlin-tests
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository

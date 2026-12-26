@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Stage v1.0-RC17 or v1.0-RC18 from its own tag or v1.0 from main; older RC tags attach a debug APK
+        description: Stage v1.0-RC17, RC18 or RC19 from its own tag or v1.0 from main; older RC tags attach a debug APK
         required: true
         type: string
 
@@ -26,7 +26,7 @@ jobs:
         id: selection
         shell: bash
         run: |
-          if [[ "$RELEASE_TAG" == v1.0-RC17 || "$RELEASE_TAG" == v1.0-RC18 ]]; then
+          if [[ "$RELEASE_TAG" == v1.0-RC17 || "$RELEASE_TAG" == v1.0-RC18 || "$RELEASE_TAG" == v1.0-RC19 ]]; then
             test "$GITHUB_REF" = "refs/tags/$RELEASE_TAG"
             echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
             echo "variant=release" >> "$GITHUB_OUTPUT"
@@ -103,7 +103,9 @@ jobs:
           APK=app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk
           ANALYZER="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
           test "$("$ANALYZER" manifest application-id "$APK")" = org.rtkcollector.app
-          test "$("$ANALYZER" manifest version-code "$APK")" = 19
+          EXPECTED_VERSION_CODE=19
+          if [[ "$RELEASE_TAG" == v1.0-RC19 ]]; then EXPECTED_VERSION_CODE=20; fi
+          test "$("$ANALYZER" manifest version-code "$APK")" = "$EXPECTED_VERSION_CODE"
           test "$("$ANALYZER" manifest version-name "$APK")" = 1.0
           test "$("$ANALYZER" manifest debuggable "$APK")" = false
           "$ANALYZER" manifest permissions "$APK" | grep -Fx android.permission.ACCESS_MOCK_LOCATION

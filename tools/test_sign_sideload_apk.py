@@ -79,6 +79,9 @@ class SideloadSigningTest(unittest.TestCase):
             ("v1.0-RC18", "refs/tags/v1.0-RC18", "release"),
             ("v1.0-RC18", "refs/heads/main", None),
             ("v1.0-RC18", "refs/tags/v1.0-RC17", None),
+            ("v1.0-RC19", "refs/tags/v1.0-RC19", "release"),
+            ("v1.0-RC19", "refs/heads/main", None),
+            ("v1.0-RC19", "refs/tags/v1.0-RC18", None),
             ("v1.0", "refs/heads/main", "release"),
             ("v1.0", "refs/heads/other", None),
             ("v1.0-RC", "refs/heads/main", None),
@@ -106,6 +109,7 @@ class SideloadSigningTest(unittest.TestCase):
         self.assertIn("INPUT=app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk", signing)
         self.assertIn("manifest debuggable", workflow)
         self.assertIn("manifest version-code", workflow)
+        self.assertIn('if [[ "$RELEASE_TAG" == v1.0-RC19 ]]; then EXPECTED_VERSION_CODE=20; fi', workflow)
         self.assertIn("librtkcollector_rtklib.so", workflow)
         self.assertIn('archive --format=tar.gz --prefix=upstream/ "$REV" src license.txt', workflow)
         self.assertIn("if: steps.selection.outputs.variant == 'debug'", workflow.split("- name: Attach APK", 1)[1])

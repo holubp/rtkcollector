@@ -29,7 +29,7 @@
     },
     {
       "path": ".github/workflows/release-debug-apk.yml",
-      "digest": "sha256:e4e3fef5626818287108c0cb9ae5e130a7018e7e38c567a923903423713e8a22"
+      "digest": "sha256:7ba8695992a6951008dd7f9886ffe82aa16134de975b3d45d688f4dfda1ef988"
     },
     {
       "path": ".github/workflows/spec-compliance.yml",
@@ -1924,6 +1924,10 @@
       "digest": "sha256:66c634feb40234920cbc24aeb4da9505f59f88daab26542979085baa70c21890"
     },
     {
+      "path": "docs/releases/1.0-RC17.md",
+      "digest": "sha256:d9015c9aab89990823d03f092456a93b06099bcef99d6448d14a410ba75aa025"
+    },
+    {
       "path": "docs/releases/1.0-RC2.md",
       "digest": "sha256:6eb6c79b5dd7747b163ee9bc8d64a0e9c429da6092d0485789a96aad3e24c717"
     },
@@ -1965,7 +1969,7 @@
     },
     {
       "path": "docs/sideload-signing.md",
-      "digest": "sha256:bcd9d2edc727cda4e97132056443d9e07cc64d1dcf80c5bf262961f11115aeb4"
+      "digest": "sha256:8ed9250c99e32318733925af071d594a83d84bd96b2163cd0cd98560415aec6c"
     },
     {
       "path": "docs/specification/android-runtime.md",
@@ -1989,7 +1993,7 @@
     },
     {
       "path": "docs/specification/evidence-receipts.json",
-      "digest": "sha256:454e23551ee21984d1cdb05b6a1551b22f62e576d6b0a5ccec2d0add693a8c2f"
+      "digest": "sha256:7ae6d1bf1f5fe068d991f794da343c48a9145c2f521ac9f27324634e7b54cf9a"
     },
     {
       "path": "docs/specification/functional-requirements.md",
@@ -2049,7 +2053,7 @@
     },
     {
       "path": "docs/specification/verification-matrix.md",
-      "digest": "sha256:16ffa4fbff2c5a8a15871c03c6a02ddb86baf73969f014477a9390d15a36691c"
+      "digest": "sha256:42aa2de5f8dcf2e3f876390fcad4c805805034e848bf1c21ce0139c51e935d14"
     },
     {
       "path": "docs/specification/workflows.md",
@@ -2057,7 +2061,7 @@
     },
     {
       "path": "docs/superpowers/plan-status.md",
-      "digest": "sha256:880bcf5dc3d111cf9e4920112c77dd1a7f7dbf8ed945c8b177c8ebb9d0821541"
+      "digest": "sha256:02eb6f9ed14d16a7a386b0562273f38ba3f1438201cfee7bcf0c196c1b46b6ae"
     },
     {
       "path": "docs/superpowers/plans/2026-06-06-rtkcollector-bootstrap.md",
@@ -2961,7 +2965,7 @@
     },
     {
       "path": "tools/test_sign_sideload_apk.py",
-      "digest": "sha256:7056ea1a19315feb8451b3497dc9c21e8389feacbdc85c932a3a21bfcca3f731"
+      "digest": "sha256:82fd26ecb6f4dca474dadc4d46b1ab2674e8281d50f06d3cc9238ef260dc0ad2"
     },
     {
       "path": "tools/test_spec_assurance.py",
@@ -5313,8 +5317,8 @@
       ]
     }
   ],
-  "observed_head_commit": "485b709295934a5fe57b2e0815aea5b9c00035bd",
-  "scope_digest": "sha256:0f85c23e57396d7f4349dc78908a1dbc15c3a44e6cbcca103ffc467578472605",
+  "observed_head_commit": "e341dd92a1780f4d4e94b9a680ea7ad86dda60ef",
+  "scope_digest": "sha256:218576fa4f835b462e617b96600e46cd3afee0818bdffd7106506a3fb8ae612a",
   "reviewed_paths": [
     ".github/CODEOWNERS",
     ".github/ISSUE_TEMPLATE/bug_report.yml",
@@ -5796,6 +5800,7 @@
     "docs/releases/1.0-RC14.md",
     "docs/releases/1.0-RC15.md",
     "docs/releases/1.0-RC16.md",
+    "docs/releases/1.0-RC17.md",
     "docs/releases/1.0-RC2.md",
     "docs/releases/1.0-RC3.md",
     "docs/releases/1.0-RC4.md",
@@ -6465,7 +6470,7 @@
     "PRODUCT-NONGOAL-001": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "PRODUCT-RX-001": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "PRODUCT-USB-001": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-    "RELEASE-SIGN-001": "sha256:8b35f839faa601fa50d47098558db49de83f7bcfd3151ba02fad1e991ae5fc09",
+    "RELEASE-SIGN-001": "sha256:18508e95263c1c1d3aeaaf4d9697d94bcde06535b62aa098a989ff0ad649dc63",
     "RX-MONITOR-001": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "RX-UBLOX-M8T-001": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "RX-UBLOX-RTKLIB-001": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
@@ -6716,8 +6721,8 @@
     "WF-TEMPBASE-HEIGHT-001": "implementation_required",
     "WF-UPLOAD-UI-001": "implementation_required"
   },
-  "reviewer": "model:codex-shutdown-test-review",
-  "reviewed_at": "2026-12-26T05:31:51.712593+00:00",
+  "reviewer": "model:codex-rc17",
+  "reviewed_at": "2026-12-26T06:04:20Z",
   "result": "pass",
   "findings": [],
   "limitations": [],
@@ -6726,7 +6731,7 @@
       "path": ".github/workflows/release-debug-apk.yml",
       "requirement_id": "RELEASE-SIGN-001",
       "result": "pass",
-      "notes": "1.0 staging binds source and signing tools to the dispatch SHA on main, verifies version, release type, permission and native libraries and stages the pinned native source. Only RC tags reach the attach step."
+      "notes": "RC17 is accepted only from its own tag, verifies the dispatch SHA and peeled commit and signs the checked release APK. Upload to a release remains debug-only; RC17 is staged for separate verification."
     },
     {
       "path": "CONTRIBUTING.md",
@@ -10182,7 +10187,7 @@
       "path": "docs/sideload-signing.md",
       "requirement_id": "RELEASE-SIGN-001",
       "result": "pass",
-      "notes": "Requires exact-SHA staging, independent signature and checksum comparisons, backup, in-place testing, source and license artifacts, and later explicit publication."
+      "notes": "Requires two tagged staging runs, stable signer comparison, source bundle, device test and separate stable acceptance before promotion of identical APK bytes."
     },
     {
       "path": "docs/specification/android-runtime.md",
@@ -10638,7 +10643,7 @@
       "path": "docs/specification/publication-readiness.md",
       "requirement_id": "RELEASE-SIGN-001",
       "result": "pass",
-      "notes": "Approved release overlay exception is confined to the mock picker; consent, denial isolation, lint, packaging and manual checks remain required. Play data and signing gates remain unchanged."
+      "notes": "Unchanged RELEASE-SIGN-001: RC17 adds an immutable prerelease with independent checks and does not replace an earlier tag or clear Play."
     },
     {
       "path": "docs/specification/receiver-behaviour.md",
@@ -11490,33 +11495,57 @@
       "path": "tools/sign_sideload_apk.py",
       "requirement_id": "RELEASE-SIGN-001",
       "result": "pass",
-      "notes": "Checked RELEASE-SIGN-001 against the release delta. No runtime change to this path or its interfaces; version metadata, release staging and mock provider discovery do not alter its contract."
+      "notes": "Unmodified stable signer rejects missing credentials and wrong or multiple certificates, verifies before exposing the signed file and has no debug identity fallback."
     }
   ],
   "review_basis": {
-    "comparison_base": "485b709295934a5fe57b2e0815aea5b9c00035bd",
+    "comparison_base": "e341dd92a1780f4d4e94b9a680ea7ad86dda60ef",
     "baseline_record": "docs/specification/semantic-review.json",
-    "baseline_scope_digest": "sha256:6d827bf93e3557d9a7c75f01dbacd5972f3ce1811a2d7c5c80b61e73e413e397",
-    "baseline_file_digest": "sha256:838eab4de511006af336e515caf963b488b1fe95ff73b9bc6fd156b5706e38fa",
-    "qualified_unchanged_pairs": 795,
-    "fresh_pairs": 0,
+    "baseline_scope_digest": "sha256:0f85c23e57396d7f4349dc78908a1dbc15c3a44e6cbcca103ffc467578472605",
+    "baseline_file_digest": "sha256:38ae0660ffb11812e302959c24da29d774c3717887c5551b072f387b00663df6",
+    "qualified_unchanged_pairs": 791,
+    "fresh_pairs": 4,
     "affected_requirements": [
-      "ANDROID-SERVICE-003",
-      "ANDROID-USB-002",
-      "ARCH-WRITER-002"
+      "RELEASE-SIGN-001"
     ],
     "fresh_paths": [
-      "app/src/test/kotlin/org/rtkcollector/app/recording/RecordingAlarmServiceTest.kt"
+      ".github/workflows/release-debug-apk.yml",
+      "docs/releases/1.0-RC17.md",
+      "docs/sideload-signing.md",
+      "docs/specification/evidence-receipts.json",
+      "docs/specification/verification-matrix.md",
+      "docs/superpowers/plan-status.md",
+      "tools/test_sign_sideload_apk.py"
     ],
-    "fresh_scope_rationale": "Test-only change. The existing startup completion latch now separates startup cancellation from an established USB shutdown write. All traced requirements, implementation, support, coverage and policy digests match the reviewed 1.0 staging commit.",
+    "fresh_scope_rationale": "Reviewed tagged non-debuggable prerelease staging against stable signing requirements. Existing signer, application and permissions unchanged.",
     "untraced_path_reviews": [
       {
-        "path": "app/src/test/kotlin/org/rtkcollector/app/recording/RecordingAlarmServiceTest.kt",
+        "path": "docs/releases/1.0-RC17.md",
         "result": "pass",
-        "notes": "Reproduced premature Stop closing USB before UNLOG. The fixture now waits for startup completion and still checks RECORDING, USB entry, deferred Stop, writer retention, uninterrupted I/O and cleanup. Separate startup-cancellation coverage remains intact."
+        "notes": "Prerelease notes distinguish version code 18 from RC16 and identify safe upgrade, USB shutdown, replay and mock-provider checks without claiming device execution."
+      },
+      {
+        "path": "docs/specification/evidence-receipts.json",
+        "result": "pass",
+        "notes": "Only pending signing receipts rebound to revised workflow support. No passing result or new approval inferred."
+      },
+      {
+        "path": "docs/specification/verification-matrix.md",
+        "result": "pass",
+        "notes": "Tracks the new pending RC17 signing and device checks, with status unchanged."
+      },
+      {
+        "path": "docs/superpowers/plan-status.md",
+        "result": "pass",
+        "notes": "Separates the e341dd9 CI result from the pending RC17 hardware test and stable publication."
+      },
+      {
+        "path": "tools/test_sign_sideload_apk.py",
+        "result": "pass",
+        "notes": "Positive and negative dispatch tests reject RC17 on main and on an unrelated tag, retain RC16 debug and stable main routing, and check the release input."
       }
     ],
-    "local_proof_boundary": "Robolectric and source review do not certify physical USB behavior or change trusted evidence receipts.",
-    "publication_boundary": "Not release authorization or Google Play clearance."
+    "local_proof_boundary": "Tested workflow routing and reviewed staging only, not a hardware test.",
+    "publication_boundary": "No final tag, stable publication or Play submission authorized."
   }
 }

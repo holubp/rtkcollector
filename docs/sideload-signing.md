@@ -8,8 +8,8 @@ certificates and therefore could not update one another.
 
 ## Release Contract
 
-The GitHub sideload APK workflow signs RC debug builds and stages a separate
-non-debuggable 1.0 release build with the same dedicated persistent sideload
+The GitHub sideload APK workflow signs older RC debug builds and stages
+non-debuggable RC17 and 1.0 builds with the same dedicated persistent sideload
 key. Signing a debug build does **not** turn it into a production/Play build.
 The workflow has no fallback to ephemeral debug signing.
 It verifies the resulting signature against a pinned public SHA-256 fingerprint
@@ -98,7 +98,24 @@ signing must therefore remain on ephemeral CI runners, never cached or uploaded.
    losing settings or recordings. Never describe matching certificates alone
    as a completed device-update test.
 
+## Field-test RC17 before GitHub 1.0
+
+After checking Android CI on the release branch and specification CI on
+the immutable candidate tag, run twice:
+`gh workflow run release-debug-apk.yml --ref v1.0-RC17 -f tag=v1.0-RC17`.
+This stages release assets only. Verify each as above, including both
+receipt commits against the tag's commit. Publish one verified set of six
+files as a GitHub **prerelease**, not as latest. See the
+[device checklist](releases/1.0-RC17.md). Keep the selected APK and its
+SHA-256 for promotion. Do not tag 1.0 or upload to Play during this step.
+
 ## Stage and publish GitHub 1.0
+
+For an accepted RC17, integrate the **exact** tested commit in step 1,
+reuse its two verified runs instead of restaging in steps 2-3, and complete
+the device checks in step 3. In step 4, use the tested APK bytes with the
+stable filename and adjust the checksum filename accordingly. If code or
+build inputs change, stage and test a new candidate before publication.
 
 1. Integrate the reviewed candidate into `main` and wait for Android and
    specification CI at the exact final commit. Confirm that the independent

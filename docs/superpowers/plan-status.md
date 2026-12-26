@@ -1,14 +1,16 @@
 # Superpowers Plan Status
 
-Last reviewed: 2026-12-25
+Last reviewed: 2026-12-26
 
 ## 1.0 GitHub release preparation
 
 **In progress.** Promote RC16 to version 1.0 (18), keeping optional external
 GNSS mock output discoverable in both non-debuggable release variants.
-The [staging checklist](../sideload-signing.md#stage-and-publish-github-10)
-separates the release APK from RC debug uploads. Hosted verification, signed
-artifact checks, a device update test and publication remain pending.
+Android CI passed at e341dd9 after synchronizing the blocked-shutdown test
+with receiver startup completion. No receiver logic changed. The
+[RC17 checklist](../sideload-signing.md#field-test-rc17-before-github-10)
+requires a release APK, independent signing checks and device acceptance
+before the final tag. Device results and stable publication remain pending.
 Play enrollment and PLAY-DATA-001 remain separate; no Play approval is implied.
 
 ## RC16 session browser, replay and EUREF-IP (2026-12-12)

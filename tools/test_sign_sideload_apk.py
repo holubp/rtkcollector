@@ -73,6 +73,9 @@ class SideloadSigningTest(unittest.TestCase):
                                    .split("run: |", 1)[1].split("\n\n", 1)[0])
         for tag, ref, expected in [
             ("v1.0-RC16", "refs/heads/main", "debug"),
+            ("v1.0-RC17", "refs/tags/v1.0-RC17", "release"),
+            ("v1.0-RC17", "refs/heads/main", None),
+            ("v1.0-RC17", "refs/tags/v1.0-RC16", None),
             ("v1.0", "refs/heads/main", "release"),
             ("v1.0", "refs/heads/other", None),
             ("v1.0-RC", "refs/heads/main", None),
@@ -95,6 +98,9 @@ class SideloadSigningTest(unittest.TestCase):
                 self.assertEqual(result["ref"], "a"*40 if expected == "release" else "refs/tags/"+tag)
         self.assertIn("sh gradlew :app:assembleSideloadRelease", workflow)
         self.assertIn("app-sideload-release-unsigned.apk", workflow)
+        signing = workflow.split("- name: Sign APK with stable", 1)[1].split("- name: Stage checksum", 1)[0]
+        self.assertIn('if [[ "${{ steps.selection.outputs.variant }}" == release ]]; then', signing)
+        self.assertIn("INPUT=app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk", signing)
         self.assertIn("manifest debuggable", workflow)
         self.assertIn("manifest version-code", workflow)
         self.assertIn("librtkcollector_rtklib.so", workflow)

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing RC tag to attach a debug APK, or v1.0 on main to stage a release APK only
+        description: Stage v1.0-RC17 from its tag or v1.0 from main; other existing RC tags attach a debug APK
         required: true
         type: string
 
@@ -26,7 +26,11 @@ jobs:
         id: selection
         shell: bash
         run: |
-          if [[ "$RELEASE_TAG" == v1.0 && "$GITHUB_REF" == refs/heads/main ]]; then
+          if [[ "$RELEASE_TAG" == v1.0-RC17 ]]; then
+            test "$GITHUB_REF" = "refs/tags/$RELEASE_TAG"
+            echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            echo "variant=release" >> "$GITHUB_OUTPUT"
+          elif [[ "$RELEASE_TAG" == v1.0 && "$GITHUB_REF" == refs/heads/main ]]; then
             echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
             echo "variant=release" >> "$GITHUB_OUTPUT"
           elif [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+-RC[0-9]+$ ]]; then
@@ -47,9 +51,10 @@ jobs:
       - name: Verify exact source checkout
         shell: bash
         run: |
-          if [[ "$RELEASE_TAG" == v1.0 ]]; then
+          if [[ "${{ steps.selection.outputs.variant }}" == release ]]; then
             test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          else
+          fi
+          if [[ "$RELEASE_TAG" != v1.0 ]]; then
             test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
           fi
 
@@ -119,7 +124,7 @@ jobs:
           mkdir -p release-assets
           ASSET="rtkcollector-${RELEASE_TAG}-sideload-${{ steps.selection.outputs.variant }}.apk"
           INPUT=app/build/outputs/apk/sideload/debug/app-sideload-debug.apk
-          if [[ "$RELEASE_TAG" == v1.0 ]]; then
+          if [[ "${{ steps.selection.outputs.variant }}" == release ]]; then
             INPUT=app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk
           fi
           python3 .release-tooling/tools/sign_sideload_apk.py \

@@ -1881,13 +1881,13 @@
       "kind": "test",
       "state": "not-run",
       "target": "tools/test_sign_sideload_apk.py",
-      "verified_at": "2026-12-25T21:34:58Z",
+      "verified_at": "2026-12-26T06:03:35Z",
       "verified_commit": "",
       "runner": "",
       "artifact_ref": "",
       "artifact_digest": "",
       "reason": "Current scope has no trusted passing receipt enrolled. Local/CI results are recorded separately; device evidence remains pending.",
-      "supporting_digest": "sha256:8b35f839faa601fa50d47098558db49de83f7bcfd3151ba02fad1e991ae5fc09"
+      "supporting_digest": "sha256:18508e95263c1c1d3aeaaf4d9697d94bcde06535b62aa098a989ff0ad649dc63"
     },
     {
       "id": "EV-RELEASE-SIGN-001-MANUAL",
@@ -1897,13 +1897,13 @@
       "kind": "manual",
       "state": "not-run",
       "target": "manual:release-sign-001",
-      "verified_at": "2026-12-25T21:34:58Z",
+      "verified_at": "2026-12-26T06:03:35Z",
       "verified_commit": "",
       "runner": "",
       "artifact_ref": "",
       "artifact_digest": "",
       "reason": "Current scope has no trusted passing receipt enrolled. Local/CI results are recorded separately; device evidence remains pending.",
-      "supporting_digest": "sha256:8b35f839faa601fa50d47098558db49de83f7bcfd3151ba02fad1e991ae5fc09"
+      "supporting_digest": "sha256:18508e95263c1c1d3aeaaf4d9697d94bcde06535b62aa098a989ff0ad649dc63"
     },
     {
       "id": "EV-RELEASE-SIGN-001-OWNER",
@@ -1913,13 +1913,13 @@
       "kind": "manual",
       "state": "not-run",
       "target": "docs/sideload-signing.md",
-      "verified_at": "2026-12-25T21:34:58Z",
+      "verified_at": "2026-12-26T06:03:35Z",
       "verified_commit": "",
       "runner": "",
       "artifact_ref": "",
       "artifact_digest": "",
       "reason": "Current scope has no trusted passing receipt enrolled. Local/CI results are recorded separately; device evidence remains pending.",
-      "supporting_digest": "sha256:8b35f839faa601fa50d47098558db49de83f7bcfd3151ba02fad1e991ae5fc09"
+      "supporting_digest": "sha256:18508e95263c1c1d3aeaaf4d9697d94bcde06535b62aa098a989ff0ad649dc63"
     },
     {
       "id": "EV-PLAY-DISCLOSURE-001-REVIEW",

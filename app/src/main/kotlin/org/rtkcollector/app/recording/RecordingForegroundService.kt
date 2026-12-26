@@ -5626,7 +5626,7 @@ internal class MockReceiverReadStamp(private val feed: MockFixFeed) {
 
 internal class RecordingMockSession(
     val initial: MockGpsRequest,
-    policy: SolutionSourcePolicy,
+    val policy: SolutionSourcePolicy,
     rtklibEnabled: Boolean,
     private val controller: MockGpsController?,
     nowMs: () -> Long,
@@ -5719,10 +5719,14 @@ private class MockAdvisoryRead(private val session: RecordingMockSession?) {
     }
 
     inline fun offer(candidate: SolutionCandidate, sourceTime: () -> MockDeviceTime?) {
-        val active = session?.takeIf { it.accepted?.enabled == true } ?: return
+        val active = session ?: return
+        val request = active.accepted ?: return
+        if (active.policy == SolutionSourcePolicy.OFF) return
         // No provable fix UTC/epoch for this frame; leave primary/export data alone.
         val time = sourceTime() ?: return
-        active.feed.observeDevice(candidate, generation, frameReceivedMs, time)
+        // While Off, remember only the source epoch so replay cannot acquire a fresh receipt.
+        val receipt = if (request.enabled) frameReceivedMs else null
+        active.feed.observeDevice(candidate, generation, receipt, time)
     }
 
     fun recordRover(frame: ByteArray, worker: RtklibWorker?, receiverFamily: String) {

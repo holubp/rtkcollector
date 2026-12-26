@@ -198,6 +198,63 @@ class MockGpsServiceTest {
         }
     }
 
+    @Test fun offRequestDoesNotRefreshBestnavbOnReplay() = offRequestDoesNotRefreshOnReplay(ublox = false)
+
+    @Test fun offRequestDoesNotRefreshNavPvtOnReplay() = offRequestDoesNotRefreshOnReplay(ublox = true)
+
+    private fun offRequestDoesNotRefreshOnReplay(ublox: Boolean) = Fixture(
+        ublox = ublox, policy = SolutionSourcePolicy.DEVICE_INTERNAL_ONLY,
+    ).use { f ->
+        val wallClock = AtomicLong(1_800_000_000_000L)
+        ReflectionHelpers.setField(f.service, "deviceSolutionWallClock", wallClock::get)
+        fun frame(second: Int) = if (ublox) navPvt(second, "07.038") else fix(second, "07.038")
+        fun sendAndCheckPrimary(bytes: ByteArray) {
+            val now = wallClock.incrementAndGet()
+            f.send(bytes)
+            f.await("frame still updates the primary solution") { f.deviceCandidateWallMillis() == now }
+        }
+
+        f.start()
+        val transport = f.runtime
+        val stamp = f.mockStamp()
+        val generation = stamp.readTag()
+        assertTrue(generation > 0)
+        val before = f.gps.publishedTimes.size
+        sendAndCheckPrimary(frame(19))
+        f.await("A published") { f.gps.publishedTimes.drop(before) == listOf(utc(19)) }
+        assertTrue(f.patch(false, 1).accepted)
+        f.await("request Off and provider removed") { f.status.phase == MockGpsPhase.OFF && !f.gps.registered }
+        val adds = f.gps.addCalls
+
+        val b = frame(20)
+        sendAndCheckPrimary(b)
+        val observedOffAt = android.os.SystemClock.elapsedRealtime()
+        val keepalive = "\$GPGSV,1,1,00*79\r\n".toByteArray(Charsets.US_ASCII)
+        repeat(6) {
+            f.elapse(1000)
+            f.send(keepalive)
+            assertEquals(generation, stamp.readTag())
+        }
+        assertTrue(android.os.SystemClock.elapsedRealtime() - observedOffAt > 5000)
+        assertEquals(adds, f.gps.addCalls)
+        assertEquals(listOf(utc(19)), f.gps.publishedTimes.drop(before))
+
+        assertTrue(f.patch(true, 1).accepted)
+        f.await("provider registered again") { f.gps.registered }
+        sendAndCheckPrimary(b)
+        f.elapse(1500) // Allow at least one full GPS tick at 1 Hz.
+        assertEquals("replaying B first observed Off must not publish it", listOf(utc(19)), f.gps.publishedTimes.drop(before))
+
+        sendAndCheckPrimary(frame(21))
+        f.await("new epoch C published") { f.gps.publishedTimes.drop(before) == listOf(utc(19), utc(21)) }
+        assertSame(transport, f.runtime)
+        assertSame(stamp, f.mockStamp())
+        assertEquals(generation, stamp.readTag())
+        f.stop()
+        f.assertRaw()
+        assertTrue(f.artifact("receiver-solution.nmea").contains("123520"))
+    }
+
     @Test fun recoveryProofDoesNotRefreshBestnavbOnReplay() = recoveryProofDoesNotRefreshOnReplay(ublox = false)
 
     @Test fun recoveryProofDoesNotRefreshNavPvtOnReplay() = recoveryProofDoesNotRefreshOnReplay(ublox = true)

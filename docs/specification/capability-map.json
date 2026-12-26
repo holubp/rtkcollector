@@ -1195,6 +1195,16 @@
       "pattern": "docs/superpowers/specs/2026-12-26-receiver-firmware-design.md",
       "category": "documentation",
       "reason": "Approved USB presence and read-only firmware design and checkpoints."
+    },
+    {
+      "pattern": "docs/superpowers/plans/2026-12-26-mock-gps-lifecycle.md",
+      "category": "documentation",
+      "reason": "Mock GPS lifecycle implementation plan and checkpoints; not formal requirement approval."
+    },
+    {
+      "pattern": "docs/superpowers/specs/2026-12-26-mock-gps-lifecycle-design.md",
+      "category": "documentation",
+      "reason": "Approved mock GPS lifecycle design source; translated requirements require separate approval."
     }
   ],
   "capabilities": [
@@ -2667,6 +2677,14 @@
         "WF-SOLUTION-001"
       ],
       "implementation_mappings": [
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/RecordingForegroundService.kt",
+          "requirement_ids": [
+            "ANDROID-MOCK-001",
+            "ANDROID-MOCK-003",
+            "ANDROID-MOCK-004"
+          ]
+        },
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/mocklocation/MockLocationPublisher.kt",
           "requirement_ids": [

@@ -708,6 +708,13 @@ connected; actual degraded/failed connection state is reported separately.
 These configuration operations MUST NOT mutate or block byte-exact receiver
 capture.
 
+Live mock patches MUST reject unsupported rates, stale revisions, locks and
+unschedulable changes without changing the accepted snapshot or schedule. A
+lost acknowledgement MUST be reconciled with the service snapshot before retry.
+An accepted enable remains selected if subsequent Android setup fails; that
+failure MUST be reported separately. Off MUST take effect without waiting for
+platform cleanup. Idle edits apply at the next Start.
+
 Verification:
 - Automated: snapshot immutability, permitted patch, session identity/revision,
   delayed patch after restart, acknowledgement/failure, unrelated pending edit
@@ -749,6 +756,8 @@ Status: Normative
 When Android mock-location publishing is enabled, `Location.altitude` MUST be
 populated with the selected solution's ellipsoidal height, not orthometric/MSL
 altitude. Mock-provider failure MUST NOT stop receiver recording.
+The selected source policy MUST remain unchanged; the app MUST NOT substitute
+phone GPS or fabricate positions, timestamps or fields during a gap.
 
 Verification:
 - Automated: mock-location mapper tests.
@@ -805,15 +814,68 @@ Status: Normative
 
 When mock-location publishing is enabled, the runtime state SHOULD expose the
 latest mock publish result and, after at least two successful publishes, the
-wall-clock interval between the last two successful mock-provider updates. This
+monotonic interval between the last two successful mock-provider updates. This
 monitoring MUST remain advisory and MUST NOT run on or block the raw receiver
-capture path. V1 mock publishing defaults to a fixed-rate `1 Hz` cadence and
-MAY be switched by the user to one of the supported fixed rates: `1 Hz`, `2 Hz`,
-`5 Hz` or `10 Hz`. Unsupported rates MUST be rejected or normalised back to
-`1 Hz`.
+capture path. Mock output defaults to Off; when enabled its default is `1 Hz`.
+The supported rates are `1 Hz`, `2 Hz`, `5 Hz` and `10 Hz`; unsupported live
+choices MUST be rejected. Report the current outcome, measured successful-call
+rate and interval, and source age separately from the accepted setting. Hide
+rate until two successes in the current cadence and clear obsolete metrics on
+cadence changes, interruption or failure. Failed calls MUST NOT advance success
+metrics. Do not claim downstream delivery.
+
+The service MUST own the active mock lease. A process-scoped serial worker MUST
+order platform calls and scheduling across service instances, without calls,
+disk I/O, waits, parser work or retries on the USB or UI threads. Work MUST be
+bounded, obsolete ticks coalesced and catch-up bursts prevented. Rate changes
+replace the schedule, not the registered provider; healthy reapplication is
+idempotent and preserves the last published observation identity. Track add
+separately from enable and publication. Bind work to session, connection and
+settings generations, invalidate obsolete work immediately, and recheck before
+platform calls and applying results. Retire a late add before new acquisition;
+old cleanup MUST NOT remove a newer registration. A blocked platform call MUST
+finish before any other worker touches GPS, including after service recreation.
+
+Publish only new valid source observations no older than 5,000 ms measured with
+a monotonic clock, at most once per scheduled opportunity, without re-stamping
+old positions. USB loss or
+stall MUST immediately suspend publication and invalidate pre-loss observations,
+including late parser results. Resume only on fresh post-reconnect input with
+receiver connection provenance. RTKLIB output requires a new solution based on
+a rover observation from the restored connection; correction traffic or callback
+time alone is insufficient. If provenance is unavailable, wait for verified
+fresh input; RTKLIB-only mode MUST NOT require a native receiver fix.
+
+Off, confirmed Stop, startup rollback and service destruction MUST invalidate
+publication and request idempotent cleanup; opening Stop confirmation is not
+Stop. Attempt disable and removal independently even after partial setup, and
+retain cleanup responsibility until removal succeeds or absence is established.
+Cleanup MUST NOT block raw finalisation or a later recording, but acquisition
+MUST wait for known retirement. Check mock-app authorisation on acquisition and
+while publishing; denial or revocation stops publication, not recording. Do not
+classify every platform exception as permission denial or change Developer options.
+For transient failure, retry once after one second while still current and
+authorised; then remain degraded until explicit Off/On or another authorised
+Start. Apply the same bounded retry to cleanup without enabling GPS. Offer retry
+cleanup while Off and on later authorised activation while ownership is tracked.
+
+Before acquisition write a private non-backed-up pending-registration marker
+without position or receiver data; clear it only on confirmed retirement or
+definitive add failure. Process death does not establish ownership. Never sweep
+GPS on startup. A prior-process marker requires confirmation before replacement
+or removal. A valid authorised add rejected as a possible duplicate on older
+Android is a possible conflict, not proof of ownership; ordinary permission
+failures MUST NOT offer reset. For either recovery case offer a reset warning
+that another app's test GPS provider may be removed; cancel does nothing. On
+confirmation recheck authorisation, session and requested state, abort if changed,
+and remove only test GPS. After removal or established absence reacquire once
+only for a still-enabled recording; otherwise finish without acquisition. Do
+not loop or reset system-wide. Report recovery failures without stopping capture.
+Log sanitised state transitions and causes, never coordinates or per-fix events.
 
 Verification:
-- Automated: mock publish tick logic and dashboard mapper tests.
+- Automated: deterministic platform/clock and service tests for duplicate-add,
+  rates, freshness, generations, cleanup, permission, recovery and RX isolation.
 - Manual: enabled mock provider shows status/rate/last-interval on the Fix
   card during recording and the top dashboard chip shows Off or the selected
   rate.

@@ -162,6 +162,16 @@ publish frequency and MUST allow the user to select only supported fixed rates
 without opening a full profile editor. Event-marker placeholders MUST NOT be
 shown as active controls until event marking is implemented.
 
+The chip MUST show the accepted setting, distinct from pending changes and
+actual output. The Fix card MUST show the latest mock outcome and mock-source
+age and, when available, measured successful-call rate and interval. It MUST
+distinguish waiting for a fresh fix, permission required, provider failure and
+incomplete cleanup; a cleanup warning MUST remain visible when Off. Resolve
+only the corresponding mock issue, not unrelated errors. Provide retry or
+discard for rejected patches and reconcile missing acknowledgements before
+retry. Provide cleanup retry and the confirmed reset path required by
+ANDROID-MOCK-003; cleanup alone MUST NOT enable GPS.
+
 Verification:
 - Automated: dashboard state/action tests and profile/config rate tests.
 - Manual: top chip can switch between Off, `1 Hz`, `2 Hz`, `5 Hz` and `10 Hz`

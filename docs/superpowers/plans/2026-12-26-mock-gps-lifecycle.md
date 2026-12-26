@@ -38,7 +38,7 @@ For each **app test** step use a compatible Linux host with this command, replac
 sh gradlew :app:testSideloadDebugUnitTest --tests '*CLASS' --no-parallel
 ```
 
-### T1. Establish the contract and regression
+### Task 1: Establish the contract and regression
 
 **Files:** `docs/specification/{android-runtime.md,ui-requirements.md,verification-matrix.md,capability-map.json,traceability.md,source-ledger.md}`, `docs/superpowers/plan-status.md`, `T/recording/MockGpsServiceTest.kt` (new).
 **Interfaces:** Existing service Start, `RecordingSetupBridge.stageMockUpdate`, `ACTION_UPDATE_MOCK_LOCATION`, state broadcasts and Stop.
@@ -57,7 +57,7 @@ sh gradlew :app:testSideloadDebugUnitTest --tests '*CLASS' --no-parallel
 - [ ] Run app test MockGpsServiceTest on RC18 code. Expect repeated add or lost output; do not count a build failure or a permissive Robolectric shadow as reproduction. If unavailable, replay RC18's add/add sequence on the T2 fake and defer the service result to CI.
 - [ ] Run `python3 tools/check_spec_requirements.py docs/specification` (no structural errors). Commit contracts separately; keep the regression with T4 until green.
 
-### T2. Serialise provider ownership, cleanup and recovery
+### Task 2: Serialise provider ownership, cleanup and recovery
 
 **Files:** Create `A/mocklocation/{MockGpsController,MockGpsPlatform,AndroidMockGpsPlatform,MockGpsRecoveryStore}.kt`; reuse `A/mocklocation/MockLocationPublisher.kt`. Create `T/mocklocation/{FakeMockGpsPlatform,MockGpsControllerTest,MockGpsRecoveryStoreTest}.kt`.
 **Interfaces:** `MockGpsPlatform : MockLocationSink` exposes `authorized(): Boolean` and `add()`, `enable()`, `disable()`, `remove()` returning Unit, reporting errors by exception. `MockGpsRequest(sessionId: String, revision: Long, enabled: Boolean, rateHz: Int)`. `MockGpsController.request(value: MockGpsRequest): Boolean` is nonblocking admission, not Android success; `retire(sessionId: String): Unit`; `recover(token: Long, confirmedReset: Boolean): Unit`. Inject monotonic clock, serial scheduler, marker store and `(MockGpsStatus) -> Unit`. Status carries session/revision, phase, nullable interval/age in ms and nullable single-use recovery token.
@@ -80,7 +80,7 @@ sh gradlew :app:testSideloadDebugUnitTest --tests '*CLASS' --no-parallel
 - [ ] Store only a pending flag atomically in `noBackupFilesDir` before add. Clear on definite non-registration or retirement, not ambiguous failure. Preserve uncertainty across restart. Gate the design's two reset cases on fresh confirmation, current authorisation and unchanged request. Remove only test GPS; reacquire at most once if still enabled and recording. No automatic takeover or repeated reset.
 - [ ] Re-run both tests and MockLocationPublisherTest; expect PASS including ellipsoidal height and optional fields. Commit `Isolate mock GPS registration and recovery from capture`.
 
-### T3. Qualify fresh observations and schedule output
+### Task 3: Qualify fresh observations and schedule output
 
 **Files:** `core/capture/src/main/kotlin/org/rtkcollector/core/capture/AdvisoryFanout.kt`, `core/capture/src/test/kotlin/org/rtkcollector/core/capture/AdvisoryFanoutTest.kt`, new `A/mocklocation/{MockFixFeed,MockRoverEpochs}.kt`, `A/mocklocation/MockGpsController.kt`, new `T/mocklocation/{MockFixFeedTest,MockRoverEpochsTest}.kt`, `T/mocklocation/MockGpsControllerTest.kt`.
 **Interfaces:** Add optional generation supplier `() -> Long` and per-chunk callback `(Long, Long) -> Unit` (generation, receipt elapsed ms) to AsyncAdvisoryFanout. `MockFixFeed.disconnect(): Unit`, `generation(): Long`, `offer(candidate: SolutionCandidate, generation: Long, receivedMs: Long, epoch: Long): Unit`, `select(nowMs: Long): BestSolutionSnapshot?`, `published(snapshot: BestSolutionSnapshot): Unit`. Feed scoped to session and mock policy. Tie parsed observations to a validated frame epoch where available, otherwise a source-local sequence on ingestion (never tick time). `MockRoverEpochs.record(frame: ByteArray, generation: Long, receivedMs: Long): Unit`, `receipt(epochMs: Long, generation: Long): Long?`.
@@ -103,7 +103,7 @@ sh gradlew :app:testSideloadDebugUnitTest --tests '*CLASS' --no-parallel
 - [ ] Select via existing BestSolutionSelector and mock policy on temporary candidates keyed by elapsed receipt time. Restore the selected original Android time in the snapshot before mapping; never emit elapsed time or raw GPST as Unix UTC. Keep monotonic age. Keep per-source successful observation high-water marks across rescheduling. Schedule one next opportunity, revalidate freshness before retry, update metrics only on successful current calls. Reset interval samples on change, interruption or failure. Stale calls cannot update UI or replay a fix already sent.
 - [ ] Repeat tests; expect PASS. Commit `Bind mock fixes to live receiver epochs and monotonic cadence`.
 
-### T4. Integrate service, live settings and USB lifecycle
+### Task 4: Integrate service, live settings and USB lifecycle
 
 **Files:** `A/recording/{RunningSetupConfiguration,RecordingSetupBridge,RecordingForegroundService,RecordingServiceState,BestSolutionTickLogic}.kt`; matching `T/recording/{RunningSetupConfigurationTest,RecordingSetupBridgeTest,MockGpsServiceTest,RecordingAlarmServiceTest,BestSolutionTickLogicTest}.kt`.
 **Interfaces:** Extend `acceptMock(token: String?, admit: (RunningSetupSnapshot) -> Boolean): SetupBridgeReceipt?` and `updateMock(request: SetupPatchRequest, output: RecordingPolicyProfile, admit: (RunningSetupSnapshot) -> Boolean): SetupPatchResult` with a final nonblocking callback. Preserve old call sites via a default accepting lambda for model tests, never omit service admission. Use T2 request and T3 feed; expose immutable MockGpsStatus separately from best-solution display fields.
@@ -127,7 +127,7 @@ sh gradlew :app:testSideloadDebugUnitTest --tests '*CLASS' --no-parallel
 - [ ] Carry scoped mock status, rate, interval, age, recovery token and sanitised transition reason via the existing app-private state path. Preserve unrelated lastError. Keep pending cleanup observable while idle through the process owner without restarting recording.
 - [ ] Re-run the five classes and RecordingForegroundServiceTest; require green including T1. Commit `Apply live mock settings without re-registering GPS`.
 
-### T5. Make real output and recovery visible
+### Task 5: Make real output and recovery visible
 
 **Files:** `A/ui/MainActivity.kt`, `A/ui/dashboard/{DashboardModels,DashboardServiceMapper,HomeDashboard}.kt`, `T/ui/dashboard/{DashboardServiceMapperTest,DashboardStateTest}.kt`, `T/recording/MockGpsServiceTest.kt`, `docs/{user-workflows,android-background-operation}.md`.
 **Interfaces:** Consume T4 status and RecordingSetupBridge.current()/result(). Add `recoveryToken: Long?` to MockGpsDashboardState. Replace string-based enabled inference. Add `onMockRecovery: (Long, Boolean) -> Unit` to Home, routing to T2 recover only after validation; do not dispatch a new Start.
@@ -148,7 +148,7 @@ sh gradlew :app:testSideloadDebugUnitTest --tests '*CLASS' --no-parallel
 - [ ] Show accepted rate on chip, mock outcome on Fix. Hide interval until two successes and when no longer current. Distinguish waiting, permission guidance, provider failure and pending cleanup, even when Off. Offer **Retry cleanup** for known ownership; **Reset mock GPS** only for T2 recovery cases, with warning about another app's test GPS and Cancel as safe exit. Revalidate token on action. Document limits of downstream delivery and recovery in operator and background docs.
 - [ ] Re-run T5 tests; require PASS. Commit `Show requested and published mock GPS rates and scoped recovery actions`.
 
-### T6. Verify integration and record field evidence
+### Task 6: Verify integration and record field evidence
 
 **Files:** `docs/specification/verification-matrix.md`, `docs/superpowers/plan-status.md`, applicable evidence receipts and semantic review under `docs/specification/`. Use existing `.github/workflows/android.yml` and `spec-compliance.yml`.
 

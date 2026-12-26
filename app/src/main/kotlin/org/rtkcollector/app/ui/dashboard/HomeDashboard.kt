@@ -181,10 +181,33 @@ fun HomeDashboard(
         null
     }
 
+    val mockRecoveryContent: @Composable () -> Unit = {
+        val token = state.mockGps.recoveryToken
+        val recovery = state.mockGps.recoveryAction
+        val actionable = token != null && recovery in setOf("RETRY_CLEANUP", "RESET")
+        if (state.mockGps.cleanupPending || actionable) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    if (state.mockGps.permissionRequired) {
+                        "Select mock location app in Developer options to finish cleanup"
+                    } else {
+                        "Mock GPS cleanup pending"
+                    },
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+                if (token != null && actionable) {
+                    TextButton(onClick = {
+                        if (recovery == "RESET") resetToken = token else onMockRecovery(token, false)
+                    }) { Text(if (recovery == "RESET") "Reset mock GPS" else "Retry cleanup") }
+                }
+            }
+        }
+    }
+
     Scaffold(
         topBar = {
-            Column {
-                TopAppBar(
+            TopAppBar(
                 title = {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -212,23 +235,7 @@ fun HomeDashboard(
                         Text("Menu")
                     }
                 },
-                )
-                val token = state.mockGps.recoveryToken
-                val recovery = state.mockGps.recoveryAction
-                if (state.mockGps.cleanupPending || token != null && recovery in setOf("RETRY_CLEANUP", "RESET")) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 8.dp)) {
-                        Text(if (state.mockGps.permissionRequired)
-                            "Select mock location app in Developer options to finish cleanup"
-                        else "Mock GPS cleanup pending", modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.labelMedium)
-                        if (token != null && recovery in setOf("RETRY_CLEANUP", "RESET")) {
-                            TextButton(onClick = {
-                                if (recovery == "RESET") resetToken = token else onMockRecovery(token, false)
-                            }) { Text(if (recovery == "RESET") "Reset mock GPS" else "Retry cleanup") }
-                        }
-                    }
-                }
-            }
+            )
         },
         bottomBar = {
             BottomActionBar(
@@ -270,6 +277,7 @@ fun HomeDashboard(
                         recordingReliabilityWarning = recordingReliabilityWarning,
                         loggingAdvisory = loggingAdvisory,
                         alarmContent = alarmContent,
+                        mockRecoveryContent = mockRecoveryContent,
                         onOpenLoggingSettings = onOpenLoggingSettings,
                         onOpenBatterySettings = onOpenBatterySettings,
                         coordinateAveraging = coordinateAveraging,
@@ -304,6 +312,7 @@ fun HomeDashboard(
                         recordingReliabilityWarning = recordingReliabilityWarning,
                         loggingAdvisory = loggingAdvisory,
                         alarmContent = alarmContent,
+                        mockRecoveryContent = mockRecoveryContent,
                         onOpenLoggingSettings = onOpenLoggingSettings,
                         onOpenBatterySettings = onOpenBatterySettings,
                         coordinateAveraging = coordinateAveraging,
@@ -526,6 +535,7 @@ private fun CompactDashboard(
     recordingReliabilityWarning: String?,
     loggingAdvisory: String?,
     alarmContent: (@Composable () -> Unit)?,
+    mockRecoveryContent: @Composable () -> Unit,
     onOpenLoggingSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     coordinateAveraging: CoordinateAveragingState,
@@ -542,6 +552,7 @@ private fun CompactDashboard(
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        mockRecoveryContent()
         SetupStrip(
             status = status,
             expanded = setupExpanded,
@@ -606,6 +617,7 @@ private fun RailDashboard(
     recordingReliabilityWarning: String?,
     loggingAdvisory: String?,
     alarmContent: (@Composable () -> Unit)?,
+    mockRecoveryContent: @Composable () -> Unit,
     onOpenLoggingSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     coordinateAveraging: CoordinateAveragingState,
@@ -674,6 +686,7 @@ private fun RailDashboard(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            mockRecoveryContent()
             DashboardAlerts(
                 displayedError = displayedError,
                 recordingReliabilityWarning = recordingReliabilityWarning,
@@ -1415,7 +1428,7 @@ private fun FixCard(
             Text("Mock loc", modifier = Modifier.width(64.dp), style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(state.fix.mockLocation, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                fontWeight = FontWeight.SemiBold, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.End)
         }
         DashedSeparator()

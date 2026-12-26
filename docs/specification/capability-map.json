@@ -2712,6 +2712,14 @@
           "requirement_ids": ["ANDROID-MOCK-003"]
         },
         {
+          "pattern": "receiver/ublox-m8/src/main/kotlin/org/rtkcollector/receiver/ublox/UbloxStreamParser.kt",
+          "requirement_ids": ["ANDROID-MOCK-003"]
+        },
+        {
+          "pattern": "receiver/unicore-n4/src/main/kotlin/org/rtkcollector/receiver/unicore/Um980StreamParser.kt",
+          "requirement_ids": ["ANDROID-MOCK-003"]
+        },
+        {
           "pattern": "core/rtklib/src/main/kotlin/org/rtkcollector/core/rtklib/RtklibWorker.kt",
           "requirement_ids": ["ANDROID-MOCK-003"]
         },

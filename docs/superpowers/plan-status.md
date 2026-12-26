@@ -11,9 +11,11 @@ two added parser relations at `72b887b5...` still need approval. The service
 and dashboard are implemented in the work branch. Cached API 33 service tests
 reproduced the RC18 duplicate add and passed on the updated service, including
 RAWX playback with a fake native backend and a blocked mock-provider call.
-Astra xhigh passed the last epoch/covariance repair. A follow-up audit found
-an Off-to-On device replay case; its repair, updated assurance, hosted API 29
-and native checks, plus layout and device checks, remain. RC19 is not published.
+Astra xhigh passed the epoch/covariance and Off-to-On replay repairs. Both
+receiver-route replay regressions reproduced on the prior code and pass on
+the update. APK assembly waits for unit tests in CI. Current assurance,
+hosted API 29 and native checks, plus layout and device checks, remain.
+RC19 is not published.
 
 ## USB presence and read-only firmware (2026-12-26)
 

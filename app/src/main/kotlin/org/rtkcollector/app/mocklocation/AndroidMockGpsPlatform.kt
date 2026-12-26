@@ -57,13 +57,13 @@ internal class AndroidMockGpsPlatform(private val app: Context) : MockGpsPlatfor
     }
 
     override fun remove() {
-        val locationManager = requireManager()
+        val locationManager = manager ?: throw MockGpsNotApplied(IllegalStateException("Location service unavailable"))
         try {
             locationManager.removeTestProvider(GPS_PROVIDER)
         } catch (error: IllegalArgumentException) {
             // Legacy GPS removal rejects a real or absent provider; never remove a real provider.
             if (Build.VERSION.SDK_INT > Build.VERSION_CODES.Q) throw error
-            checkAuthorized()
+            checkMutationOutcome()
             return
         }
         checkMutationOutcome()
@@ -71,7 +71,7 @@ internal class AndroidMockGpsPlatform(private val app: Context) : MockGpsPlatfor
 
     override fun publish(update: MockLocationUpdate) {
         sink.publish(update)
-        checkAuthorized()
+        checkMutationOutcome()
     }
 
     private fun requireManager() = checkNotNull(manager) { "Location service unavailable" }

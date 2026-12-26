@@ -30,7 +30,7 @@ class MockGpsController(
         val enabled get() = !retired && request?.enabled == true
     }
 
-    private class Fix(val target: Target, val receivedMs: Long, val update: MockLocationUpdate)
+    private class Fix(val target: Target, val receivedMs: Long, val update: MockLocationUpdate, val observationId: Long)
     private class Recovery(val target: Target, val action: MockGpsRecoveryAction, val token: Long)
     private class Command(val recovery: Recovery, val confirmed: Boolean)
 
@@ -46,7 +46,6 @@ class MockGpsController(
     private var latest = MockGpsStatus(null, null, MockGpsPhase.PENDING)
 
     // Worker-only state. Ownership includes partial setup and is independent of request and publisher state.
-    private enum class Unknown { PRIOR_PROCESS, POSSIBLE_CONFLICT, AMBIGUOUS }
     private class Registration(val lease: Long) {
         var enabled = false
         var retiring = false
@@ -74,7 +73,7 @@ class MockGpsController(
     private var activeLease = -1L
     private var activeCadence = -1L
     private var initialized = false
-    private var unknown: Unknown? = null
+    private var resetRequired = false
     private var resetAttemptLease: Long? = null
     private var registration: Registration? = null
     private var clearMarker = false
@@ -87,6 +86,8 @@ class MockGpsController(
     private var intervalMs: Long? = null
     private var lastPublishedReceipt: Long? = null
     private var retryFix: Fix? = null
+    // Independent of metrics and cadence: Android might have injected these observations.
+    private val possiblySent = mutableMapOf<Long, Long>()
     private var timer: MockGpsScheduledTask? = null
     private var wakeAt: Long? = null
 
@@ -130,14 +131,24 @@ class MockGpsController(
 
     fun status(): MockGpsStatus = synchronized(lock) { latest }
 
-    /** The caller qualifies stream provenance and observation identity; this mailbox keeps only the latest offer. */
-    fun offer(sessionId: String, revision: Long, receivedMs: Long, update: MockLocationUpdate): Boolean =
+    /**
+     * The caller qualifies provenance and keeps an observation's original receipt and identity stable
+     * across re-selection. An explicit identity must be distinct for different observations in the
+     * freshness window, including across sources.
+     */
+    fun offer(
+        sessionId: String,
+        revision: Long,
+        receivedMs: Long,
+        update: MockLocationUpdate,
+        observationId: Long = receivedMs,
+    ): Boolean =
         synchronized(lock) {
             val work = target
             val request = work.request ?: return false
             if (!work.enabled || request.sessionId != sessionId || request.revision != revision) return false
             if (!timerPending && !enqueueLocked()) return false
-            offered = Fix(work, receivedMs, update)
+            offered = Fix(work, receivedMs, update, observationId)
             true
         }
 
@@ -211,7 +222,7 @@ class MockGpsController(
                 return
             }
             try {
-                if (marker.isPending()) unknown = Unknown.PRIOR_PROCESS
+                resetRequired = marker.isPending()
                 initialized = true
                 setup.reset()
             } catch (_: Exception) {
@@ -237,7 +248,7 @@ class MockGpsController(
         registration?.let { if (!work.enabled || it.lease != work.lease) it.retiring = true }
         if (!finishCleanup(work) || !current(work)) return
 
-        if (unknown != null) {
+        if (resetRequired) {
             reportUnknown(work)
             return
         }
@@ -268,22 +279,24 @@ class MockGpsController(
                 failSetup(work, MockGpsAddNotRegistered(), MockGpsIssue.MARKER)
                 return false
             }
+            var addStarted = false
             try {
                 if (current(work)) authorize()
                 if (!current(work)) {
                     clearMarker = true
                     return false
                 }
+                addStarted = true
                 platform.add()
                 // A late successful add belongs to the old lease. Never drop its retirement obligation.
                 registration = Registration(work.lease)
                 setup.reset()
             } catch (_: MockGpsPossibleConflict) {
-                unknown = Unknown.POSSIBLE_CONFLICT
+                resetRequired = true
                 reportUnknown(work)
                 return false
             } catch (error: Exception) {
-                if (error is SecurityException || error is MockGpsAddNotRegistered) {
+                if (!addStarted || error is MockGpsNotApplied || error is MockGpsAddNotRegistered) {
                     clearMarker = true
                     if (finishCleanup(work)) {
                         failSetup(work, error, MockGpsIssue.ADD, retryable = resetAttemptLease != work.lease)
@@ -291,8 +304,8 @@ class MockGpsController(
                         setup.fail(nowMs(), setupIssue(error, MockGpsIssue.ADD), retryable = false)
                     }
                 } else {
-                    unknown = Unknown.AMBIGUOUS
-                    reportUnknown(work)
+                    resetRequired = true
+                    reportUnknown(work, setupIssue(error, MockGpsIssue.OWNERSHIP_UNCERTAIN))
                 }
                 return false
             }
@@ -307,7 +320,7 @@ class MockGpsController(
             owned.enabled = true
             setup.reset()
         } catch (error: Exception) {
-            setup.fail(nowMs(), setupIssue(error, MockGpsIssue.ENABLE), retryable = error !is SecurityException)
+            setup.fail(nowMs(), setupIssue(error, MockGpsIssue.ENABLE), retryable = !permissionFailure(error))
             if (setup.exhausted) {
                 owned.retiring = true
                 if (!finishCleanup(work)) return false
@@ -333,6 +346,7 @@ class MockGpsController(
         // Retirement is bound to the tracked registration, not to the newest request. Even if that
         // request changes during either call, no other worker can add a replacement before removal.
         if (owned != null) {
+            var removeStarted = false
             try {
                 if (!owned.disableAttempted) {
                     authorize()
@@ -344,19 +358,22 @@ class MockGpsController(
                     }
                 }
                 authorize()
+                removeStarted = true
                 platform.remove()
                 registration = null
                 clearMarker = true
                 cleanup.reset()
-            } catch (_: MockGpsUncertainMutation) {
-                registration = null
-                unknown = Unknown.AMBIGUOUS
-                cleanup.reset()
-                reportUnknown(work)
-                return false
             } catch (error: Exception) {
-                cleanup.fail(nowMs(), setupIssue(error, MockGpsIssue.REMOVE), retryable = error !is SecurityException)
-                reportCleanup(work)
+                if (removeStarted && error !is MockGpsNotApplied) {
+                    // A retry by name could remove somebody else's replacement after a lost response.
+                    registration = null
+                    resetRequired = true
+                    cleanup.reset()
+                    reportUnknown(work, setupIssue(error, MockGpsIssue.OWNERSHIP_UNCERTAIN))
+                } else {
+                    cleanup.fail(nowMs(), setupIssue(error, MockGpsIssue.REMOVE), retryable = !permissionFailure(error))
+                    reportCleanup(work)
+                }
                 return false
             }
         }
@@ -373,7 +390,7 @@ class MockGpsController(
     }
 
     private fun resetUnknown(work: Target): Boolean {
-        if (unknown == null || unknown == Unknown.AMBIGUOUS || resetAttemptLease == work.lease) return false
+        if (!resetRequired || resetAttemptLease == work.lease) return false
         try {
             authorize()
         } catch (error: Exception) {
@@ -384,7 +401,7 @@ class MockGpsController(
         resetAttemptLease = work.lease
         try {
             platform.remove()
-            unknown = null
+            resetRequired = false
             clearMarker = true
             return finishCleanup(work)
         } catch (error: Exception) {
@@ -408,10 +425,13 @@ class MockGpsController(
             if (target !== work) null else offered.also { offered = null }
         }
         retryFix = null
-        if (fix == null || !fresh(fix)) {
+        possiblySent.entries.removeAll { it.value < now }
+        // Never evict a live entry to make room: even rapid Off/On must not make an old fix eligible.
+        if (fix == null || !fresh(fix) || fix.observationId in possiblySent || possiblySent.size >= MAX_POSSIBLY_SENT) {
             reportCadence(work)
             return
         }
+        var publishStarted = false
         try {
             if (!current(work)) return
             authorize()
@@ -420,6 +440,7 @@ class MockGpsController(
                 reportCadence(work)
                 return
             }
+            publishStarted = true
             platform.publish(fix.update)
             publishing.reset()
             val completed = nowMs()
@@ -431,14 +452,16 @@ class MockGpsController(
                 reportCadence(work)
             }
         } catch (error: Exception) {
+            val uncertain = publishStarted && error !is MockGpsNotApplied
+            if (uncertain) possiblySent[fix.observationId] = nowMs() + MAX_AGE_MS
             clearMetrics()
-            if (error is SecurityException) {
+            if (permissionFailure(error)) {
                 setup.fail(nowMs(), MockGpsIssue.PERMISSION, retryable = false)
                 checkNotNull(registration).retiring = true
                 if (finishCleanup(work)) reportSetupFailure(work)
             } else {
                 publishing.fail(nowMs(), MockGpsIssue.PUBLISH, retryable = true)
-                if (!publishing.exhausted && current(work)) retryFix = fix
+                if (!uncertain && !publishing.exhausted && current(work)) retryFix = fix
                 report(work, MockGpsPhase.FAILED, publishing.issue)
             }
         }
@@ -475,12 +498,17 @@ class MockGpsController(
     }
 
     private fun failSetup(work: Target, error: Exception, issue: MockGpsIssue, retryable: Boolean = true) {
-        setup.fail(nowMs(), setupIssue(error, issue), retryable && error !is SecurityException)
+        setup.fail(nowMs(), setupIssue(error, issue), retryable && !permissionFailure(error))
         reportSetupFailure(work)
     }
 
     private fun setupIssue(error: Exception, fallback: MockGpsIssue) =
-        if (error is SecurityException) MockGpsIssue.PERMISSION else fallback
+        if (permissionFailure(error)) MockGpsIssue.PERMISSION else fallback
+
+    private fun permissionFailure(error: Exception) = when (error) {
+        is MockGpsNotApplied, is MockGpsUncertainMutation -> error.cause is SecurityException
+        else -> error is SecurityException
+    }
 
     private fun reportSetupFailure(work: Target) {
         setup.due?.let(::wake)
@@ -496,8 +524,7 @@ class MockGpsController(
     }
 
     private fun reportUnknown(work: Target, issue: MockGpsIssue = MockGpsIssue.OWNERSHIP_UNCERTAIN) {
-        if (unknown == Unknown.AMBIGUOUS) report(work, MockGpsPhase.CLEANUP_PENDING, issue)
-        else report(
+        report(
             work, MockGpsPhase.RESET_REQUIRED, issue,
             action = MockGpsRecoveryAction.RESET.takeIf { resetAttemptLease != work.lease },
         )
@@ -543,5 +570,6 @@ class MockGpsController(
         val SUPPORTED_RATES = setOf(1, 2, 5, 10)
         const val RETRY_MS = 1000L
         const val MAX_AGE_MS = 5000L
+        const val MAX_POSSIBLY_SENT = 64
     }
 }

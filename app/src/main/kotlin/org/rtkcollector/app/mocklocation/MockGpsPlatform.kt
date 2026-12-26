@@ -1,5 +1,6 @@
 package org.rtkcollector.app.mocklocation
 
+/** Once invoked, add, remove and publish failures are uncertain unless explicitly classified. */
 interface MockGpsPlatform : MockLocationSink {
     fun authorized(): Boolean
     fun add()
@@ -14,6 +15,9 @@ internal class MockGpsPossibleConflict : IllegalArgumentException()
 
 /** A transient add failure known to have occurred before the platform could register GPS. */
 internal class MockGpsAddNotRegistered : IllegalStateException()
+
+/** A platform operation definitely did not apply, allowing a safe retry if otherwise eligible. */
+internal class MockGpsNotApplied(cause: Exception) : IllegalStateException(cause)
 
 /** A mutation returned without a reliably authorised outcome. */
 internal class MockGpsUncertainMutation(cause: Exception) : IllegalStateException(cause)

@@ -125,14 +125,16 @@ class AsyncAdvisoryFanout(
         start()
     }
 
-    override fun accept(bytes: ByteArray) {
+    override fun accept(bytes: ByteArray) = accept(bytes, generation())
+
+    /** The caller can bind the stamp to the particular runtime that performed the read. */
+    fun accept(bytes: ByteArray, generation: Long) {
         val accepted = synchronized(shutdownLock) {
             if (!accepting) {
                 return
             }
-            val stamp = generation()
             val received = elapsedMillis()
-            queue.offer(Chunk(bytes.copyOf(), received, droppedChunks.get(), stamp)).also {
+            queue.offer(Chunk(bytes.copyOf(), received, droppedChunks.get(), generation)).also {
                 if (!it) droppedChunks.incrementAndGet()
             }
         }

@@ -1,5 +1,33 @@
 package org.rtkcollector.app.recording
 
+import org.rtkcollector.app.mocklocation.MockGpsPhase
+import org.rtkcollector.app.mocklocation.MockGpsRequest
+import org.rtkcollector.app.mocklocation.MockGpsStatus
+
+/** Separate from receiver state, which has multiple capture and solver producers. */
+internal data class ScopedMockGpsStatus(
+    val request: MockGpsRequest? = null,
+    val generation: Long? = null,
+    val status: MockGpsStatus? = null,
+) {
+    val phase: MockGpsPhase
+        get() = status?.phase ?: if (request?.enabled == true) MockGpsPhase.PENDING else MockGpsPhase.OFF
+
+    fun transition() = copy(status = status?.copy(ageMs = null, intervalMs = status.intervalMs?.let { 0L }))
+
+    fun forScope(current: MockGpsRequest?, currentGeneration: Long?): ScopedMockGpsStatus {
+        if (request != current) return ScopedMockGpsStatus(current, currentGeneration)
+        if (generation == currentGeneration || status?.phase != MockGpsPhase.PUBLISHED) return this
+        return ScopedMockGpsStatus(current, currentGeneration, status.copy(
+            phase = MockGpsPhase.WAITING_FOR_FIX, intervalMs = null, ageMs = null,
+        ))
+    }
+}
+
+internal val MockGpsPhase.isIdleMockStatus: Boolean
+    get() = this == MockGpsPhase.OFF || this == MockGpsPhase.PENDING ||
+        this == MockGpsPhase.CLEANUP_PENDING || this == MockGpsPhase.RESET_REQUIRED
+
 enum class RecordingLifecycleState {
     IDLE,
     STARTING,
@@ -194,8 +222,6 @@ internal fun RecordingServiceState.applyBestSolutionDisplayDelta(
             bestSolutionSource = "n/a",
             bestSolutionFix = "n/a",
             bestSolutionAgeMs = null,
-            mockLocationState = delta.mockResult.name,
-            mockLocationLastIntervalMs = mockLocationLastIntervalMs,
             baseCandidateLatDeg = null,
             baseCandidateLonDeg = null,
             baseCandidateEllipsoidalHeightM = null,
@@ -214,7 +240,6 @@ internal fun RecordingServiceState.applyBestSolutionDisplayDelta(
         bestSolutionSource = delta.bestSolutionSource,
         bestSolutionFix = delta.bestSolutionFix,
         bestSolutionAgeMs = delta.bestSolutionAgeMs,
-        mockLocationState = delta.mockResult.name,
         latDeg = nextLatDeg,
         lonDeg = nextLonDeg,
         latLon = if (nextLatDeg != null && nextLonDeg != null) {

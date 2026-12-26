@@ -100,8 +100,12 @@ class RunningSetupConfiguration {
     }
 
     @Synchronized
-    fun updateMock(request: SetupPatchRequest, output: RecordingPolicyProfile): SetupPatchResult =
-        applyPatch(request, ActiveSetupOptionKey.RECORDING_OUTPUT) { snapshot ->
+    fun updateMock(
+        request: SetupPatchRequest,
+        output: RecordingPolicyProfile,
+        admit: (RunningSetupSnapshot) -> Boolean = { true },
+    ): SetupPatchResult =
+        applyPatch(request, ActiveSetupOptionKey.RECORDING_OUTPUT, admit) { snapshot ->
             output.validate()
             val before = snapshot.config.recording
             val owner = snapshot.recordingOutputProfile
@@ -128,6 +132,7 @@ class RunningSetupConfiguration {
     private fun applyPatch(
         request: SetupPatchRequest,
         key: ActiveSetupOptionKey,
+        admit: (RunningSetupSnapshot) -> Boolean = { true },
         change: (RunningSetupSnapshot) -> RunningSetupSnapshot,
     ): SetupPatchResult {
         val snapshot = active ?: return reject(request, "No recording configuration is active.")
@@ -143,6 +148,7 @@ class RunningSetupConfiguration {
             val updated = change(snapshot)
             updated.config.validateForStart()
             val next = updated.copy(revision = Math.addExact(snapshot.revision, 1L))
+            if (!admit(next)) return reject(request, "Mock GPS update could not be scheduled; retry or discard.")
             active = next
             SetupPatchResult.Accepted(next, request.requestId, request.selectionRevision).also {
                 acceptedRequests[request.requestId] = it

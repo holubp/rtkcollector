@@ -141,7 +141,6 @@ class RecordingServiceStateTest {
                 verticalAccuracyM = null,
                 satellitesUsed = 16,
                 satellitesInView = null,
-                mockResult = org.rtkcollector.app.mocklocation.MockLocationPublishResult.DISABLED,
             ),
             ubloxFrequency = previous.ubloxFrequency,
             formatLatLon = { lat, lon -> "%.1f, %.1f".format(java.util.Locale.US, lat, lon) },
@@ -193,7 +192,6 @@ class RecordingServiceStateTest {
                 verticalAccuracyM = null,
                 satellitesUsed = null,
                 satellitesInView = null,
-                mockResult = org.rtkcollector.app.mocklocation.MockLocationPublishResult.DISABLED,
             ),
             ubloxFrequency = previous.ubloxFrequency,
             formatLatLon = { lat, lon -> "%.1f, %.1f".format(java.util.Locale.US, lat, lon) },
@@ -246,7 +244,6 @@ class RecordingServiceStateTest {
                 verticalAccuracyM = null,
                 satellitesUsed = null,
                 satellitesInView = null,
-                mockResult = org.rtkcollector.app.mocklocation.MockLocationPublishResult.DISABLED,
             ),
             ubloxFrequency = previous.ubloxFrequency,
             formatLatLon = { lat, lon -> "%.1f, %.1f".format(java.util.Locale.US, lat, lon) },
@@ -282,7 +279,7 @@ class RecordingServiceStateTest {
 
     @Test
     fun `best solution delta propagates utc time`() {
-        val state = RecordingServiceState()
+        val state = RecordingServiceState(mockLocationState = "NOT_PERMITTED", lastError = "USB unavailable")
 
         val updated = state.applyBestSolutionDisplayDelta(
             delta = BestSolutionStateDelta(
@@ -298,7 +295,6 @@ class RecordingServiceStateTest {
                 satellitesUsed = 14,
                 satellitesInView = 18,
                 utcTime = "2026-06-19T21:00:48Z",
-                mockResult = org.rtkcollector.app.mocklocation.MockLocationPublishResult.PUBLISHED,
             ),
             ubloxFrequency = "Frequency RAWX/SFRBX/TM2/NAV-PVT/NAV-SAT/NAV-DOP/GGA -/-/-/-/-/-/- Hz",
             formatLatLon = { lat, lon -> "$lat, $lon" },
@@ -307,6 +303,8 @@ class RecordingServiceStateTest {
         )
 
         assertEquals("2026-06-19T21:00:48Z", updated.utcTime)
+        assertEquals(state.mockLocationState, updated.mockLocationState)
+        assertEquals(state.lastError, updated.lastError)
     }
 
     @Test

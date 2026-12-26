@@ -418,6 +418,10 @@ class RtklibWorker(
 
     private fun isAccepting(): Boolean = synchronized(monitor) { accepting }
 
+    /** Read the ordered mock slot without building a dashboard snapshot or entering native code. */
+    fun latestMockSolution(): RtklibSolutionSnapshot? =
+        synchronized(monitor) { latestMockSolution.takeIf { accepting } }
+
     override fun snapshot(): RtklibEngineSnapshot =
         synchronized(monitor) {
             RtklibEngineSnapshot(

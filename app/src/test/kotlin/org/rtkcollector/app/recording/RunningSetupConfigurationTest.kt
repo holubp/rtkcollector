@@ -151,6 +151,27 @@ class RunningSetupConfigurationTest {
     }
 
     @Test
+    fun rejectedAdmissionPreservesSnapshot() {
+        val authority = authority()
+        val before = requireNotNull(authority.snapshot())
+        val output = before.recordingOutputProfile.copy(enableMockLocation = true, mockLocationRateHz = 5)
+        var admissions = 0
+        val result = authority.updateMock(request(), output) { next ->
+            admissions++
+            assertEquals(before.revision + 1, next.revision)
+            assertEquals(before, authority.snapshot())
+            assertEquals(5, next.config.recording.mockLocationRateHz)
+            false
+        }
+        assertTrue(result is SetupPatchResult.Rejected)
+        assertEquals(1, admissions)
+        assertEquals(before, authority.snapshot())
+        assertTrue(authority.updateMock(request(id = "invalid-rate"), output.copy(mockLocationRateHz = 3)) {
+            throw AssertionError("Invalid rate must not reach admission")
+        } is SetupPatchResult.Rejected)
+    }
+
+    @Test
     fun `stop discards session authority and rejects delayed patches`() {
         val authority = authority()
         authority.stop("session")

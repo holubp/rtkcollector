@@ -254,9 +254,12 @@ open class RecordingSetupAuthority {
     }
 
     @Synchronized
-    fun acceptMock(token: String?): SetupBridgeReceipt? {
+    fun acceptMock(
+        token: String?,
+        admit: (RunningSetupSnapshot) -> Boolean = { true },
+    ): SetupBridgeReceipt? {
         val pending = staged.remove(token ?: return null) as? Pending.Mock ?: return null
-        return record(pending.request, running.updateMock(pending.request, pending.output))
+        return record(pending.request, running.updateMock(pending.request, pending.output, admit))
     }
 
     @Synchronized
@@ -310,8 +313,10 @@ open class RecordingSetupAuthority {
                 false, snapshot?.revision ?: -1L, request.selectionRevision,
                 snapshot?.profileIds?.toMap().orEmpty(), result.reason, snapshot?.settingsSetId)
         }
-        receipts[request.requestId] = receipt
-        if (receipts.size > MAX_RECEIPTS) receipts.remove(receipts.keys.first())
+        if (snapshot?.sessionId == request.sessionId) {
+            receipts[request.requestId] = receipt
+            if (receipts.size > MAX_RECEIPTS) receipts.remove(receipts.keys.first())
+        }
         return receipt
     }
 

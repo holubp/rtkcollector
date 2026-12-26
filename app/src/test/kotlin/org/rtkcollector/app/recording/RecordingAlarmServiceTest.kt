@@ -1214,6 +1214,7 @@ class RecordingAlarmServiceTest {
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class, StartupMockLocationShadow::class])
     fun `Stop during platform mock-provider acquisition cannot enable it after cancellation`() {
         val io = StartupIo("mock-provider"); startupIo = io
+        ReflectionHelpers.setStaticField(org.rtkcollector.app.mocklocation.ProcessMockGps::class.java, "owner", null)
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
         val service = controller.get()
         val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
@@ -1223,6 +1224,7 @@ class RecordingAlarmServiceTest {
                 recording = base.config.recording.copy(enableMockLocation = true),
                 profileBaud = 230400, serialBaud = 230400, initCommands = emptyList(),
                 baudSwitchCommands = emptyList(), modeCommands = emptyList(), shutdownCommands = emptyList()))
+        setMockAppOp(service, true)
         try {
             startWithUsb(service, snapshot)
             assertTrue(io.entered.await(10, TimeUnit.SECONDS))
@@ -1230,11 +1232,13 @@ class RecordingAlarmServiceTest {
             val before = System.nanoTime()
             controller.destroy()
             assertTrue(System.nanoTime() - before < TimeUnit.SECONDS.toNanos(2))
-            io.release.countDown()
             awaitStop(service)
-            assertEquals(0, io.lateMockEnables.get())
-            assertNull(field("mockLocationPublisher").get(service))
+            assertNull(field("mockSession").get(service))
             assertNull(field("captureThread").get(service))
+            assertEquals(1L, io.mockRemoved.count)
+            io.release.countDown()
+            assertTrue("late add must be retired", io.mockRemoved.await(5, TimeUnit.SECONDS))
+            assertEquals(0, io.lateMockEnables.get())
         } finally {
             io.release.countDown(); RecordingSetupBridge.stop(snapshot.sessionId); startupIo = null
         }
@@ -1273,7 +1277,7 @@ class RecordingAlarmServiceTest {
         field("startedSetupState").set(service, provenance); field("latestAcceptedSetupState").set(service, provenance)
     }
 
-    private fun awaitStop(service: RecordingForegroundService) {
+    internal fun awaitStop(service: RecordingForegroundService) {
         val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
         val stopping = field("stopping").get(service) as java.util.concurrent.atomic.AtomicBoolean
         while (stopping.get() && System.nanoTime() < until) {
@@ -1283,7 +1287,7 @@ class RecordingAlarmServiceTest {
         assertFalse("recording did not finish cleanup", stopping.get())
     }
 
-    private fun startWithUsb(service: RecordingForegroundService, snapshot: RunningSetupSnapshot) {
+    internal fun startWithUsb(service: RecordingForegroundService, snapshot: RunningSetupSnapshot) {
         val device = testUsbDevice(service)
         val token = RecordingSetupBridge.stageStart(snapshot)
         service.onStartCommand(Intent(service, RecordingForegroundService::class.java)
@@ -1334,6 +1338,7 @@ class RecordingAlarmServiceTest {
         @Volatile var failOpenArtifact: String? = null
         @Volatile var canceled = false
         val lateMockEnables = java.util.concurrent.atomic.AtomicInteger()
+        val mockRemoved = CountDownLatch(1)
         @Volatile var sessionUri: String? = null
         fun block() {
             entered.countDown()
@@ -1450,10 +1455,20 @@ class RecordingAlarmServiceTest {
         @Implementation fun setTestProviderEnabled(provider: String, enabled: Boolean) {
             startupIo?.let { if (enabled && it.canceled) it.lateMockEnables.incrementAndGet() }
         }
-        @Implementation fun removeTestProvider(provider: String) = Unit
+        @Implementation fun removeTestProvider(provider: String) { startupIo?.mockRemoved?.countDown() }
     }
 
-    companion object { @JvmField var startupIo: StartupIo? = null }
+    companion object {
+        @JvmField var startupIo: StartupIo? = null
+
+        internal fun setMockAppOp(context: Context, allowed: Boolean) {
+            val app = context.applicationContext
+            val ops = requireNotNull(app.getSystemService(android.app.AppOpsManager::class.java))
+            val mode = if (allowed) android.app.AppOpsManager.MODE_ALLOWED else android.app.AppOpsManager.MODE_IGNORED
+            shadowOf(ops).setMode(android.app.AppOpsManager.OPSTR_MOCK_LOCATION, android.os.Process.myUid(), app.packageName, mode)
+            assertEquals(mode, ops.checkOpNoThrow(android.app.AppOpsManager.OPSTR_MOCK_LOCATION, android.os.Process.myUid(), app.packageName))
+        }
+    }
 
     @Test fun `Stop retains partial startup writers until its producer exits without interruption`() {
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()

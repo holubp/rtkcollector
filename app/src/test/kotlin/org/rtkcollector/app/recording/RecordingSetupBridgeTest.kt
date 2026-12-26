@@ -289,7 +289,7 @@ class RecordingSetupBridgeTest {
         assertEquals("caster", current.casterRestrictionId)
         val rejected = bridge.acceptMock(bridge.stageMockUpdate(
             SetupPatchRequest("locked", "session", 0, 1), "set", output().copy(enableMockLocation = true),
-        ))
+        )) { throw AssertionError("Locked option must not reach admission") }
         assertFalse(rejected?.accepted ?: true)
         assertEquals(current, bridge.current())
     }
@@ -436,6 +436,34 @@ class RecordingSetupBridgeTest {
         assertEquals(derived, bridge.current()?.recordingOutputProfile)
         assertTrue(bridge.current()?.mockEnabled == true)
         assertEquals(5, bridge.current()?.mockRateHz)
+    }
+
+    @Test
+    fun `lost mock receipt reconciles without readmitting a replay or changing source`() {
+        val bridge = RecordingSetupAuthority()
+        bridge.acceptStart(bridge.stageStart(snapshot()))
+        val request = SetupPatchRequest("mock", "session", 0, 3)
+        val derived = output().copy(id = "derived", enableMockLocation = true, mockLocationRateHz = 5)
+        val token = bridge.stageMockUpdate(request, "set", derived)
+        var admits = 0
+        bridge.acceptMock(token) { admits++; true }
+        assertNull(bridge.acceptMock(token) { error("Repeated token") })
+        val accepted = requireNotNull(bridge.result(request.requestId))
+        assertTrue(accepted.accepted)
+        assertEquals(accepted.revision, bridge.current()?.revision)
+        assertEquals(derived, bridge.currentOutputProfile())
+        assertTrue(requireNotNull(bridge.acceptSource(bridge.stageSourceUpdate(
+            request.copy(requestId = "source", expectedRevision = accepted.revision),
+            "set", source(), caster(), null,
+        ))).accepted)
+        assertEquals(accepted, bridge.acceptMock(bridge.stageMockUpdate(request, "set", derived)) {
+            error("Accepted request must be idempotent after a source-only revision")
+        })
+        assertEquals("next-source", bridge.current()?.profileIds?.get(ActiveSetupOptionKey.NTRIP_MOUNTPOINT))
+        val obsolete = bridge.stageMockUpdate(request.copy(sessionId = "obsolete"), "set", derived)
+        assertFalse(requireNotNull(bridge.acceptMock(obsolete) { throw AssertionError("Obsolete session") }).accepted)
+        assertEquals(accepted, bridge.result(request.requestId))
+        assertEquals(1, admits)
     }
 
     companion object {

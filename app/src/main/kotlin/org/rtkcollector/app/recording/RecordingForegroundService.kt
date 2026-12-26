@@ -34,10 +34,13 @@ import org.rtkcollector.app.diagnostics.RuntimeDiagnosticRecord
 import org.rtkcollector.app.diagnostics.RuntimeDiagnostics
 import org.rtkcollector.app.diagnostics.DiagnosticLevel
 import org.rtkcollector.app.diagnostics.SessionDiagnostics
-import org.rtkcollector.app.mocklocation.AndroidMockLocationSink
-import org.rtkcollector.app.mocklocation.MockLocationPublishResult
-import org.rtkcollector.app.mocklocation.MockLocationPublisher
-import org.rtkcollector.app.mocklocation.mockLocationSetupFailureMessage
+import org.rtkcollector.app.mocklocation.MockFixFeed
+import org.rtkcollector.app.mocklocation.MockGpsController
+import org.rtkcollector.app.mocklocation.MockGpsPhase
+import org.rtkcollector.app.mocklocation.MockGpsRequest
+import org.rtkcollector.app.mocklocation.MockGpsStatus
+import org.rtkcollector.app.mocklocation.MockRoverEpochs
+import org.rtkcollector.app.mocklocation.ProcessMockGps
 import org.rtkcollector.app.profile.RecordingPolicyProfile
 import org.rtkcollector.app.profile.ExportStorage
 import org.rtkcollector.app.profile.ActiveSetupOptionKey
@@ -447,19 +450,15 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     @Volatile private var routineNotificationDelivery: RecordingNotificationDelivery? = null
     @Volatile
     private var activeReceiverFamily: String = ""
-    private val bestSolutionExecutor: java.util.concurrent.ScheduledExecutorService =
+    private val mockObserver: java.util.concurrent.ScheduledExecutorService =
         java.util.concurrent.Executors.newSingleThreadScheduledExecutor { runnable ->
-            Thread(runnable, "rtkcollector-best").apply { isDaemon = true }
+            Thread(runnable, "rtkcollector-mock-observer").apply { isDaemon = true }
         }
-    private var bestSolutionTicker: java.util.concurrent.ScheduledFuture<*>? = null
-    private var lastMockPublishedAt: Long? = null
-    private var lastMockPublishedIdentity: String? = null
-    private var lastMockPublishWallClockAtMillis: Long? = null
-    private var previousMockResult: org.rtkcollector.app.mocklocation.MockLocationPublishResult? = null
-    private var mockLocationRequested: Boolean = false
-    private var mockLocationRateHz: Int = RecordingPolicyProfile.DEFAULT_MOCK_LOCATION_RATE_HZ
+    private lateinit var mockGps: MockGpsController
+    private val mockAdmissionLock = Any()
+    @Volatile private var mockSession: RecordingMockSession? = null
+    @Volatile private var cachedMockStatus = ScopedMockGpsStatus()
     private var screenSolutionPolicy: SolutionSourcePolicy = SolutionSourcePolicy.AUTO_BEST
-    private var mockSolutionPolicy: SolutionSourcePolicy = SolutionSourcePolicy.AUTO_BEST
     private var ubloxStreamParser = UbloxStreamParser()
     private var ubloxFrequencyTracker = UbloxMessageFrequencyTracker()
     private var lastUbloxNavSatAtMillis: Long? = null
@@ -468,7 +467,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private var sharedNmeaGgaParser: NmeaGgaParser = NmeaGgaParser()
     private val solutionCandidates =
         java.util.concurrent.ConcurrentHashMap<String, org.rtkcollector.core.solution.SolutionCandidate>()
-    private var mockLocationPublisher: MockLocationPublisher? = null
     private val coordinateAveragingController = CoordinateAveragingController()
     private val recordingHealthMonitor = RecordingHealthMonitor()
 
@@ -515,6 +513,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             usbConsent.detached(device.deviceId)
             if (running.get() && usbIdentity.matches(device.deviceId)) {
                 usbReadFence.detached {
+                    mockSession?.disconnect()
                     usbRecoveryNeeded.set(true)
                     alarmReceiverLost.set(true)
                     state = state.copy(rawRecordingActive = false)
@@ -568,6 +567,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     override fun onCreate() {
         super.onCreate()
+        mockGps = ProcessMockGps.controller(this)
+        mockObserver.scheduleWithFixedDelay(
+            { runCatching { observeMockGps() } }, 0, 100, java.util.concurrent.TimeUnit.MILLISECONDS,
+        )
         createNotificationChannel()
         routineNotificationDelivery = runCatching { RecordingNotificationRuntime.get(this) }.getOrNull()
         diagnosticSubscription = diagnosticsSettings.observeChanges { refreshDiagnostics() }
@@ -620,6 +623,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 if (!confirmed && !transition && !terminalAlarm) return START_NOT_STICKY
                 if (!intent.hasExtra(AlarmActions.GENERATION) || intent.getLongExtra(AlarmActions.GENERATION, -1) == alarmGeneration ||
                     alarmGeneration < 0 && !alarmOwnsRecording()) {
+                    retireMockSession()
                     if (alarmGeneration < 0) {
                         alarmGeneration = alarmGenerationSequence.incrementAndGet()
                         alarmBroadcast = AlarmBroadcastSnapshot(generation = alarmGeneration)
@@ -670,9 +674,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         if (alarmUsbRegistered) runCatching { unregisterReceiver(alarmUsbReceiver) }
         if (usbPermissionRegistered) runCatching { unregisterReceiver(usbPermissionReceiver) }
         usbPermissionIntent?.cancel()
-        bestSolutionTicker?.cancel(false)
-        bestSolutionTicker = null
-        bestSolutionExecutor.shutdownNow()
+        mockObserver.shutdownNow()
         diagnosticSubscription?.close()
         diagnosticSubscription = null
         debugTicker?.cancel(false)
@@ -1114,7 +1116,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             um980Mode = "n/a",
             ubloxFrequency = DEFAULT_UBLOX_FREQUENCY_DISPLAY,
         ).clearBestSolutionFields(
-            mockLocationState = "Disabled",
             ubloxFrequency = DEFAULT_UBLOX_FREQUENCY_DISPLAY,
         )
         broadcastState()
@@ -1127,6 +1128,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 AlarmForegroundPolicy.types(recordingOwnsService = true, audioEnabled = false))
             else startForeground(NOTIFICATION_ID, notification(lastNotificationText))
             acquireWakeLock()
+            beginMockSession(snapshot)
             val admitted = startupOwner.start(snapshot.sessionId,
                 initialize = { lease -> initializeRecording(intent, snapshot, lease) },
                 failed = ::reportStartupFailure)
@@ -1138,6 +1140,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun reportStartupFailure(lease: RecordingStartupLease, error: Throwable) {
         if (error is ReceiverOperationCancelledException) return
+        retireMockSession(lease.sessionId)
         val cleanupIssues = failureCleanupIssues(error)
         val storageFailure = error as? RawRecordingStorageException
         // Retain facts before the worker releases its barrier, not in a queued UI callback.
@@ -1190,13 +1193,15 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun initializeRecording(intent: Intent, snapshot: RunningSetupSnapshot, lease: RecordingStartupLease) {
         requireStartup(lease)
+        val mock = mockSession?.takeIf { it.initial.sessionId == snapshot.sessionId }
+        val firstRead = mock?.newReadStamp()
         if (!startupOwner.publish(lease) { sessionCancellation = lease.cancellation }) return
         startupStage(lease, "accepted")
             val usbDevice = intent.usbDevice() ?: error("No USB device supplied.")
             if (!startupOwner.publish(lease) {
+                usbRecoveryNeeded.set(false)
                 usbIdentity.begin(usbDevice.deviceId).also { usbConsent.begin(it.generation) }
                 usbConsent.observe(usbDevice.deviceId)
-                usbRecoveryNeeded.set(false)
                 usbRecoveryStage = null
             }) return
             val usbManager = getSystemService(USB_SERVICE) as UsbManager
@@ -1404,6 +1409,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             activeTargetBaud = serialBaud
             activeUsbVid = usbDevice.vendorId
             activeUsbPid = usbDevice.productId
+            solutionCandidates.clear()
+            ubloxStreamParser = UbloxStreamParser()
+            ubloxFrequencyTracker = UbloxMessageFrequencyTracker()
+            sharedNmeaGgaParser = NmeaGgaParser()
+            screenSolutionPolicy = intent.solutionSourcePolicyExtra(EXTRA_SOLUTION_SCREEN_POLICY)
+            val mockRead = MockAdvisoryRead(mock)
             val advisoryDelegate = buildAdvisoryFanout(
                     sessionWriters = sessionWriters,
                     eventSink = eventSink,
@@ -1416,6 +1427,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     ),
                     exportJsonSolution = intent.getBooleanExtra(EXTRA_EXPORT_JSON_SOLUTION, true),
                     casterUploadController = uploadController,
+                    mockRead = mockRead,
                 )
             lateinit var asyncAdvisoryFanout: AsyncAdvisoryFanout
             if (!startupOwner.publish(lease) {
@@ -1427,6 +1439,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         advisoryDelegate.discardPartialFrames()
                     },
                     onProcessing = recordingHealthMonitor::recordReceiverProtocolBytes,
+                    onChunk = mockRead::beginChunk,
                 )
                 advisoryFanout = asyncAdvisoryFanout
             }) return
@@ -1434,21 +1447,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 transport = usbTransport,
                 recorder = recorder,
                 eventSink = eventSink,
-                advisoryFanout = asyncAdvisoryFanout,
+                advisoryFanout = { bytes -> asyncAdvisoryFanout.accept(bytes, firstRead?.stamp() ?: 0L) },
             )
             runtime = captureRuntime
             requireStartup(lease)
 
-            solutionCandidates.clear()
-            ubloxStreamParser = UbloxStreamParser()
-            ubloxFrequencyTracker = UbloxMessageFrequencyTracker()
-            sharedNmeaGgaParser = NmeaGgaParser()
-            val enableMockLocation = intent.getBooleanExtra(EXTRA_ENABLE_MOCK_LOCATION, false)
-            mockLocationRequested = enableMockLocation
-            mockLocationRateHz = intent.mockLocationRateHz()
-            screenSolutionPolicy = intent.solutionSourcePolicyExtra(EXTRA_SOLUTION_SCREEN_POLICY)
-            mockSolutionPolicy = intent.solutionSourcePolicyExtra(EXTRA_SOLUTION_MOCK_POLICY)
-            configureMockLocation(enableMockLocation, lease)
             val configuredMode = Um980ModeParser.configuredMode(
                 (initCommands + baudSwitchCommands + modeCommands).joinToString("\n"),
             )
@@ -1463,8 +1466,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             requireStartup(lease)
             executeBaudTransition(baudPlan, captureRuntime, usbTransport,
                 onStage = { startupStage(lease, it) })
-            requireStartup(lease)
-            activeSerialBaud = serialBaud
+            if (!startupOwner.publish(lease) {
+                activeSerialBaud = serialBaud
+                firstRead?.promote()
+            }) return
             casterUploadConfig?.let { config ->
                 if (!startupOwner.publish(lease) { uploadController?.start(config) }) return
                 eventSink.recordEvent(
@@ -1519,7 +1524,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 rawRecordingActive = true,
                 correctionsActive = false,
                 um980Mode = configuredMode?.let { "Commanded $it" } ?: "n/a",
-                mockLocationRateHz = mockLocationRateHz,
             ) }) return
             ntripRateWindowStartedAtMillis = System.currentTimeMillis()
             ntripRateWindowCorrectionBytes = 0L
@@ -1527,12 +1531,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             activeWorkflowUsesNtrip = workflowUsesNtrip
             activeNtripSendToReceiver = intent.getBooleanExtra(EXTRA_NTRIP_SEND_TO_RECEIVER, true)
             broadcastState()
-
-            lastMockPublishedAt = null
-            lastMockPublishedIdentity = null
-            lastMockPublishWallClockAtMillis = null
-            previousMockResult = null
-            if (!startupOwner.publish(lease) { startBestSolutionTicker() }) return
 
             val startedCaptureThread = Thread(
                 {
@@ -1559,6 +1557,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     private fun failRecordingStart(error: Throwable) {
+            retireMockSession()
             activeSatelliteTelemetry = SatelliteTelemetryCapability.NONE
             activeSatelliteTelemetryObserved = false
             val startErrorCategory = if (
@@ -1670,13 +1669,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     private fun handleCaptureReadOrRawFlushFailure(failure: Throwable, recorder: SessionRawRecorder) {
+        mockSession?.disconnect()
         if (stopForFatalRawStorageFailure(failure)) return
         if (!running.get()) return
-        usbReadFence.detached {
-            alarmReceiverLost.set(true)
-            usbRecoveryNeeded.set(true)
-            raiseReceiverLossAlarm("USB capture unavailable; reconnecting.")
-        }
+        markUsbReadLoss()
         try {
             synchronized(runtimeLock) {
                 recorder.flushRawNow(SystemClock.elapsedRealtime())
@@ -1707,6 +1703,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         runCatching { broadcastState() }
         if (running.get() && !tryReconnectUsb(recorder) && running.get()) {
             sessionCancellation.awaitDelay(1_000)
+        }
+    }
+
+    private fun markUsbReadLoss() {
+        usbReadFence.detached {
+            alarmReceiverLost.set(true)
+            usbRecoveryNeeded.set(true)
+            raiseReceiverLossAlarm("USB capture unavailable; reconnecting.")
         }
     }
 
@@ -1765,6 +1769,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             val pid = activeUsbPid ?: return@attempt false
             val eventSink = activeEventSink ?: return@attempt false
             val fanout = advisoryFanout ?: return@attempt false
+            val reconnectRevision = usbReadFence.beforeRead()
+            val resumedRead = mockSession?.newReadStamp()
             val usbManager = getSystemService(USB_SERVICE) as UsbManager
             val candidates = usbManager.deviceList.values.filter { candidate ->
                 candidate.vendorId == vid && candidate.productId == pid
@@ -1805,19 +1811,24 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     reconnectTransport = usbTransport
                     var promoted = false
                     try {
-                        val captureRuntime = CaptureRuntime(usbTransport, recorder, eventSink, fanout)
+                        val captureRuntime = CaptureRuntime(usbTransport, recorder, eventSink, { bytes ->
+                            fanout.accept(bytes, resumedRead?.stamp() ?: 0L)
+                        })
                         val current = { running.get() && usbIdentity.isCurrent(lease) && reconnectTransport === usbTransport }
                         captureRuntime.open()
                         check(current()) { "Recording stopped during USB reconnect." }
                         executeBaudTransition(plan, captureRuntime, usbTransport, current)
                         check(current()) { "Recording stopped during USB reconnect." }
-                        promoted = usbIdentity.promote(lease, device.deviceId) {
-                            activeSerialBaud = activeTargetBaud
-                            transport = usbTransport
-                            runtime = captureRuntime
-                            receiverAlarmRecovery.reopened(plan.steps.any { it is Um980BaudStep.SendCommands },
-                                SystemClock.elapsedRealtime())
-                            usbRecoveryNeeded.set(false)
+                        usbReadFence.publish(reconnectRevision, running::get) {
+                            promoted = usbIdentity.promote(lease, device.deviceId) {
+                                activeSerialBaud = activeTargetBaud
+                                transport = usbTransport
+                                runtime = captureRuntime
+                                resumedRead?.promote()
+                                receiverAlarmRecovery.reopened(plan.steps.any { it is Um980BaudStep.SendCommands },
+                                    SystemClock.elapsedRealtime())
+                                usbRecoveryNeeded.set(false)
+                            }
                         }
                         check(promoted) { "Recording stopped during USB promotion." }
                     } finally {
@@ -2262,6 +2273,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             if (!recordingHealthMonitor.isCurrent(event)) return@forEach
             when (event) {
                 is RecordingHealthEvent.ReceiverRxStalled -> {
+                    mockSession?.disconnect()
                     alarmReceiverLost.set(true)
                     raiseReceiverLossAlarm("No receiver bytes; reconnecting.")
                     val message = "USB receiver produced no bytes for ${event.staleForMillis / 1000}s; reconnecting."
@@ -2292,6 +2304,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     updateForegroundNotification(force = true)
                 }
                 is RecordingHealthEvent.ReceiverProtocolStalled -> {
+                    mockSession?.disconnect()
                     alarmProtocolLost.set(true)
                     raiseAlarm(RecordingAlarmEvidence.PROTOCOL, "Receiver protocol unavailable; raw bytes continue to be stored.")
                     val message = "Receiver bytes are arriving but no valid ${event.receiverFamily} protocol frames " +
@@ -2704,43 +2717,69 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     private fun updateMockLocation(intent: Intent) {
-        if (!running.get() || activeRecorder == null) {
-            rejectUnstagedSetupUpdate()
-            return
-        }
-        val previousRevision = RecordingSetupBridge.current()?.revision
-        val receipt = RecordingSetupBridge.acceptMock(intent.getStringExtra(EXTRA_SETUP_TOKEN))
-        if (receipt == null || !receipt.accepted) {
-            lastSetupReceipt = receipt
-            rejectUnstagedSetupUpdate(receipt?.message)
-            return
-        }
-        if (!shouldApplySetupReceipt(previousRevision, receipt)) {
-            lastSetupReceipt = receipt
-            broadcastState()
-            return
-        }
-        val snapshot = RecordingSetupBridge.serviceSnapshot(receipt.sessionId) ?: run {
-            rejectUnstagedSetupUpdate()
-            return
+        val receipt = RecordingSetupBridge.acceptMock(intent.getStringExtra(EXTRA_SETUP_TOKEN)) { snapshot ->
+            synchronized(mockAdmissionLock) {
+                val session = mockSession
+                running.get() && !stopping.get() && !alarmDestroyed &&
+                    state.lifecycle == RecordingLifecycleState.RECORDING &&
+                    session?.initial?.sessionId == snapshot.sessionId && session.admit(snapshot.mockRequest())
+            }
         }
         lastSetupReceipt = receipt
-        latestAcceptedSetupState = RecordingSetupBridge.current()
-        mockLocationRequested = snapshot.config.recording.enableMockLocation
-        mockLocationRateHz = snapshot.config.recording.mockLocationRateHz
-        lastMockPublishedAt = null
-        lastMockPublishedIdentity = null
-        lastMockPublishWallClockAtMillis = null
-        previousMockResult = null
-        state = state.copy(
-            mockLocationRateHz = mockLocationRateHz,
-            mockLocationLastIntervalMs = null,
-            mockLocationSolutionAgeMs = null,
-            mockLocationState = if (mockLocationRequested) "Enabled" else "Disabled",
-        )
-        configureMockLocation(mockLocationRequested)
-        startBestSolutionTicker()
+        if (receipt?.accepted == true) latestAcceptedSetupState = RecordingSetupBridge.current()
         broadcastState()
+    }
+
+    private fun beginMockSession(snapshot: RunningSetupSnapshot) = synchronized(mockAdmissionLock) {
+        if (!running.get() || stopping.get() || alarmDestroyed) return@synchronized
+        val request = snapshot.mockRequest()
+        mockSession = RecordingMockSession(
+            request, snapshot.config.solutionPolicy.mockPolicy, snapshot.config.rtklib.enabled,
+            mockGps, SystemClock::elapsedRealtime,
+        ).also { it.admit(request) }
+    }
+
+    private fun retireMockSession(expectedSessionId: String? = null) = synchronized(mockAdmissionLock) {
+        mockSession?.takeIf { expectedSessionId == null || it.initial.sessionId == expectedSessionId }?.let {
+            it.disconnect()
+            mockGps.retire(it.initial.sessionId)
+            mockSession = null
+        }
+    }
+
+    private fun observeMockGps() {
+        if (alarmDestroyed) return
+        val session = mockSession
+        val request = session?.accepted
+        val generation = session?.feed?.generation()
+        if (request?.enabled == true) {
+            session.refreshNative(rtklibWorker, activeReceiverFamily)
+            session.notifyFeed()
+        }
+        val status = mockGps.status()
+        if (alarmDestroyed || session !== mockSession || request != session?.accepted ||
+            generation != session?.feed?.generation()
+        ) return
+        val scoped = ScopedMockGpsStatus(
+            request = request ?: session?.initial,
+            generation = generation,
+            status = when {
+                session == null -> status.takeIf { it.phase.isIdleMockStatus }
+                request == null -> MockGpsStatus(session.initial.sessionId, session.initial.revision, MockGpsPhase.FAILED)
+                status.sessionId == request.sessionId && status.revision == request.revision -> status
+                else -> null
+            },
+        )
+        val previous = cachedMockStatus
+        if (previous == scoped) return
+        cachedMockStatus = scoped
+        if (previous.status?.phase != scoped.status?.phase || previous.status?.issue != scoped.status?.issue) {
+            scoped.status?.let {
+                recordRuntimeDiagnostic(DiagnosticCategory.MOCK_LOCATION, "NOTICE",
+                    { "Mock GPS: ${it.phase.name}${it.issue?.let { issue -> " (${issue.name})" }.orEmpty()}." })
+            }
+        }
+        if (!alarmDestroyed && previous.transition() != scoped.transition()) publishDashboardSafely(state)
     }
 
     private fun authorizedNtripUpdateIntent(snapshot: RunningSetupSnapshot): Intent =
@@ -2974,13 +3013,23 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         matches: (ByteArray) -> Boolean): Boolean = try {
         awaitUm980Reply(timeoutMillis, read = {
             check(running.get() && runtime === captureRuntime) { "Receiver operation canceled." }
-            captureRuntime.readReceiverBytesOnce(READ_BUFFER_BYTES).also { flushActiveRawIfDue() }
+            val bytes = try {
+                captureRuntime.readReceiverBytesOnce(READ_BUFFER_BYTES)
+            } catch (failure: Throwable) {
+                // This probe also owns an active read under runtimeLock. Let the capture
+                // worker reopen a lost connection after the command operation releases it.
+                mockSession?.disconnect()
+                if (running.get() && failure !is RawRecordingStorageException) markUsbReadLoss()
+                throw failure
+            }
+            bytes.also { flushActiveRawIfDue() }
         }, matches = matches, waitForInput = { sessionCancellation.awaitDelay(50) })
     } finally {
         flushActiveRawNow()
     }
 
     private fun stopRecording(sendShutdown: Boolean, reason: RecordingStopReason) {
+        retireMockSession()
         activeSetupSessionId?.let(RecordingStopConfirmation::retire)
         val canceledStartup = startupOwner.currentLease?.takeIf { !it.cancellation.isCancelled }
         startupOwner.cancel()
@@ -3017,7 +3066,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         usbConsent.stop()
         usbRecoveryNeeded.set(false)
         alarmMain.post { usbPermissionIntent?.cancel(); usbPermissionIntent = null }
-        activeSetupSessionId?.let(RecordingSetupBridge::stop)
+        activeSetupSessionId?.let { sessionId ->
+            RecordingSetupBridge.current()?.takeIf { it.sessionId == sessionId }?.let { latestAcceptedSetupState = it }
+            RecordingSetupBridge.stop(sessionId)
+        }
         activeSetupSessionId = null
         lastSetupReceipt = null
         if (
@@ -3104,8 +3156,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 runCatching { broadcastState() }
             }
         }
-        bestSolutionTicker?.cancel(false)
-        bestSolutionTicker = null
         if (shutdownStopped) recordSessionEvent("shutdown-commands-finished", "Receiver shutdown command phase finished.")
         val ntripReconnectStopped = tryStopNtripReconnect(NTRIP_RECONNECT_SHUTDOWN_WAIT_MILLIS)
         val activeNtripController = ntripController
@@ -3464,14 +3514,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         activeSatelliteTelemetryObserved = false
         satelliteMonitorController.clear()
         shutdownCommands = emptyList()
-        teardownMockLocation()
         solutionCandidates.clear()
-        lastMockPublishedAt = null
-        lastMockPublishedIdentity = null
-        lastMockPublishWallClockAtMillis = null
-        previousMockResult = null
-        mockLocationRequested = false
-        mockLocationRateHz = RecordingPolicyProfile.DEFAULT_MOCK_LOCATION_RATE_HZ
         releaseWakeLock()
         if (errorBeforeDeferredFinalization != null) {
             state = state.restoreErrorAfterCompletedFinalization(errorBeforeDeferredFinalization)
@@ -3522,9 +3565,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             rtklibOutputNmeaLines = 0,
             rtklibOutputPosLines = 0,
             ubloxFrequency = "Frequency RAWX/SFRBX/TM2/NAV-PVT/NAV-SAT/NAV-DOP/GGA -/-/-/-/-/-/- Hz",
-            mockLocationRateHz = mockLocationRateHz,
         ).clearBestSolutionFields(
-            mockLocationState = "Disabled",
             ubloxFrequency = "Frequency RAWX/SFRBX/TM2/NAV-PVT/NAV-SAT/NAV-DOP/GGA -/-/-/-/-/-/- Hz",
         )
         releaseReceiverConnectionLease()
@@ -4022,16 +4063,25 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 rtklibOutputPosLines = snapshot.outputPosLines,
             )
         }
+        if (running.get() && state.lifecycle == RecordingLifecycleState.RECORDING) {
+            val now = System.currentTimeMillis()
+            applyTickStateDelta(BestSolutionTickLogic.compute(solutionCandidates.values, now, screenSolutionPolicy), now)
+        }
         sendDashboard(state)
     }
 
     private fun sendDashboard(state: RecordingServiceState) {
         val satelliteMonitor = satelliteMonitorBroadcastPayload()
+        val mock = mockSession
+        val setup = RecordingSetupBridge.current()
+        val mockRequest = mock?.accepted ?: mock?.initial
+        val mockStatus = if (setup == null || setup.sessionId == mockRequest?.sessionId) {
+            cachedMockStatus.forScope(mockRequest, mock?.feed?.generation())
+        } else ScopedMockGpsStatus()
         sendBroadcast(
             Intent(ACTION_STATE).apply {
                 setPackage(packageName)
                 putAlarmState()
-                val setup = RecordingSetupBridge.current()
                 putExtra(EXTRA_STATE_SETUP_SESSION_ID, setup?.sessionId)
                 putExtra(EXTRA_STATE_SETUP_REVISION, setup?.revision ?: -1L)
                 putExtra(EXTRA_STATE_SETUP_REQUEST_ID, lastSetupReceipt?.requestId)
@@ -4160,7 +4210,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 putExtra(EXTRA_STATE_UM980_MODE, state.um980Mode)
                 putExtra(EXTRA_STATE_BEST_SOLUTION_SOURCE, state.bestSolutionSource)
                 putExtra(EXTRA_STATE_BEST_SOLUTION_FIX, state.bestSolutionFix)
-                putExtra(EXTRA_STATE_MOCK_LOCATION_SOLUTION_AGE_MS, state.mockLocationSolutionAgeMs ?: -1L)
+                putExtra(EXTRA_STATE_MOCK_LOCATION_SOLUTION_AGE_MS, mockStatus.status?.ageMs ?: -1L)
                 putExtra(EXTRA_STATE_BASE_AVERAGE_SUMMARY, state.baseAverageSummary)
                 putExtra(EXTRA_STATE_BASE_AVERAGE_WARNING, state.baseAverageWarning)
                 putExtra(EXTRA_STATE_BASE_AVERAGE_ACTIVE, state.baseAverageActive)
@@ -4169,9 +4219,18 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 putExtra(EXTRA_STATE_BASE_AVERAGE_HEIGHT, state.baseAverageHeightM ?: Double.NaN)
                 putExtra(EXTRA_STATE_BASE_AVERAGE_MSL_ALTITUDE, state.baseAverageMslAltitudeM ?: Double.NaN)
                 putExtra(EXTRA_STATE_BASE_AVERAGE_SAMPLE_COUNT, state.baseAverageSampleCount)
-                putExtra(EXTRA_STATE_MOCK_LOCATION_STATE, state.mockLocationState)
-                putExtra(EXTRA_STATE_MOCK_LOCATION_INTERVAL_MS, state.mockLocationLastIntervalMs ?: -1L)
-                putExtra(EXTRA_STATE_MOCK_LOCATION_RATE_HZ, state.mockLocationRateHz)
+                putExtra(EXTRA_STATE_MOCK_LOCATION_STATE,
+                    if (mockStatus.phase == MockGpsPhase.OFF) "Disabled" else mockStatus.phase.name)
+                putExtra(EXTRA_STATE_MOCK_LOCATION_INTERVAL_MS, mockStatus.status?.intervalMs ?: -1L)
+                putExtra(EXTRA_STATE_MOCK_LOCATION_RATE_HZ,
+                    mockStatus.request?.rateHz ?: RecordingPolicyProfile.DEFAULT_MOCK_LOCATION_RATE_HZ)
+                putExtra(EXTRA_STATE_MOCK_GPS_ENABLED, mockStatus.request?.enabled == true)
+                putExtra(EXTRA_STATE_MOCK_GPS_PHASE, mockStatus.phase.name)
+                putExtra(EXTRA_STATE_MOCK_GPS_SESSION_ID, mockStatus.request?.sessionId)
+                putExtra(EXTRA_STATE_MOCK_GPS_REVISION, mockStatus.request?.revision ?: -1L)
+                putExtra(EXTRA_STATE_MOCK_GPS_ISSUE, mockStatus.status?.issue?.name)
+                putExtra(EXTRA_STATE_MOCK_GPS_RECOVERY_ACTION, mockStatus.status?.recoveryAction?.name)
+                putExtra(EXTRA_STATE_MOCK_GPS_RECOVERY_TOKEN, mockStatus.status?.recoveryToken ?: -1L)
                 putExtra(EXTRA_STATE_UBLOX_FREQUENCY, state.ubloxFrequency)
             },
         )
@@ -4259,6 +4318,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         sessionWriters: RecordingSessionWriters,
         exportNmea: Boolean,
         exportJsonSolution: Boolean,
+        mockRead: MockAdvisoryRead,
     ) {
         ubloxStreamParser.accept(bytes).forEach { record ->
             val validProtocolFrame = record.kind == "ubx" ||
@@ -4281,11 +4341,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                             }
                             applyPrimaryScreenCandidate(
                                 telemetry.toSolutionCandidate(satellitesInView = freshUbloxSatellitesInView(nowMillis)),
-                                nowMillis, "UBX-NAV-PVT",
+                                nowMillis, "UBX-NAV-PVT", mockRead,
                             )
                         }
                     }
                     record.bytes.getOrNull(2) == 0x02.toByte() && record.bytes.getOrNull(3) == 0x15.toByte() -> {
+                        mockRead.recordRover(record.bytes, rtklibWorker, activeReceiverFamily)
                         ubloxFrequencyTracker.record(UbloxMessageKind.RAWX, nowMillis)
                         offerSatelliteMonitorObservations(
                             engines = receiverObservationMonitorEngines(),
@@ -4333,7 +4394,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     .getOrDefault(emptyList())
                 fixes.forEach { fix ->
                     ubloxFrequencyTracker.record(UbloxMessageKind.GGA, nowMillis)
-                    applyPrimaryScreenCandidate(fix.toCandidate("ublox", nowMillis), nowMillis, "NMEA-GGA")
+                    applyPrimaryScreenCandidate(fix.toCandidate("ublox", nowMillis), nowMillis, "NMEA-GGA", mockRead)
                 }
             }
         }
@@ -4343,80 +4404,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val updatedAt = lastUbloxNavSatAtMillis ?: return null
         return state.satellitesInView
             ?.takeIf { nowMillis - updatedAt <= UBLOX_NAV_SAT_FRESH_MILLIS }
-    }
-
-    private fun runBestSolutionTick() {
-        runCatching {
-            val now = System.currentTimeMillis()
-            val ageLimit = org.rtkcollector.core.solution.BestSolutionSelector.DEFAULT_MAX_AGE_MILLIS
-            // Evict stale entries proactively so the map stays bounded.
-            solutionCandidates.entries.removeIf { entry ->
-                now - entry.value.updatedAtMillis > ageLimit
-            }
-            val tickInput = BestSolutionTickInput(
-                candidates = solutionCandidates.values,
-                nowMillis = now,
-                mockEnabled = mockLocationRequested,
-                mockProviderAvailable = mockLocationPublisher != null,
-                lastMockPublishedAt = lastMockPublishedAt,
-                lastMockPublishedIdentity = lastMockPublishedIdentity,
-                lastMockPublishWallClockAtMillis = lastMockPublishWallClockAtMillis,
-                previousMockResult = previousMockResult,
-                screenPolicy = screenSolutionPolicy,
-                mockPolicy = mockSolutionPolicy,
-            )
-            val tick = BestSolutionTickLogic.compute(tickInput)
-            applyTickStateDelta(tick.stateDelta, now)
-
-            when (val action = tick.publishAction) {
-                PublishAction.None -> {
-                    lastMockPublishedAt = tick.newLastMockPublishedAt
-                    lastMockPublishedIdentity = tick.newLastMockPublishedIdentity
-                    lastMockPublishWallClockAtMillis = tick.newLastMockPublishWallClockAtMillis
-                    previousMockResult = tick.newPreviousMockResult
-                }
-                is PublishAction.Publish -> {
-                    val publisher = mockLocationPublisher
-                    if (publisher == null) {
-                        previousMockResult = org.rtkcollector.app.mocklocation.MockLocationPublishResult.NOT_PERMITTED
-                        state = state.copy(mockLocationState = previousMockResult!!.name)
-                    } else {
-                        val publishedWallClockAtMillis = System.currentTimeMillis()
-                        val published = publisher.publish(action.snapshot, enabled = true)
-                        val applied = BestSolutionTickLogic.applyPublishResult(
-                            previous = tick,
-                            publishedResult = published,
-                            publishedAtMillis = action.snapshot.updatedAtMillis,
-                            publishedWallClockAtMillis = publishedWallClockAtMillis,
-                        )
-                        lastMockPublishedAt = applied.newLastMockPublishedAt
-                        lastMockPublishedIdentity = applied.newLastMockPublishedIdentity
-                        lastMockPublishWallClockAtMillis = applied.newLastMockPublishWallClockAtMillis
-                        previousMockResult = published
-                        state = state.copy(
-                            mockLocationState = published.name,
-                            mockLocationLastIntervalMs = applied.lastMockPublishIntervalMillis
-                                ?: state.mockLocationLastIntervalMs,
-                            mockLocationSolutionAgeMs = tick.stateDelta.bestSolutionAgeMs,
-                        )
-                        if (applied.setLastError) {
-                            state = state.copy(
-                                lastError = "Android mock-location update failed. " +
-                                    "Check Developer options mock-location app setting.",
-                                errorCategory = RecordingErrorCategory.PARSER_EXPORT,
-                                errorSeverity = RecordingErrorSeverity.DEGRADED,
-                            )
-                            recordRuntimeDiagnostic(
-                                category = DiagnosticCategory.MOCK_LOCATION,
-                                severity = RecordingErrorSeverity.DEGRADED.name,
-                                message = { state.lastError ?: "Android mock-location update failed." },
-                            )
-                        }
-                    }
-                }
-            }
-            broadcastRoutineState()
-        }
     }
 
     private fun applyTickStateDelta(
@@ -4436,6 +4423,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         candidate: org.rtkcollector.core.solution.SolutionCandidate?,
         nowMillis: Long,
         sourceId: String,
+        mockRead: MockAdvisoryRead,
     ) {
         // Only decoded device navigation (GGA, BESTNAV or NAV-PVT) reaches here.
         // VERSION replies, NTRIP and RTKLIB output cannot clear the loss episode.
@@ -4455,17 +4443,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
         }
         if (candidate == null) return
+        mockRead.offer(candidate)
         offerAlarmPosition(candidate)
         if (candidate.isPrimaryScreenCandidateFor(activeReceiverFamily)) {
             state = state.withSelectedSolution(candidate, nowMillis)
             if (activeReceiverFamily.startsWith("ublox", ignoreCase = true)) {
-                val mockResult = previousMockResult ?: if (mockLocationRequested) {
-                    MockLocationPublishResult.STALE
-                } else {
-                    MockLocationPublishResult.DISABLED
-                }
                 applyTickStateDelta(
-                    BestSolutionTickLogic.stateDeltaForCandidate(candidate, nowMillis, mockResult),
+                    BestSolutionTickLogic.stateDeltaForCandidate(candidate, nowMillis),
                     nowMillis,
                 )
             }
@@ -4521,94 +4505,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun Double.formatFixed(decimals: Int): String =
         "%.${decimals}f".format(java.util.Locale.US, this)
 
-    private fun configureMockLocation(enabled: Boolean, startupLease: RecordingStartupLease? = null) {
-        fun current(): Boolean = running.get() && !stopping.get() && !alarmDestroyed &&
-            (startupLease == null || startupOwner.isCurrent(startupLease))
-        fun publish(action: () -> Unit): Boolean = if (startupLease != null) startupOwner.publish(startupLease, action)
-            else if (current()) { action(); true } else false
-        if (!current()) return
-        if (!enabled) {
-            teardownMockLocation()
-            return
-        }
-        val manager = getSystemService(android.location.LocationManager::class.java)
-        if (manager == null) {
-            publish { mockLocationPublisher = null
-            state = state.copy(
-                mockLocationState =
-                    org.rtkcollector.app.mocklocation.MockLocationPublishResult.NOT_PERMITTED.name,
-            ) }
-            return
-        }
-        var added = false
-        fun retireProvider() {
-            if (!added) return
-            runCatching { manager.setTestProviderEnabled(android.location.LocationManager.GPS_PROVIDER, false) }
-            runCatching { manager.removeTestProvider(android.location.LocationManager.GPS_PROVIDER) }
-        }
-        val outcome = runCatching {
-            manager.addTestProvider(
-                android.location.LocationManager.GPS_PROVIDER,
-                /* requiresNetwork = */ false,
-                /* requiresSatellite = */ false,
-                /* requiresCell = */ false,
-                /* hasMonetaryCost = */ false,
-                /* supportsAltitude = */ true,
-                /* supportsSpeed = */ true,
-                /* supportsBearing = */ true,
-                android.location.provider.ProviderProperties.POWER_USAGE_LOW,
-                android.location.provider.ProviderProperties.ACCURACY_FINE,
-            )
-            added = true
-            if (!current()) throw ReceiverOperationCancelledException()
-            manager.setTestProviderEnabled(
-                android.location.LocationManager.GPS_PROVIDER,
-                true,
-            )
-        }
-        if (!current()) { retireProvider(); return }
-        if (outcome.isFailure) {
-            retireProvider()
-            if (!publish {
-            mockLocationPublisher = null
-            previousMockResult =
-                org.rtkcollector.app.mocklocation.MockLocationPublishResult.NOT_PERMITTED
-            state = state.copy(
-                mockLocationState = previousMockResult!!.name,
-                lastError = mockLocationSetupFailureMessage(outcome.exceptionOrNull()!!),
-                errorCategory = RecordingErrorCategory.PARSER_EXPORT,
-                errorSeverity = RecordingErrorSeverity.DEGRADED,
-            )
-            }) return
-            recordRuntimeDiagnostic(
-                category = DiagnosticCategory.MOCK_LOCATION,
-                severity = RecordingErrorSeverity.DEGRADED.name,
-                message = { state.lastError ?: "Android mock-location provider setup failed." },
-            )
-            return
-        }
-        val publisher = org.rtkcollector.app.mocklocation.MockLocationPublisher(
-            org.rtkcollector.app.mocklocation.AndroidMockLocationSink(
-                manager,
-                android.location.LocationManager.GPS_PROVIDER,
-            ),
-        )
-        if (!publish { mockLocationPublisher = publisher }) retireProvider()
-    }
-
-    private fun teardownMockLocation() {
-        if (mockLocationPublisher == null) return
-        mockLocationPublisher = null
-        runCatching {
-            val manager = getSystemService(android.location.LocationManager::class.java) ?: return
-            manager.setTestProviderEnabled(
-                android.location.LocationManager.GPS_PROVIDER,
-                false,
-            )
-            manager.removeTestProvider(android.location.LocationManager.GPS_PROVIDER)
-        }
-    }
-
     private fun compileReceiverCommands(
         phase: CompilePhase,
         receiverFamily: String,
@@ -4654,6 +4550,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         nmeaExportOptions: Um980NmeaExportOptions,
         exportJsonSolution: Boolean,
         casterUploadController: NtripCasterUploadController?,
+        mockRead: MockAdvisoryRead,
     ): AdvisoryFanout {
         var ggaParser = NmeaGgaParser()
         var gsaParser = NmeaGsaParser()
@@ -4688,6 +4585,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         bytes = bytes,
                         timestampMillis = System.currentTimeMillis(),
                         sessionOffsetBytes = activeRecorder?.receiverRxBytes,
+                        mockGeneration = mockRead.generation,
                     )
                 },
                 AdvisoryConsumer("um980-mixed-stream") { bytes ->
@@ -4732,7 +4630,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                             ?: state.differentialAge,
                                     )
                                     val now = System.currentTimeMillis()
-                                    applyPrimaryScreenCandidate(fix.toCandidate("um980", now), now, "NMEA-GGA")
+                                    applyPrimaryScreenCandidate(fix.toCandidate("um980", now), now, "NMEA-GGA", mockRead)
                                 }
                                 gsaParser.accept(record.bytes).forEach { dop ->
                                     markSatelliteTelemetryObserved()
@@ -4834,12 +4732,15 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                                     ?: state.ellipsoidalHeight,
                                             ).withReceiverRtkAsciiSolution(solution)
                                             val now = System.currentTimeMillis()
-                                            applyPrimaryScreenCandidate(solution.toBestnavCandidate(now), now, "UM980-BESTNAV")
+                                            applyPrimaryScreenCandidate(solution.toBestnavCandidate(now), now, "UM980-BESTNAV", mockRead)
                                         }
                                     }
                                 }
                             }
                             "unicore_binary" -> {
+                                when (Um980BinaryParser.messageId(record.bytes)) {
+                                    12, 138 -> mockRead.recordRover(record.bytes, rtklibWorker, activeReceiverFamily)
+                                }
                                 recordBinaryFrequency(record.bytes, frequencyTracker)
                                 val now = System.currentTimeMillis()
                                 offerSatelliteMonitorObservations(
@@ -4869,7 +4770,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                     state = state.withUm980Telemetry(telemetry)
                                         .withReceiverRtkTelemetry(telemetry)
                                     val now = System.currentTimeMillis()
-                                    applyPrimaryScreenCandidate(telemetry.toBestnavCandidate(now), now, "UM980-BESTNAV")
+                                    applyPrimaryScreenCandidate(telemetry.toBestnavCandidate(now), now, "UM980-BESTNAV", mockRead)
                                 }
                                 Um980BinaryParser.parseAdrnavb(record.bytes)?.let { telemetry ->
                                     markSatelliteTelemetryObserved()
@@ -4889,6 +4790,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                     )
                                     val now = System.currentTimeMillis()
                                     telemetry.toPppCandidate(now)?.let {
+                                        mockRead.offer(it)
                                         solutionCandidates[it.sourceId] = it
                                     }
                                 }
@@ -4930,6 +4832,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                             sessionWriters = sessionWriters,
                             exportNmea = exportNmea,
                             exportJsonSolution = exportJsonSolution,
+                            mockRead = mockRead,
                         )
                     }
                 },
@@ -5117,27 +5020,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun Intent.optionalDoubleExtra(name: String): Double? =
         if (hasExtra(name)) getDoubleExtra(name, Double.NaN).takeUnless { it.isNaN() } else null
-
-    private fun Intent.mockLocationRateHz(): Int =
-        sanitizeMockLocationRateHz(
-            getIntExtra(
-                EXTRA_MOCK_LOCATION_RATE_HZ,
-                RecordingPolicyProfile.DEFAULT_MOCK_LOCATION_RATE_HZ,
-            ),
-        )
-
-    private fun startBestSolutionTicker() {
-        bestSolutionTicker?.cancel(false)
-        bestSolutionTicker = null
-        if (!mockLocationRequested) return
-        val periodMillis = mockLocationPublishPeriodMillis(mockLocationRateHz)
-        bestSolutionTicker = bestSolutionExecutor.scheduleAtFixedRate(
-            { runBestSolutionTick() },
-            periodMillis,
-            periodMillis,
-            java.util.concurrent.TimeUnit.MILLISECONDS,
-        )
-    }
 
     private class SessionRawRecorder(
         private val writers: RecordingSessionWriters,
@@ -5484,6 +5366,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         const val EXTRA_STATE_MOCK_LOCATION_STATE = "mockLocationState"
         const val EXTRA_STATE_MOCK_LOCATION_INTERVAL_MS = "mockLocationIntervalMs"
         const val EXTRA_STATE_MOCK_LOCATION_RATE_HZ = "mockLocationRateHz"
+        const val EXTRA_STATE_MOCK_GPS_ENABLED = "mockGpsEnabled"
+        const val EXTRA_STATE_MOCK_GPS_PHASE = "mockGpsPhase"
+        const val EXTRA_STATE_MOCK_GPS_SESSION_ID = "mockGpsSessionId"
+        const val EXTRA_STATE_MOCK_GPS_REVISION = "mockGpsRevision"
+        const val EXTRA_STATE_MOCK_GPS_ISSUE = "mockGpsIssue"
+        const val EXTRA_STATE_MOCK_GPS_RECOVERY_ACTION = "mockGpsRecoveryAction"
+        const val EXTRA_STATE_MOCK_GPS_RECOVERY_TOKEN = "mockGpsRecoveryToken"
         const val EXTRA_STATE_UBLOX_FREQUENCY = "ubloxFrequency"
 
         private const val CHANNEL_ID = RecordingNotificationRuntime.CHANNEL_ID
@@ -5491,7 +5380,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         private const val NOTIFICATION_UPDATE_INTERVAL_MILLIS = 1_000L
         private const val READ_BUFFER_BYTES = 16 * 1024
         private const val ROUTINE_STATE_BROADCAST_INTERVAL_MILLIS = 250L
-        internal const val DEFAULT_MOCK_LOCATION_PUBLISH_PERIOD_MILLIS = 1_000L
         private const val PROFILE_DRAIN_MILLIS = 2000L
         private const val SAVE_CONFIG_OK_TIMEOUT_MILLIS = 3_000L
         private const val DEFAULT_UM980_FREQUENCY_DISPLAY =
@@ -5518,7 +5406,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             Intent(context, RecordingForegroundService::class.java)
                 .setAction(ACTION_UPDATE_MOCK_LOCATION)
                 .putExtra(EXTRA_ENABLE_MOCK_LOCATION, enabled)
-                .putExtra(EXTRA_MOCK_LOCATION_RATE_HZ, sanitizeMockLocationRateHz(rateHz))
+                .putExtra(EXTRA_MOCK_LOCATION_RATE_HZ, rateHz)
     }
 
     private data class OpenedRecordingSession(
@@ -5531,15 +5419,100 @@ private const val RTCM_STATUS_RECENT_MILLIS = 10_000L
 private const val RTK_EVIDENCE_RECENT_MILLIS = 10_000L
 private const val RTK_STALE_DIFFERENTIAL_AGE_SECONDS = 5.0
 
-internal fun sanitizeMockLocationRateHz(rateHz: Int): Int =
-    if (rateHz in RecordingPolicyProfile.ALLOWED_MOCK_LOCATION_RATES_HZ) {
-        rateHz
-    } else {
-        RecordingPolicyProfile.DEFAULT_MOCK_LOCATION_RATE_HZ
+private fun RunningSetupSnapshot.mockRequest() = MockGpsRequest(
+    sessionId, revision, config.recording.enableMockLocation, config.recording.mockLocationRateHz,
+)
+
+/** One stamp per runtime. A detached runtime can never borrow its successor's generation. */
+internal class MockReceiverReadStamp(private val feed: MockFixFeed) {
+    private val generation = feed.generation()
+    @Volatile private var promoted = false
+
+    fun promote() { promoted = true }
+    fun stamp(): Long = if (promoted && generation == feed.generation()) generation else 0L
+}
+
+internal class RecordingMockSession(
+    val initial: MockGpsRequest,
+    policy: SolutionSourcePolicy,
+    rtklibEnabled: Boolean,
+    private val controller: MockGpsController,
+    nowMs: () -> Long,
+) {
+    val feed = MockFixFeed(policy)
+    private val roverEpochs = if (rtklibEnabled &&
+        (policy == SolutionSourcePolicy.AUTO_BEST || policy == SolutionSourcePolicy.RTKLIB_ONLY)
+    ) MockRoverEpochs(nowMs) else null
+    @Volatile var accepted: MockGpsRequest? = null
+        private set
+
+    fun admit(request: MockGpsRequest): Boolean {
+        if (!controller.request(request)) return false
+        accepted = request
+        return true
     }
 
-internal fun mockLocationPublishPeriodMillis(rateHz: Int): Long =
-    RecordingForegroundService.DEFAULT_MOCK_LOCATION_PUBLISH_PERIOD_MILLIS / sanitizeMockLocationRateHz(rateHz)
+    fun newReadStamp() = MockReceiverReadStamp(feed)
+    fun disconnect() = feed.disconnect()
+
+    fun notifyFeed() {
+        val request = accepted ?: return
+        if (request.enabled) controller.offerFeed(request.sessionId, request.revision, feed)
+    }
+
+    fun recordRover(bytes: ByteArray, generation: Long, receivedMs: Long) {
+        if (accepted?.enabled != true) return
+        roverEpochs?.record(bytes, generation, receivedMs)
+    }
+
+    // Only the advisory and observer lanes use this lock. Read and apply in one order so
+    // an older snapshot cannot overtake the explicit null from a later native step.
+    @Synchronized
+    fun refreshNative(worker: RtklibWorker?, receiverFamily: String) {
+        if (accepted?.enabled != true) return
+        val epochs = roverEpochs ?: return
+        if (worker == null) return
+        val generation = feed.generation()
+        val solution = worker.latestMockSolution()
+        val candidate = solution?.let { RtklibSolutionCandidateMapper.toCandidate(it, receiverFamily) }
+        val proof = solution?.mockProvenance
+        if (candidate == null || proof == null) {
+            feed.invalidateNative(generation)
+        } else if (proof.generation == generation) {
+            epochs.offerNative(feed, candidate, proof)
+        }
+    }
+}
+
+/** Advisory-worker-only context; set by AsyncAdvisoryFanout before processing a chunk. */
+private class MockAdvisoryRead(private val session: RecordingMockSession?) {
+    var generation = 0L
+        private set
+    private var receivedMs = 0L
+
+    fun beginChunk(generation: Long, receivedMs: Long) {
+        this.generation = generation
+        this.receivedMs = receivedMs
+    }
+
+    fun offer(candidate: SolutionCandidate) {
+        session?.let {
+            if (it.accepted?.enabled != true) return
+            it.feed.offer(candidate, generation, receivedMs)
+            it.notifyFeed()
+        }
+    }
+
+    fun recordRover(frame: ByteArray, worker: RtklibWorker?, receiverFamily: String) {
+        session?.let {
+            if (it.accepted?.enabled != true) return
+            it.recordRover(frame, generation, receivedMs)
+            // The solver can callback before the advisory parser reaches this observation.
+            it.refreshNative(worker, receiverFamily)
+            it.notifyFeed()
+        }
+    }
+}
 
 private fun Intent.solutionSourcePolicyExtra(name: String): SolutionSourcePolicy =
     runCatching {

@@ -2,14 +2,18 @@ package org.rtkcollector.app.mocklocation
 
 import android.app.AppOpsManager
 import android.content.Context
+import android.content.Intent
 import android.location.LocationManager
 import android.location.LocationManager.GPS_PROVIDER
 import android.location.provider.ProviderProperties
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal class AndroidMockGpsPlatform(private val app: Context) : MockGpsPlatform {
     private val manager get() = app.getSystemService(LocationManager::class.java)
@@ -92,6 +96,9 @@ internal class AndroidMockGpsPlatform(private val app: Context) : MockGpsPlatfor
 
 /** One owner per application process, not per RecordingForegroundService instance. */
 object ProcessMockGps {
+    /** App-private signal. Read status() on receipt, including when no service is running. */
+    const val ACTION_STATUS_CHANGED = "org.rtkcollector.app.mocklocation.STATUS_CHANGED"
+
     @Volatile private var owner: MockGpsController? = null
 
     fun controller(context: Context): MockGpsController = owner ?: synchronized(this) {
@@ -102,6 +109,9 @@ object ProcessMockGps {
         val worker = ScheduledThreadPoolExecutor(1) { action ->
             Thread(action, "mock-gps-platform").apply { isDaemon = true }
         }.apply { removeOnCancelPolicy = true }
+        val main = Handler(Looper.getMainLooper())
+        val signalPending = AtomicBoolean()
+        var previous: MockGpsStatus? = null // Platform worker only.
         return MockGpsController(
             AndroidMockGpsPlatform(app),
             SystemClock::elapsedRealtime,
@@ -110,6 +120,16 @@ object ProcessMockGps {
                 MockGpsScheduledTask { task.cancel(false) }
             },
             MockGpsRecoveryStore { app.noBackupFilesDir },
+            onStatus = { status ->
+                val transition = status.copy(ageMs = null, intervalMs = status.intervalMs?.let { 0L })
+                if (previous != transition) {
+                    previous = transition
+                    if (signalPending.compareAndSet(false, true)) main.post {
+                        signalPending.set(false)
+                        runCatching { app.sendBroadcast(Intent(ACTION_STATUS_CHANGED).setPackage(app.packageName)) }
+                    }
+                }
+            },
         )
     }
 }

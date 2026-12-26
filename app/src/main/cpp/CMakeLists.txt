@@ -245,6 +245,55 @@ rtkcollector_patch_server(1 [=[            rtkpos(&svr->rtk,obs.data,obs.n,&svr-
 file(WRITE "${RTKLIB_GENERATED_DIR}/rtksvr.c" "${RTKCOLLECTOR_RTKSVR_SOURCE}")
 # RC10_PINNED_SERVER_ADAPTATION_END
 
+# MOCK_PINNED_STREAM_BEGIN
+# Observe the existing ring write under its stream lock. The sticky legacy
+# error state cannot distinguish recovery, and a full-count write can overrun.
+file(READ "${RTKLIB_SRC}/stream.c" mock_stream)
+string(REPLACE "\r\n" "\n" mock_stream "${mock_stream}")
+string(SHA256 mock_stream_hash "${mock_stream}")
+if(NOT mock_stream_hash STREQUAL "eae4039c6f4fdbc9f7296640e74a0e13f046ccc7ced65a79de7ef2f6d59f5c39")
+    message(FATAL_ERROR "RTKLIB stream.c normalized source SHA256 mismatch; review mock provenance")
+endif()
+string(REPLACE [=[extern int strwrite(stream_t *stream, uint8_t *buff, int n)]=] [=[
+typedef void (*rtkcollector_write_observer)(void *, uint32_t, int, int);
+static int rtkcollector_strwrite(stream_t *stream, uint8_t *buff, int n,
+    rtkcollector_write_observer observe, void *context)]=] mock_stream "${mock_stream}")
+string(REPLACE [=[    int ns,tt;]=] [=[    int ns,tt,room=0;
+    uint32_t first=0;]=] mock_stream "${mock_stream}")
+string(REPLACE [=[        case STR_MEMBUF  : ns=writemembuf((membuf_t *)stream->port,buff,n,msg); break;]=] [=[
+        case STR_MEMBUF: {
+            membuf_t *ring=(membuf_t *)stream->port;
+            if (observe) {
+                int pending=ring->wp-ring->rp;
+                if (pending<0) pending+=ring->bufsize;
+                /* inb counts only delivered bytes, including any held by the decoder. */
+                first=stream->inb+pending;
+                room=ring->bufsize-pending;
+            }
+            ns=writemembuf(ring,buff,n,msg);
+            break;
+        }]=] mock_stream "${mock_stream}")
+string(REPLACE [=[    strunlock(stream);
+    return ns;
+}
+/* get stream status]=] [=[    /* Writing the last slot catches rp and empties the ring. */
+    if (observe) observe(context,first,ns,ns==n&&ns<room);
+    strunlock(stream);
+    return ns;
+}
+extern int strwrite(stream_t *stream, uint8_t *buff, int n)
+{
+    return rtkcollector_strwrite(stream,buff,n,NULL,NULL);
+}
+extern int rtkcollector_write_membuf_observed(stream_t *stream, uint8_t *buff, int n,
+    rtkcollector_write_observer observe, void *context)
+{
+    return rtkcollector_strwrite(stream,buff,n,observe,context);
+}
+/* get stream status]=] mock_stream "${mock_stream}")
+file(WRITE "${RTKLIB_GENERATED_DIR}/stream.c" "${mock_stream}")
+# MOCK_PINNED_STREAM_END
+
 add_library(
     rtkcollector_rtklib
     SHARED
@@ -272,7 +321,7 @@ add_library(
     "${RTKLIB_SRC}/sbas.c"
     "${RTKLIB_SRC}/sofa.c"
     "${RTKLIB_GENERATED_DIR}/solution.c"
-    "${RTKLIB_SRC}/stream.c"
+    "${RTKLIB_GENERATED_DIR}/stream.c"
     "${RTKLIB_SRC}/tides.c"
     "${RTKLIB_SRC}/tle.c"
     "${RTKLIB_SRC}/trace.c"

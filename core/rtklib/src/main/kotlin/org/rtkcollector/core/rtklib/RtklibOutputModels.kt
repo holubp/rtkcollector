@@ -65,6 +65,8 @@ data class RtklibEngineSnapshot(
     val outputNmeaLines: Long = 0,
     val outputPosLines: Long = 0,
     val updatedAtMillis: Long = 0,
+    /** Latest native result in feed/poll order, for mock only. Null invalidates it; never fall back to latestSolution. */
+    val latestMockSolution: RtklibSolutionSnapshot? = null,
 ) {
     val running: Boolean
         get() = state == RtklibEngineState.RUNNING || state == RtklibEngineState.LAGGING

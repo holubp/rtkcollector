@@ -12,7 +12,12 @@ import kotlin.math.roundToLong
 
 /** Advisory receipt index. Epochs use Unix-origin GPST internally, never for Android Location.time. */
 class MockRoverEpochs(private val nowMs: () -> Long) {
-    private data class Receipt(val generation: Long, val receivedMs: Long)
+    internal class Receipt(val generation: Long, val receivedMs: Long, val epochMs: Long) {
+        @Volatile var valid = true
+            private set
+
+        fun revoke() { valid = false }
+    }
     private val receipts = linkedMapOf<Long, Receipt>()
     private var newestGeneration = 0L
     private var frontier = Long.MIN_VALUE
@@ -24,36 +29,39 @@ class MockRoverEpochs(private val nowMs: () -> Long) {
         } ?: return
         synchronized(this) {
             if (generation > newestGeneration) {
+                receipts.values.forEach(Receipt::revoke)
                 receipts.clear()
                 newestGeneration = generation
             }
             if (epoch <= frontier) {
                 // A repeated bucket is ambiguous, including duplicates of a previous connection.
-                receipts.remove(epoch)
+                receipts.remove(epoch)?.revoke()
                 return
             }
             frontier = epoch
             if (generation <= 0 || generation != newestGeneration || receivedMs < 0) return
-            receipts.entries.removeAll { receivedMs - it.value.receivedMs > MAX_AGE_MS }
-            if (receipts.size == MAX_EPOCHS) receipts.remove(receipts.keys.first())
-            receipts[epoch] = Receipt(generation, receivedMs)
+            receipts.values.removeAll {
+                (receivedMs - it.receivedMs > MAX_AGE_MS).also { expired -> if (expired) it.revoke() }
+            }
+            if (receipts.size == MAX_EPOCHS) receipts.remove(receipts.keys.first())?.revoke()
+            receipts[epoch] = Receipt(generation, receivedMs, epoch)
         }
     }
 
-    @Synchronized
     fun receipt(epochMs: Long, generation: Long): Long? =
+        lookupReceipt(epochMs, generation)?.receivedMs
+
+    @Synchronized
+    internal fun lookupReceipt(epochMs: Long, generation: Long): Receipt? =
         receipts[epochMs]?.takeIf {
             it.generation == generation && nowMs() - it.receivedMs in 0..MAX_AGE_MS
-        }?.receivedMs
+        }
 
     /** Use only the metadata carried by this native snapshot, never the callback's current connection. */
     fun offerNative(feed: MockFixFeed, candidate: SolutionCandidate, provenance: RtklibMockProvenance?) {
         if (provenance == null || candidate.engine != SolutionEngine.RTKLIB_REALTIME) return
-        val received = receipt(provenance.roverEpochMillis, provenance.generation) ?: return
-        feed.offer(
-            candidate.copy(updatedAtMillis = provenance.solutionUtcMillis),
-            provenance.generation, received, provenance.roverEpochMillis,
-        )
+        val receipt = lookupReceipt(provenance.roverEpochMillis, provenance.generation) ?: return
+        feed.offerRover(candidate.copy(updatedAtMillis = provenance.solutionUtcMillis), receipt)
     }
 
     private fun rawxEpoch(frame: ByteArray): Long? {

@@ -16,23 +16,25 @@ class MockFixFeedTest {
         assertEquals(1600000000000L, feed.select(5101)?.updatedAtMillis)
     }
 
-    @Test fun autoPolicyUsesMockCandidatesAndDoesNotReplayWhenSourcesAlternate() {
+    @Test fun autoPolicyKeepsTheFreshWinnerAfterPublishingAndFallsBackOnlyWhenItExpires() {
         val feed = MockFixFeed(SolutionSourcePolicy.AUTO_BEST)
         val generation = feed.generation()
         val native = candidate("A", fix = FixClass.RTK_FIXED)
         val screen = candidate("B", engine = SolutionEngine.RTKLIB_REALTIME)
-        feed.offer(screen, generation, 0, 1)
         feed.offer(native, generation, 0, 1)
-        val first = feed.select(0)!!
+        feed.offer(screen, generation, 1, 1)
+        val first = feed.select(1)!!
         assertEquals("A", first.sourceId)
         feed.published(first)
-        val second = feed.select(0)!!
+        assertNull(feed.select(1))
+        assertNull(feed.select(5000))
+        val second = feed.select(5001)!!
         assertEquals("B", second.sourceId)
         feed.published(second)
-        feed.offer(native, generation, 1, 1)
-        assertNull(feed.select(1))
-        feed.offer(native, generation, 1, 2)
-        assertEquals("A", feed.select(1)?.sourceId)
+        feed.offer(native, generation, 5001, 1)
+        assertNull(feed.select(5001))
+        feed.offer(native, generation, 5001, 2)
+        assertEquals("A", feed.select(5001)?.sourceId)
     }
 
     @Test fun rtkOnlyNeedsNoReceiverFixAndRejectsLateOrInvalidOffers() {
@@ -48,6 +50,20 @@ class MockFixFeedTest {
         assertNull(feed.select(100))
         feed.offer(rtk, current, 101, 4)
         assertEquals("B", feed.select(101)?.sourceId)
+    }
+
+    @Test fun orderedNativeInvalidationRevokesPendingSelectionButLeavesDeviceSource() {
+        val feed = MockFixFeed(SolutionSourcePolicy.AUTO_BEST)
+        val generation = feed.generation()
+        val rtk = candidate("R", fix = FixClass.RTK_FIXED, engine = SolutionEngine.RTKLIB_REALTIME)
+        feed.offer(candidate("D"), generation, 0, 1)
+        feed.offer(rtk, generation, 0, 1)
+        val pending = checkNotNull(feed.selectWinner(0))
+        feed.invalidateNative(generation - 1)
+        assertTrue(feed.isEligible(pending))
+        feed.invalidateNative(generation)
+        assertFalse(feed.isEligible(pending))
+        assertEquals("D", feed.select(0)?.sourceId)
     }
 
     private fun candidate(

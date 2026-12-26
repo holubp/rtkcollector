@@ -24,6 +24,8 @@
 extern "C" {
 #include "rtklib.h"
 void rtkcollector_reset_rmc_course(void);
+int rtkcollector_write_membuf_observed(
+    stream_t *, uint8_t *, int, void (*)(void *, uint32_t, int, int), void *);
 }
 
 namespace {
@@ -247,16 +249,56 @@ static jstring jni_input_error(JNIEnv *env, const char *message) {
     return new_java_string(env, message);
 }
 
-struct MockProvenance {
-    uint64_t written = 0;
-    uint64_t run_start = 0;
+struct MockInputRun {
+    uint32_t end = 0;
+    uint32_t length = 0;
+    uint64_t gap = 0;
     int64_t generation = 0;
-    bool offsets_broken = false;
-    std::array<int64_t, MAXOBSBUF> decoded{};
-    int64_t solved_generation = 0;
+};
+
+struct MockFrameProof {
+    uint64_t gap = 0;
+    int64_t generation = 0;
+};
+
+struct MockProvenance {
+    MockInputRun input; // Protected by the rover stream lock.
+    // Decoder slots and solved metadata are protected by the server lock.
+    std::array<MockFrameProof, MAXOBSBUF> decoded{};
+    MockFrameProof solved;
     long long frontier = 0;
     long long solved_epoch = 0;
 };
+
+struct MockWriteContext {
+    MockInputRun &run;
+    int64_t generation;
+    bool observed = false;
+};
+
+static void observe_mock_write(void *opaque, uint32_t first, int written, int contiguous) {
+    auto &write = *static_cast<MockWriteContext *>(opaque);
+    write.observed = true;
+    auto &run = write.run;
+    if (!contiguous) {
+        ++run.gap;
+        run.length = 0;
+        run.generation = 0;
+        return;
+    }
+    if (write.generation != run.generation || first != run.end) run.length = 0;
+    run.generation = write.generation;
+    run.end = first + written;
+    run.length = static_cast<uint32_t>(std::min<uint64_t>(INT32_MAX, uint64_t{run.length} + written));
+}
+
+static MockInputRun read_mock_input(rtksvr_t *server, const MockProvenance &mock) {
+    // Decode/snapshot can take server -> stream; the write observer takes stream only.
+    strlock(server->stream);
+    const auto run = mock.input;
+    strunlock(server->stream);
+    return run;
+}
 
 struct RtklibEngineHandle {
     std::mutex mutex;
@@ -314,21 +356,19 @@ static long long mock_time_millis(gtime_t time) {
 extern "C" void rtkcollector_mock_rover_frame(rtksvr_t *server, int slot, uint32_t end, int length) {
     auto *mock = lookup_mock_provenance(server);
     if (!mock || slot < 0 || slot >= MAXOBSBUF) return;
-    mock->decoded[slot] = 0;
-    if (length <= 0 || mock->generation <= 0 || mock->offsets_broken) return;
-    // The pinned memory stream reports overflow even when it returned a full write.
-    if (strstat(server->stream, nullptr) < 0) return;
-    const uint32_t tail = static_cast<uint32_t>(mock->written) - end;
-    const uint64_t available = mock->written - mock->run_start;
-    if (tail > INT32_MAX || static_cast<uint64_t>(tail) > 2ULL * server->buffsize ||
-        static_cast<uint64_t>(tail) + length > available) return;
-    mock->decoded[slot] = mock->generation;
+    mock->decoded[slot] = {};
+    if (length <= 0) return;
+    const auto run = read_mock_input(server, *mock);
+    const uint32_t tail = run.end - end;
+    if (run.generation <= 0 || static_cast<uint64_t>(tail) + length > run.length ||
+        static_cast<uint64_t>(tail) > 2ULL * server->buffsize) return;
+    mock->decoded[slot] = {run.gap, run.generation};
 }
 
 extern "C" void rtkcollector_mock_rover_solved(rtksvr_t *server, int slot, int solved) {
     auto *mock = lookup_mock_provenance(server);
     if (!mock || slot < 0 || slot >= MAXOBSBUF) return;
-    mock->solved_generation = 0;
+    mock->solved = {};
     mock->solved_epoch = 0;
     const obs_t &rover = server->obs[0][slot];
     if (rover.n <= 0 || !rover.data || rover.data[0].rcv != 1) return;
@@ -338,10 +378,10 @@ extern "C" void rtkcollector_mock_rover_solved(rtksvr_t *server, int slot, int s
     const auto &rtk = server->rtk;
     // In the pinned relative modes with outsingle disabled, rtkpos clears stat
     // before relpos; a positive stat can only come from this epoch's solution.
-    if (!solved || !mock->decoded[slot] || rtk.opt.outsingle || rtk.sol.stat == SOLQ_NONE ||
+    if (!solved || !mock->decoded[slot].generation || rtk.opt.outsingle || rtk.sol.stat == SOLQ_NONE ||
         (rtk.opt.mode != PMODE_KINEMA && rtk.opt.mode != PMODE_STATIC &&
          rtk.opt.mode != PMODE_STATIC_START)) return;
-    mock->solved_generation = mock->decoded[slot];
+    mock->solved = mock->decoded[slot];
     mock->solved_epoch = epoch;
 }
 
@@ -781,7 +821,8 @@ static void update_result_from_server(RtklibEngineHandle *engine, NativeResult *
     rtksvrlock(&engine->server);
     const auto &mock = engine->mock;
     sol = engine->server.rtk.sol;
-    const auto mock_generation = mock.offsets_broken ? 0 : mock.solved_generation;
+    const auto mock_generation = mock.solved.generation > 0 &&
+        mock.solved.gap == read_mock_input(&engine->server, mock).gap ? mock.solved.generation : 0;
     const auto mock_epoch = mock.solved_epoch;
     std::memcpy(satellite_status, engine->server.rtk.ssat, sizeof(satellite_status));
     for (int i = 0; i < 10; i++) {
@@ -847,20 +888,14 @@ static void update_result_from_server(RtklibEngineHandle *engine, NativeResult *
 }
 
 static int write_mock_stamped_rover(RtklibEngineHandle *engine, uint8_t *bytes, int length, int64_t generation) {
-    // The pinned input is an in-memory stream. Publish its byte range before
-    // decoderaw (which uses the same server lock) can attribute a whole frame.
-    // The reader drops its stream lock before trying the server lock.
-    auto *server = &engine->server;
-    rtksvrlock(server);
-    const int written = strwrite(server->stream, bytes, length);
-    auto &mock = engine->mock;
-    if (generation != mock.generation) mock.run_start = mock.written;
-    mock.generation = generation;
-    mock.written += std::max(written, 0);
-    if (written != length || (generation > 0 && strstat(server->stream, nullptr) < 0)) {
-        mock.offsets_broken = true;
+    auto *stream = engine->server.stream;
+    MockWriteContext write{engine->mock.input, generation};
+    const int written = rtkcollector_write_membuf_observed(stream, bytes, length, observe_mock_write, &write);
+    if (!write.observed) {
+        strlock(stream);
+        observe_mock_write(&write, 0, 0, 0);
+        strunlock(stream);
     }
-    rtksvrunlock(server);
     return written;
 }
 

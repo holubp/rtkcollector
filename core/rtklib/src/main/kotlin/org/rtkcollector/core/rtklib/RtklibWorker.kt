@@ -21,6 +21,7 @@ class RtklibWorker(
     private var outputNmeaLines = 0L
     private var outputPosLines = 0L
     private var latestSolution: RtklibSolutionSnapshot? = null
+    private var latestMockSolution: RtklibSolutionSnapshot? = null
     private var lastWarning: String? = null
     private var lastError: String? = null
     private var lastWrittenNmeaLine: String? = null
@@ -284,7 +285,10 @@ class RtklibWorker(
                 continue
             }
 
-            if (!isAccepting()) continue
+            synchronized(monitor) {
+                if (!accepting) continue
+                latestMockSolution = batch.solution.verifiedForMock()
+            }
 
             val activeConfig = synchronized(monitor) { config } ?: continue
             val writableBatch = RtklibSolutionOutputSynthesizer
@@ -332,6 +336,7 @@ class RtklibWorker(
             val refreshed = activeBackend.snapshot()
             synchronized(monitor) {
                 backendSnapshot = refreshed
+                latestMockSolution = refreshed.latestSolution.verifiedForMock().takeIf { refreshed.running }
                 if (!stopRequested && refreshed.state == RtklibEngineState.FAILED) {
                     state = RtklibEngineState.FAILED
                     lastError = refreshed.lastError ?: "RTKLIB native processing failed"
@@ -343,6 +348,7 @@ class RtklibWorker(
         } catch (error: Throwable) {
             synchronized(monitor) {
                 lastWarning = "RTKLIB snapshot failed: ${error.message ?: error::class.java.simpleName}"
+                latestMockSolution = null
             }
         }
         if (!isAccepting() || statusSink == null) return
@@ -432,8 +438,12 @@ class RtklibWorker(
                 outputNmeaLines = outputNmeaLines,
                 outputPosLines = outputPosLines,
                 updatedAtMillis = clockMillis(),
+                latestMockSolution = latestMockSolution.takeIf { accepting },
             )
         }
+
+    private fun RtklibSolutionSnapshot?.verifiedForMock() =
+        this?.takeIf { it.mockProvenance != null && it.fixClass != RtklibFixClass.NONE && it.fixClass != RtklibFixClass.INVALID }
 
     override fun shutdown(timeoutMillis: Long): Boolean {
         require(timeoutMillis in 0L..MAX_SHUTDOWN_TIMEOUT_MILLIS) {

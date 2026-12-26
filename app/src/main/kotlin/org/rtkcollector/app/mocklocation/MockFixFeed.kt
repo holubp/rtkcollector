@@ -17,9 +17,13 @@ class MockFixFeed(private val policy: SolutionSourcePolicy) {
         val receivedMs: Long,
         internal val source: Source,
         internal val epoch: Long,
+        internal val receipt: MockRoverEpochs.Receipt?,
     )
 
-    private class Sample(val candidate: SolutionCandidate, val generation: Long, val receivedMs: Long, val epoch: Long)
+    private class Sample(
+        val candidate: SolutionCandidate, val generation: Long, val receivedMs: Long, val epoch: Long,
+        val receipt: MockRoverEpochs.Receipt?,
+    )
     private class Track {
         var seenEpoch: Long? = null
         var sequence = 0L
@@ -43,9 +47,29 @@ class MockFixFeed(private val policy: SolutionSourcePolicy) {
     fun offer(candidate: SolutionCandidate, generation: Long, receivedMs: Long) =
         offerSample(candidate, generation, receivedMs, epoch = null)
 
+    internal fun offerRover(candidate: SolutionCandidate, receipt: MockRoverEpochs.Receipt) =
+        offerSample(candidate, receipt.generation, receipt.receivedMs, receipt.epochMs, receipt)
+
+    /** Apply an explicitly absent native result from the current ordered RTKLIB snapshot stream. */
     @Synchronized
-    private fun offerSample(candidate: SolutionCandidate, generation: Long, receivedMs: Long, epoch: Long?) {
-        if (generation != generation() || receivedMs < 0 || policy == SolutionSourcePolicy.OFF) return
+    fun invalidateNative(generation: Long) {
+        if (generation != generation()) return
+        tracks.forEach { (source, track) ->
+            if (source.engine == SolutionEngine.RTKLIB_REALTIME) {
+                track.sample = null
+                track.invalidThrough = track.sequence
+            }
+        }
+    }
+
+    @Synchronized
+    private fun offerSample(
+        candidate: SolutionCandidate, generation: Long, receivedMs: Long, epoch: Long?,
+        receipt: MockRoverEpochs.Receipt? = null,
+    ) {
+        if (generation != generation() || receivedMs < 0 || policy == SolutionSourcePolicy.OFF ||
+            receipt?.valid == false
+        ) return
         val key = Source(candidate.engine, candidate.receiverFamily, candidate.sourceId)
         val track = tracks[key] ?: run {
             if (tracks.size >= MAX_SOURCES) return
@@ -59,18 +83,19 @@ class MockFixFeed(private val policy: SolutionSourcePolicy) {
         track.sample = if (
             candidate.fixClass != FixClass.NONE && candidate.updatedAtMillis > 0 &&
             candidate.latDeg in -90.0..90.0 && candidate.lonDeg in -180.0..180.0
-        ) Sample(candidate, generation, receivedMs, sequence) else null
+        ) Sample(candidate, generation, receivedMs, sequence, receipt) else null
         if (track.sample == null) track.invalidThrough = sequence
     }
 
-    fun select(nowMs: Long): BestSolutionSnapshot? = selectObservation(nowMs)?.snapshot
+    @Synchronized
+    fun select(nowMs: Long): BestSolutionSnapshot? = selectWinner(nowMs)?.takeIf(::isEligible)?.snapshot
 
     @Synchronized
-    internal fun selectObservation(nowMs: Long): Observation? {
+    internal fun selectWinner(nowMs: Long): Observation? {
         val current = generation()
         val eligible = tracks.mapNotNull { (source, track) ->
             val sample = track.sample ?: return@mapNotNull null
-            if (sample.generation != current || track.consumedEpoch?.let { sample.epoch <= it } == true) {
+            if (sample.generation != current || sample.receipt?.valid == false) {
                 return@mapNotNull null
             }
             Triple(source, sample, sample.candidate.copy(updatedAtMillis = sample.receivedMs))
@@ -80,7 +105,8 @@ class MockFixFeed(private val policy: SolutionSourcePolicy) {
         val (key, sample) = eligible.first { it.first == selectedSource }
         if (generation() != current) return null
         return Observation(
-            selected.copy(updatedAtMillis = sample.candidate.updatedAtMillis), current, sample.receivedMs, key, sample.epoch,
+            selected.copy(updatedAtMillis = sample.candidate.updatedAtMillis), current, sample.receivedMs, key,
+            sample.epoch, sample.receipt,
         ).also { tracks.getValue(key).selected = it }
     }
 
@@ -96,7 +122,7 @@ class MockFixFeed(private val policy: SolutionSourcePolicy) {
         if (generation() != observation.generation) return false
         val track = tracks[observation.source] ?: return false
         return observation.epoch > track.invalidThrough &&
-            track.consumedEpoch?.let { observation.epoch <= it } != true
+            track.consumedEpoch?.let { observation.epoch <= it } != true && observation.receipt?.valid != false
     }
 
     /** Also used if Android may have injected an observation before throwing. */

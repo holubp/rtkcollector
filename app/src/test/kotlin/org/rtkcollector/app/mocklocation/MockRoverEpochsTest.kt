@@ -11,6 +11,18 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class MockRoverEpochsTest {
+    @Test fun duplicateBetweenLookupAndOfferCannotResurrectReceipt() {
+        val epochs = MockRoverEpochs { 0 }
+        val feed = MockFixFeed(SolutionSourcePolicy.RTKLIB_ONLY)
+        val generation = feed.generation()
+        val frame = rawx(2300, 1.0)
+        epochs.record(frame, generation, 0)
+        val receipt = epochs.lookupReceipt(gpst(2300, 1000), generation)!!
+        epochs.record(frame, generation, 0)
+        feed.offerRover(rtk, receipt)
+        assertNull(feed.select(0))
+    }
+
     @Test fun lateRoverSolutionIsNotNewUsbInput() {
         var clock = 100L
         val epochs = MockRoverEpochs { clock }

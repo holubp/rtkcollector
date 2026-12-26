@@ -131,6 +131,32 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
         // This decoder executable does not run the live server.
         extern "C" void rtkcollector_mock_rover_frame(rtksvr_t *, int, uint32_t, int) { std::abort(); }
         extern "C" void rtkcollector_mock_rover_solved(rtksvr_t *, int, int) { std::abort(); }
+        extern "C" int rtkcollector_write_membuf_observed(
+            stream_t *, uint8_t *, int, void (*)(void *, uint32_t, int, int), void *);
+        struct RingWrite { uint32_t first; int written; int contiguous; };
+        static void note_write(void *ctx, uint32_t first, int written, int contiguous) {
+            *static_cast<RingWrite *>(ctx) = {first, written, contiguous};
+        }
+        static void check_ring_boundary() {
+            stream_t stream{};
+            strinit(&stream);
+            assert(stropen(&stream, STR_MEMBUF, STR_MODE_RW, "8"));
+            uint8_t data[9]{};
+            RingWrite note{};
+            assert(strwrite(&stream, data, 5) == 5 && strread(&stream, data, 2) == 2);
+            // Three unread plus five newly written fills the ring and discards both.
+            assert(rtkcollector_write_membuf_observed(&stream, data, 5, note_write, &note) == 5);
+            assert(note.first == 5 && note.written == 5 && !note.contiguous);
+            assert(strread(&stream, data, 8) == 0 && strstat(&stream, nullptr) < 0);
+            assert(rtkcollector_write_membuf_observed(&stream, data, 4, note_write, &note) == 4);
+            assert(note.first == 2 && note.written == 4 && note.contiguous);
+            assert(strread(&stream, data, 8) == 4 && strstat(&stream, nullptr) < 0); // Sticky error.
+            assert(rtkcollector_write_membuf_observed(&stream, data, 9, note_write, &note) == 8);
+            assert(note.first == 6 && note.written == 8 && !note.contiguous);
+            assert(rtkcollector_write_membuf_observed(&stream, data, 3, note_write, &note) == 3);
+            assert(note.first == 6 && note.written == 3 && note.contiguous);
+            strclose(&stream);
+        }
         static void check_progress() {
             JNIEnv env;
             gtime_t a = gpst2time(2400, 100), b = timeadd(a, 100);
@@ -237,6 +263,7 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
         }
         int main(void) {
             check_progress();
+            check_ring_boundary();
             FILE *rawx = fopen("rawx.bin", "rb");
             assert(rawx);
             raw.obs.data = observations;
@@ -1073,6 +1100,37 @@ def _c_function(source, signature):
     return source[begin:source.index("\n}", begin) + 2] + "\n"
 
 
+@pytest.mark.parametrize("line_ending", [b"\n", b"\r\n"], ids=["LF", "Windows-CRLF"])
+def test_mock_stream_cmake_observes_ring_inside_original_write_lock(tmp_path, line_ending):
+    cmake = shutil.which("cmake")
+    if cmake is None:
+        pytest.skip("CMake is required for pinned stream source generation")
+    cmake_source = (REPO_ROOT / "app/src/main/cpp/CMakeLists.txt").read_text(encoding="utf-8")
+    assert '"${RTKLIB_GENERATED_DIR}/stream.c"' in cmake_source.split("add_library(", 1)[1]
+    block = cmake_source.split("# MOCK_PINNED_STREAM_BEGIN", 1)[1].split("# MOCK_PINNED_STREAM_END", 1)[0]
+    source = tmp_path / "stream.c"
+    original = (_pinned_native_sources() / "stream.c").read_bytes().replace(b"\r\n", b"\n")
+    source.write_bytes(original.replace(b"\n", line_ending))
+    output = tmp_path / "generated"
+    output.mkdir()
+    script = tmp_path / "stream.cmake"
+    script.write_text(
+        f'set(RTKLIB_SRC "{tmp_path.as_posix()}")\nset(RTKLIB_GENERATED_DIR "{output.as_posix()}")\n' + block,
+        encoding="utf-8",
+    )
+    subprocess.run([cmake, "-P", str(script)], check=True, timeout=30)
+    generated = (output / "stream.c").read_text(encoding="utf-8")
+    assert generated.count("int ns,tt,room=0;") == 1
+    impl = _c_function(generated, "static int rtkcollector_strwrite(")
+    assert (impl.index("strlock(stream);") < impl.index("first=stream->inb+pending;") <
+            impl.index("ns=writemembuf(ring,buff,n,msg);") <
+            impl.index("observe(context,first,ns,ns==n&&ns<room);") < impl.rindex("strunlock(stream);"))
+    assert "rtkcollector_strwrite(stream,buff,n,NULL,NULL)" in generated
+    assert source.read_bytes() == original.replace(b"\n", line_ending)
+    writer = _c_function(_bridge(), "static int write_mock_stamped_rover(")
+    assert "rtksvrlock" not in writer
+
+
 def test_native_mock_provenance_whole_frame_and_retained_result_guards(tmp_path):
     """Exercise the actual sidecar logic independently of Binder and GNSS inputs."""
     compiler = shutil.which("clang++") or shutil.which("c++")
@@ -1080,19 +1138,21 @@ def test_native_mock_provenance_whole_frame_and_retained_result_guards(tmp_path)
         pytest.skip("C++17 required for the native provenance fixture")
     src = _pinned_native_sources()
     bridge = _bridge()
-    state = bridge.split("struct MockProvenance {", 1)[1].split("struct RtklibEngineHandle", 1)[0]
+    state = bridge.split("struct MockInputRun {", 1)[1].split("struct RtklibEngineHandle", 1)[0]
     source = textwrap.dedent(r"""
+        #include <algorithm>
         #include <array>
         #include <cassert>
         #include <cmath>
         #include <limits>
         #include "rtklib.h"
-        struct MockProvenance {
+        struct MockInputRun {
     """) + state + textwrap.dedent(r"""
         static MockProvenance mock;
         static MockProvenance *lookup_mock_provenance(rtksvr_t *) { return &mock; }
-        static int stream_state = 2;
-        extern "C" int strstat(stream_t *, char *message) { assert(!message); return stream_state; }
+        static bool stream_locked;
+        extern "C" void strlock(stream_t *) { assert(!stream_locked); stream_locked = true; }
+        extern "C" void strunlock(stream_t *) { assert(stream_locked); stream_locked = false; }
     """)
     for signature in (
         "static long long mock_time_millis(", 'extern "C" void rtkcollector_mock_rover_frame(',
@@ -1111,32 +1171,48 @@ def test_native_mock_provenance_whole_frame_and_retained_result_guards(tmp_path)
             server.rtk.sol.time = {1700000000, 0.1041}; // Clock-corrected, not the rover epoch.
             server.obs[0][0].data = &observation;
             server.obs[0][0].n = 1;
-            mock.written = (1ULL << 32) + 100;
-            mock.run_start = mock.written - 80;
-            mock.generation = 2;
+            MockWriteContext initial{mock.input, 2};
+            observe_mock_write(&initial, 20, 80, 1);
             rtkcollector_mock_rover_frame(&server, 0, 90, 72); // Begins in old generation.
             rtkcollector_mock_rover_solved(&server, 0, 1);
-            assert(!mock.solved_generation && !mock.solved_epoch);
+            assert(!mock.solved.generation && !mock.solved_epoch);
             observation.time.time++;
             rtkcollector_mock_rover_frame(&server, 0, 98, 56);
             rtkcollector_mock_rover_solved(&server, 0, 1);
-            assert(mock.solved_generation == 2 && mock.solved_epoch == 1700000001124LL);
+            assert(mock.solved.generation == 2 && mock.solved_epoch == 1700000001124LL);
             assert(mock_time_millis(server.rtk.sol.time) == 1700000000104LL);
             rtkcollector_mock_rover_solved(&server, 0, 1); // Duplicate/replayed rover epoch.
-            assert(!mock.solved_generation && !mock.solved_epoch);
+            assert(!mock.solved.generation && !mock.solved_epoch);
             observation.time.time++;
             rtkcollector_mock_rover_solved(&server, 0, 0); // Solver retained its positive stat.
-            assert(!mock.solved_generation);
+            assert(!mock.solved.generation);
             observation.time.time++;
             server.rtk.opt.outsingle = 1;
             rtkcollector_mock_rover_solved(&server, 0, 1); // Unproven fallback/retained result.
-            assert(!mock.solved_generation);
+            assert(!mock.solved.generation);
             server.rtk.opt.outsingle = 0;
             observation.time.time++;
-            stream_state = -1;
-            rtkcollector_mock_rover_frame(&server, 0, 99, 56);
+            rtkcollector_mock_rover_frame(&server, 0, 99, 56); // Already decoded before gap.
+            observe_mock_write(&initial, 100, 8, 0); // Overflow/short write.
             rtkcollector_mock_rover_solved(&server, 0, 1);
-            assert(!mock.solved_generation);
+            assert(mock.solved.generation == 2 && mock.solved.gap != read_mock_input(&server, mock).gap);
+            observation.time.time++;
+            MockWriteContext restored{mock.input, 3};
+            observe_mock_write(&restored, 99, 32, 1); // inb cursor at proven post-gap boundary.
+            rtkcollector_mock_rover_frame(&server, 0, 130, 56);
+            rtkcollector_mock_rover_solved(&server, 0, 1);
+            assert(!mock.solved.generation); // Completes with old partial bytes.
+            observation.time.time++;
+            observe_mock_write(&restored, 131, 32, 1);
+            rtkcollector_mock_rover_frame(&server, 0, 162, 56);
+            rtkcollector_mock_rover_solved(&server, 0, 1);
+            assert(mock.solved.generation == 3 && mock.solved.gap == read_mock_input(&server, mock).gap);
+            observation.time.time++;
+            MockWriteContext wrap{mock.input, 4};
+            observe_mock_write(&wrap, UINT32_MAX-31, 64, 1);
+            rtkcollector_mock_rover_frame(&server, 0, 32, 56);
+            rtkcollector_mock_rover_solved(&server, 0, 1);
+            assert(mock.solved.generation == 4);
         }
     """)
     harness = tmp_path / "mock_provenance.cpp"

@@ -477,9 +477,12 @@ class MockGpsController(
             reportCadence(work)
             return
         }
-        val fix = retryFix?.takeIf { it.target === work && fresh(it) && eligible(it) }
-            ?: if (input != null) input.selectObservation(now)?.let { Fix(work, it.receivedMs, it.toUpdate(), 0, input, it) }
-            else synchronized(lock) { if (target !== work) null else offered.also { offered = null } }
+        val fix = if (input != null) {
+            input.selectWinner(now)?.let { Fix(work, it.receivedMs, it.toUpdate(), 0, input, it) }
+        } else {
+            retryFix?.takeIf { it.target === work && fresh(it) && eligible(it) }
+                ?: synchronized(lock) { if (target !== work) null else offered.also { offered = null } }
+        }
         retryFix = null
         possiblySent.entries.removeAll { it.value < now }
         sent.entries.removeAll { it.value < now }
@@ -489,6 +492,8 @@ class MockGpsController(
             (key != null && (key in possiblySent || key in sent ||
                 possiblySent.size >= MAX_POSSIBLY_SENT || sent.size >= MAX_POSSIBLY_SENT))
         ) {
+            // A consumed winner still holds its rank until it ages out, even after a rate change.
+            if (fix?.feed != null && fresh(fix)) wake(fix.receivedMs + MAX_AGE_MS + 1)
             reportCadence(work)
             return
         }
@@ -529,7 +534,7 @@ class MockGpsController(
                 if (finishCleanup(work)) reportSetupFailure(work)
             } else {
                 publishing.fail(nowMs(), MockGpsIssue.PUBLISH, retryable = true)
-                if (!uncertain && !publishing.exhausted && current(work)) retryFix = fix
+                if (input == null && !uncertain && !publishing.exhausted && current(work)) retryFix = fix
                 report(work, MockGpsPhase.FAILED, publishing.issue)
             }
         }
@@ -549,7 +554,8 @@ class MockGpsController(
 
     private fun eligible(fix: Fix) =
         (fix.observation == null || checkNotNull(fix.feed).isEligible(fix.observation)) &&
-            synchronized(lock) { target === fix.target && sameConnection(fix) }
+            synchronized(lock) { target === fix.target && sameConnection(fix) } &&
+            fix.observation?.receipt?.valid != false
 
     private fun consume(fix: Fix) {
         fix.observation?.let { checkNotNull(fix.feed).consumed(it) }

@@ -8,6 +8,8 @@ import kotlin.concurrent.thread
 import org.junit.Assert.*
 import org.junit.Test
 import org.rtkcollector.core.rtklib.*
+import org.rtkcollector.core.solution.FixClass
+import org.rtkcollector.core.solution.SolutionEngine
 import org.rtkcollector.core.solution.SolutionSourcePolicy
 import org.rtkcollector.core.workflow.ReceiverCapabilityFixtures
 import org.rtkcollector.core.workflow.RtklibInputRouter
@@ -332,6 +334,117 @@ class MockGpsControllerTest {
             assertEquals(listOf(0L, 3000L), times)
             f.clock.advance(1)
             assertEquals(listOf(0L, 3000L, 3000L + interval), times)
+        }
+    }
+
+    @Test fun duplicateAfterSelectionRevokesRoverReceiptDuringAuthorization() {
+        val f = Fixture().start()
+        val feed = MockFixFeed(SolutionSourcePolicy.RTKLIB_ONLY)
+        val epochs = MockRoverEpochs { f.clock.now }
+        val generation = feed.generation()
+        val frame = MockRoverEpochsTest.rawx(2300, 1.0)
+        val epoch = MockRoverEpochsTest.gpst(2300, 1000)
+        epochs.record(frame, generation, 0)
+        epochs.offerNative(feed, MockRoverEpochsTest.rtk, RtklibMockProvenance(generation, epoch, epoch - 18_000))
+        assertTrue(f.controller.offerFeed("A", 1, feed))
+        f.barrier({ hook -> f.gps.beforeAuthorization = hook }) {
+            epochs.record(frame, generation, 0)
+        }
+        assertTrue(f.gps.injected.isEmpty())
+        assertNull(feed.select(0))
+    }
+
+    @Test fun autoWaitsForConsumedWinnerToExpireWithoutAnotherOfferAfterRateChange() {
+        val f = Fixture().start()
+        val feed = MockFixFeed(SolutionSourcePolicy.AUTO_BEST)
+        val generation = feed.generation()
+        val best = MockRoverEpochsTest.rtk.copy(updatedAtMillis = 123)
+        feed.offer(best, generation, 0, 1)
+        assertTrue(f.controller.offerFeed("A", 1, feed))
+        f.clock.runReady()
+        f.clock.advance(1)
+        feed.offer(best.copy(
+            sourceId = "receiver", engine = SolutionEngine.DEVICE_INTERNAL,
+            fixClass = FixClass.SINGLE, updatedAtMillis = 456,
+        ), generation, 1, 1)
+        assertTrue(f.controller.offerFeed("A", 1, feed))
+        f.request(revision = 2, rate = 5)
+        f.clock.advance(4999)
+        assertEquals(listOf(123L), f.gps.injected.map { it.timeMillis })
+        f.clock.advance(1)
+        assertEquals(listOf(123L, 456L), f.gps.injected.map { it.timeMillis })
+    }
+
+    @Test fun polledRtkResultReplacesMockFeedResultWithoutAnotherInputOrReceiverFix() {
+        val f = Fixture().start()
+        val feed = MockFixFeed(SolutionSourcePolicy.RTKLIB_ONLY)
+        val epochs = MockRoverEpochs { f.clock.now }
+        val generation = feed.generation()
+        val epochA = MockRoverEpochsTest.gpst(2300, 1000)
+        val epochB = MockRoverEpochsTest.gpst(2300, 2000)
+        val a = RtklibSolutionSnapshot(
+            RtklibFixClass.RTK_FIXED, epochA - 1, latDeg = 50.0, lonDeg = 14.0,
+            mockProvenance = RtklibMockProvenance(generation, epochA, epochA - 18_001),
+        )
+        val b = a.copy(
+            timestampMillis = epochB - 1, latDeg = 51.0,
+            mockProvenance = RtklibMockProvenance(generation, epochB, epochB - 18_001),
+        )
+        val nativeClock = java.util.concurrent.atomic.AtomicLong()
+        val polled = java.util.concurrent.atomic.AtomicReference<RtklibSolutionSnapshot?>()
+        val updates = java.util.concurrent.LinkedBlockingQueue<RtklibEngineSnapshot>()
+        val feedCalls = java.util.concurrent.atomic.AtomicInteger()
+        val posWritten = CountDownLatch(1)
+        val backend = object : RtklibBackend {
+            override fun start(config: RtklibConfig) = RtklibStartResult.started()
+            override fun stop() = Unit
+            override fun snapshot() = RtklibEngineSnapshot(state = RtklibEngineState.RUNNING, latestSolution = polled.get())
+            override fun feed(chunk: RtklibInputChunk): RtklibNativeOutputBatch {
+                feedCalls.incrementAndGet()
+                return RtklibNativeOutputBatch(posLines = listOf("rover pos"), solution = a)
+            }
+        }
+        val worker = RtklibWorker(
+            object : RtklibBackendFactory { override fun create() = backend },
+            RtklibOutputWriters.fromCallbacks(null) { posWritten.countDown() }, nativeClock::get,
+            statusSink = { updates.add(it) },
+        )
+        fun forward(solution: RtklibSolutionSnapshot) {
+            val rtk = MockRoverEpochsTest.rtk.copy(latDeg = checkNotNull(solution.latDeg))
+            epochs.offerNative(feed, rtk, solution.mockProvenance)
+            assertTrue(f.controller.offerFeed("A", 1, feed))
+            f.clock.runReady()
+        }
+        try {
+            val workflow = WorkflowExamples.roverWithRtklibRealtime(ReceiverCapabilityFixtures.ubloxM8p0())
+            assertTrue(worker.startAsync(RtklibConfig(
+                RtklibInputRouter().plan(workflow), RtklibPreset.ROVER_KINEMATIC_RTK, "receiver", "caster",
+            )).started)
+            assertNotNull(updates.poll(2, TimeUnit.SECONDS))
+            val frameA = MockRoverEpochsTest.rawx(2300, 1.0)
+            epochs.record(frameA, generation, 0)
+            assertTrue(worker.offerRoverBytes(frameA, 0, null, mockGeneration = generation).accepted)
+            assertTrue(posWritten.await(2, TimeUnit.SECONDS))
+            forward(checkNotNull(worker.snapshot().latestMockSolution))
+
+            f.clock.advance(1000)
+            epochs.record(MockRoverEpochsTest.rawx(2300, 2.0), generation, 1000)
+            polled.set(b)
+            nativeClock.set(1000)
+            val updated = checkNotNull(updates.poll(2, TimeUnit.SECONDS))
+            assertEquals(a, updated.latestSolution)
+            assertEquals(b, updated.latestMockSolution)
+            forward(checkNotNull(updated.latestMockSolution))
+            assertEquals(listOf(50.0, 51.0), f.gps.injected.map { it.latDeg })
+
+            polled.set(b.copy(mockProvenance = null))
+            nativeClock.set(2000)
+            val invalidated = checkNotNull(updates.poll(2, TimeUnit.SECONDS))
+            assertEquals(a, invalidated.latestSolution)
+            assertNull(invalidated.latestMockSolution)
+            assertEquals(1, feedCalls.get())
+        } finally {
+            assertTrue(worker.shutdown(2000))
         }
     }
 

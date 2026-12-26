@@ -1424,13 +1424,18 @@ private fun FixCard(
         Metric("PPP", state.fix.pppStatus)
         Metric("RTK", state.fix.rtkStatus)
         Metric("Best", state.fix.bestSolution)
-        Row(modifier = Modifier.fillMaxWidth().heightIn(min = DashboardMetricRowHeight)) {
-            Text("Mock loc", modifier = Modifier.width(64.dp), style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(state.fix.mockLocation, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.End)
-        }
+        Text(
+            "Mock loc",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = state.fix.mockLocation.replace(" | ", "\n"),
+            modifier = Modifier.fillMaxWidth(),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            minLines = 3,
+        )
         DashedSeparator()
         Metric("Mode", state.fix.receiverMode)
         Text(

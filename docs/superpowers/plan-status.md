@@ -6,8 +6,8 @@ Last reviewed: 2026-12-26
 
 **In progress.** [Design](specs/2026-12-26-mock-gps-lifecycle-design.md) and
 [plan](plans/2026-12-26-mock-gps-lifecycle.md) approved. The owner approved the
-formal requirements and capability inventory at digest `1ad9b176...`; the
-two added parser relations at `72b887b5...` still need approval. The service
+formal requirements and the updated capability inventory at digest
+`72b887b5...`, including the two added parser relations. The service
 and dashboard are implemented in the work branch. Cached API 33 service tests
 reproduced the RC18 duplicate add and passed on the updated service, including
 RAWX playback with a fake native backend and a blocked mock-provider call.

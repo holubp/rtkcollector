@@ -758,7 +758,7 @@ def test_native_jni_allocation_failure_releases_locals_and_preserves_pending_exc
         pytest.skip("A C++17 compiler is required for isolated JNI allocation tests")
     bridge = _bridge()
     assert "class ScopedLocalRef" in bridge
-    helpers = bridge[bridge.index("template <typename T>"):bridge.index("struct RtklibEngineHandle")]
+    helpers = bridge[bridge.index("template <typename T>"):bridge.index("struct MockInputRun {")]
     native_result = bridge[bridge.index("struct NativeResult"):bridge.index("template <typename T>")]
     to_java = bridge[bridge.index("static jobjectArray to_java_result"):bridge.index("}  // namespace", bridge.index("static jobjectArray to_java_result"))]
     number = bridge[bridge.index("static std::string long_to_string"):bridge.index("static long long solution_time_millis")]

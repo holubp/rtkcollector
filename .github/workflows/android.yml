@@ -6,7 +6,7 @@ on:
   pull_request:
 
 jobs:
-  build:
+  kotlin-tests:
     runs-on: ubuntu-latest
 
     steps:
@@ -41,6 +41,12 @@ jobs:
             **/build/reports/tests/**
           if-no-files-found: warn
 
+  native:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
       - name: Provision pinned RTKLIB-EX source
         shell: bash
         run: |
@@ -63,27 +69,80 @@ jobs:
             tools/test_rtklib_native_build_files.py \
             tools/test_rtklib_native_server_backend.py
 
-      - name: Verify release lint for both distributions
-        run: sh gradlew :app:lintSideloadRelease :app:lintGooglePlayRelease --no-parallel
+  release-variant:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - flavor: sideload
+            task: Sideload
+          - flavor: googlePlay
+            task: GooglePlay
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Provision pinned RTKLIB-EX source
+        shell: bash
+        run: |
+          RTKLIB_REF="$(python3 -c 'import json; print(json.load(open("third_party/rtklib-ex/snapshot.json", encoding="utf-8"))["resolvedCommit"])')"
+          python3 tools/update_rtklib_ex.py \
+            --ref "$RTKLIB_REF" \
+            --metadata "$RUNNER_TEMP/rtklib-ex-snapshot.json"
+
+      - name: Verify release lint
+        run: sh gradlew :app:lint${{ matrix.task }}Release --no-parallel
 
       - name: Upload release lint reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: android-release-lint-reports
+          name: android-release-lint-reports-${{ matrix.flavor }}
           path: app/build/reports/lint-results-*
           if-no-files-found: warn
 
-      - name: Verify external GNSS provider declaration in both release APKs
+      - name: Verify external GNSS provider declaration in release APK
         shell: bash
         run: |
-          sh gradlew :app:assembleSideloadRelease :app:assembleGooglePlayRelease --no-parallel
+          sh gradlew :app:assemble${{ matrix.task }}Release --no-parallel
           ANALYZER="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
-          for flavor in sideload googlePlay; do
-            APK="app/build/outputs/apk/$flavor/release/app-$flavor-release-unsigned.apk"
-            test "$("$ANALYZER" manifest debuggable "$APK")" = false
-            "$ANALYZER" manifest permissions "$APK" | grep -Fx android.permission.ACCESS_MOCK_LOCATION
-          done
+          flavor="${{ matrix.flavor }}"
+          APK="app/build/outputs/apk/$flavor/release/app-$flavor-release-unsigned.apk"
+          test "$("$ANALYZER" manifest debuggable "$APK")" = false
+          "$ANALYZER" manifest permissions "$APK" | grep -Fx android.permission.ACCESS_MOCK_LOCATION
+
+  debug-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Provision pinned RTKLIB-EX source
+        shell: bash
+        run: |
+          RTKLIB_REF="$(python3 -c 'import json; print(json.load(open("third_party/rtklib-ex/snapshot.json", encoding="utf-8"))["resolvedCommit"])')"
+          python3 tools/update_rtklib_ex.py \
+            --ref "$RTKLIB_REF" \
+            --metadata "$RUNNER_TEMP/rtklib-ex-snapshot.json"
 
       - name: Assemble debug bootstrap
         run: sh gradlew assembleDebug --no-parallel
@@ -112,3 +171,13 @@ jobs:
               "$SIGNING_TEST_DIR/signed-$ATTEMPT.apk" \
               --apksigner "$ANDROID_HOME/build-tools/36.0.0/apksigner"
           done
+
+  build:
+    if: always()
+    needs: [kotlin-tests, native, release-variant, debug-apk]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every validation job to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: test "$RESULTS" = "success success success success"

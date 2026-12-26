@@ -1,6 +1,6 @@
 # Mock GPS lifecycle and live rate changes
 
-2026-12-26 | RC18 baseline a39d690 | Option B selected; design pending review.
+2026-12-26 | RC18 baseline a39d690 | Option B design approved for planning.
 
 ## Intent and evidence
 

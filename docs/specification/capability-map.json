@@ -2686,7 +2686,7 @@
           ]
         },
         {
-          "pattern": "app/src/main/kotlin/org/rtkcollector/app/mocklocation/MockLocationPublisher.kt",
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/mocklocation/*.kt",
           "requirement_ids": [
             "ANDROID-MOCK-001",
             "ANDROID-MOCK-003",

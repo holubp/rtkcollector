@@ -7,6 +7,40 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 class RecordingAlarmControllerTest {
+    @Test fun `a detach while navigation is queued survives an immediate read error and old acknowledgement`() {
+        val muted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val recovery = ReceiverAlarmRecovery(10_000)
+        val key = RecordingAlarmEvidence.CONNECTION
+        val controller = RecordingAlarmController({ 100L }, { state ->
+            if (state.activeEpisodes.isNotEmpty() && state.audio == null) {
+                muted.countDown()
+                release.await(10, TimeUnit.SECONDS)
+            }
+        })
+        try {
+            controller.post(AlarmCommand.Begin(1, AlarmSettingsSnapshot.defaults(), 0))
+            recovery.lost()
+            controller.post(AlarmCommand.CauseRaised(1, key, "silent", 1))
+            await { controller.snapshot().audio != null }
+            val first = controller.snapshot().audio!!.episodeId
+            controller.post(AlarmCommand.Acknowledge(1, setOf(first), 2))
+            assertTrue(muted.await(10, TimeUnit.SECONDS))
+            recovery.reopened(replayedCommands = true, now = 3)
+            // The replacement handle can detach before the raw append is published.
+            assertFalse(recovery.lost())
+            val split = recovery.lost(detached = true)
+            assertTrue(split)
+            assertFalse(recovery.lost(detached = true))
+            assertFalse(recovery.navigationFrame(4))
+            controller.post(AlarmCommand.CauseRaised(1, key, "detached", 5, split))
+            controller.post(AlarmCommand.CauseRaised(1, key, "read error", 6))
+            controller.post(AlarmCommand.Acknowledge(1, setOf(first), 7))
+            release.countDown()
+            await { controller.snapshot().audio?.episodeId?.let { it != first } == true }
+        } finally { release.countDown(); controller.close() }
+    }
+
     @Test fun `terminal intent owns a bounded pending decision before policy can consume it`() {
         val entered = CountDownLatch(1); val release = CountDownLatch(1)
         val controller = RecordingAlarmController({ 0L }, { state ->
@@ -28,7 +62,7 @@ class RecordingAlarmControllerTest {
     @Test fun `recovery and immediate refailure create a new audible episode after acknowledgement`() {
         val muted = CountDownLatch(1); val release = CountDownLatch(1)
         val controller = RecordingAlarmController({ 10L }, { state ->
-            if (state.visibleEpisodes.isNotEmpty() && state.audio == null) {
+            if (state.activeEpisodes.isNotEmpty() && state.visibleEpisodes.isEmpty() && state.audio == null) {
                 muted.countDown(); release.await(10, TimeUnit.SECONDS)
             }
         })
@@ -39,6 +73,7 @@ class RecordingAlarmControllerTest {
             val previous = controller.snapshot().audio!!.episodeId
             controller.post(AlarmCommand.Acknowledge(1, setOf(previous), 2))
             assertTrue(muted.await(10, TimeUnit.SECONDS))
+            assertEquals(previous, controller.snapshot().activeEpisodes.single().id)
             controller.post(AlarmCommand.CauseRecovered(1, RecordingAlarmEvidence.CONNECTION, 3))
             controller.post(AlarmCommand.CauseRaised(1, RecordingAlarmEvidence.CONNECTION, "again", 3))
             release.countDown()

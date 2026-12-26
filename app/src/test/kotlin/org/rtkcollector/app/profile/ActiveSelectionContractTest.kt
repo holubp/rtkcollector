@@ -7,6 +7,23 @@ import org.junit.jupiter.api.Test
 
 class ActiveSelectionContractTest {
     @Test
+    fun `command selection resolves custom choice and respects locked baseline`() {
+        val key = ActiveSetupOptionKey.RECEIVER_COMMAND
+        val set = RecordingSettingsSet.builtInPlainRover()
+        val custom = "custom-reliability"
+        val chosen = ActiveSetupSelections(set.id).choose(set, key, SelectionChoice.profile(custom))
+        val setup = ActiveSetupResolver.resolve(set, chosen)
+        assertEquals(custom, setup.option(key).effectiveValueId)
+        assertEquals(custom, setup.snapshot().profileId(key))
+        assertEquals(custom, setup.projectSettingsSet(set) { _, id -> ProfileReference(id, id) }.commandProfileRef.id)
+
+        val locked = set.copy(optionPolicies = set.optionPolicies.withPolicy(key, SettingsSetOptionPolicy.LOCKED))
+        val lockedSetup = ActiveSetupResolver.resolve(locked, chosen)
+        assertEquals(locked.commandProfileRef.id, lockedSetup.option(key).effectiveValueId)
+        assertEquals(locked.commandProfileRef.id, lockedSetup.snapshot().profileId(key))
+    }
+
+    @Test
     fun `choose once starts unchosen and survives failed start until reapply`() {
         val set = RecordingSettingsSet.builtInRoverNtrip().copy(
             optionPolicies = SettingsSetOptionPolicies.defaults()

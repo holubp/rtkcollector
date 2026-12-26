@@ -7,6 +7,16 @@ import org.rtkcollector.app.testing.TestFiles
 
 class SettingsHubSourceTest {
     @Test
+    fun `command management highlights resolved active choice rather than settings baseline`() {
+        val source = TestFiles.readString(TestFiles.locateProjectPath("src/main/kotlin/org/rtkcollector/app/ui/MainActivity.kt"))
+        val management = source.substringAfter("AppScreen.COMMANDS -> ProfileListScreen(")
+            .substringBefore("onSelect =")
+        assertTrue(management.contains("profileStore.activeProfileId("))
+        assertTrue(management.contains("ActiveSetupOptionKey.RECEIVER_COMMAND"))
+        assertFalse(management.contains("effectiveCommandProfileRef()"))
+    }
+
+    @Test
     fun `ordinary editor save and value actions share lossless submission normalization`() {
         val source = TestFiles.readString(TestFiles.locateProjectPath("src/main/kotlin/org/rtkcollector/app/ui/profiles/ProfileScreens.kt"))
         val editor = source.substringAfter("fun ProfileEditorScreen(").substringBefore("fun NtripMountpointEditorScreen(")

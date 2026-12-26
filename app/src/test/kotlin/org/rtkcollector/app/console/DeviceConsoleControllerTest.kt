@@ -9,6 +9,56 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 class DeviceConsoleControllerTest {
     @Test
+    fun `console cannot claim a receiver held by maintenance or early service startup`() {
+        val transport = FakeTransport()
+        val controller = DeviceConsoleController({ false }, { transport }, {})
+        val lease = checkNotNull(org.rtkcollector.app.recording.ProcessReceiverConnectionOwnership.tryAcquire())
+        try {
+            assertFalse(controller.connect().isSuccess)
+            assertFalse(transport.opened)
+        } finally {
+            lease.close()
+            controller.disconnect()
+        }
+    }
+
+    @Test
+    fun `a binary burst does not flood the UI with complete history`() {
+        val consumed = java.util.concurrent.CountDownLatch(1)
+        var remaining = 128
+        val transport = object : FakeTransport() {
+            override fun readAvailable(maxBytes: Int): ByteArray {
+                if (remaining-- > 0) return ByteArray(4096) { 0xFF.toByte() }
+                consumed.countDown()
+                Thread.sleep(5)
+                return byteArrayOf()
+            }
+        }
+        val updates = java.util.concurrent.atomic.AtomicInteger()
+        val controller = DeviceConsoleController({ false }, { transport }, { updates.incrementAndGet() })
+        try {
+            assertTrue(controller.connect().isSuccess)
+            assertTrue(consumed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(updates.get() <= 3, "UI received ${updates.get()} updates")
+            controller.refreshOutput()
+            assertEquals("<FF>".repeat(2048), controller.state.output)
+            controller.setPaused(true)
+            assertEquals(256, controller.state.pageCount)
+            controller.page(255)
+            assertEquals("<FF>".repeat(2048), controller.state.output)
+            controller.page(1)
+            assertEquals(1, controller.state.pageIndex)
+            controller.clearOutput()
+            assertEquals("", controller.state.output)
+            assertEquals(1, controller.state.pageCount)
+            controller.setPaused(false)
+            assertEquals("", controller.state.output)
+        } finally {
+            controller.disconnect()
+        }
+    }
+
+    @Test
     fun `console cannot open while stopped UI still has a service-owned session`() {
         val location = "console-stopping-session"
         val transport = FakeTransport()
@@ -61,10 +111,32 @@ class DeviceConsoleControllerTest {
             stateListener = {},
         )
 
-        assertTrue(controller.connect().isSuccess)
-        assertTrue(controller.send("VERSION", DeviceConsoleLineEnding.CRLF).isSuccess)
+        try {
+            assertTrue(controller.connect().isSuccess)
+            assertTrue(controller.send("VERSION", DeviceConsoleLineEnding.CRLF).isSuccess)
+            assertEquals("VERSION\r\n", transport.written.decodeToString())
+        } finally { controller.disconnect() }
+    }
 
-        assertEquals("VERSION\r\n", transport.written.decodeToString())
+    @Test
+    fun `console sends manual and startup commands during continuous binary input`() {
+        val reading = java.util.concurrent.CountDownLatch(1)
+        val transport = object : FakeTransport() {
+            override fun readAvailable(maxBytes: Int): ByteArray {
+                reading.countDown()
+                Thread.sleep(5)
+                return ByteArray(512) { 0xAA.toByte() }
+            }
+        }
+        val controller = DeviceConsoleController({ false }, { transport }, {})
+        try {
+            controller.connect().getOrThrow()
+            assertTrue(reading.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            controller.send("UNLOG COM1", DeviceConsoleLineEnding.CRLF).getOrThrow()
+            controller.sendInit("um980-n4", "UNLOG COM1", "VERSIONA COM1", DeviceConsoleLineEnding.CRLF).getOrThrow()
+            assertEquals("UNLOG COM1\r\nUNLOG COM1\r\nVERSIONA COM1\r\n", transport.written.decodeToString())
+            assertEquals(transport.written.size.toLong(), controller.state.sentBytes)
+        } finally { controller.disconnect() }
     }
 
     @Test
@@ -82,7 +154,7 @@ class DeviceConsoleControllerTest {
         assertFalse(transport.isOpen)
     }
 
-    private class FakeTransport : SerialTransport {
+    private open class FakeTransport : SerialTransport {
         var opened = false
         var written = ByteArray(0)
         override val isOpen: Boolean

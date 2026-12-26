@@ -75,7 +75,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import org.rtkcollector.app.console.DeviceConsoleController
-import org.rtkcollector.app.console.DeviceConsoleLineEnding
 import org.rtkcollector.app.console.DeviceConsoleState
 import org.rtkcollector.app.diagnostics.DiagnosticCategory
 import org.rtkcollector.app.diagnostics.ProcessDiagnosticIdentity
@@ -231,7 +230,6 @@ import org.rtkcollector.app.ui.dashboard.isNtripCasterUploadProfileSelected
 import org.rtkcollector.app.ui.dashboard.isMissingDashboardValue
 import org.rtkcollector.app.ui.dashboard.receiverFrequencyForFamily
 import org.rtkcollector.app.ui.dashboard.serviceCoordinateAveragingState
-import org.rtkcollector.app.ui.console.DeviceConsoleOption
 import org.rtkcollector.app.ui.console.DeviceConsoleScreen
 import org.rtkcollector.app.ui.common.ProfileSingleLineTextField
 import org.rtkcollector.app.ui.diagnostics.AppDiagnosticsScreen
@@ -582,16 +580,7 @@ fun RtkCollectorApp(
     var pendingRtklibPostprocessEntries by remember { mutableStateOf<List<SessionBrowserEntry>>(emptyList()) }
     var sessionTaskErrorDetail by remember { mutableStateOf<String?>(null) }
     var profileRevision by remember { mutableStateOf(0) }
-    var consoleState by remember { mutableStateOf(DeviceConsoleState()) }
     var consoleInput by rememberSaveable { mutableStateOf("") }
-    var selectedConsoleUsbProfileId by rememberSaveable {
-        mutableStateOf(profileStore.usbBaudProfiles().firstOrNull()?.id)
-    }
-    var selectedConsoleCommandProfileId by rememberSaveable {
-        mutableStateOf(profileStore.commandProfiles().firstOrNull()?.id)
-    }
-    var consoleLineEnding by rememberSaveable { mutableStateOf(DeviceConsoleLineEnding.CRLF) }
-    var consoleController by remember { mutableStateOf<DeviceConsoleController?>(null) }
     var baseCoordinateEditorId by rememberSaveable { mutableStateOf<String?>(null) }
     @Suppress("UNUSED_VARIABLE")
     val currentProfileRevision = profileRevision
@@ -2359,10 +2348,10 @@ fun RtkCollectorApp(
                     title = "Init/shutdown profiles",
                     rows = filteredCommandProfileRows(
                         profiles = profileStore.commandProfiles(),
-                        selectedCommandProfileId = settingsSets
-                            .firstOrNull { it.id == selectedSettingsSetId }
-                            ?.effectiveCommandProfileRef()
-                            ?.id,
+                        selectedCommandProfileId = profileStore.activeProfileId(
+                            settingsSets.firstOrNull { it.id == selectedSettingsSetId },
+                            ActiveSetupOptionKey.RECEIVER_COMMAND,
+                        ),
                         filter = selectedDeviceFilter,
                     ),
                     onSelect = {},
@@ -3112,117 +3101,40 @@ fun RtkCollectorApp(
                     )
                 }
                 AppScreen.DEVICE_CONSOLE -> {
-                    val usbProfiles = profileStore.usbBaudProfiles()
-                    val commandProfiles = profileStore.commandProfiles()
-                    val filteredCommandProfiles = commandProfiles
-                        .filter { selectedDeviceFilter.matchesCommandProfile(it) }
-                        .let { filtered ->
-                            val selectedOutsideFilter = commandProfiles.firstOrNull {
-                                it.id == selectedConsoleCommandProfileId && filtered.none { profile -> profile.id == it.id }
-                            }
-                            if (selectedOutsideFilter == null) filtered else listOf(selectedOutsideFilter) + filtered
-                        }
-                    val selectedUsbProfile =
-                        usbProfiles.firstOrNull { it.id == selectedConsoleUsbProfileId } ?: usbProfiles.firstOrNull()
-                    val selectedCommandProfile =
-                        filteredCommandProfiles.firstOrNull { it.id == selectedConsoleCommandProfileId }
-                            ?: filteredCommandProfiles.firstOrNull()
-
-                    DisposableEffect(screen) {
-                        onDispose {
-                            consoleController?.disconnect()
-                            consoleController = null
+                    val profiles = remember(currentProfileRevision, selectedSettingsSetId) {
+                        profileStore.ownershipProfileGraph()
+                    }
+                    val setup = remember(profiles, selectedSettingsSetId, currentProfileRevision) {
+                        settingsSets.firstOrNull { it.id == selectedSettingsSetId }
+                            ?.let { profileStore.resolvedActiveSetup(it, graph = profiles) }
+                    }
+                    val defaultCommand = setup?.resolvedProfiles?.command
+                    val commands = remember(profiles, selectedDeviceFilter, defaultCommand) {
+                        profiles.commandProfiles.filter {
+                            it.id == defaultCommand?.id || selectedDeviceFilter.matchesCommandProfile(it)
                         }
                     }
-
                     DeviceConsoleScreen(
-                        state = consoleState.copy(
-                            lineEnding = consoleLineEnding,
-                            selectedUsbProfileId = selectedUsbProfile?.id,
-                            selectedCommandProfileId = selectedCommandProfile?.id,
-                        ),
                         recordingActive = state.receiverBusy || startInProgress || ActiveRecordingSessionRegistry.isAnyActive(),
                         deviceFilterLabel = selectedDeviceFilter.displayName,
-                        usbProfiles = usbProfiles.map { DeviceConsoleOption(it.id, it.name) },
-                        commandProfiles = filteredCommandProfiles.map { DeviceConsoleOption(it.id, it.name) },
-                        selectedUsbProfileId = selectedUsbProfile?.id,
-                        selectedCommandProfileId = selectedCommandProfile?.id,
+                        usbProfiles = profiles.usbBaudProfiles,
+                        commandProfiles = commands,
+                        defaultUsbId = setup?.resolvedProfiles?.usbBaud?.id,
+                        defaultCommandId = defaultCommand?.id,
                         inputText = consoleInput,
                         onInputChange = { consoleInput = it },
-                        onUsbProfileSelected = { id ->
-                            consoleController?.disconnect()
-                            consoleController = null
-                            selectedConsoleUsbProfileId = id
-                            consoleState = DeviceConsoleState(selectedUsbProfileId = id, lineEnding = consoleLineEnding)
+                        createController = { profile, baud, onState ->
+                            createDeviceConsoleController(
+                                context, { latestState.value.receiverBusy || startInProgress }, profile, baud, onState,
+                            )
                         },
-                        onCommandProfileSelected = { id -> selectedConsoleCommandProfileId = id },
-                        onLineEndingSelected = { consoleLineEnding = it },
-                        onBufferLimitSelected = { bytes ->
-                            consoleController?.setBufferLimit(bytes)
-                            consoleState = consoleState.copy(bufferLimitBytes = bytes)
-                        },
-                        onConnect = {
-                            val profile = selectedUsbProfile
-                            if (profile == null) {
-                                Toast.makeText(context, "No USB/baud profile is available.", Toast.LENGTH_LONG).show()
-                            } else {
-                                val controller = consoleController ?: createDeviceConsoleController(
-                                    context = context,
-                                    isRecording = { state.receiverBusy || startInProgress || ActiveRecordingSessionRegistry.isAnyActive() },
-                                    usbProfile = profile,
-                                    onState = { nextState ->
-                                        runOnMain(context) {
-                                            consoleState = nextState
-                                        }
-                                    },
-                                ).also { consoleController = it }
-                                controller.connect().onFailure { error ->
-                                    if (error.message == DEVICE_CONSOLE_PERMISSION_REQUIRED) {
-                                        requestUsbPermissionForProfile(context, profile.id, state.isRecording)
-                                        Toast.makeText(
-                                            context,
-                                            "Approve USB access, then tap Connect again.",
-                                            Toast.LENGTH_LONG,
-                                        ).show()
-                                    } else {
-                                        Toast.makeText(
-                                            context,
-                                            error.message ?: "Device console could not connect.",
-                                            Toast.LENGTH_LONG,
-                                        ).show()
-                                    }
-                                }
+                        onConnectFailure = { profile, error ->
+                            if (error.message == DEVICE_CONSOLE_PERMISSION_REQUIRED) {
+                                requestUsbPermissionForProfile(context, profile.id, state.isRecording)
+                                Toast.makeText(context, "Approve USB access, then tap Connect again.", Toast.LENGTH_LONG).show()
                             }
                         },
-                        onDisconnect = { consoleController?.disconnect() },
-                        onSend = {
-                            consoleController?.send(consoleInput, consoleLineEnding)?.onFailure { error ->
-                                Toast.makeText(context, error.message ?: "Device console send failed.", Toast.LENGTH_LONG).show()
-                            }
-                        },
-                        onSendInit = {
-                            val script = selectedCommandProfile?.runtimeScript.orEmpty()
-                            if (script.isBlank()) {
-                                Toast.makeText(context, "Selected init script is empty.", Toast.LENGTH_LONG).show()
-                            } else {
-                                consoleController?.send(script, consoleLineEnding)?.onFailure { error ->
-                                    Toast.makeText(context, error.message ?: "Init script send failed.", Toast.LENGTH_LONG).show()
-                                }
-                            }
-                        },
-                        onClearInput = { consoleInput = "" },
-                        onPauseToggle = { consoleController?.setPaused(!consoleState.paused) },
-                        onCopyOutput = {
-                            context.getSystemService(ClipboardManager::class.java)
-                                .setPrimaryClip(ClipData.newPlainText("RtkCollector device console output", consoleState.output))
-                            Toast.makeText(context, "Console output copied", Toast.LENGTH_SHORT).show()
-                        },
-                        onClearOutput = { consoleController?.clearOutput() },
-                        onBack = {
-                            consoleController?.disconnect()
-                            consoleController = null
-                            screen = AppScreen.SETTINGS
-                        },
+                        onBack = { screen = AppScreen.SETTINGS },
                     )
                 }
                 AppScreen.PROFILE_EDITOR -> {
@@ -6170,6 +6082,7 @@ private fun buildValidatedDashboardStartIntent(
         RecordingSetupBridge.stageStart(RunningSetupSnapshot(
             sessionId = java.util.UUID.randomUUID().toString(), revision = 0,
             settingsSetId = settingsSet.id, config = activeConfig,
+            commandProfileName = resolvedProfiles.commandProfile.name,
             recordingOutputProfile = resolvedProfiles.recordingPolicy,
             profileIds = setup.snapshot().profileIds,
             lockedOptions = setup.options.values.filter { it.applicable &&
@@ -6436,6 +6349,7 @@ private fun createDeviceConsoleController(
     context: Context,
     isRecording: () -> Boolean,
     usbProfile: UsbBaudProfile,
+    hostBaud: Int,
     onState: (DeviceConsoleState) -> Unit,
 ): DeviceConsoleController {
     val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -6450,7 +6364,7 @@ private fun createDeviceConsoleController(
             AndroidUsbSerialTransport(
                 usbManager = usbManager,
                 device = device,
-                options = UsbSerialOpenOptions(usbProfile.profileBaud),
+                options = UsbSerialOpenOptions(hostBaud),
             )
         },
         stateListener = onState,

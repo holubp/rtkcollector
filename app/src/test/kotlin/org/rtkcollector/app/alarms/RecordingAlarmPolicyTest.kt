@@ -2,6 +2,8 @@ package org.rtkcollector.app.alarms
 
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import org.rtkcollector.core.capture.RecordingHealthEvent
+import org.rtkcollector.core.capture.RecordingHealthMonitor
 
 class RecordingAlarmPolicyTest {
     private val connection = AlarmCauseKey(AlarmCategory.CONNECTION_LOST, "receiver", "disconnected")
@@ -104,6 +106,119 @@ class RecordingAlarmPolicyTest {
         assertNotEquals(first.audio?.episodeId, next.audio?.episodeId)
         assertNotNull(next.audio)
     }
+
+    @Test fun `replayed init replies do not rearm an acknowledged receiver alarm`() {
+        val p = started()
+        val health = RecordingHealthMonitor().apply { reset(0) }
+        val recovery = ReceiverAlarmRecovery(10_000)
+        val key = RecordingAlarmEvidence.CONNECTION
+        fun lost(at: Long): AlarmDesiredState {
+            assertInstanceOf(RecordingHealthEvent.ReceiverRxStalled::class.java, health.recordReceiverRead(0, at).single())
+            recovery.lost()
+            return p.accept(AlarmCommand.CauseRaised(1, key, "No receiver bytes; reconnecting.", at))
+        }
+        fun received(at: Long, firstAfterStall: Boolean = false): AlarmDesiredState {
+            val healthEvents = health.recordReceiverRead(1, at)
+            assertEquals(if (firstAfterStall) listOf(RecordingHealthEvent.ReceiverRxRecovered) else emptyList(), healthEvents)
+            return p.accept(
+                if (recovery.receiverBytes(at)) AlarmCommand.CauseRecovered(1, key, at) else AlarmCommand.Tick(1, at),
+            )
+        }
+
+        val first = requireNotNull(lost(10_000).audio).episodeId
+        val ack = AlarmCommand.Acknowledge(1, setOf(first), 10_001)
+        val acknowledged = p.accept(ack)
+        assertNull(acknowledged.audio)
+        assertTrue(acknowledged.visibleEpisodes.isEmpty())
+        assertEquals(first, acknowledged.activeEpisodes.single().id)
+
+        for (retryAt in listOf(10_010L, 20_130L)) {
+            recovery.reopened(replayedCommands = true, now = retryAt)
+            // Separate USB reads can carry the UNLOG acknowledgement and fragmented VERSIONA reply.
+            assertEquals(acknowledged, received(retryAt + 10, firstAfterStall = true))
+            assertEquals(acknowledged, received(retryAt + 70))
+            assertEquals(acknowledged, received(retryAt + 110))
+            assertEquals(acknowledged, lost(retryAt + 10_110))
+        }
+
+        recovery.reopened(replayedCommands = true, now = 30_299)
+        assertEquals(acknowledged, received(30_300, firstAfterStall = true))
+        assertEquals(acknowledged, received(35_300))
+        assertEquals(acknowledged, received(40_299))
+        val resumed = received(40_300)
+        assertTrue(resumed.visibleEpisodes.isEmpty())
+        assertNull(resumed.audio)
+        val again = lost(50_300)
+        assertNotEquals(first, again.visibleEpisodes.single().id)
+        assertEquals(again.audio, p.accept(ack.copy(nowElapsedMillis = 50_301)).audio)
+        assertNotNull(again.audio)
+    }
+
+    @Test fun `fresh navigation verifies a short recovery but stale queued navigation cannot clear a new detach`() {
+        val recovery = ReceiverAlarmRecovery(10_000)
+        recovery.lost()
+        recovery.reopened(replayedCommands = true, now = 100)
+        assertFalse(recovery.navigationFrame(99))
+        assertFalse(recovery.navigationFrame(100))
+        assertTrue(recovery.navigationFrame(150))
+        recovery.lost()
+        assertFalse(recovery.navigationFrame(200))
+        recovery.reopened(replayedCommands = true, now = 220)
+        assertFalse(recovery.navigationFrame(200))
+        assertTrue(recovery.navigationFrame(250))
+    }
+
+    @Test fun `silence and read errors do not consume the one detach boundary per promoted handle`() {
+        val recovery = ReceiverAlarmRecovery(10_000)
+        assertFalse(recovery.lost(detached = true))
+        repeat(2) {
+            recovery.reopened(replayedCommands = true, now = 100L + it)
+            assertFalse(recovery.lost())
+            assertTrue(recovery.lost(detached = true))
+            assertFalse(recovery.lost(detached = true))
+        }
+    }
+
+    @Test fun `sparse reply reads separated by a complete silence do not verify recovery`() {
+        val recovery = ReceiverAlarmRecovery(10_000)
+        recovery.lost()
+        recovery.reopened(replayedCommands = true, now = 0)
+        assertFalse(recovery.receiverBytes(0))
+        assertFalse(recovery.receiverBytes(10_000))
+        assertFalse(recovery.receiverBytes(10_001))
+        assertFalse(recovery.receiverBytes(15_001))
+        assertTrue(recovery.receiverBytes(20_001))
+    }
+
+    @Test fun `another reopen discards in-progress proof but commandless reopen recovers on actual bytes`() {
+        val recovery = ReceiverAlarmRecovery(10_000)
+        recovery.lost()
+        recovery.reopened(replayedCommands = true, now = 0)
+        assertFalse(recovery.receiverBytes(0))
+        assertFalse(recovery.receiverBytes(5_000))
+        recovery.reopened(replayedCommands = true, now = 9_999)
+        assertFalse(recovery.receiverBytes(10_000))
+        recovery.reopened(replayedCommands = false, now = 10_000)
+        assertTrue(recovery.receiverBytes(10_001))
+        assertFalse(recovery.receiverBytes(10_002))
+    }
+
+    @Test fun `fatal storage failure replaces an acknowledged receiver alarm during reinitialization`() {
+        val p = started()
+        val recovery = ReceiverAlarmRecovery(10_000)
+        val key = RecordingAlarmEvidence.CONNECTION
+        recovery.lost()
+        val first = p.accept(AlarmCommand.CauseRaised(1, key, "No receiver bytes", 10_000)).visibleEpisodes.single().id
+        p.accept(AlarmCommand.Acknowledge(1, setOf(first), 10_001))
+        recovery.reopened(replayedCommands = true, now = 10_000)
+        assertFalse(recovery.receiverBytes(10_002))
+
+        val terminal = p.accept(AlarmCommand.TerminalStop(1, storage, "Recording stopped", 10_003))
+        assertTrue(terminal.terminalAlertPending)
+        assertEquals(storage, terminal.audio?.episodeId?.cause)
+        assertEquals(terminal, p.accept(AlarmCommand.Acknowledge(1, setOf(first), 10_004)))
+    }
+
     @Test fun `invalid delay is rejected`() {
         assertThrows(IllegalArgumentException::class.java) {
             AlarmSettingsSnapshot.defaults().copy(positionLossDelayMillis = 0)

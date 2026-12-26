@@ -42,6 +42,7 @@ class RecordingAlarmPolicy {
                 }
             }
             is AlarmCommand.CauseRaised -> if (!terminal) {
+                if (command.newEpisode) remove(command.key)
                 now = maxOf(now, command.nowElapsedMillis); raise(command.key, command.detail, false)
             }
             is AlarmCommand.CauseRecovered -> if (!terminal) {
@@ -77,7 +78,10 @@ class RecordingAlarmPolicy {
         val eligible = operational.filterNot { receiverLost && it.id.cause.category == AlarmCategory.POSITION_LOST }
         val audio = eligible.firstOrNull { it.id !in acknowledged && settings.categories.getValue(it.id.cause.category).acoustic }
         val next = AlarmDesiredState(generation, desired.revision,
-            eligible.filter { settings.categories.getValue(it.id.cause.category).visual },
+            eligible.filter {
+                settings.categories.getValue(it.id.cause.category).visual &&
+                    !(it.id.cause.category == AlarmCategory.CONNECTION_LOST && it.id in acknowledged)
+            },
             audio?.let { AlarmAudioSelection(it.id, settings.categories.getValue(it.id.cause.category).sound) },
             terminal && causes.values.any { it.id !in acknowledged }, activeEpisodes = operational)
         if (next != desired) desired = next.copy(revision = desired.revision + 1)

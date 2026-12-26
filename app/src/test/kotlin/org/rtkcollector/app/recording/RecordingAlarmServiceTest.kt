@@ -1537,6 +1537,81 @@ class RecordingAlarmServiceTest {
         }
     }
 
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `acknowledged receiver alarm survives repeated silent UM980 reinitialization`() {
+        val io = StartupIo("silent-um980")
+        startupIo = io
+        val owner = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = owner.get()
+        val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+        val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            commandProfileName = "UM980 multi-Hz binary RTK+PPP reliability fix",
+            config = base.config.copy(profileBaud = 230400, serialBaud = 230400,
+                initCommands = listOf("UNLOG COM1", "VERSIONA COM1"),
+                baudSwitchCommands = emptyList(), modeCommands = emptyList(), shutdownCommands = emptyList()))
+        val initTx = "UNLOG COM1\r\nVERSIONA COM1\r\n".encodeToByteArray()
+        val version = ("#VERSIONA,79,GPS,FINE,2326,378237000,15434,0,18,889;\"UM982\",\"R4.10Build15434\"," +
+            "\"HRPT00-S10C-P\",\"2310415000012-LR23A2225208904\",\"ff2740966a10124c\",\"2024/08/08\"*769fd54f\r\n").encodeToByteArray()
+        val gga = "\$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\r\n".encodeToByteArray()
+        val received = java.io.ByteArrayOutputStream()
+        val main = shadowOf(Looper.getMainLooper())
+        val manager = service.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        fun state() = field("state").get(service) as RecordingServiceState
+        fun alarms() = (field("alarmController").get(service) as RecordingAlarmController).snapshot()
+        fun connection() = alarms().activeEpisodes.singleOrNull { it.id.cause == RecordingAlarmEvidence.CONNECTION }
+        fun notification() = manager.activeNotifications.singleOrNull {
+            it.id == AlarmNotificationPublisher.notificationId(AlarmCategory.CONNECTION_LOST)
+        }?.notification
+        fun await(label: String, condition: () -> Boolean) {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            while (!condition() && System.nanoTime() < deadline) { main.idle(); Thread.sleep(10) }
+            assertTrue("$label: ${state()}, ${alarms()}", condition())
+        }
+        fun advance(ms: Long) = main.idleFor(java.time.Duration.ofMillis(ms))
+        fun inject(bytes: ByteArray) {
+            received.write(bytes)
+            bytes.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
+            await("receiver data not published") { state().receiverRxBytes == received.size().toLong() }
+        }
+        try {
+            startWithUsb(service, snapshot)
+            await("startup commands not written") { state().txToReceiverBytes == initTx.size.toLong() }
+            await("active profile name lost on Start") {
+                state().receiverLabel == snapshot.commandProfileName && state().settingsCommandProfileLabel == snapshot.commandProfileName
+            }
+            inject(version)
+            advance(10_001)
+            await("first connection alarm not delivered") { connection() != null && alarms().audio != null && notification() != null }
+            val first = requireNotNull(connection()).id
+            val pending = requireNotNull(notification()).actions.single().actionIntent
+            service.onStartCommand(shadowOf(pending).savedIntent, 0, 2)
+            await("acknowledgment did not silence episode") { alarms().audio == null && notification() == null }
+            repeat(2) { retry ->
+                await("reinit did not replay both commands") { state().txToReceiverBytes == initTx.size.toLong() * (retry + 2) }
+                inject(version)
+                advance(10_001)
+            }
+            await("next reconnect did not complete") { state().txToReceiverBytes == initTx.size.toLong() * 4 }
+            assertEquals(first, connection()?.id)
+            assertNull(alarms().audio)
+            assertNull(notification())
+
+            advance(100)
+            inject(gga)
+            await("fresh navigation did not clear the warning") { connection() == null && notification() == null }
+            advance(10_001)
+            await("new RX loss did not rearm") { connection()?.id?.let { it != first } == true && alarms().audio != null }
+            val raw = java.io.File(requireNotNull(state().sessionPath), "receiver-rx.raw")
+            service.onStartCommand(RecordingForegroundService.fixedBaseStopIntent(service, snapshot.sessionId), 0, 3)
+            awaitStop(service)
+            assertArrayEquals(received.toByteArray(), raw.readBytes())
+        } finally {
+            owner.destroy(); awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId); startupIo = null
+        }
+    }
+
     @Test fun `queued RX recovered health event cannot undo a later detach`() {
         val owner = Robolectric.buildService(RecordingForegroundService::class.java).create()
         val service = owner.get()

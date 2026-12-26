@@ -495,6 +495,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private val alarmSettingsPending = java.util.concurrent.atomic.AtomicBoolean(false)
     private val alarmSettingsDirty = java.util.concurrent.atomic.AtomicBoolean(false)
     private val alarmReceiverLost = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val receiverAlarmRecovery = ReceiverAlarmRecovery(RecordingHealthMonitor.DEFAULT_RECEIVER_STALL_MILLIS)
     private val alarmProtocolLost = java.util.concurrent.atomic.AtomicBoolean(false)
     private val alarmPositionSequence = java.util.concurrent.atomic.AtomicLong(0)
     private var alarmSourceSelector = AlarmSourceSelector("generic", false)
@@ -517,7 +518,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     usbRecoveryNeeded.set(true)
                     alarmReceiverLost.set(true)
                     state = state.copy(rawRecordingActive = false)
-                    raiseAlarm(RecordingAlarmEvidence.CONNECTION, "USB receiver disconnected.")
+                    raiseReceiverLossAlarm("USB receiver disconnected.", detached = true)
                 }
             }
         }
@@ -717,6 +718,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         alarmController?.userStop(alarmGeneration)
         alarmGeneration = alarmGenerationSequence.incrementAndGet()
         alarmReceiverLost.set(false); alarmProtocolLost.set(false); alarmPositionSequence.set(0)
+        receiverAlarmRecovery.reset()
         alarmRtklibEpoch = AlarmRtklibEpochTracker(); alarmUploadBytes = 0
         alarmSolutionEvidence = AlarmSolutionEvidence()
         alarmLastDesired = AlarmDesiredState.EMPTY
@@ -726,6 +728,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
     private fun raiseAlarm(key: AlarmCauseKey, detail: String) {
         alarmController?.post(AlarmCommand.CauseRaised(alarmGeneration, key, detail, SystemClock.elapsedRealtime()))
+    }
+    private fun raiseReceiverLossAlarm(detail: String, detached: Boolean = false) {
+        val newEpisode = receiverAlarmRecovery.lost(detached)
+        alarmController?.post(AlarmCommand.CauseRaised(alarmGeneration, RecordingAlarmEvidence.CONNECTION,
+            detail, SystemClock.elapsedRealtime(), newEpisode))
     }
     private fun recoverAlarm(key: AlarmCauseKey) {
         alarmController?.post(AlarmCommand.CauseRecovered(alarmGeneration, key, SystemClock.elapsedRealtime()))
@@ -972,7 +979,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 putExtra(EXTRA_COORDINATE_SOURCE, basePosition.sourceDescription)
             }
             putExtra(EXTRA_SETTINGS_SET_NAME, snapshot.settingsSetId)
-            putExtra(EXTRA_SETTINGS_COMMAND_PROFILE_NAME, config.commandProfileId)
+            putExtra(EXTRA_SETTINGS_COMMAND_PROFILE_NAME, snapshot.commandProfileName)
             putExtra(EXTRA_SETTINGS_USB_BAUD_PROFILE_NAME, config.usbBaudProfileId)
             putExtra(EXTRA_SETTINGS_NTRIP_CASTER_PROFILE_NAME,
                 snapshot.profileIds[ActiveSetupOptionKey.NTRIP_CASTER] ?: "NTRIP disabled")
@@ -1629,9 +1636,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 var recovered = false
                 val published = usbReadFence.publish(readRevision, { !usbRecoveryNeeded.get() }) {
                     if (bytesRead > 0 && alarmReceiverLost.getAndSet(false)) {
-                        recoverAlarm(RecordingAlarmEvidence.CONNECTION)
                         usbRecoveryStage = null
                         recovered = true
+                    }
+                    if (bytesRead > 0 && receiverAlarmRecovery.receiverBytes(nowMillis)) {
+                        recoverAlarm(RecordingAlarmEvidence.CONNECTION)
                     }
                     state = state.copy(
                     running = true,
@@ -1666,7 +1675,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         usbReadFence.detached {
             alarmReceiverLost.set(true)
             usbRecoveryNeeded.set(true)
-            raiseAlarm(RecordingAlarmEvidence.CONNECTION, "USB capture unavailable; reconnecting.")
+            raiseReceiverLossAlarm("USB capture unavailable; reconnecting.")
         }
         try {
             synchronized(runtimeLock) {
@@ -1806,6 +1815,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                             activeSerialBaud = activeTargetBaud
                             transport = usbTransport
                             runtime = captureRuntime
+                            receiverAlarmRecovery.reopened(plan.steps.any { it is Um980BaudStep.SendCommands },
+                                SystemClock.elapsedRealtime())
                             usbRecoveryNeeded.set(false)
                         }
                         check(promoted) { "Recording stopped during USB promotion." }
@@ -2252,7 +2263,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             when (event) {
                 is RecordingHealthEvent.ReceiverRxStalled -> {
                     alarmReceiverLost.set(true)
-                    raiseAlarm(RecordingAlarmEvidence.CONNECTION, "No receiver bytes; reconnecting.")
+                    raiseReceiverLossAlarm("No receiver bytes; reconnecting.")
                     val message = "USB receiver produced no bytes for ${event.staleForMillis / 1000}s; reconnecting."
                     state = state.copy(
                         lastError = message,
@@ -2273,7 +2284,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     updateForegroundNotification(force = true)
                 }
                 RecordingHealthEvent.ReceiverRxRecovered -> {
-                    // State/alarm recovery was already published with the read epoch.
+                    // Raw recovery is published with the read; alarm recovery is qualified separately.
                     // This delayed advisory event must not undo a newer detach.
                     val message = "USB receiver bytes resumed."
                     recordSessionEvent("receiver-rx-recovered", message)
@@ -4426,6 +4437,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         nowMillis: Long,
         sourceId: String,
     ) {
+        // Only decoded device navigation (GGA, BESTNAV or NAV-PVT) reaches here.
+        // VERSION replies, NTRIP and RTKLIB output cannot clear the loss episode.
+        val receivedAt = advisoryFanout?.processingMillis
+        if (receivedAt != null) {
+            usbReadFence.publish(usbReadFence.beforeRead(), { running.get() && !usbRecoveryNeeded.get() }) {
+                if (receiverAlarmRecovery.navigationFrame(receivedAt)) recoverAlarm(RecordingAlarmEvidence.CONNECTION)
+            }
+        }
         if (isPrimaryScreenSource(sourceId, activeReceiverFamily)) {
             synchronized(coordinateAveragingController) {
                 if (running.get()) {

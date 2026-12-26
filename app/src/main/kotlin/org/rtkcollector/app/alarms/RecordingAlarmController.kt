@@ -53,7 +53,8 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
             else {
                 val key = when (command) {
                     is AlarmCommand.Position -> "position:${command.evidence.sourceId.take(80)}"
-                    is AlarmCommand.CauseRaised -> "cause:${command.key}"
+                    // A follow-up read error must not conflate away an explicit detach boundary.
+                    is AlarmCommand.CauseRaised -> "cause:${command.key}:${command.newEpisode}"
                     is AlarmCommand.CauseRecovered -> "recovery:${command.key}"
                     is AlarmCommand.Acknowledge -> "ack:${command.episodes.firstOrNull()?.cause?.category}"
                     else -> command.javaClass.simpleName

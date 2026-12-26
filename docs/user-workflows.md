@@ -633,16 +633,26 @@ Use it for short diagnostics or maintenance commands:
 
 1. Stop recording.
 2. Open Menu > Device console.
-3. Select the USB/baud profile.
-4. Tap Connect.
+3. Check the USB/baud profile and **Host baud**. The console starts with the
+   active setup's target speed. For example, after a 230400 to 921600 recording
+   use 921600 if the receiver is still powered. If the receiver has restarted at
+   230400, select the initial speed instead. Disconnect before changing speed.
+4. Tap Connect. This sets the host speed, without sending receiver commands.
 5. Select the line ending, normally CRLF.
 6. Type an ASCII receiver command and tap Send.
-7. Optionally select an init/shutdown script and tap Send init.
+7. Optionally select an init/shutdown profile and tap **Send init**. It sends
+   the pre-baud and runtime commands in order at the selected speed, not the
+   shutdown script. ASCII profiles require a line ending. The console does not
+   insert a baud change or save configuration.
+   A USB write alone does not confirm the receiver accepted a command.
 8. Tap Disconnect or leave the screen to close the USB connection.
 
 Console output is temporary. It is not saved into session folders and does not
 modify receiver recording artifacts. Non-printable bytes are shown as compact
 hex markers so mixed binary/text receiver streams do not break the display.
+The live view shows a short tail. Pause to browse earlier pages of retained
+output while USB reading continues. **Copy page** copies the displayed page
+without expanding the entire binary history. Resume to return to the newest bytes.
 
 ## Plain Rover Recording
 
@@ -1032,7 +1042,12 @@ acknowledgement is needed. Reconnected USB without a fresh position can leave
 the position alarm active. Only the highest-priority eligible sound plays.
 
 Use **Acknowledge** to silence an unresolved episode early, without stopping
-recording. A later new failure can sound again. Deliberately pressing **Stop**
+recording. For receiver loss this also dismisses the Android notification;
+Home still shows the interruption. After replaying receiver commands the app
+looks for fresh receiver navigation messages or sustained data across the
+10-second stall interval, so a one-off version reply does not rearm the alarm.
+Physically unplugging a reopened receiver is a new interruption.
+A later new failure can sound again. Deliberately pressing **Stop**
 silences alarms and clears their warnings. For an unexpected terminal stop,
 **Stop alarm**, Acknowledge or a new accepted recording clears the outstanding
 alarm; this does not restart recording automatically.

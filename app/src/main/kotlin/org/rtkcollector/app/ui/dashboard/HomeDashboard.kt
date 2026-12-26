@@ -936,11 +936,16 @@ private fun SetupTile(
                 color = foreground,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                softWrap = false,
+                overflow = setupValueOverflow(label),
             )
         }
     }
 }
+
+// A user copy can differ from a long built-in profile name only at the end.
+private fun setupValueOverflow(label: String) =
+    if (label == DashboardSetupItem.INIT_PROFILES.label) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis
 
 @Composable
 private fun SetupRailItem(
@@ -1023,7 +1028,8 @@ private fun SetupRailItem(
                     color = foreground,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    softWrap = false,
+                    overflow = setupValueOverflow(label),
                 )
             }
         }

@@ -35,12 +35,37 @@ class DeviceConsoleModelsTest {
 
     @Test
     fun `rolling buffer keeps newest content`() {
-        val buffer = DeviceConsoleRollingBuffer(maxChars = 8)
-            .append("abc")
-            .append("def")
-            .append("ghi")
+        val buffer = DeviceConsoleRollingBuffer(8)
+        for (text in listOf("abc", "def", "ghi")) buffer.append(text.encodeToByteArray())
+        assertEquals("bcdefghi", buffer.snapshot().decodeToString())
+        assertEquals("ghi", buffer.snapshot(3).decodeToString())
+        buffer.append("0123456789".encodeToByteArray())
+        assertEquals("23456789", buffer.snapshot().decodeToString())
+    }
 
-        assertEquals("bcdefghi", buffer.text)
+    @Test
+    fun `console rates prefer runtime but keep initial available without an implicit receiver switch`() {
+        assertEquals(listOf(921600, 230400), consoleBaudRates(230400, 921600))
+        assertEquals(listOf(230400), consoleBaudRates(230400, 230400))
+    }
+
+    @Test
+    fun `send init includes both phases with separate command terminators and skips comments`() {
+        val commands = DeviceConsoleCommandEncoder.startup(
+            "um980-n4", "# comment\n UNLOG COM1\r\n", "\nVERSIONA COM1\n", DeviceConsoleLineEnding.CRLF,
+        )
+        assertEquals(listOf("UNLOG COM1\r\n", "VERSIONA COM1\r\n"), commands.map { it.decodeToString() })
+        val ubx = DeviceConsoleCommandEncoder.startup(
+            "ublox-m8t", "", "!UBX CFG-RATE 1000 1 1", DeviceConsoleLineEnding.CRLF,
+        ).single()
+        assertArrayEquals(byteArrayOf(0xB5.toByte(), 0x62), ubx.copyOf(2))
+    }
+
+    @Test
+    fun `none is reserved for manual input not concatenated ASCII startup commands`() {
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException::class.java) {
+            DeviceConsoleCommandEncoder.startup("um980-n4", "UNLOG COM1", "VERSIONA COM1", DeviceConsoleLineEnding.NONE)
+        }
     }
 
     @Test

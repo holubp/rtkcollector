@@ -25,6 +25,69 @@ object RecordingAlarmEvidence {
     }
 }
 
+/** Qualifies receiver alarm recovery independently of the USB health/reconnect policy. */
+internal class ReceiverAlarmRecovery(private val stallMillis: Long) {
+    private var lost = false
+    private var requireSustainedRx = false
+    private var reopenedAt: Long? = null
+    private var promotedHandle = false
+    private var firstRx: Long? = null
+    private var lastRx: Long? = null
+
+    @Synchronized fun reset() {
+        lost = false
+        requireSustainedRx = false
+        reopenedAt = null
+        promotedHandle = false
+        clearProgress()
+    }
+
+    @Synchronized fun lost(detached: Boolean = false): Boolean {
+        // A confirmed hardware detach is distinct once per promoted handle,
+        // even before read publication. Silence and IO retries never split it.
+        val newEpisode = detached && promotedHandle
+        if (detached) promotedHandle = false
+        lost = true
+        reopenedAt = null
+        clearProgress()
+        return newEpisode
+    }
+
+    @Synchronized fun reopened(replayedCommands: Boolean, now: Long) {
+        reopenedAt = now
+        promotedHandle = true
+        requireSustainedRx = replayedCommands
+        clearProgress()
+    }
+
+    // Use original receipt time, never the parser's execution time. A queued
+    // pre-detach fix cannot prove that the newly promoted handle is receiving.
+    @Synchronized fun navigationFrame(receivedAt: Long): Boolean {
+        if (!lost || receivedAt <= (reopenedAt ?: return false)) return false
+        reset()
+        return true
+    }
+
+    /** Called only for positive, post-append reads on the current capture transport. */
+    @Synchronized fun receiverBytes(now: Long): Boolean {
+        if (!lost) return false
+        if (requireSustainedRx) {
+            // Buffered command replies may span several reads. Require receiver
+            // traffic across a full stall interval without another gap or reopen.
+            if (lastRx?.let { now - it < stallMillis } != true) firstRx = now
+            lastRx = now
+            if (now - checkNotNull(firstRx) < stallMillis) return false
+        }
+        reset()
+        return true
+    }
+
+    private fun clearProgress() {
+        firstRx = null
+        lastRx = null
+    }
+}
+
 class AlarmSourceSelector(private val family: String, private val expectsBestnav: Boolean) {
     private var selected: String? = null
     @Synchronized fun accept(sourceId: String): Boolean {

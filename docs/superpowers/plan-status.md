@@ -21,12 +21,13 @@ promoting a new candidate.
 
 ## 1.0 GitHub release preparation
 
-**In progress.** Promote RC16 to version 1.0 (18), keeping optional external
+**In progress.** Stage RC18 as version 1.0 (19), keeping optional external
 GNSS mock output discoverable in both non-debuggable release variants.
-RC17 was published at 4353346 after Android CI and signing checks. The
-[RC17 checklist](../sideload-signing.md#field-test-rc17-before-github-10)
-requires device acceptance before the final tag. Field testing found the
-issues above. Stable publication remains pending.
+RC17 was published at 4353346. RC18 includes the field fixes at 24beb57 and
+USB presence and firmware at 06b15a6. Require Android and tag CI, two signed
+builds, and verification of all six assets before GitHub prerelease.
+The [RC18 checklist](../releases/1.0-RC18.md) requires device acceptance
+before the final tag. Stable publication remains pending.
 Play enrollment and PLAY-DATA-001 remain separate; no Play approval is implied.
 
 ## RC16 session browser, replay and EUREF-IP (2026-12-12)

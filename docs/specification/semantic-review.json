@@ -29,7 +29,7 @@
     },
     {
       "path": ".github/workflows/release-debug-apk.yml",
-      "digest": "sha256:7ba8695992a6951008dd7f9886ffe82aa16134de975b3d45d688f4dfda1ef988"
+      "digest": "sha256:9ed14ad4bbcd6db0a615f31667e2c4ecc854af9f1c16980ddf1556ad6056d575"
     },
     {
       "path": ".github/workflows/spec-compliance.yml",
@@ -73,7 +73,7 @@
     },
     {
       "path": "app/build.gradle.kts",
-      "digest": "sha256:a17a20a0dc264def4ac4521e8ddfef1f8e518a9511c4e94275ddddc4779f5f28"
+      "digest": "sha256:3230ea74b6bf94fb4e77306b73ea8547a607c55dbb8956ffc8a7d12f0fac629e"
     },
     {
       "path": "app/src/debug/AndroidManifest.xml",
@@ -1956,6 +1956,10 @@
       "digest": "sha256:d9015c9aab89990823d03f092456a93b06099bcef99d6448d14a410ba75aa025"
     },
     {
+      "path": "docs/releases/1.0-RC18.md",
+      "digest": "sha256:dcd54676346c4be42b7bd23e4452762f7406d47cf850e397b55a159266aa79fa"
+    },
+    {
       "path": "docs/releases/1.0-RC2.md",
       "digest": "sha256:6eb6c79b5dd7747b163ee9bc8d64a0e9c429da6092d0485789a96aad3e24c717"
     },
@@ -1989,7 +1993,7 @@
     },
     {
       "path": "docs/releases/1.0.md",
-      "digest": "sha256:a4066670de901ce4ee939bb56e1ef8ca6515f6f78a8a44a4d6cd8bfd5347e40c"
+      "digest": "sha256:d35f0367cc3111b94e2c9f526d4e4b15b2fb410fdf5343ab17d74edd562bb47b"
     },
     {
       "path": "docs/session-format.md",
@@ -1997,7 +2001,7 @@
     },
     {
       "path": "docs/sideload-signing.md",
-      "digest": "sha256:8ed9250c99e32318733925af071d594a83d84bd96b2163cd0cd98560415aec6c"
+      "digest": "sha256:813f143071ccb4d1a7083bb73523d54a9da647efd969612edf96ce177f83c01b"
     },
     {
       "path": "docs/specification/android-runtime.md",
@@ -2021,7 +2025,7 @@
     },
     {
       "path": "docs/specification/evidence-receipts.json",
-      "digest": "sha256:27e4df17760701e5102d8387a2280aa4fda73228c0a1fa4fb8a2155c7d9e967b"
+      "digest": "sha256:5fde2be2a83b17f76470baa00f9bae66406ca758c69f52c499d9416d1d3a1b2c"
     },
     {
       "path": "docs/specification/functional-requirements.md",
@@ -2081,7 +2085,7 @@
     },
     {
       "path": "docs/specification/verification-matrix.md",
-      "digest": "sha256:a305d4a065a192c8a316afec6374f53a13c3725b79b61dbb57568b6dc47dbec0"
+      "digest": "sha256:68bfa24217a82c90bd08559862eb419c329d6774470d0040ddac32cf108f151e"
     },
     {
       "path": "docs/specification/workflows.md",
@@ -2089,7 +2093,7 @@
     },
     {
       "path": "docs/superpowers/plan-status.md",
-      "digest": "sha256:e8d06130729bbb158469eefa4b551fe7b49b584183e97631ee42eccb82a3d0b9"
+      "digest": "sha256:a7e5c7cd21bcfa174394129f120bb2a5d5d2031e86c2db65fa04e7244cfb0da6"
     },
     {
       "path": "docs/superpowers/plans/2026-06-06-rtkcollector-bootstrap.md",
@@ -3001,7 +3005,7 @@
     },
     {
       "path": "tools/test_sign_sideload_apk.py",
-      "digest": "sha256:82fd26ecb6f4dca474dadc4d46b1ab2674e8281d50f06d3cc9238ef260dc0ad2"
+      "digest": "sha256:dba54e6d2d4ab67ea8c0f46f01670130cad725f4ad7ceb43dc10893ca34359d0"
     },
     {
       "path": "tools/test_spec_assurance.py",
@@ -5387,8 +5391,8 @@
       ]
     }
   ],
-  "observed_head_commit": "24beb57c0b627a6ee49fe83179eaf454d5b7ea9c",
-  "scope_digest": "sha256:d29a67b3bf7a31a0a5ecc8369ab10fef8ab610ee37838297e79f474165929284",
+  "observed_head_commit": "06b15a616d99e47281133344d9009fd1493b4b32",
+  "scope_digest": "sha256:5480406016818d74c37737eae97df0c561a303394b66b636cb35e995cee82bdc",
   "reviewed_paths": [
     ".github/CODEOWNERS",
     ".github/ISSUE_TEMPLATE/bug_report.yml",
@@ -5878,6 +5882,7 @@
     "docs/releases/1.0-RC15.md",
     "docs/releases/1.0-RC16.md",
     "docs/releases/1.0-RC17.md",
+    "docs/releases/1.0-RC18.md",
     "docs/releases/1.0-RC2.md",
     "docs/releases/1.0-RC3.md",
     "docs/releases/1.0-RC4.md",
@@ -6376,19 +6381,19 @@
     "CORR-UPLOAD-008": "sha256:a1a95dfa2c36e8944094f31de912a51eb68ee686effc515bffd2351e36601964",
     "CORR-UPLOAD-009": "sha256:a1a95dfa2c36e8944094f31de912a51eb68ee686effc515bffd2351e36601964",
     "CORR-UPLOAD-010": "sha256:e1cdc35f0cb07418a87530101aba8271ea57303788411b889e64642d90231f8c",
-    "PLAY-BUILD-001": "sha256:3c55cd2eb7875158e822c35287912e4907a3ce61866582aaadc432bfced560c2",
-    "PLAY-BUILD-002": "sha256:42bef64980459ae86f67d339901bc4ec09f87420cb338cb1d19f07a8d095a30c",
+    "PLAY-BUILD-001": "sha256:94ebf106eaf474153111c50e198be2bc6c975001d403163dd7cf214124716b08",
+    "PLAY-BUILD-002": "sha256:8df582906132e7f2cd238fd8b2fc8533bb418ec0700f925f76dcfab3611eb6c1",
     "PLAY-DATA-001": "sha256:1e8cdc99cc6335a91f63b1e2fe83105b73c32694a230e15837fd15c1230e0bae",
     "PLAY-DISCLOSURE-001": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-    "PLAY-FGS-001": "sha256:8ed4baf8ef1d0828f34fa2327555e50c68e0b7d9295094554f7a7ccf7991d368",
-    "PLAY-IMPORT-001": "sha256:8ed4baf8ef1d0828f34fa2327555e50c68e0b7d9295094554f7a7ccf7991d368",
-    "PLAY-LICENSE-001": "sha256:8ed4baf8ef1d0828f34fa2327555e50c68e0b7d9295094554f7a7ccf7991d368",
-    "PLAY-NOTIFICATION-001": "sha256:a7b2d4b49ce9f279f1ec662d379e6b2f9737a96ef5a34c8265352b5a44b4b144",
-    "PLAY-PERM-001": "sha256:255410d51010e6eaa64f526336a9c1dc084a1c93a3af5d4d133f61c07a835d0f",
-    "PLAY-SECRETS-001": "sha256:8ba1851053166dbd4d2eae3eb56462d9bba9fbf205f9e25f84d170f72948ef45",
-    "PRODUCT-NONGOAL-001": "sha256:8ed4baf8ef1d0828f34fa2327555e50c68e0b7d9295094554f7a7ccf7991d368",
-    "PRODUCT-RX-001": "sha256:09ac04b547d85824781ed95d317d83e02b3516192e228bce8eea36781d14d4c5",
-    "PRODUCT-USB-001": "sha256:8ed4baf8ef1d0828f34fa2327555e50c68e0b7d9295094554f7a7ccf7991d368",
+    "PLAY-FGS-001": "sha256:0c26ee712c614777e6846d230fe59a40fcc35dbeab6d0392c412afbc99591cc8",
+    "PLAY-IMPORT-001": "sha256:0c26ee712c614777e6846d230fe59a40fcc35dbeab6d0392c412afbc99591cc8",
+    "PLAY-LICENSE-001": "sha256:0c26ee712c614777e6846d230fe59a40fcc35dbeab6d0392c412afbc99591cc8",
+    "PLAY-NOTIFICATION-001": "sha256:3a2f01d09fc146d8d9c41a93f26ba16946d1bd0f0b1306f258248dab25f6954e",
+    "PLAY-PERM-001": "sha256:b0632f4da471159c103977acc21d2ec6289a6958c806ed65a0382d04179af026",
+    "PLAY-SECRETS-001": "sha256:579463cc3be315d950311fdaa5c3003876636b2b40c818648ec0cbd09410a5e7",
+    "PRODUCT-NONGOAL-001": "sha256:0c26ee712c614777e6846d230fe59a40fcc35dbeab6d0392c412afbc99591cc8",
+    "PRODUCT-RX-001": "sha256:bbcce04762d0bdffdb99caa75faba0605742c020fc62c9161fc47c41cd5dfef1",
+    "PRODUCT-USB-001": "sha256:0c26ee712c614777e6846d230fe59a40fcc35dbeab6d0392c412afbc99591cc8",
     "RELEASE-SIGN-001": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "RX-MONITOR-001": "sha256:48fcbb0b5c18328b5adb4aacb6eba652f9b450a9381a2877fc202c2fcaed0449",
     "RX-UBLOX-M8T-001": "sha256:c1d0e1731b83c7e40d9f247c1a922295a322e8592d82b8f7d465dfc00260ff8e",
@@ -6553,7 +6558,7 @@
     "PRODUCT-NONGOAL-001": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "PRODUCT-RX-001": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "PRODUCT-USB-001": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-    "RELEASE-SIGN-001": "sha256:18508e95263c1c1d3aeaaf4d9697d94bcde06535b62aa098a989ff0ad649dc63",
+    "RELEASE-SIGN-001": "sha256:c352372ec5237c0241386a44ff0d9fbca3e222bafc5971a344a508729af44356",
     "RX-MONITOR-001": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "RX-UBLOX-M8T-001": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "RX-UBLOX-RTKLIB-001": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
@@ -6808,8 +6813,8 @@
     "WF-TEMPBASE-HEIGHT-001": "implementation_required",
     "WF-UPLOAD-UI-001": "implementation_required"
   },
-  "reviewer": "model:codex-receiver-firmware",
-  "reviewed_at": "2026-12-26T10:10:02Z",
+  "reviewer": "model:codex-rc18",
+  "reviewed_at": "2026-12-26T11:07:57Z",
   "result": "pass",
   "findings": [],
   "limitations": [],
@@ -6818,7 +6823,7 @@
       "path": ".github/workflows/release-debug-apk.yml",
       "requirement_id": "RELEASE-SIGN-001",
       "result": "pass",
-      "notes": "RC17 is accepted only from its own tag, verifies the dispatch SHA and peeled commit and signs the checked release APK. Upload to a release remains debug-only; RC17 is staged for separate verification."
+      "notes": "Explicitly binds RC18 to its own ref and dispatch SHA and checks version code 19. Release builds require the existing pinned signing workflow. Debug attach remains excluded."
     },
     {
       "path": "CONTRIBUTING.md",
@@ -6848,67 +6853,67 @@
       "path": "app/build.gradle.kts",
       "requirement_id": "PLAY-BUILD-001",
       "result": "pass",
-      "notes": "Only version metadata changes (17 to 18 and 1.0-RC16 to 1.0); package, USB drivers, dependencies, native inputs, variant definitions, test aliases and runtime code are unchanged."
+      "notes": "Only versionCode changes from 18 to 19. Application ID, build types, foreground service, permission overlays, test aliases, dependencies, native inputs and receiver paths are unchanged."
     },
     {
       "path": "app/build.gradle.kts",
       "requirement_id": "PLAY-BUILD-002",
       "result": "pass",
-      "notes": "Only version metadata changes (17 to 18 and 1.0-RC16 to 1.0); package, USB drivers, dependencies, native inputs, variant definitions, test aliases and runtime code are unchanged."
+      "notes": "Only versionCode changes from 18 to 19. Application ID, build types, foreground service, permission overlays, test aliases, dependencies, native inputs and receiver paths are unchanged."
     },
     {
       "path": "app/build.gradle.kts",
       "requirement_id": "PLAY-FGS-001",
       "result": "pass",
-      "notes": "Only version metadata changes (17 to 18 and 1.0-RC16 to 1.0); package, USB drivers, dependencies, native inputs, variant definitions, test aliases and runtime code are unchanged."
+      "notes": "Only versionCode changes from 18 to 19. Application ID, build types, foreground service, permission overlays, test aliases, dependencies, native inputs and receiver paths are unchanged."
     },
     {
       "path": "app/build.gradle.kts",
       "requirement_id": "PLAY-IMPORT-001",
       "result": "pass",
-      "notes": "Only version metadata changes (17 to 18 and 1.0-RC16 to 1.0); package, USB drivers, dependencies, native inputs, variant definitions, test aliases and runtime code are unchanged."
+      "notes": "Only versionCode changes from 18 to 19. Application ID, build types, foreground service, permission overlays, test aliases, dependencies, native inputs and receiver paths are unchanged."
     },
     {
       "path": "app/build.gradle.kts",
       "requirement_id": "PLAY-LICENSE-001",
       "result": "pass",
-      "notes": "Only version metadata changes (17 to 18 and 1.0-RC16 to 1.0); package, USB drivers, dependencies, native inputs, variant definitions, test aliases and runtime code are unchanged."
+      "notes": "Only versionCode changes from 18 to 19. Application ID, build types, foreground service, permission overlays, test aliases, dependencies, native inputs and receiver paths are unchanged."
     },
     {
       "path": "app/build.gradle.kts",
       "requirement_id": "PLAY-NOTIFICATION-001",
       "result": "pass",
-      "notes": "Only version metadata changes (17 to 18 and 1.0-RC16 to 1.0); package, USB drivers, dependencies, native inputs, variant definitions, test aliases and runtime code are unchanged."
+      "notes": "Only versionCode changes from 18 to 19. Application ID, build types, foreground service, permission overlays, test aliases, dependencies, native inputs and receiver paths are unchanged."
     },
     {
       "path": "app/build.gradle.kts",
       "requirement_id": "PLAY-PERM-001",
       "result": "pass",
-      "notes": "Only version metadata changes (17 to 18 and 1.0-RC16 to 1.0); package, USB drivers, dependencies, native inputs, variant definitions, test aliases and runtime code are unchanged."
+      "notes": "Only versionCode changes from 18 to 19. Application ID, build types, foreground service, permission overlays, test aliases, dependencies, native inputs and receiver paths are unchanged."
     },
     {
       "path": "app/build.gradle.kts",
       "requirement_id": "PLAY-SECRETS-001",
       "result": "pass",
-      "notes": "Only version metadata changes (17 to 18 and 1.0-RC16 to 1.0); package, USB drivers, dependencies, native inputs, variant definitions, test aliases and runtime code are unchanged."
+      "notes": "Only versionCode changes from 18 to 19. Application ID, build types, foreground service, permission overlays, test aliases, dependencies, native inputs and receiver paths are unchanged."
     },
     {
       "path": "app/build.gradle.kts",
       "requirement_id": "PRODUCT-NONGOAL-001",
       "result": "pass",
-      "notes": "Only version metadata changes (17 to 18 and 1.0-RC16 to 1.0); package, USB drivers, dependencies, native inputs, variant definitions, test aliases and runtime code are unchanged."
+      "notes": "Only versionCode changes from 18 to 19. Application ID, build types, foreground service, permission overlays, test aliases, dependencies, native inputs and receiver paths are unchanged."
     },
     {
       "path": "app/build.gradle.kts",
       "requirement_id": "PRODUCT-RX-001",
       "result": "pass",
-      "notes": "Only version metadata changes (17 to 18 and 1.0-RC16 to 1.0); package, USB drivers, dependencies, native inputs, variant definitions, test aliases and runtime code are unchanged."
+      "notes": "Only versionCode changes from 18 to 19. Application ID, build types, foreground service, permission overlays, test aliases, dependencies, native inputs and receiver paths are unchanged."
     },
     {
       "path": "app/build.gradle.kts",
       "requirement_id": "PRODUCT-USB-001",
       "result": "pass",
-      "notes": "Only version metadata changes (17 to 18 and 1.0-RC16 to 1.0); package, USB drivers, dependencies, native inputs, variant definitions, test aliases and runtime code are unchanged."
+      "notes": "Only versionCode changes from 18 to 19. Application ID, build types, foreground service, permission overlays, test aliases, dependencies, native inputs and receiver paths are unchanged."
     },
     {
       "path": "app/src/main/AndroidManifest.xml",
@@ -6920,61 +6925,61 @@
       "path": "app/src/main/AndroidManifest.xml",
       "requirement_id": "PLAY-FGS-001",
       "result": "pass",
-      "notes": "Checked PLAY-FGS-001 against the release delta. No runtime change to this path or its interfaces; version metadata, release staging and mock provider discovery do not alter its contract."
+      "notes": "PLAY-FGS-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "app/src/main/AndroidManifest.xml",
       "requirement_id": "PLAY-IMPORT-001",
       "result": "pass",
-      "notes": "Checked PLAY-IMPORT-001 against the release delta. No runtime change to this path or its interfaces; version metadata, release staging and mock provider discovery do not alter its contract."
+      "notes": "PLAY-IMPORT-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "app/src/main/AndroidManifest.xml",
       "requirement_id": "PLAY-LICENSE-001",
       "result": "pass",
-      "notes": "Checked PLAY-LICENSE-001 against the release delta. No runtime change to this path or its interfaces; version metadata, release staging and mock provider discovery do not alter its contract."
+      "notes": "PLAY-LICENSE-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "app/src/main/AndroidManifest.xml",
       "requirement_id": "PLAY-NOTIFICATION-001",
       "result": "pass",
-      "notes": "Checked PLAY-NOTIFICATION-001 against the release delta. No runtime change to this path or its interfaces; version metadata, release staging and mock provider discovery do not alter its contract."
+      "notes": "PLAY-NOTIFICATION-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "app/src/main/AndroidManifest.xml",
       "requirement_id": "PLAY-PERM-001",
       "result": "pass",
-      "notes": "Checked PLAY-PERM-001 against the release delta. Picker discovery changes only; Android authorization and the recording lifecycle are unchanged."
+      "notes": "PLAY-PERM-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "app/src/main/AndroidManifest.xml",
       "requirement_id": "PLAY-SECRETS-001",
       "result": "pass",
-      "notes": "Checked PLAY-SECRETS-001 against the release delta. No runtime change to this path or its interfaces; version metadata, release staging and mock provider discovery do not alter its contract."
+      "notes": "PLAY-SECRETS-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "app/src/main/AndroidManifest.xml",
       "requirement_id": "PRODUCT-NONGOAL-001",
       "result": "pass",
-      "notes": "Checked PRODUCT-NONGOAL-001 against the release delta. No runtime change to this path or its interfaces; version metadata, release staging and mock provider discovery do not alter its contract."
+      "notes": "PRODUCT-NONGOAL-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "app/src/main/AndroidManifest.xml",
       "requirement_id": "PRODUCT-RX-001",
       "result": "pass",
-      "notes": "Checked PRODUCT-RX-001 against the release delta. No runtime change to this path or its interfaces; version metadata, release staging and mock provider discovery do not alter its contract."
+      "notes": "PRODUCT-RX-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "app/src/main/AndroidManifest.xml",
       "requirement_id": "PRODUCT-USB-001",
       "result": "pass",
-      "notes": "Checked PRODUCT-USB-001 against the release delta. No runtime change to this path or its interfaces; version metadata, release staging and mock provider discovery do not alter its contract."
+      "notes": "PRODUCT-USB-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "app/src/main/cpp/CMakeLists.txt",
       "requirement_id": "PLAY-BUILD-001",
       "result": "pass",
-      "notes": "Checked PLAY-BUILD-001 against the release delta. No runtime change to this path or its interfaces; version metadata, release staging and mock provider discovery do not alter its contract."
+      "notes": "PLAY-BUILD-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "app/src/main/cpp/CMakeLists.txt",
@@ -7448,7 +7453,7 @@
       "path": "app/src/main/kotlin/org/rtkcollector/app/permissions/RecordingPermissionModel.kt",
       "requirement_id": "PLAY-NOTIFICATION-001",
       "result": "pass",
-      "notes": "Checked PLAY-NOTIFICATION-001 against the release delta. No runtime change to this path or its interfaces; version metadata, release staging and mock provider discovery do not alter its contract."
+      "notes": "PLAY-NOTIFICATION-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "app/src/main/kotlin/org/rtkcollector/app/permissions/RecordingPermissionModel.kt",
@@ -8222,7 +8227,7 @@
       "path": "app/src/main/kotlin/org/rtkcollector/app/recording/RecordingNotificationDelivery.kt",
       "requirement_id": "PLAY-NOTIFICATION-001",
       "result": "pass",
-      "notes": "Checked PLAY-NOTIFICATION-001 against the release delta. No runtime change to this path or its interfaces; version metadata, release staging and mock provider discovery do not alter its contract."
+      "notes": "PLAY-NOTIFICATION-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "app/src/main/kotlin/org/rtkcollector/app/recording/RecordingNotificationRuntime.kt",
@@ -8234,7 +8239,7 @@
       "path": "app/src/main/kotlin/org/rtkcollector/app/recording/RecordingNotificationRuntime.kt",
       "requirement_id": "PLAY-NOTIFICATION-001",
       "result": "pass",
-      "notes": "Checked PLAY-NOTIFICATION-001 against the release delta. No runtime change to this path or its interfaces; version metadata, release staging and mock provider discovery do not alter its contract."
+      "notes": "PLAY-NOTIFICATION-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "app/src/main/kotlin/org/rtkcollector/app/recording/RecordingServiceState.kt",
@@ -8630,7 +8635,7 @@
       "path": "app/src/main/kotlin/org/rtkcollector/app/secrets/NtripSecretStore.kt",
       "requirement_id": "PLAY-SECRETS-001",
       "result": "pass",
-      "notes": "Checked PLAY-SECRETS-001 against the release delta. No runtime change to this path or its interfaces; version metadata, release staging and mock provider discovery do not alter its contract."
+      "notes": "PLAY-SECRETS-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "app/src/main/kotlin/org/rtkcollector/app/secrets/NtripSecretStore.kt",
@@ -9686,7 +9691,7 @@
       "path": "app/src/release/AndroidManifest.xml",
       "requirement_id": "PLAY-PERM-001",
       "result": "pass",
-      "notes": "One purpose-specific mock picker permission with a node-only lint exception is shared by the two non-debuggable release variants. Android authorization and service enablement are unchanged."
+      "notes": "PLAY-PERM-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "core/capture/src/main/kotlin/org/rtkcollector/core/capture/AdvisoryFanout.kt",
@@ -10334,7 +10339,7 @@
       "path": "docs/sideload-signing.md",
       "requirement_id": "RELEASE-SIGN-001",
       "result": "pass",
-      "notes": "Requires two tagged staging runs, stable signer comparison, source bundle, device test and separate stable acceptance before promotion of identical APK bytes."
+      "notes": "Requires two verified RC18 staging runs from the exact tag and checks the signed version and update identity before promotion."
     },
     {
       "path": "docs/specification/android-runtime.md",
@@ -10694,19 +10699,19 @@
       "path": "docs/specification/functional-requirements.md",
       "requirement_id": "PRODUCT-NONGOAL-001",
       "result": "pass",
-      "notes": "Checked PRODUCT-NONGOAL-001 against the release delta. No runtime change to this path or its interfaces; version metadata, release staging and mock provider discovery do not alter its contract."
+      "notes": "PRODUCT-NONGOAL-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "docs/specification/functional-requirements.md",
       "requirement_id": "PRODUCT-RX-001",
       "result": "pass",
-      "notes": "Checked PRODUCT-RX-001 against the release delta. No runtime change to this path or its interfaces; version metadata, release staging and mock provider discovery do not alter its contract."
+      "notes": "PRODUCT-RX-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "docs/specification/functional-requirements.md",
       "requirement_id": "PRODUCT-USB-001",
       "result": "pass",
-      "notes": "Checked PRODUCT-USB-001 against the release delta. No runtime change to this path or its interfaces; version metadata, release staging and mock provider discovery do not alter its contract."
+      "notes": "PRODUCT-USB-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "docs/specification/functional-requirements.md",
@@ -10730,13 +10735,13 @@
       "path": "docs/specification/publication-readiness.md",
       "requirement_id": "PLAY-BUILD-001",
       "result": "pass",
-      "notes": "Approved release overlay exception is confined to the mock picker; consent, denial isolation, lint, packaging and manual checks remain required. Play data and signing gates remain unchanged."
+      "notes": "PLAY-BUILD-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "docs/specification/publication-readiness.md",
       "requirement_id": "PLAY-BUILD-002",
       "result": "pass",
-      "notes": "Approved release overlay exception is confined to the mock picker; consent, denial isolation, lint, packaging and manual checks remain required. Play data and signing gates remain unchanged."
+      "notes": "PLAY-BUILD-002: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "docs/specification/publication-readiness.md",
@@ -10754,43 +10759,43 @@
       "path": "docs/specification/publication-readiness.md",
       "requirement_id": "PLAY-FGS-001",
       "result": "pass",
-      "notes": "Approved release overlay exception is confined to the mock picker; consent, denial isolation, lint, packaging and manual checks remain required. Play data and signing gates remain unchanged."
+      "notes": "PLAY-FGS-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "docs/specification/publication-readiness.md",
       "requirement_id": "PLAY-IMPORT-001",
       "result": "pass",
-      "notes": "Approved release overlay exception is confined to the mock picker; consent, denial isolation, lint, packaging and manual checks remain required. Play data and signing gates remain unchanged."
+      "notes": "PLAY-IMPORT-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "docs/specification/publication-readiness.md",
       "requirement_id": "PLAY-LICENSE-001",
       "result": "pass",
-      "notes": "Approved release overlay exception is confined to the mock picker; consent, denial isolation, lint, packaging and manual checks remain required. Play data and signing gates remain unchanged."
+      "notes": "PLAY-LICENSE-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "docs/specification/publication-readiness.md",
       "requirement_id": "PLAY-NOTIFICATION-001",
       "result": "pass",
-      "notes": "Approved release overlay exception is confined to the mock picker; consent, denial isolation, lint, packaging and manual checks remain required. Play data and signing gates remain unchanged."
+      "notes": "PLAY-NOTIFICATION-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "docs/specification/publication-readiness.md",
       "requirement_id": "PLAY-PERM-001",
       "result": "pass",
-      "notes": "Approved release overlay exception is confined to the mock picker; consent, denial isolation, lint, packaging and manual checks remain required. Play data and signing gates remain unchanged."
+      "notes": "PLAY-PERM-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "docs/specification/publication-readiness.md",
       "requirement_id": "PLAY-SECRETS-001",
       "result": "pass",
-      "notes": "Approved release overlay exception is confined to the mock picker; consent, denial isolation, lint, packaging and manual checks remain required. Play data and signing gates remain unchanged."
+      "notes": "PLAY-SECRETS-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "docs/specification/publication-readiness.md",
       "requirement_id": "RELEASE-SIGN-001",
       "result": "pass",
-      "notes": "Unchanged RELEASE-SIGN-001: RC17 adds an immutable prerelease with independent checks and does not replace an earlier tag or clear Play."
+      "notes": "RELEASE-SIGN-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "docs/specification/receiver-behaviour.md",
@@ -11318,13 +11323,13 @@
       "path": "receiver/api/src/main/kotlin/org/rtkcollector/receiver/api/GnssReceiverDriver.kt",
       "requirement_id": "PRODUCT-RX-001",
       "result": "pass",
-      "notes": "Checked PRODUCT-RX-001 against the release delta. No runtime change to this path or its interfaces; version metadata, release staging and mock provider discovery do not alter its contract."
+      "notes": "PRODUCT-RX-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "receiver/generic-nmea-rtcm/src/main/kotlin/org/rtkcollector/receiver/generic/GenericNmeaRtcmDriver.kt",
       "requirement_id": "PRODUCT-RX-001",
       "result": "pass",
-      "notes": "Checked PRODUCT-RX-001 against the release delta. No runtime change to this path or its interfaces; version metadata, release staging and mock provider discovery do not alter its contract."
+      "notes": "PRODUCT-RX-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "receiver/ublox-m8/src/main/kotlin/org/rtkcollector/receiver/ublox/UbloxBaudCommands.kt",
@@ -11336,13 +11341,13 @@
       "path": "receiver/ublox-m8/src/main/kotlin/org/rtkcollector/receiver/ublox/UbloxFrame.kt",
       "requirement_id": "PRODUCT-RX-001",
       "result": "pass",
-      "notes": "Checked PRODUCT-RX-001 against the release delta. No runtime change to this path or its interfaces; version metadata, release staging and mock provider discovery do not alter its contract."
+      "notes": "PRODUCT-RX-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "receiver/ublox-m8/src/main/kotlin/org/rtkcollector/receiver/ublox/UbloxM8Driver.kt",
       "requirement_id": "PRODUCT-RX-001",
       "result": "pass",
-      "notes": "Checked PRODUCT-RX-001 against the release delta. No runtime change to this path or its interfaces; version metadata, release staging and mock provider discovery do not alter its contract."
+      "notes": "PRODUCT-RX-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "receiver/ublox-m8/src/main/kotlin/org/rtkcollector/receiver/ublox/UbloxM8Driver.kt",
@@ -11426,7 +11431,7 @@
       "path": "receiver/ublox-m8/src/main/kotlin/org/rtkcollector/receiver/ublox/UbloxScriptCompiler.kt",
       "requirement_id": "PRODUCT-RX-001",
       "result": "pass",
-      "notes": "Checked PRODUCT-RX-001 against the release delta. No runtime change to this path or its interfaces; version metadata, release staging and mock provider discovery do not alter its contract."
+      "notes": "PRODUCT-RX-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "receiver/ublox-m8/src/main/kotlin/org/rtkcollector/receiver/ublox/UbloxStreamParser.kt",
@@ -11648,160 +11653,81 @@
       "path": "receiver/unicore-n4/src/main/kotlin/org/rtkcollector/receiver/unicore/UnicoreN4Driver.kt",
       "requirement_id": "PRODUCT-RX-001",
       "result": "pass",
-      "notes": "Checked PRODUCT-RX-001 against the release delta. No runtime change to this path or its interfaces; version metadata, release staging and mock provider discovery do not alter its contract."
+      "notes": "PRODUCT-RX-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     },
     {
       "path": "tools/sign_sideload_apk.py",
       "requirement_id": "RELEASE-SIGN-001",
       "result": "pass",
-      "notes": "Unmodified stable signer rejects missing credentials and wrong or multiple certificates, verifies before exposing the signed file and has no debug identity fallback."
+      "notes": "RELEASE-SIGN-001: This path is unchanged. The versionCode increment and RC18 selection retain packaging, USB and runtime contracts, variant boundaries and the pinned sideload identity."
     }
   ],
   "review_basis": {
-    "comparison_base": "24beb57c0b627a6ee49fe83179eaf454d5b7ea9c",
+    "comparison_base": "06b15a616d99e47281133344d9009fd1493b4b32",
     "baseline_record": "docs/specification/semantic-review.json",
-    "baseline_scope_digest": "sha256:acecc32947fb475360db82ea5cd8f98a7f4833b5bc3cccecb730746ab7f55887",
-    "baseline_file_digest": "sha256:fb5e5d24d6a1242b3c4093af115aff5a615da638242b41f057d84bb382558153",
-    "qualified_unchanged_pairs": 544,
-    "fresh_pairs": 263,
+    "baseline_scope_digest": "sha256:d29a67b3bf7a31a0a5ecc8369ab10fef8ab610ee37838297e79f474165929284",
+    "baseline_file_digest": "sha256:4570fb6599c241b73120e801803cb8e496cd9c112468c5ffdf2853295d79128c",
+    "qualified_unchanged_pairs": 760,
+    "fresh_pairs": 47,
     "affected_requirements": [
-      "ANDROID-DIAGNOSTICS-005",
-      "ANDROID-SERVICE-002",
-      "ANDROID-SERVICE-003",
-      "ANDROID-USB-001",
-      "CORR-UPLOAD-003",
-      "PLAY-DISCLOSURE-001",
-      "UI-BASE-001",
-      "UI-CONSOLE-001",
-      "UI-DASH-001",
-      "UI-DASH-002",
-      "UI-DASH-003",
-      "UI-DASH-004",
-      "UI-DASH-005",
-      "UI-DASH-006",
-      "UI-DASH-007",
-      "UI-DEVICE-001",
-      "UI-DOCS-001",
-      "UI-FIRMWARE-001",
-      "UI-NTRIP-001",
-      "UI-PROFILE-001",
-      "UI-PROFILE-002",
-      "UI-PROFILE-003",
-      "UI-SATMON-001",
-      "UI-SATMON-002",
-      "UI-SATMON-003",
-      "UI-SATMON-004",
-      "UI-SATMON-005",
-      "UI-SETUP-001",
-      "UI-SETUP-003",
-      "UI-SETUP-005",
-      "UI-SETUP-006",
-      "UI-SETUP-007",
-      "UI-SETUP-008",
-      "UI-SETUP-009",
-      "UI-STOP-001",
-      "UI-STORAGE-001",
-      "UI-UPLOAD-001",
-      "UI-UPLOAD-002",
-      "WF-BUILTIN-SETTINGS-001",
-      "WF-FIXEDBASE-001",
-      "WF-FIXEDBASE-002",
-      "WF-FIXEDBASE-003",
-      "WF-FIXEDBASE-004",
-      "WF-PROFILE-FILTER-001",
-      "WF-REPLAY-001",
-      "WF-ROVER-001",
-      "WF-ROVER-NTRIP-001",
-      "WF-TEMPBASE-001",
-      "WF-TEMPBASE-002",
-      "WF-TEMPBASE-HEIGHT-001",
-      "WF-UPLOAD-UI-001"
+      "PLAY-BUILD-001",
+      "PLAY-BUILD-002",
+      "PLAY-FGS-001",
+      "PLAY-IMPORT-001",
+      "PLAY-LICENSE-001",
+      "PLAY-NOTIFICATION-001",
+      "PLAY-PERM-001",
+      "PLAY-SECRETS-001",
+      "PRODUCT-NONGOAL-001",
+      "PRODUCT-RX-001",
+      "PRODUCT-USB-001",
+      "RELEASE-SIGN-001"
     ],
     "fresh_paths": [
-      "GPLAY.md",
-      "PRIVACY.md",
-      "app/src/main/kotlin/org/rtkcollector/app/receiver/FirmwareArchive.kt",
-      "app/src/main/kotlin/org/rtkcollector/app/receiver/FirmwareProtocol.kt",
-      "app/src/main/kotlin/org/rtkcollector/app/receiver/FirmwareQuery.kt",
-      "app/src/main/kotlin/org/rtkcollector/app/ui/MainActivity.kt",
-      "app/src/main/kotlin/org/rtkcollector/app/ui/dashboard/HomeDashboard.kt",
-      "app/src/main/kotlin/org/rtkcollector/app/ui/receiver/FirmwareScreen.kt",
-      "app/src/main/kotlin/org/rtkcollector/app/ui/settings/SettingsHub.kt",
-      "app/src/main/kotlin/org/rtkcollector/app/ui/usb/UsbSelectionModels.kt",
-      "app/src/test/kotlin/org/rtkcollector/app/receiver/FirmwareArchiveTest.kt",
-      "app/src/test/kotlin/org/rtkcollector/app/receiver/FirmwareProtocolTest.kt",
-      "app/src/test/kotlin/org/rtkcollector/app/receiver/FirmwareQueryTest.kt",
-      "app/src/test/kotlin/org/rtkcollector/app/ui/usb/UsbSelectionModelsTest.kt",
-      "docs/play-publication.md",
-      "docs/specification/capability-map.json",
+      ".github/workflows/release-debug-apk.yml",
+      "app/build.gradle.kts",
+      "docs/releases/1.0-RC18.md",
+      "docs/releases/1.0.md",
+      "docs/sideload-signing.md",
       "docs/specification/evidence-receipts.json",
-      "docs/specification/requirement-approvals.json",
-      "docs/specification/ui-requirements.md",
       "docs/specification/verification-matrix.md",
       "docs/superpowers/plan-status.md",
-      "docs/superpowers/plans/2026-12-26-receiver-firmware.md",
-      "docs/superpowers/specs/2026-12-26-receiver-firmware-design.md",
-      "docs/user-workflows.md"
+      "tools/test_sign_sideload_apk.py"
     ],
-    "fresh_scope_rationale": "Reviewed the two approved requirements, USB matching and lifecycle invalidation, exclusive polls and parsing, advisory archive checks, settings navigation, privacy and accompanying tests.",
+    "fresh_scope_rationale": "Reviewed the build code increment, exact dispatch SHA and tag guards, manifest checks, signing and upload restrictions and versioned release instructions.",
     "untraced_path_reviews": [
       {
-        "path": "app/src/test/kotlin/org/rtkcollector/app/receiver/FirmwareArchiveTest.kt",
+        "path": "docs/releases/1.0-RC18.md",
         "result": "pass",
-        "notes": "Covers package and series discrimination, malformed input, equal and numeric build ordering."
+        "notes": "Field checklist covers updating RC17 with backups, effective selection, console, alarm, receiver presence, firmware readout, recording and mock GPS. No device claim or stable publication."
       },
       {
-        "path": "app/src/test/kotlin/org/rtkcollector/app/receiver/FirmwareProtocolTest.kt",
+        "path": "docs/releases/1.0.md",
         "result": "pass",
-        "notes": "Exercises exact polls and fragmented, invalid or unrelated inputs with both protocols."
-      },
-      {
-        "path": "app/src/test/kotlin/org/rtkcollector/app/receiver/FirmwareQueryTest.kt",
-        "result": "pass",
-        "notes": "Exercises unsupported, stale, busy, timeout and successful poll with close sequencing."
-      },
-      {
-        "path": "app/src/test/kotlin/org/rtkcollector/app/ui/usb/UsbSelectionModelsTest.kt",
-        "result": "pass",
-        "notes": "Checks priority, matching and non-serial or unknown probe exclusion."
-      },
-      {
-        "path": "docs/specification/capability-map.json",
-        "result": "pass",
-        "notes": "Approved inventory adds UI-DEVICE-001 and UI-FIRMWARE-001 bindings and plan classifications. Prior approved digest retained."
+        "notes": "Future stable notes identify version code 19 and upgrade from RC17. No change to release authorization."
       },
       {
         "path": "docs/specification/evidence-receipts.json",
         "result": "pass",
-        "notes": "Pending receipt bindings reflect current scope without asserting field verification or promoting any evidence."
-      },
-      {
-        "path": "docs/specification/requirement-approvals.json",
-        "result": "pass",
-        "notes": "Only the two explicitly approved requirement digests added under 1.0-usb-presence-read-only-firmware."
+        "notes": "Only pending or blocked evidence bindings refreshed for new build and release metadata; no passed receipts copied forward."
       },
       {
         "path": "docs/specification/verification-matrix.md",
         "result": "pass",
-        "notes": "Tracks USB and firmware checks independently of field validation. No passing evidence inferred from approval."
+        "notes": "Only pending row timestamps changed with review; no passing device checks or signing receipts inferred."
       },
       {
         "path": "docs/superpowers/plan-status.md",
         "result": "pass",
-        "notes": "Tracks implementation separately from remaining physical USB checks."
+        "notes": "Tracks the RC18 candidate, validation scope and outstanding device gate separately from stable and Play."
       },
       {
-        "path": "docs/superpowers/plans/2026-12-26-receiver-firmware.md",
+        "path": "tools/test_sign_sideload_apk.py",
         "result": "pass",
-        "notes": "Checkpoints cover both requirements and separate device proof from local checks."
-      },
-      {
-        "path": "docs/superpowers/specs/2026-12-26-receiver-firmware-design.md",
-        "result": "pass",
-        "notes": "Design scopes discovery to idle USB, separates optional archive traffic and prohibits installation."
+        "notes": "RC18 requires exact matching tag and release variant. Branch and older tag cases fail. Existing signing failure cases remain."
       }
     ],
-    "local_proof_boundary": "Semantic delta review only. Pending evidence is not promoted. Real hardware, Android USB permission, baud, attach events and archive access still require device verification.",
-    "publication_boundary": "No change to signing or release approval. No stable tag or Play readiness inferred."
+    "local_proof_boundary": "Semantic delta review only. Actual signed builds and device checks are separate.",
+    "publication_boundary": "RC18 GitHub prerelease only. No stable tag or Play approval."
   }
 }

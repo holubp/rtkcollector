@@ -1152,11 +1152,13 @@ class RecordingAlarmServiceTest {
         try {
             field("shutdownWaitMillis").setLong(service, 200L)
             startWithUsb(service, snapshot)
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-            while (state().lifecycle != RecordingLifecycleState.RECORDING && System.nanoTime() < deadline) Thread.sleep(10)
+            // RECORDING is published before startup releases USB ownership. An earlier
+            // Stop can cancel startup and close USB before the shutdown write.
+            val startup = field("startupOwner").get(service) as RecordingStartupOwner
+            assertTrue("Receiver startup did not finish", startup.awaitStopped(10_000))
             assertEquals(RecordingLifecycleState.RECORDING, state().lifecycle)
             service.onStartCommand(confirmedStopForTest(service), 0, 2)
-            assertTrue(io.entered.await(5, TimeUnit.SECONDS))
+            assertTrue("Shutdown UNLOG write did not reach USB", io.entered.await(5, TimeUnit.SECONDS))
             val wait = System.nanoTime() + TimeUnit.SECONDS.toNanos(7)
             while (state().lastError?.contains("shutdown TX") != true && System.nanoTime() < wait) Thread.sleep(10)
             assertTrue(state().lastError?.contains("shutdown TX") == true)

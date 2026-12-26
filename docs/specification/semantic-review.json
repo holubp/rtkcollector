@@ -1197,7 +1197,7 @@
     },
     {
       "path": "app/src/test/kotlin/org/rtkcollector/app/recording/RecordingAlarmServiceTest.kt",
-      "digest": "sha256:fe2837c81d8a35efc7c4bdafb19e8e49c2bb21122b07745a45434c0b0dc3dc2c"
+      "digest": "sha256:4bf6d7417a5d5c07bb1786d4a7cd66acc13c04257e41d31223bc4f484cde2b5d"
     },
     {
       "path": "app/src/test/kotlin/org/rtkcollector/app/recording/RecordingCancellationTest.kt",
@@ -5313,8 +5313,8 @@
       ]
     }
   ],
-  "observed_head_commit": "57a3ab7582d6711a10edbceb6c75b5855bac360b",
-  "scope_digest": "sha256:6d827bf93e3557d9a7c75f01dbacd5972f3ce1811a2d7c5c80b61e73e413e397",
+  "observed_head_commit": "485b709295934a5fe57b2e0815aea5b9c00035bd",
+  "scope_digest": "sha256:0f85c23e57396d7f4349dc78908a1dbc15c3a44e6cbcca103ffc467578472605",
   "reviewed_paths": [
     ".github/CODEOWNERS",
     ".github/ISSUE_TEMPLATE/bug_report.yml",
@@ -6716,8 +6716,8 @@
     "WF-TEMPBASE-HEIGHT-001": "implementation_required",
     "WF-UPLOAD-UI-001": "implementation_required"
   },
-  "reviewer": "model:codex-release-prep",
-  "reviewed_at": "2026-12-25T21:37:16Z",
+  "reviewer": "model:codex-shutdown-test-review",
+  "reviewed_at": "2026-12-26T05:31:51.712593+00:00",
   "result": "pass",
   "findings": [],
   "limitations": [],
@@ -11494,95 +11494,29 @@
     }
   ],
   "review_basis": {
-    "comparison_base": "57a3ab7582d6711a10edbceb6c75b5855bac360b",
+    "comparison_base": "485b709295934a5fe57b2e0815aea5b9c00035bd",
     "baseline_record": "docs/specification/semantic-review.json",
-    "baseline_scope_digest": "sha256:63be9af2942eafc4b68961e6ee302dacfec187fac9b115562e5394d28620656a",
-    "baseline_file_digest": "sha256:c7677d045220f81cc74c57d7f109446d39a4cd9c5fcb9a2077ff07f79463537c",
-    "qualified_unchanged_pairs": 743,
-    "fresh_pairs": 52,
+    "baseline_scope_digest": "sha256:6d827bf93e3557d9a7c75f01dbacd5972f3ce1811a2d7c5c80b61e73e413e397",
+    "baseline_file_digest": "sha256:838eab4de511006af336e515caf963b488b1fe95ff73b9bc6fd156b5706e38fa",
+    "qualified_unchanged_pairs": 795,
+    "fresh_pairs": 0,
     "affected_requirements": [
-      "PLAY-BUILD-001",
-      "PLAY-BUILD-002",
-      "PLAY-DISCLOSURE-001",
-      "PLAY-FGS-001",
-      "PLAY-IMPORT-001",
-      "PLAY-LICENSE-001",
-      "PLAY-NOTIFICATION-001",
-      "PLAY-PERM-001",
-      "PLAY-SECRETS-001",
-      "PRODUCT-NONGOAL-001",
-      "PRODUCT-RX-001",
-      "PRODUCT-USB-001",
-      "RELEASE-SIGN-001"
+      "ANDROID-SERVICE-003",
+      "ANDROID-USB-002",
+      "ARCH-WRITER-002"
     ],
     "fresh_paths": [
-      ".github/workflows/android.yml",
-      ".github/workflows/release-debug-apk.yml",
-      "GPLAY.md",
-      "PRIVACY.md",
-      "app/build.gradle.kts",
-      "app/src/release/AndroidManifest.xml",
-      "docs/play-publication.md",
-      "docs/releases/1.0.md",
-      "docs/sideload-signing.md",
-      "docs/specification/capability-map.json",
-      "docs/specification/evidence-receipts.json",
-      "docs/specification/publication-readiness.md",
-      "docs/specification/requirement-approvals.json",
-      "docs/specification/verification-matrix.md",
-      "docs/superpowers/plan-status.md",
-      "tools/test_alarm_manifest.py",
-      "tools/test_sign_sideload_apk.py"
+      "app/src/test/kotlin/org/rtkcollector/app/recording/RecordingAlarmServiceTest.kt"
     ],
-    "fresh_scope_rationale": "Reviewed candidate delta against RC16 and the sole added release overlay mapping. Rechecked provider discovery, permission denial boundary, release staging, Play disclosures and update identity. Independent review findings addressed.",
+    "fresh_scope_rationale": "Test-only change. The existing startup completion latch now separates startup cancellation from an established USB shutdown write. All traced requirements, implementation, support, coverage and policy digests match the reviewed 1.0 staging commit.",
     "untraced_path_reviews": [
       {
-        "path": ".github/workflows/android.yml",
+        "path": "app/src/test/kotlin/org/rtkcollector/app/recording/RecordingAlarmServiceTest.kt",
         "result": "pass",
-        "notes": "Both release APKs are inspected after release lint for the picker permission and debuggable=false. No release signing secret is used."
-      },
-      {
-        "path": "docs/releases/1.0.md",
-        "result": "pass",
-        "notes": "Identifies the separate GitHub APK, safe backup and upgrade steps, native source layout, telemetry and input conditions, and plaintext risks."
-      },
-      {
-        "path": "docs/specification/capability-map.json",
-        "result": "pass",
-        "notes": "The only new implementation link maps the release overlay to PLAY-PERM-001 under the approved inventory."
-      },
-      {
-        "path": "docs/specification/evidence-receipts.json",
-        "result": "pass",
-        "notes": "Pending receipt digests refreshed for the reviewed scope without promoting any state or claiming a trusted run."
-      },
-      {
-        "path": "docs/specification/requirement-approvals.json",
-        "result": "pass",
-        "notes": "Records only the owner's 1.0 external GNSS decision and preserves prior permission approval."
-      },
-      {
-        "path": "docs/specification/verification-matrix.md",
-        "result": "pass",
-        "notes": "Pending evidence dates and signing checklist reflect this candidate. No installed build or publication was inferred."
-      },
-      {
-        "path": "docs/superpowers/plan-status.md",
-        "result": "pass",
-        "notes": "Tracks preparation separately from CI, device testing, signing and Play readiness."
-      },
-      {
-        "path": "tools/test_alarm_manifest.py",
-        "result": "pass",
-        "notes": "Asserts the overlay permission and narrow lint exception; rejects debug activation in main and additional overlay elements."
-      },
-      {
-        "path": "tools/test_sign_sideload_apk.py",
-        "result": "pass",
-        "notes": "Exercises shell routing for accepted and invalid RC and stable refs and checks release-only packaging and RC-only attachment."
+        "notes": "Reproduced premature Stop closing USB before UNLOG. The fixture now waits for startup completion and still checks RECORDING, USB entry, deferred Stop, writer retention, uninterrupted I/O and cleanup. Separate startup-cancellation coverage remains intact."
       }
     ],
-    "local_proof_boundary": "Semantic delta review and local merged manifests, not trusted evidence or phone verification.",
-    "publication_boundary": "No signing run, publication or Play clearance attested."
+    "local_proof_boundary": "Robolectric and source review do not certify physical USB behavior or change trusted evidence receipts.",
+    "publication_boundary": "Not release authorization or Google Play clearance."
   }
 }

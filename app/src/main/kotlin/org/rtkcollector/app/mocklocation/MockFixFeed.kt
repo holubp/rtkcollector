@@ -6,7 +6,7 @@ import org.rtkcollector.core.solution.FixClass
 import org.rtkcollector.core.solution.SolutionCandidate
 import org.rtkcollector.core.solution.SolutionEngine
 import org.rtkcollector.core.solution.SolutionSourcePolicy
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /** One feed per recording and mock source policy, not the dashboard's policy. */
 class MockFixFeed(private val policy: SolutionSourcePolicy) {
@@ -33,11 +33,20 @@ class MockFixFeed(private val policy: SolutionSourcePolicy) {
         var selected: Observation? = null
     }
 
-    private val connection = AtomicLong(1)
+    internal enum class Phase { UNOWNED, ACTIVE, STALLED }
+    internal data class Connection(val generation: Long, val owner: Any?, val phase: Phase)
+
+    private val connection = AtomicReference(Connection(1, null, Phase.UNOWNED))
     private val tracks = mutableMapOf<Source, Track>()
 
-    fun generation(): Long = connection.get()
-    fun disconnect() { connection.incrementAndGet() }
+    fun generation(): Long = connection.get().generation
+    internal fun connection() = connection.get()
+    internal fun changeConnection(expected: Connection, replacement: Connection): Boolean =
+        connection.compareAndSet(expected, replacement)
+
+    fun disconnect() {
+        connection.updateAndGet { Connection(it.generation + 1, null, Phase.UNOWNED) }
+    }
 
     /** Epochs are ordered per source; use a source-local ingestion sequence when no frame epoch exists. */
     fun offer(candidate: SolutionCandidate, generation: Long, receivedMs: Long, epoch: Long) =

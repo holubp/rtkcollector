@@ -16,11 +16,16 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.util.ReflectionHelpers
+import org.rtkcollector.app.mocklocation.MockGpsController
 import org.rtkcollector.app.mocklocation.MockGpsPhase
 import org.rtkcollector.app.mocklocation.MockGpsRecoveryStore
 import org.rtkcollector.app.mocklocation.MockRoverEpochsTest
 import org.rtkcollector.app.mocklocation.ProcessMockGps
+import org.rtkcollector.core.capture.ReceiverBytesConsumer
+import org.rtkcollector.core.capture.RecordingHealthEvent
+import org.rtkcollector.core.capture.RecordingHealthMonitor
 import org.rtkcollector.core.rtklib.*
 import org.rtkcollector.core.solution.SolutionSourcePolicy
 import org.rtkcollector.core.workflow.RtklibRoverInputFormat
@@ -33,6 +38,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29, 33], shadows = [RecordingAlarmServiceTest.StartupUsbManagerShadow::class,
@@ -260,12 +266,114 @@ class MockGpsServiceTest {
         f.await("RX stall processed") { f.state.lastError.orEmpty().contains("produced no bytes") }
         val published = f.gps.published.size
         f.send(fix(20, "07.138"))
-        val stamp = ReflectionHelpers.getField<MockReceiverReadStamp>(f.service, "mockReadStamp")
+        val stamp = f.mockStamp()
         f.await("recovery frame consumed") { f.state.rawRecordingActive && stamp.stamp() > 0L }
         assertEquals("proof read must not be restamped", published, f.gps.published.size)
         f.sendFixAndAwait(21, "07.238", "after same-transport proof")
         assertSame(transport, f.runtime)
         assertEquals(1, f.io.successfulOpens.get())
+        f.stop()
+        f.assertRaw()
+    }
+
+    @Test fun stalledCaptureAndAdvisoryDoNotWaitForMockAdmissionOrMailbox() = Fixture().use { f ->
+        f.start()
+        f.sendFixAndAwait(19, "07.038", "before lock contention")
+        val transport = f.runtime
+        val identity = ReflectionHelpers.getField<UsbReconnectIdentity>(f.service, "usbIdentity")
+        val lease = requireNotNull(identity.current())
+        val now = android.os.SystemClock.elapsedRealtime()
+        assertTrue(identity.claimAttempt(lease, now))
+        identity.finishAttempt(lease, now + 30_000)
+        val admission = ReflectionHelpers.getField<Any>(f.service, "mockAdmissionLock")
+        val controller = ReflectionHelpers.getField<MockGpsController>(f.service, "mockGps")
+        val mailbox = ReflectionHelpers.getField<Any>(controller, "lock")
+        val held = Barrier()
+        val holder = Thread { synchronized(admission) { synchronized(mailbox) { held.block() } } }.apply { start() }
+        try {
+            assertTrue(held.entered.await(3, TimeUnit.SECONDS))
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(11))
+            // Do not idle the main looper: its independent mock observer may wait for the mailbox.
+            f.awaitWorker("stall processed while both mock locks are held") {
+                f.state.lastError.orEmpty().contains("produced no bytes")
+            }
+            val before = f.advisory.processedThroughMillis
+            val proof = f.enqueue(fix(20, "07.138"))
+            f.awaitWorker("raw and advisory recovery made progress while both locks are held") {
+                f.state.receiverRxBytes == proof && f.advisory.processedThroughMillis > before && f.mockStamp().stamp() > 0L
+            }
+            ShadowSystemClock.advanceBy(Duration.ofMillis(200))
+            val following = f.enqueue(fix(21, "07.238"))
+            f.awaitWorker("eligible read finished advisory work while the mailbox is held") {
+                f.state.receiverRxBytes == following && f.hasCandidate("07.238")
+            }
+            assertSame(transport, f.runtime)
+        } finally {
+            held.release.countDown()
+            holder.join(3_000)
+        }
+        f.sendFixAndAwait(22, "07.338", "after lock contention")
+        assertEquals(1, f.io.successfulOpens.get())
+        f.stop()
+        f.assertRaw()
+    }
+
+    @Test fun queuedOldFramesAndGapCannotChangeReplacementProtocolHealth() = Fixture().use { f ->
+        f.start()
+        f.sendFixAndAwait(19, "07.038", "before queue backlog")
+        val prior = f.runtime
+        val fanout = f.advisory
+        val delegate = ReflectionHelpers.getField<ReceiverBytesConsumer>(fanout, "delegate")
+        val pause = Barrier()
+        val first = AtomicBoolean(true)
+        ReflectionHelpers.setField(fanout, "delegate", ReceiverBytesConsumer { bytes ->
+            if (first.getAndSet(false)) pause.block()
+            delegate.accept(bytes)
+        })
+        val health = ReflectionHelpers.getField<RecordingHealthMonitor>(f.service, "recordingHealthMonitor")
+        val protocolLost = ReflectionHelpers.getField<AtomicBoolean>(f.service, "alarmProtocolLost")
+        val oldValid = fix(20, "07.138")
+        val noise = byteArrayOf(1, 2, 3)
+        try {
+            f.send(oldValid)
+            f.await("old valid frame held before parsing") { pause.entered.count == 0L }
+            // Simulate the gap marker that accompanies the next admitted chunk after a queue drop.
+            ReflectionHelpers.getField<AtomicLong>(fanout, "droppedChunks").incrementAndGet()
+            val oldThrough = android.os.SystemClock.elapsedRealtime()
+            f.send(noise)
+            val stalled = health.checkReceiverProtocol(oldThrough + 16_000, true, "um980").single()
+            protocolLost.set(true)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(8))
+            val device = f.service.getSystemService(UsbManager::class.java).deviceList.values.single()
+            f.service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
+            f.await("physical replacement promoted while advisory still held") { f.runtime !== prior }
+            val reopenedAt = ReflectionHelpers.getField<Long>(health, "lastReceiverProtocolFrameAtMillis")
+            assertTrue(reopenedAt > oldThrough)
+            pause.release.countDown()
+            f.await("pre-reopen frames and gap finished advisory processing") {
+                f.hasCandidate("07.138") && fanout.processedThroughMillis >= oldThrough
+            }
+            assertTrue("old valid frame must not recover protocol", protocolLost.get() && health.isCurrent(stalled))
+            assertEquals("old frames and gap must not reset the clock", reopenedAt,
+                ReflectionHelpers.getField<Long>(health, "lastReceiverProtocolFrameAtMillis"))
+            assertEquals("old noise must not count against the replacement", 0L,
+                ReflectionHelpers.getField<Long>(health, "receiverBytesSinceLastProtocolFrame"))
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(8))
+            f.send(noise)
+            f.await("new noise processed inside the replacement observation window") {
+                fanout.processedThroughMillis >= reopenedAt + 8_000
+            }
+            assertEquals("old input must not force another reopen", 2, f.io.successfulOpens.get())
+
+            // The transport can supply protocol proof even if mock admission currently yields no stamp.
+            ReflectionHelpers.getField<RecordingMockSession>(f.service, "mockSession").disconnect()
+            assertEquals(0L, f.mockStamp().readTag())
+            f.send(fix(21, "07.238"))
+            f.await("fresh unstamped frame recovered protocol") { !protocolLost.get() && !health.isCurrent(stalled) }
+            assertEquals(2, f.io.successfulOpens.get())
+        } finally {
+            pause.release.countDown()
+        }
         f.stop()
         f.assertRaw()
     }
@@ -283,7 +391,7 @@ class MockGpsServiceTest {
             f.await("capture read in flight") { gate.entered.count == 0L }
             val clock = android.os.SystemClock.elapsedRealtime()
             health.recordReceiverProtocolBytes(3, clock)
-            ReflectionHelpers.setField(f.advisory, "processedThroughMillis", clock + 16_000)
+            ReflectionHelpers.setField(f.readOrigin(), "processedThroughMillis", clock + 16_000)
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(16))
         } finally {
             f.io.beforeRead = null
@@ -524,6 +632,15 @@ class MockGpsServiceTest {
         val status get() = ReflectionHelpers.getField<ScopedMockGpsStatus>(service, "cachedMockStatus")
         val runtime get() = ReflectionHelpers.getField<org.rtkcollector.core.capture.CaptureRuntime?>(service, "runtime")
         val advisory get() = ReflectionHelpers.getField<org.rtkcollector.core.capture.AsyncAdvisoryFanout>(service, "advisoryFanout")
+        fun readOrigin(): Any = ReflectionHelpers.getField(service, "receiverRead")
+        fun mockStamp(): MockReceiverReadStamp = ReflectionHelpers.getField(readOrigin(), "mockStamp")
+        fun hasCandidate(latitudeMinutes: String): Boolean {
+            val candidates = ReflectionHelpers.getField<Map<String, org.rtkcollector.core.solution.SolutionCandidate>>(
+                service, "solutionCandidates",
+            )
+            val lat = 48.0 + latitudeMinutes.toDouble() / 60.0
+            return candidates.values.any { kotlin.math.abs(it.latDeg - lat) < 1e-7 }
+        }
         val worker get() = ReflectionHelpers.getField<RtklibWorker>(service, "rtklibWorker")
         val dashboardIntents get() = shadowOf(service.application).broadcastIntents.filter {
             it.action == RecordingForegroundService.ACTION_STATE
@@ -555,6 +672,12 @@ class MockGpsServiceTest {
                 "recording=${state.lifecycle}, raw=${state.receiverRxBytes}, error=${state.lastError}", condition())
         }
 
+        fun awaitWorker(label: String, condition: () -> Boolean) {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+            while (!condition() && System.nanoTime() < deadline) Thread.sleep(10)
+            assertTrue("$label; raw=${state.receiverRxBytes}, error=${state.lastError}", condition())
+        }
+
         fun start() {
             helpers.startWithUsb(service, snapshot)
             await("capture worker ready") {
@@ -574,10 +697,15 @@ class MockGpsServiceTest {
             return requireNotNull(RecordingSetupBridge.result(request.requestId))
         }
 
-        fun send(input: ByteArray) {
+        fun enqueue(input: ByteArray): Long {
             expected.write(input)
             input.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
-            await("raw RX appended") { state.receiverRxBytes == expected.size().toLong() }
+            return expected.size().toLong()
+        }
+
+        fun send(input: ByteArray) {
+            val total = enqueue(input)
+            await("raw RX appended") { state.receiverRxBytes == total }
         }
 
         fun sendFixAndAwait(second: Int, latitudeMinutes: String, label: String) {

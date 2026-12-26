@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -82,7 +83,7 @@ class AdvisoryFanoutTest {
             elapsedMillis = { clock },
             onGap = { partial.clear() },
             generation = { generation },
-            onChunk = { gen, received -> stamps += gen to received },
+            onChunk = { read -> stamps += read.generation to read.receivedMillis },
         )
         try {
             fanout.accept(byteArrayOf(1))
@@ -99,6 +100,31 @@ class AdvisoryFanoutTest {
             assertEquals(listOf(1L to 25L, 1L to 30L, 2L to 40L, 2L to 45L), stamps)
             assertEquals(listOf(listOf<Byte>(1, 2)), frames)
         } finally { release.countDown(); fanout.close() }
+    }
+
+    @Test fun `physical boundaries are reported even when both mock stamps are zero`() {
+        val old = Any()
+        val reopened = Any()
+        val done = CountDownLatch(2)
+        val received = mutableListOf<Byte>()
+        val contexts = mutableListOf<AdvisoryReadContext>()
+        var resets = 0
+        val fanout = AsyncAdvisoryFanout(
+            delegate = ReceiverBytesConsumer { received += it.single() },
+            eventSink = MemoryEvents(),
+            onGap = { resets++ },
+            onChunkProcessed = { contexts += it; done.countDown() },
+        )
+        try {
+            fanout.accept(byteArrayOf(1), 0, old)
+            fanout.accept(byteArrayOf(2), 0, reopened)
+            assertTrue(done.await(2, TimeUnit.SECONDS))
+            assertSame(old, contexts[0].origin)
+            assertSame(reopened, contexts[1].origin)
+            assertEquals(listOf(false, true), contexts.map { it.gapBefore })
+            assertEquals(1, resets)
+            assertEquals(listOf<Byte>(1, 2), received)
+        } finally { fanout.close() }
     }
 
     @Test fun `a dropped valid chunk breaks the evidence for a protocol stall`() {

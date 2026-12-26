@@ -37,6 +37,14 @@ class AdvisoryFanout(
     }
 }
 
+data class AdvisoryReadContext(
+    val origin: Any?,
+    val generation: Long,
+    val receivedMillis: Long,
+    val byteCount: Int,
+    val gapBefore: Boolean,
+)
+
 class AsyncAdvisoryFanout(
     private val delegate: ReceiverBytesConsumer,
     private val eventSink: CaptureEventSink,
@@ -48,13 +56,16 @@ class AsyncAdvisoryFanout(
     // The supplier runs on the producer: it must be a cheap atomic/volatile read.
     private val generation: () -> Long = { 0L },
     // Runs only on the advisory worker, before the delegate sees these bytes.
-    private val onChunk: (Long, Long) -> Unit = { _, _ -> },
+    private val onChunk: (AdvisoryReadContext) -> Unit = {},
+    private val onChunkProcessed: (AdvisoryReadContext) -> Unit = {},
 ) : ReceiverBytesConsumer, Closeable {
     init {
         require(queueCapacity > 0) { "queueCapacity must be positive" }
     }
 
-    private class Chunk(val bytes: ByteArray, val receivedMillis: Long, val dropsBefore: Long, val generation: Long)
+    private class Chunk(
+        val bytes: ByteArray, val receivedMillis: Long, val dropsBefore: Long, val generation: Long, val origin: Any?,
+    )
     private val queue = ArrayBlockingQueue<Chunk>(queueCapacity)
     private val droppedChunks = AtomicLong(0)
     // Measure protocol silence on the input timeline, not time spent queued for parsing.
@@ -73,6 +84,7 @@ class AsyncAdvisoryFanout(
         {
             var previousDrops = 0L
             var previousGeneration: Long? = null
+            var previousOrigin: Any? = null
             while (true) {
                 val chunk = queue.poll()
                 if (chunk == null) {
@@ -89,8 +101,10 @@ class AsyncAdvisoryFanout(
                     continue
                 }
                 processingMillis = chunk.receivedMillis
-                val changed = previousGeneration != null && previousGeneration != chunk.generation
-                if (chunk.dropsBefore != previousDrops || changed) {
+                val changed = previousGeneration != null &&
+                    (previousGeneration != chunk.generation || previousOrigin !== chunk.origin)
+                val gap = chunk.dropsBefore != previousDrops || changed
+                if (gap) {
                     val reset = runCatching { onGap(chunk.receivedMillis) }
                     if (changed && reset.isFailure) {
                         // Do not attribute a new-generation chunk to a parser that failed to reset.
@@ -101,9 +115,11 @@ class AsyncAdvisoryFanout(
                     previousDrops = chunk.dropsBefore
                 }
                 previousGeneration = chunk.generation
+                previousOrigin = chunk.origin
+                val context = AdvisoryReadContext(chunk.origin, chunk.generation, chunk.receivedMillis, chunk.bytes.size, gap)
                 runCatching { onProcessing(chunk.bytes.size, chunk.receivedMillis) }
                 runCatching {
-                    onChunk(chunk.generation, chunk.receivedMillis)
+                    onChunk(context)
                     delegate.accept(chunk.bytes)
                 }
                     .onFailure { error ->
@@ -115,6 +131,7 @@ class AsyncAdvisoryFanout(
                             ),
                         )
                     }
+                runCatching { onChunkProcessed(context) }
                 processedThroughMillis = chunk.receivedMillis
                 recordOverflow()
             }
@@ -128,13 +145,13 @@ class AsyncAdvisoryFanout(
     override fun accept(bytes: ByteArray) = accept(bytes, generation())
 
     /** The caller can bind the stamp to the particular runtime that performed the read. */
-    fun accept(bytes: ByteArray, generation: Long) {
+    fun accept(bytes: ByteArray, generation: Long, origin: Any? = null) {
         val accepted = synchronized(shutdownLock) {
             if (!accepting) {
                 return
             }
             val received = elapsedMillis()
-            queue.offer(Chunk(bytes.copyOf(), received, droppedChunks.get(), generation)).also {
+            queue.offer(Chunk(bytes.copyOf(), received, droppedChunks.get(), generation, origin)).also {
                 if (!it) droppedChunks.incrementAndGet()
             }
         }

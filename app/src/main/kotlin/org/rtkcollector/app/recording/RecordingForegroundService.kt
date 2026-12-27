@@ -82,6 +82,8 @@ import org.rtkcollector.core.capture.RecordingHealthEvent
 import org.rtkcollector.core.capture.RecordingHealthMonitor
 import org.rtkcollector.core.correction.DefaultNtripRuntimeClient
 import org.rtkcollector.core.correction.NtripClient
+import org.rtkcollector.core.correction.JavaNtripSocketConnector
+import org.rtkcollector.core.correction.NtripSocketConnector
 import org.rtkcollector.core.correction.NtripCasterUploadController
 import org.rtkcollector.core.correction.NtripCasterUploadPolicy
 import org.rtkcollector.core.correction.NtripCasterUploadRequest
@@ -384,6 +386,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private var activeUsbSerial: String? = null
     private var activeUsbPid: Int? = null
     @Volatile private var ntripController: NtripRuntimeController? = null
+    private var ntripConnector: NtripSocketConnector = JavaNtripSocketConnector()
     @Volatile private var activeNtripRuntimeConfig: NtripRuntimeConfig? = null
     @Volatile private var activeCasterUploadSecurityPolicy: org.rtkcollector.core.correction.NtripEndpointSecurityPolicy? = null
     private var casterUploadController: NtripCasterUploadController? = null
@@ -2110,6 +2113,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 DefaultNtripRuntimeClient(
                     NtripClient(
                         request = runtimeConfig.request,
+                        connector = ntripConnector,
                         reconnectPolicy = NtripReconnectPolicy(maxAttempts = Int.MAX_VALUE, delayMillis = 5_000),
                         authorizeDial = runtimeConfig.authorizeDial,
                         dialLifecycle = dial,

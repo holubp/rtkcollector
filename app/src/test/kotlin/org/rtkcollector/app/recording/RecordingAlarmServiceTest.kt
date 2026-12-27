@@ -1289,9 +1289,10 @@ class RecordingAlarmServiceTest {
         assertFalse("recording did not finish cleanup", stopping.get())
     }
 
-    internal fun startWithUsb(service: RecordingForegroundService, snapshot: RunningSetupSnapshot) {
+    internal fun startWithUsb(service: RecordingForegroundService, snapshot: RunningSetupSnapshot,
+        dial: org.rtkcollector.app.profile.CasterDialSnapshot? = null) {
         val device = testUsbDevice(service)
-        val token = RecordingSetupBridge.stageStart(snapshot)
+        val token = RecordingSetupBridge.stageStart(snapshot, dial = dial)
         service.onStartCommand(Intent(service, RecordingForegroundService::class.java)
             .setAction(RecordingForegroundService.ACTION_START)
             .putExtra(RecordingForegroundService.EXTRA_SETUP_TOKEN, token)
@@ -1331,6 +1332,7 @@ class RecordingAlarmServiceTest {
         val openFailures = java.util.concurrent.atomic.AtomicInteger()
         val closes = java.util.concurrent.atomic.AtomicInteger()
         val incoming = java.util.concurrent.ConcurrentLinkedQueue<ByteArray>()
+        val serialTx = java.io.ByteArrayOutputStream()
         @Volatile var disconnected = false
         @Volatile var beforeRead: (() -> Unit)? = null
         val closeFailures = java.util.concurrent.atomic.AtomicInteger()
@@ -1403,6 +1405,7 @@ class RecordingAlarmServiceTest {
         @Implementation override fun bulkTransfer(endpoint: UsbEndpoint, bytes: ByteArray, length: Int, timeout: Int): Int {
             val io = startupIo ?: return 0
             if (endpoint.direction == UsbConstants.USB_DIR_OUT) {
+                io.serialTx.write(bytes, 0, length)
                 if (String(bytes, 0, length, Charsets.US_ASCII).startsWith(io.phase)) io.block()
                 return length
             }

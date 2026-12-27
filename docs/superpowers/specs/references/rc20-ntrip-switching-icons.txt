@@ -1,4 +1,4 @@
-Lucide and Feather icons embedded in rc20-ntrip-switching.html
+Lucide and Feather icons embedded in rc20-ntrip-switching.html and rc20-home-status.html
 Source and icon attribution: https://lucide.dev/license
 
 The ISC License

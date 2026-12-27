@@ -1,4 +1,4 @@
-# M8T rover recording, RTKLIB output and list ordering
+# RC20: M8T recording, RTKLIB output, list ordering and Home status
 
 2026-12-27 | Design for review | Target: RC20 | Baseline: v1.0-RC19 (`9924166`)
 
@@ -290,6 +290,41 @@ corrections and Mock GPS for at least 30 minutes, including locked-screen
 operation. Record mock cadence, system restarts, raw continuity and final
 file tails. A successful run is device evidence, not proof of causation.
 
+## Compact Home status (RC20-HOME)
+
+The operator chose **A, Beside Mock GPS** in the [offline Home comparison](references/rc20-home-status.html)
+(SHA-256 `1be34543c87cc55b4e8fda79733e21cef097b980fcef098e24f1c035bba47f2b`).
+Use only the header strips in A as the visual reference, not the comparison
+labels, controls or sizes outside them. Keep the launcher logo and full
+**RtkCollector** name. B reclaimed width by removing the logo and was rejected.
+Replace only the variable-width state badge **between Mock GPS and Menu**.
+This is a non-actionable indicator, never another Start or Stop button.
+
+| State and accessible name | Shape | Colour |
+|---|---|---|
+| USB receiver disconnected | Separated plug | Amber |
+| Ready | Circled check | Green |
+| Starting | Progress arc | Blue |
+| Recording | Record dot inside a ring | Red |
+
+Use the reference's light and dark colour pairs, 22 dp glyph in a fixed
+32 dp square with 8 dp corners. Use distinct silhouettes, full accessibility
+names and a tooltip. No visible status text in the strip. Changing state
+alone must not shift the title, Mock GPS or Menu. Preserve the existing
+precedence: Recording, then Starting, then idle USB presence. Ready does
+not imply a position fix. Unplugging while recording must not suggest Stop;
+keep disruption alarms and recording-failure messages independent and visible.
+Do not open USB, request permission or change service behaviour for the icon.
+
+The Huawei P30 Pro exposed an overlap between the old badge and app name.
+Measure the available width after insets and reserve space for the full
+title and controls. Only the workflow/profile subtitle may ellipsize. When
+tight, use a labelled-for-accessibility Menu icon, then shorten Mock GPS to
+Mock without losing Off/rate, pending or fixed state. If still too narrow,
+put the action group on a second line rather than clipping or overlapping
+the title. Keep touch targets distinct and all controls reachable. Apply
+this to compact and rail layouts, not just one handset or screen width.
+
 ## Profile and workflow ordering (RC20-ORDER)
 
 Make the same lists easy to navigate from Menu and Home without changing
@@ -403,11 +438,13 @@ WF-SOLUTION-001,
 RX-UBLOX-M8T-001, RX-UBLOX-RTKLIB-001, ANDROID-CAPTURE-001,
 ANDROID-CONFIG-001, ANDROID-SERVICE-001, ANDROID-STORAGE-001,
 ANDROID-ALARM-001/003/004/005, ANDROID-MOCK-001..004, ANDROID-STATE-002,
-UI-STOP-001, UI-DASH-004..006,
+UI-STOP-001, UI-DEVICE-001, UI-DASH-001/002/004/005/006,
 SESSION-FILES-001, SESSION-NMEA-001, SESSION-META-001, SESSION-RTKLIB-001,
 SESSION-UM980-REPLAY-001, UI-SETUP-002/003/005/006/009, UI-PROFILE-001..003
 and SEC-IMPORT-002/003/005.
 Scope any raw exception explicitly; raw safety remains mandatory elsewhere.
+Revise UI-DEVICE-001's literal idle badge text requirement for icon-only
+presentation while retaining the presence, priority and refresh rules.
 Update verification matrix, guidance and user docs; obtain required digest-bound
 approvals separately. This design does not approve any test result or release.
 
@@ -449,7 +486,15 @@ approvals separately. This design does not approve any test result or release.
    Keep the P30 Pro run distinct from automated mock tests. Neither a
    successful mock call nor a decreasing Acc H/V proves the displayed fix
    or the saved track is correct.
-6. Run repository gates and clean-host CI with generated fixtures. Separately
+6. RC20-HOME: compare native Android header captures against A at 320, 360
+   and 412 dp in both themes. Include normal and enlarged text up to 150%,
+   long profiles and Mock GPS off, 1 Hz, 10 Hz, fixed and pending. Assert
+   the full title is visible, element and touch bounds do not overlap and
+   status changes do not move adjacent controls. Check the four accessible
+   names, USB attach/detach, setup change, resume and ongoing recording
+   during unplug. Recheck the reported overlap on a P30 Pro at the device's
+   actual display and font settings. Browser simulations do not prove this.
+7. Run repository gates and clean-host CI with generated fixtures. Separately
    field-test M8T USB with a real RTCM3 mountpoint, mock permission changes
    and reconnect, and confirm UM980 raw recording remains byte-exact. Keep
    private recordings out of CI; report unexecuted device checks as such.

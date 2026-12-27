@@ -15,10 +15,14 @@ reference are required before release. The interactive preview is not Android
 evidence. Written design review, formal reconciliation, implementation, CI
 and field testing remain open. No new GGA transmission or automatic roaming.
 
-## M8T recording, list ordering and RC19 field follow-up (2026-12-27)
+## M8T recording, Home status, list ordering and RC19 field follow-up (2026-12-27)
 
 **Open.** The [RC20 design](specs/2026-12-27-m8t-recording-and-profile-order-design.md)
 covers M8T workflow selection, recording presets and solution outputs.
+[RC20-HOME](specs/2026-12-27-m8t-recording-and-profile-order-design.md#compact-home-status-rc20-home)
+uses [accepted header A](specs/references/rc20-home-status.html): keep the
+logo and replace the text badge beside Mock GPS with a fixed-width icon.
+Native visual comparisons and the P30 Pro overlap check remain pending.
 [RC20-ORDER](specs/2026-12-27-m8t-recording-and-profile-order-design.md#profile-and-workflow-ordering-rc20-order)
 extends drag and alphabetical reordering to all ten profile families plus
 workflows, from Menu and Home even during recording. Shared display orders

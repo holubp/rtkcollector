@@ -2,6 +2,7 @@ package org.rtkcollector.app.profile
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 internal const val RTKLIB_FILE_FORMAT_KEY = "rtklibFileFormat"
 internal const val DISPLAY_ORDERS_KEY = "displayOrders"
@@ -62,6 +63,35 @@ internal val displayWorkflowIds = listOf(
 internal fun reconcileDisplayOrder(preferred: List<String>, canonical: List<String>): List<String> {
     val survivors = canonical.toHashSet()
     return (preferred.filter(survivors::contains) + canonical).distinct()
+}
+
+/** Snapshot of one visible list; unsupported or pinned rows are outside [movable]. */
+internal data class OrderDraft(
+    val family: DisplayFamily,
+    val full: List<String>,
+    val movable: List<String>,
+    val labels: Map<String, String>,
+    val filterKey: String,
+    val revision: Long,
+) {
+    private val movableSet = movable.toSet()
+
+    init {
+        require(full.size == full.toSet().size && full.toSet() == labels.keys)
+        require(movable == full.filter(movableSet::contains))
+        require(revision >= 0)
+    }
+
+    fun sortedIds(descending: Boolean): List<String> {
+        val byName = compareBy<String> { labels.getValue(it).lowercase(Locale.ROOT) }
+        return movable.sortedWith(if (descending) byName.reversed() else byName)
+    }
+
+    fun merge(ids: List<String>): List<String> {
+        require(ids.size == movable.size && ids.toSet() == movableSet) { "Order must contain each movable ID once." }
+        val order = ids.iterator()
+        return full.map { if (it in movableSet) order.next() else it }
+    }
 }
 
 internal fun SettingsBackupFile.representedWorkflowIds(): Set<String> =

@@ -941,6 +941,9 @@ fun RtkCollectorApp(
                 require(running.settingsSetId == selectedSet.id) { "The recording belongs to another settings set." }
                 val request = SetupPatchRequest(java.util.UUID.randomUUID().toString(), running.sessionId,
                     running.revision, profileStore.selectionRevision(selectedSet.id))
+                val casterRevision = requireNotNull(profileStore.casterRevision(caster.id)) {
+                    "The selected correction caster is no longer available."
+                }
                 val expectedOwner = LivePatchOwner(profile.id, profile.toJson().toString(), caster.id, caster.toJson().toString())
                 val currentOwner = {
                     val currentSource = profileStore.ntripMountpointProfiles().singleOrNull { it.id == profile.id }
@@ -953,7 +956,10 @@ fun RtkCollectorApp(
                 val retry: (SetupPatchRequest) -> Intent = { attempt ->
                     val password = caster.secretId.takeIf { caster.username.isNotBlank() && it.isNotBlank() }
                         ?.let(secretStore::getPassword)
-                    val token = RecordingSetupBridge.stageSourceUpdate(attempt, selectedSet.id, profile, caster, password)
+                    val dial = requireNotNull(profileStore.resolveForDial(casterRevision)) {
+                        "The selected correction caster changed. Select the source again."
+                    }
+                    val token = RecordingSetupBridge.stageSourceUpdate(attempt, selectedSet.id, profile, caster, password, dial)
                     Intent(context, RecordingForegroundService::class.java)
                         .setAction(RecordingForegroundService.ACTION_UPDATE_NTRIP)
                         .putExtra(RecordingForegroundService.EXTRA_SETUP_TOKEN, token)
@@ -6409,6 +6415,9 @@ private fun buildValidatedDashboardStartIntent(
         UsbStartAccessAction.VERIFY_AND_START -> Unit
     }
     val setupToken = runCatching {
+        val dial = if (activeConfig.ntrip.enabled) requireNotNull(profileStore.bindCorrectionDial(activeConfig.ntrip)) {
+            "The committed correction caster changed. Select the source again."
+        } else null
         RecordingSetupBridge.stageStart(RunningSetupSnapshot(
             sessionId = java.util.UUID.randomUUID().toString(), revision = 0,
             settingsSetId = settingsSet.id, config = activeConfig,
@@ -6419,8 +6428,12 @@ private fun buildValidatedDashboardStartIntent(
                 it.policy == org.rtkcollector.app.profile.SettingsSetOptionPolicy.LOCKED }.mapTo(linkedSetOf()) { it.key },
             casterRestrictionId = settingsSet.correctionCasterRestrictionRef()?.id,
         ), basePosition = activeBaseCoordinate.takeIf { workflowId == WORKFLOW_FIXED_BASE },
-            selectionLease = selectionLease)
-    }.getOrElse { showCannotStart(context, "Validated recording configuration could not be staged."); return null }
+            selectionLease = selectionLease, dial = dial)
+    }.getOrElse {
+        val detail = if (it is IllegalArgumentException) it.message else null
+        showCannotStart(context, detail ?: "Validated recording configuration could not be staged.")
+        return null
+    }
     return Intent(context, RecordingForegroundService::class.java).apply {
         action = RecordingForegroundService.ACTION_START
         putExtra(RecordingForegroundService.EXTRA_SETUP_TOKEN, setupToken)

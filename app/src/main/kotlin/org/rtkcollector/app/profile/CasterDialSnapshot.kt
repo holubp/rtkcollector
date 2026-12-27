@@ -8,6 +8,7 @@ import org.rtkcollector.core.correction.JavaNtripSocketConnector
 import org.rtkcollector.core.correction.NtripSocket
 import org.rtkcollector.core.correction.NtripSocketConnector
 import org.rtkcollector.core.correction.NtripSourcetableClient
+import org.rtkcollector.core.correction.NtripRequest
 
 internal data class CasterRevision(val casterId: String, val revision: Long, val credentialRevision: String? = null)
 
@@ -24,6 +25,20 @@ internal class CasterDialSnapshot(
         credentials = credentials,
         protocolVersion = if (protocolPolicy == "NTRIP_V1_ONLY") NtripProtocolVersion.NTRIP_V1 else NtripProtocolVersion.NTRIP_V2,
     )
+
+    fun correctionRequest(mountpoint: String, userAgent: String): NtripRequest = NtripRequest(
+        policy = endpoint,
+        mountpoint = StationKey(key.casterId, mountpoint.trim().removePrefix("/")).mountpoint,
+        credentials = credentials,
+        userAgent = userAgent,
+        protocolVersion = if (protocolPolicy == "NTRIP_V1_ONLY") NtripProtocolVersion.NTRIP_V1 else NtripProtocolVersion.NTRIP_V2,
+    )
+
+    fun matches(config: ActiveNtripConfig): Boolean = config.casterProfileId == key.casterId &&
+        config.toCore(allowInsecure = false) == endpoint &&
+        config.protocolPolicy == protocolPolicy &&
+        config.username == credentials?.username.orEmpty() &&
+        (credentials == null || config.password.orEmpty() == credentials.password)
 
     fun client(
         stillCurrent: () -> Boolean,

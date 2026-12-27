@@ -42,6 +42,8 @@ import org.rtkcollector.app.mocklocation.MockGpsIssue
 import org.rtkcollector.app.mocklocation.MockGpsRequest
 import org.rtkcollector.app.mocklocation.MockGpsStatus
 import org.rtkcollector.app.mocklocation.MockRoverEpochs
+import org.rtkcollector.app.profile.CasterDialSnapshot
+import org.rtkcollector.app.profile.ProfileStores
 import org.rtkcollector.app.mocklocation.ProcessMockGps
 import org.rtkcollector.app.profile.RecordingPolicyProfile
 import org.rtkcollector.app.profile.ExportStorage
@@ -2060,6 +2062,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     NtripClient(
                         request = runtimeConfig.request,
                         reconnectPolicy = NtripReconnectPolicy(maxAttempts = Int.MAX_VALUE, delayMillis = 5_000),
+                        authorizeDial = runtimeConfig.authorizeDial,
                     ),
                 )
             },
@@ -2671,8 +2674,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     private fun ntripRuntimeConfig(intent: Intent): NtripRuntimeConfig? {
-        val request = runCatching {
-            correctionNtripRequestFromIntent(intent, false)
+        return runCatching {
+            val requested = correctionNtripRequestFromIntent(intent, false)
+            val owner = requireNotNull(activeSetupSessionId?.let(RecordingSetupBridge::serviceDial)) {
+                "The validated correction caster binding is missing. Select the source before starting again."
+            }
+            boundNtripConfig(owner, requested,
+                listOfNotNull(intent.getStringExtra(EXTRA_NTRIP_GGA)?.takeIf { it.isNotBlank() }))
         }.getOrElse {
             state = state.copy(
                 ntripState = "CONFIG_ERROR",
@@ -2682,12 +2690,17 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 errorSeverity = RecordingErrorSeverity.DEGRADED,
             )
             broadcastState()
-            return null
+            null
         }
-        return NtripRuntimeConfig(
-            request = request,
-            ggaLines = listOfNotNull(intent.getStringExtra(EXTRA_NTRIP_GGA)?.takeIf { it.isNotBlank() }),
-        )
+    }
+
+    private fun boundNtripConfig(owner: CasterDialSnapshot, requested: NtripRequest, ggaLines: List<String>): NtripRuntimeConfig {
+        val bound = owner.correctionRequest(requested.mountpoint, requested.userAgent)
+        require(bound == requested.copy(mountpoint = bound.mountpoint)) { "The correction source no longer matches the committed caster." }
+        val stores = ProfileStores(applicationContext)
+        val authorization = { stores.ifCurrentCaster(owner.key) { true } == true }
+        require(authorization()) { "The correction caster changed. Select the source again." }
+        return NtripRuntimeConfig(bound, ggaLines, authorization)
     }
 
     private fun casterUploadRuntimeConfig(intent: Intent): NtripCasterUploadRuntimeConfig? {

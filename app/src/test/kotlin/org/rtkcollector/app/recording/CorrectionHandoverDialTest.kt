@@ -1,0 +1,103 @@
+package org.rtkcollector.app.recording
+
+import java.io.ByteArrayOutputStream
+import java.time.Instant
+import org.junit.Assert.*
+import org.junit.Test
+import org.rtkcollector.core.capture.RoverAdmission
+import org.rtkcollector.core.correction.CorrectionStatus
+import org.rtkcollector.core.correction.NtripConnectionState
+import org.rtkcollector.core.correction.Rtcm3Extractor
+import org.rtkcollector.core.session.StreamFingerprintAccumulator
+
+class CorrectionHandoverDialTest {
+    private val now = Instant.parse("2026-12-27T09:00:00Z").toEpochMilli()
+    private val epoch = Math.floorMod(now - Instant.parse("1980-01-06T00:00:00Z").toEpochMilli() + 18_000L, 604_800_000L)
+    private val streaming = CorrectionStatus(NtripConnectionState.STREAMING)
+
+    @Test
+    fun keepsProbeBytesInRawAndDeliversOnlyProofAndSuffixAfterCommit() {
+        val raw = ByteArrayOutputStream()
+        val delivered = ByteArrayOutputStream()
+        val rover = RoverAdmission()
+        val ingress = IndexedCorrectionIngress(rover, true, { raw.write(it) }, {})
+        val retired = mutableListOf<Long>()
+        var savedGeneration: Long? = null
+        val dial = CorrectionHandoverDial(
+            "base-b", ingress, { 10L }, { now }, { null }, { true }, { true }, { true }, 15_000L,
+            commit = { generation, proof ->
+                assertNotNull(proof)
+                assertNull(ingress.acceptedGeneration())
+                assertEquals(0, delivered.size())
+                savedGeneration = generation
+                true
+            }, retire = retired::add, deliver = { generation, bytes ->
+                assertEquals(savedGeneration, generation)
+                delivered.write(bytes)
+            }, onState = { _, status -> if (status == streaming) assertNotNull(savedGeneration) },
+        )
+        val generation = dial.beginDial()
+        dial.onStatus(generation, streaming)
+        val excluded = msm(epoch - 16_000)
+        val proof = msm(epoch)
+        val tail = msm(epoch + 100)
+        dial.onPayload(generation, excluded + proof.copyOf(10))
+        assertEquals(0, delivered.size())
+        dial.onPayload(generation, proof.copyOfRange(10, proof.size) + tail.copyOf(8))
+        dial.onPayload(generation, tail.copyOfRange(8, tail.size))
+        dial.endDial(generation)
+        dial.onPayload(generation, tail)
+        assertEquals(listOf(generation), retired)
+        assertArrayEquals(excluded + proof + tail, raw.toByteArray())
+        assertArrayEquals(proof + tail, delivered.toByteArray())
+    }
+
+    @Test
+    fun stopDuringDurableAdmissionPreventsCommitAndRouting() {
+        var running = true
+        var committed = false
+        var routed = false
+        val raw = ByteArrayOutputStream()
+        val rover = RoverAdmission()
+        val ingress = IndexedCorrectionIngress(rover, true, { raw.write(it) }) { row ->
+            if (row.contains("\"outcome\":\"admit\"")) running = false
+        }
+        val dial = CorrectionHandoverDial(
+            "base-b", ingress, { 10L }, { now }, { null }, { true }, { running }, { true }, 15_000L,
+            commit = { _, _ -> committed = true; true }, retire = {},
+            deliver = { _, _ -> routed = true }, onState = { _, _ -> },
+        )
+        val generation = dial.beginDial()
+        val payload = msm(epoch)
+        try {
+            dial.onPayload(generation, payload)
+            fail("Expected cancelled proof")
+        } catch (_: IllegalStateException) {
+            assertNull(ingress.acceptedGeneration())
+        }
+        dial.endDial(generation)
+        assertFalse(committed)
+        assertFalse(routed)
+        assertNull(rover.admit(8, 1).correctionGeneration)
+        assertArrayEquals(payload, raw.toByteArray())
+        assertNull(ingress.finish(StreamFingerprintAccumulator().finish()))
+    }
+
+    private fun msm(epoch: Long): ByteArray {
+        val values = listOf(12 to 1074L, 12 to 7L, 30 to epoch, 19 to 0L, 64 to Long.MIN_VALUE,
+            32 to (1L shl 30), 1 to 1L, 8 to 80L, 10 to 0L, 15 to 5L, 22 to 7L, 4 to 0L, 1 to 0L, 6 to 40L)
+        val size = (values.sumOf { it.first } + 7) / 8
+        val frame = ByteArray(size + 6)
+        frame[0] = 0xd3.toByte()
+        frame[2] = size.toByte()
+        var bit = 24
+        for ((width, value) in values) for (shift in width - 1 downTo 0) {
+            val slot = bit / 8
+            frame[slot] = (frame[slot].toInt() or (((value ushr shift) and 1L).toInt() shl (7 - bit % 8))).toByte()
+            bit++
+        }
+        val crc = Rtcm3Extractor.crc24q(frame, frame.size - 3)
+        repeat(3) { frame[frame.size - 3 + it] = (crc ushr ((2 - it) * 8)).toByte() }
+        return frame
+    }
+}

@@ -432,6 +432,9 @@ class ProfileStores(context: Context) {
             }.getOrNull()
         }
 
+    internal fun bindCorrectionDial(config: ActiveNtripConfig): CasterDialSnapshot? =
+        config.casterProfileId?.let(::casterRevision)?.let { resolveForDial(it) }?.takeIf { it.matches(config) }
+
     internal fun <T> ifCurrentCaster(expected: CasterRevision, action: () -> T): T? =
         withCasterRevision(expected) { action() }
 

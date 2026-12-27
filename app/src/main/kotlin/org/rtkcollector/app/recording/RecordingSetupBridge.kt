@@ -9,6 +9,7 @@ import org.rtkcollector.app.profile.NtripMountpointProfile
 import org.rtkcollector.app.profile.RecordingPolicyProfile
 import org.rtkcollector.app.profile.StartSelectionLease
 import org.rtkcollector.app.profile.ActiveSetupSelections
+import org.rtkcollector.app.profile.CasterDialSnapshot
 
 /** Secret-free service state suitable for UI reconciliation after broadcasts or resume. */
 data class SetupBridgeState(
@@ -39,6 +40,7 @@ data class SetupBridgeReceipt(
 internal class PendingSource(
     val request: SetupPatchRequest,
     val candidate: RunningSetupSnapshot,
+    val dial: CasterDialSnapshot?,
 )
 
 internal sealed interface SourcePreparation {
@@ -82,9 +84,9 @@ internal fun shouldApplySetupReceipt(previousRevision: Long?, receipt: SetupBrid
 open class RecordingSetupAuthority {
     private sealed interface Pending {
         class Start(val snapshot: RunningSetupSnapshot, val basePosition: AcceptedBaseCoordinate?,
-            val selectionLease: StartSelectionLease?) : Pending
+            val selectionLease: StartSelectionLease?, val dial: CasterDialSnapshot?) : Pending
         class Source(val request: SetupPatchRequest, val source: NtripMountpointProfile,
-            val caster: NtripCasterProfile, val password: String?) : Pending
+            val caster: NtripCasterProfile, val password: String?, val dial: CasterDialSnapshot?) : Pending
         class Mock(val request: SetupPatchRequest, val output: RecordingPolicyProfile) : Pending
     }
 
@@ -95,17 +97,18 @@ open class RecordingSetupAuthority {
     private var activeBasePosition: AcceptedBaseCoordinate? = null
     private var activeSelectionLease: StartSelectionLease? = null
     private var preparedSource: Pair<Pending.Source, PendingSource>? = null
+    private var activeDial: CasterDialSnapshot? = null
 
-    fun stageStart(snapshot: RunningSetupSnapshot, basePosition: AcceptedBaseCoordinate? = null,
-        selectionLease: StartSelectionLease? = null): String = try {
-        synchronized(this) { stageValidatedStart(snapshot, basePosition, selectionLease) }
+    internal fun stageStart(snapshot: RunningSetupSnapshot, basePosition: AcceptedBaseCoordinate? = null,
+        selectionLease: StartSelectionLease? = null, dial: CasterDialSnapshot? = null): String = try {
+        synchronized(this) { stageValidatedStart(snapshot, basePosition, selectionLease, dial) }
     } catch (failure: Throwable) {
         selectionLease?.finish()
         throw failure
     }
 
     private fun stageValidatedStart(snapshot: RunningSetupSnapshot, basePosition: AcceptedBaseCoordinate?,
-        selectionLease: StartSelectionLease?): String {
+        selectionLease: StartSelectionLease?, dial: CasterDialSnapshot?): String {
         require(selectionLease == null || selectionLease.selections.settingsSetId == snapshot.settingsSetId) {
             "Start answers belong to another settings set."
         }
@@ -123,6 +126,9 @@ open class RecordingSetupAuthority {
             require(basePosition == null) { "Only fixed-base recording may stage a base coordinate." }
         }
         snapshot.config.validateForStart()
+        require(dial == null || snapshot.config.ntrip.enabled && dial.matches(snapshot.config.ntrip)) {
+            "The committed correction caster does not match the selected Start configuration."
+        }
         require(!snapshot.config.ntrip.enabled || snapshot.config.ntrip.protocolPolicy != "NTRIP_V2_ONLY") {
             "Strict NTRIP v2 correction download is unavailable until the client can disable v1 fallback."
         }
@@ -162,16 +168,17 @@ open class RecordingSetupAuthority {
             ),
             profileIds = snapshot.profileIds.toMap(),
             lockedOptions = snapshot.lockedOptions.toSet(),
-        ), basePosition, selectionLease))
+        ), basePosition, selectionLease, dial))
     }
 
     @Synchronized
-    fun stageSourceUpdate(
+    internal fun stageSourceUpdate(
         request: SetupPatchRequest,
         originSettingsSetId: String,
         source: NtripMountpointProfile,
         caster: NtripCasterProfile,
         boundPassword: String?,
+        dial: CasterDialSnapshot? = null,
     ): String {
         require(running.snapshot()?.settingsSetId == originSettingsSetId) {
             "The update belongs to another settings set or no recording is active."
@@ -181,7 +188,7 @@ open class RecordingSetupAuthority {
         }
         return stage(Pending.Source(request, source, caster.copy(
             sourcetableMountpoints = caster.sourcetableMountpoints.toList(),
-        ), boundPassword))
+        ), boundPassword, dial))
     }
 
     @Synchronized
@@ -204,6 +211,7 @@ open class RecordingSetupAuthority {
                 pending = start
                 running.begin(start.snapshot)
                 activeBasePosition = start.basePosition
+                activeDial = start.dial
                 activeSelectionLease = start.selectionLease ?: StartSelectionLease(
                     ActiveSetupSelections(start.snapshot.settingsSetId), 0L) {}
                 usedSessionIds += start.snapshot.sessionId
@@ -262,12 +270,15 @@ open class RecordingSetupAuthority {
         ) { secretId -> source.password.takeIf { secretId == source.caster.secretId } }
         if (result is SetupPatchResult.Rejected) return SourcePreparation.Terminal(record(request, result))
         val snapshot = (result as SetupPatchResult.Accepted).snapshot
+        if (source.dial?.matches(snapshot.config.ntrip) == false) {
+            return reject("The committed correction caster changed before selection.")
+        }
         try {
             validateCandidate(snapshot)
         } catch (_: IllegalArgumentException) {
             return reject("Selected correction endpoint cannot be used.")
         }
-        val prepared = PendingSource(request, snapshot)
+        val prepared = PendingSource(request, snapshot, source.dial)
         preparedSource = source to prepared
         return SourcePreparation.Prepared(prepared)
     }
@@ -281,6 +292,7 @@ open class RecordingSetupAuthority {
         val result = running.updateSource(staged.request, staged.source, staged.caster) { secretId ->
             staged.password.takeIf { secretId == staged.caster.secretId }
         }
+        if (result is SetupPatchResult.Accepted) activeDial = pending.dial
         return record(staged.request, result, correctionGeneration = generation)
     }
 
@@ -352,6 +364,10 @@ open class RecordingSetupAuthority {
         running.snapshot()?.takeIf { it.sessionId == sessionId }
 
     @Synchronized
+    internal fun serviceDial(sessionId: String): CasterDialSnapshot? =
+        activeDial.takeIf { running.snapshot()?.sessionId == sessionId }
+
+    @Synchronized
     internal fun serviceBasePosition(sessionId: String): AcceptedBaseCoordinate? =
         activeBasePosition?.takeIf { running.snapshot()?.sessionId == sessionId }
 
@@ -364,6 +380,7 @@ open class RecordingSetupAuthority {
             if (running.snapshot()?.sessionId != sessionId) return
             running.stop(sessionId)
             preparedSource = null
+            activeDial = null
             activeBasePosition = null
             staged.entries.removeAll { it.value !is Pending.Start }
             receipts.clear()

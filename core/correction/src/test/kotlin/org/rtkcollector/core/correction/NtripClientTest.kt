@@ -442,6 +442,28 @@ class NtripClientTest {
     }
 
     @Test
+    fun `caster binding invalidated in connect closes without transmitting the request or retrying`() {
+        val socket = FakeNtripSocket("ICY 200 OK\r\n\r\n".toByteArray())
+        var current = true
+        var closes = 0
+        var opens = 0
+        val client = NtripClient(defaultRequest(), object : NtripSocketConnector {
+            override fun connect(policy: NtripEndpointSecurityPolicy): NtripSocket {
+                opens++
+                current = false
+                return object : NtripSocket by socket {
+                    override fun close() { closes++ }
+                }
+            }
+        }, NtripReconnectPolicy(maxAttempts = 3, delayMillis = 0), authorizeDial = { current })
+        val result = client.runWithReconnect() as NtripConnectionResult.Failure
+        assertEquals(NtripFailureKind.DIAL_OWNERSHIP_FAILED, result.failure.kind)
+        assertEquals(1, opens)
+        assertEquals(1, closes)
+        assertTrue(socket.outputText().isEmpty())
+    }
+
+    @Test
     fun `redacted metadata does not expose plaintext credentials`() {
         val request = NtripRequest(
             host = "caster.example",

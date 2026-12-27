@@ -30,6 +30,7 @@ internal class IndexedCorrectionIngress(
     private var correctionEnd = 0L
     private var poisoned = false
     private var sealed = false
+    private var attached: Long? = null
     @Volatile private var admitted: Long? = null
 
     @Synchronized
@@ -55,14 +56,17 @@ internal class IndexedCorrectionIngress(
     }
 
     @Synchronized
-    fun decide(generation: Long, decision: SegmentDecision) {
+    fun decide(generation: Long, decision: SegmentDecision, publish: Boolean = true) {
         check(!poisoned && !sealed && dial == Dial(generation)) { "Correction decision no longer owns the connection." }
         val attaches = decision is SegmentDecision.Admit
         val rx = if (attaches) rover.transition(null, generation) else rover.observedEnd()
         try {
             protect { index?.decide(generation, decision, InputCursor(rx, correctionEnd)) }
             dial = Dial(generation, decided = true)
-            if (attaches) admitted = generation
+            if (attaches) {
+                attached = generation
+                if (publish) admitted = generation
+            }
         } catch (failure: Exception) {
             if (attaches) rover.transition(generation, null)
             throw failure
@@ -70,10 +74,18 @@ internal class IndexedCorrectionIngress(
     }
 
     @Synchronized
+    fun publish(generation: Long) {
+        check(attached == generation && !poisoned && !sealed) { "Correction connection no longer owns admission." }
+        admitted = generation
+    }
+
+    @Synchronized
     fun end(generation: Long, cancelled: Boolean = false) {
         val current = dial?.takeIf { it.generation == generation } ?: return
-        val detached = if (admitted == generation) {
+        val abandonedAdmission = attached == generation && admitted != generation
+        val detached = if (attached == generation) {
             admitted = null
+            attached = null
             rover.transition(generation, null)
         } else rover.observedEnd()
         try {
@@ -85,6 +97,7 @@ internal class IndexedCorrectionIngress(
             }
         } finally {
             dial = null
+            if (abandonedAdmission) indexInvalid = true
         }
     }
 
@@ -94,10 +107,15 @@ internal class IndexedCorrectionIngress(
     fun acceptedGeneration(): Long? = admitted
 
     @Synchronized
+    fun correctionOffset(): Long = correctionEnd
+
+    private var indexInvalid = false
+
+    @Synchronized
     fun finish(roverFingerprint: StreamFingerprint): CorrectionInputIntegrity? {
         check(dial == null && admitted == null) { "Correction connection still owns recording inputs." }
         sealed = true
-        if (!retainInputs || poisoned) return null
+        if (!retainInputs || poisoned || indexInvalid) return null
         return CorrectionInputIntegrity(roverFingerprint, correctionHash.finish(), indexHash.finish())
     }
 

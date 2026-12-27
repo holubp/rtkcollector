@@ -19,6 +19,7 @@ enum class NtripRuntimeState {
 data class NtripRuntimeConfig(
     val request: NtripRequest,
     val ggaLines: List<String> = emptyList(),
+    val authorizeDial: () -> Boolean = { true },
 )
 
 data class NtripRuntimeSnapshot(

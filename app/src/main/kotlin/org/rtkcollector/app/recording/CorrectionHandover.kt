@@ -1,0 +1,111 @@
+package org.rtkcollector.app.recording
+
+import org.rtkcollector.core.correction.CorrectionDialLifecycle
+import org.rtkcollector.core.correction.CorrectionProbe
+import org.rtkcollector.core.correction.CorrectionStatus
+import org.rtkcollector.core.correction.NtripConnectionState
+import org.rtkcollector.core.correction.ProbeResult
+import org.rtkcollector.core.correction.RoverEpoch
+import org.rtkcollector.core.session.FrameRange
+import org.rtkcollector.core.session.SegmentDecision
+
+/** One synchronous socket worker. The session owns the ingress across replacement workers. */
+internal class CorrectionHandoverDial(
+    private val sourceRef: String,
+    private val ingress: IndexedCorrectionIngress,
+    private val elapsed: () -> Long,
+    private val utc: () -> Long,
+    private val roverEpoch: () -> RoverEpoch?,
+    private val mayDial: () -> Boolean,
+    private val sessionCurrent: () -> Boolean,
+    private val probeRequired: () -> Boolean,
+    private val maxCorrectionAgeMs: Long,
+    private val commit: (Long, ProbeResult.Verified?) -> Boolean,
+    private val retire: (Long) -> Unit,
+    private val deliver: (Long, ByteArray) -> Unit,
+    private val onState: (Long, CorrectionStatus) -> Unit,
+) : CorrectionDialLifecycle {
+    private class Dial(val generation: Long, val probe: CorrectionProbe?, var accepted: Boolean = false)
+
+    @Volatile private var current: Dial? = null
+
+    override fun beginDial(): Long {
+        check(current == null && sessionCurrent() && mayDial()) { "Correction connection is no longer authorized." }
+        val startedAt = if (probeRequired()) elapsed().also {
+            require(it >= 0L && maxCorrectionAgeMs >= 0L) { "Correction proof clock is unavailable." }
+        } else null
+        val generation = ingress.begin(sourceRef)
+        val probe = startedAt?.let { CorrectionProbe(generation, it, maxCorrectionAgeMs) }
+        current = Dial(generation, probe)
+        return generation
+    }
+
+    override fun onStatus(generation: Long, status: CorrectionStatus) {
+        val dial = current?.takeIf { it.generation == generation } ?: return
+        if (!sessionCurrent()) return
+        if (status.state == NtripConnectionState.STREAMING && !dial.accepted) {
+            if (dial.probe != null) return // Accepted headers are not sufficient for a switch.
+            admit(dial, null)
+        }
+        onState(generation, status)
+    }
+
+    override fun onPayload(generation: Long, bytes: ByteArray) {
+        val dial = current?.takeIf { it.generation == generation } ?: return
+        val range = ingress.payload(generation, bytes) ?: return
+        if (!sessionCurrent()) return
+        if (dial.accepted) {
+            emit(dial, bytes)
+            return
+        }
+        val probe = checkNotNull(dial.probe)
+        when (val result = probe.accept(generation, range.start, bytes, elapsed(), utc(), roverEpoch())) {
+            ProbeResult.Waiting -> Unit
+            is ProbeResult.Failed -> throw ProbeFailed(result.reason)
+            is ProbeResult.Verified -> {
+                if (!probe.stillEligible(result, elapsed(), utc(), roverEpoch())) {
+                    throw ProbeFailed(ProbeResult.Reason.INVALID_CLOCK)
+                }
+                admit(dial, result)
+                if (sessionCurrent()) onState(generation, CorrectionStatus(NtripConnectionState.STREAMING))
+                result.admittedFrames.forEach { emit(dial, it.bytes) }
+                // The proof completed in this chunk; earlier excluded raw bytes never enter the router.
+                val suffix = result.resumeAt - range.start
+                check(suffix in 0..bytes.size.toLong()) { "Correction proof resumed outside its owning chunk." }
+                if (suffix < bytes.size) emit(dial, bytes.copyOfRange(suffix.toInt(), bytes.size))
+            }
+        }
+    }
+
+    private fun admit(dial: Dial, proof: ProbeResult.Verified?) {
+        check(sessionCurrent() && mayDial()) { "Correction admission is no longer authorized." }
+        ingress.decide(dial.generation, SegmentDecision.Admit(
+            proof?.admittedFrames?.map { FrameRange(it.start, it.endExclusive) }.orEmpty(),
+            proof?.resumeAt ?: ingress.correctionOffset(),
+        ), publish = false)
+        check(sessionCurrent() && mayDial() &&
+            (proof == null || checkNotNull(dial.probe).stillEligible(proof, elapsed(), utc(), roverEpoch())) &&
+            commit(dial.generation, proof)) { "Correction admission expired or was cancelled." }
+        ingress.publish(dial.generation)
+        dial.accepted = true
+    }
+
+    private fun emit(dial: Dial, bytes: ByteArray) {
+        if (sessionCurrent() && current === dial && ingress.acceptedGeneration() == dial.generation) {
+            deliver(dial.generation, bytes)
+        }
+    }
+
+    override fun endDial(generation: Long) {
+        val dial = current?.takeIf { it.generation == generation } ?: return
+        current = null
+        try {
+            ingress.end(generation, cancelled = !sessionCurrent())
+        } finally {
+            // End must not complete if a journal or previous receiver/solver dispatch still owns input.
+            retire(dial.generation)
+        }
+    }
+
+    class ProbeFailed(val reason: ProbeResult.Reason) : IllegalStateException("Correction stream proof failed: ${reason.name}.")
+}

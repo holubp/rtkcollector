@@ -431,6 +431,7 @@ class NtripClient(
     private val reconnectPolicy: NtripReconnectPolicy = NtripReconnectPolicy(),
     private val delay: (Long) -> Unit = { Thread.sleep(it) },
     private val dialLifecycle: CorrectionDialLifecycle? = null,
+    private val authorizeDial: () -> Boolean = { true },
 ) {
     private val cancelled = AtomicBoolean(false)
     @Volatile
@@ -479,6 +480,7 @@ class NtripClient(
         }
         if (activeSocket != null || dialBlocked) return ownershipFailure(onState)
         val generation = try {
+            check(authorizeDial()) { "Correction caster binding changed." }
             dialLifecycle?.beginDial()
         } catch (_: Exception) {
             return ownershipFailure(onState)
@@ -506,6 +508,7 @@ class NtripClient(
             }
             val socket = owner.socket
             if (cancelled.get()) return stoppedBeforeConnection()
+            if (!authorizeDial()) return ownershipFailure(::state)
             return try {
                 writeRequestAndGga(socket.output, activeRequest, ggaLines)
                 state(CorrectionStatus(NtripConnectionState.AUTHENTICATING))

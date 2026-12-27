@@ -1,0 +1,47 @@
+package org.rtkcollector.app.recording
+
+import org.rtkcollector.core.session.SessionArtifactFile
+
+internal data class SolutionPath(
+    val file: SessionArtifactFile,
+    val writerUsable: Boolean,
+    val producerRecoverable: Boolean,
+) {
+    val usable: Boolean get() = writerUsable && producerRecoverable
+}
+
+internal enum class SavingState { AVAILABLE, DEGRADED, FAILED }
+
+internal fun savingState(paths: List<SolutionPath>): SavingState {
+    val usableCount = paths.count(SolutionPath::usable)
+    return when {
+        usableCount == 0 -> SavingState.FAILED
+        usableCount < paths.size -> SavingState.DEGRADED
+        else -> SavingState.AVAILABLE
+    }
+}
+
+internal data class SolutionSavingAssessment(
+    val state: SavingState,
+    val failedFiles: Set<SessionArtifactFile>,
+    val recordingFailed: Boolean,
+    val newFailure: Boolean,
+)
+
+/** One instance per recording. A recovered producer does not erase the saving gap. */
+internal class SolutionRecordingHealth(private val solutionOnly: Boolean) {
+    private var recordingFailed = false
+
+    @Synchronized
+    fun observe(paths: List<SolutionPath>): SolutionSavingAssessment {
+        val state = savingState(paths)
+        val newFailure = solutionOnly && state == SavingState.FAILED && !recordingFailed
+        recordingFailed = recordingFailed || newFailure
+        return SolutionSavingAssessment(
+            state = state,
+            failedFiles = paths.filterNot(SolutionPath::usable).mapTo(linkedSetOf(), SolutionPath::file),
+            recordingFailed = recordingFailed,
+            newFailure = newFailure,
+        )
+    }
+}

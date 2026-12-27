@@ -22,6 +22,7 @@ import org.rtkcollector.app.profile.NtripCasterProfile
 import org.rtkcollector.app.profile.NtripMountpointProfile
 import org.rtkcollector.app.profile.ProfileStores
 import org.rtkcollector.app.profile.StationKey
+import org.rtkcollector.app.recording.CorrectionHandoverPhase
 import org.rtkcollector.core.correction.NtripTransportMode
 
 internal data class DiscoveryInputs(
@@ -40,6 +41,7 @@ internal fun NtripSwitchingRoute(
     connected: Boolean,
     selectionLocked: Boolean,
     switching: Boolean,
+    handoverPhase: CorrectionHandoverPhase?,
     activeSession: String?,
     rover: RoverDiscoveryPosition?,
     liveMessage: String?,
@@ -170,6 +172,7 @@ internal fun NtripSwitchingRoute(
     val ui = SwitchingState(recording, current, connected,
         scope = if (restrictedCasterId != null) SwitchingScope.CURRENT else scope,
         scopeLocked = restrictedCasterId != null, selectionLocked = selectionLocked, switching = switching,
+        handoverPhase = handoverPhase,
         position = position, fallback = fallback,
         cacheLabel = when {
             ageMinutes == null -> ""

@@ -5,6 +5,7 @@ import org.rtkcollector.app.profile.CasterRevision
 import org.rtkcollector.app.profile.NtripCasterProfile
 import org.rtkcollector.app.profile.NtripMountpointProfile
 import org.rtkcollector.app.profile.StationKey
+import org.rtkcollector.app.recording.CorrectionHandoverPhase
 
 internal enum class SwitchingScope { CURRENT, ALL }
 
@@ -25,6 +26,7 @@ internal data class SwitchingState(
     val scopeLocked: Boolean = false,
     val selectionLocked: Boolean = false,
     val switching: Boolean = false,
+    val handoverPhase: CorrectionHandoverPhase? = null,
     val position: PositionSample? = null,
     val fallback: Boolean = false,
     val cacheLabel: String = "",

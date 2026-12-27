@@ -9,6 +9,7 @@ import org.rtkcollector.app.profile.RecordingPolicyProfile
 import org.rtkcollector.app.recording.SetupBridgeState
 import org.rtkcollector.app.recording.SetupBridgeReceipt
 import org.rtkcollector.app.recording.SetupPatchRequest
+import org.rtkcollector.app.recording.CorrectionHandoverPhase
 import org.rtkcollector.app.mocklocation.MockGpsStatus
 import org.rtkcollector.app.mocklocation.MockGpsRecoveryAction
 import org.rtkcollector.app.profile.effectiveBaseCasterUploadEnabled
@@ -807,6 +808,7 @@ data class NtripCardState(
     val uploadLastError: String? = null,
     val switchMessage: String? = null,
     val switchPending: Boolean = false,
+    val handoverPhase: CorrectionHandoverPhase? = null,
 )
 
 data class CasterUploadCardState(

@@ -4014,7 +4014,8 @@
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/dashboard/DashboardServiceMapper.kt",
           "requirement_ids": [
             "UI-DASH-004",
-            "UI-DASH-007"
+            "UI-DASH-007",
+            "UI-SWITCH-001"
           ]
         },
         {

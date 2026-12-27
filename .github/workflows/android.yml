@@ -358,6 +358,7 @@ jobs:
           python3 tools/compare_rc20_visual_anchors.py \
             "$RUNNER_TEMP/rc20-pair/browser" "$RUNNER_TEMP/rc20-pair/native" "$RUNNER_TEMP/rc20-pair/comparison.json"
       - name: Publish paired source-bound evidence
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: rc20-paired-visual-${{ inputs.source_sha || github.sha }}

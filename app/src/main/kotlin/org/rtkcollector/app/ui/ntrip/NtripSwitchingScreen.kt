@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
+import org.rtkcollector.app.recording.CorrectionHandoverPhase
 
 private data class SwitchingPalette(
     val paper: Color, val ink: Color, val secondary: Color, val divider: Color, val tone: Color,
@@ -63,7 +64,7 @@ internal fun NtripSwitchingScreen(state: SwitchingState, onAction: (SwitchingAct
                 } else Text("Idle", color = colors.secondary, fontSize = 12.sp)
                 GlyphButton("Refresh station list", "refresh", colors.action) { onAction(SwitchingAction.Refresh) }
             }
-            val connected = state.connected && !state.switching
+            val connected = state.connected && !state.switching && state.handoverPhase == null
             val activeColor = if (connected) colors.good else colors.action
             Row(Modifier.fillMaxWidth().heightIn(min = 58.dp)
                 .background(if (connected) colors.green else colors.hint).padding(horizontal = 12.dp, vertical = 8.dp),
@@ -79,6 +80,10 @@ internal fun NtripSwitchingScreen(state: SwitchingState, onAction: (SwitchingAct
                 Column(horizontalAlignment = Alignment.End) {
                     state.currentRow?.km?.let { Distance(it, activeColor, 16) }
                     Text(when {
+                        state.handoverPhase == CorrectionHandoverPhase.PREVIOUS -> "Previous"
+                        state.handoverPhase == CorrectionHandoverPhase.CHECKING -> "Checking RTCM"
+                        state.handoverPhase == CorrectionHandoverPhase.RESTORING -> "Restoring"
+                        state.handoverPhase == CorrectionHandoverPhase.DISCONNECTED -> "Disconnected"
                         state.switching -> "Switch in progress"
                         connected -> "RTCM active"
                         state.recording -> "Disconnected"

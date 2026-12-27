@@ -2,6 +2,7 @@ package org.rtkcollector.app.ui.ntrip
 
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -20,6 +21,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.rtkcollector.app.profile.CasterRevision
 import org.rtkcollector.app.profile.NtripMountpointProfile
 import org.rtkcollector.app.profile.StationKey
+import org.rtkcollector.app.recording.CorrectionHandoverPhase
 import org.rtkcollector.app.ui.ComposeRenderFixture
 import org.rtkcollector.core.correction.StationGga
 import org.rtkcollector.core.correction.StationRow
@@ -79,6 +81,40 @@ class NtripSwitchingRenderTest {
 
     @Test
     fun standardLightViewMatchesReferenceAnchors() = captureAndCheck(412, 820, dark = false)
+
+    @Test
+    fun statusStripSeparatesPhysicalConnectionFromHandoverAndDiscovery() {
+        val original = reference()
+        val state = mutableStateOf(original)
+        val fixture = ComposeRenderFixture(compose) { compose.activity.findViewById(android.R.id.content) }
+        fixture.capture("ntrip-nearby-render", 360, 720, dark = false, fontScale = 1f) {
+            NtripSwitchingScreen(state.value) { }
+        }
+        fun capture(label: String, status: String, next: SwitchingState) {
+            compose.runOnIdle { state.value = next }
+            compose.onNodeWithText(status, substring = false).assertIsDisplayed()
+            saveArtifact(fixture.draw("ntrip-nearby-render"), "ntrip-scenario-$label.png")
+        }
+        val candidatePhases = listOf(
+            CorrectionHandoverPhase.PREVIOUS to "Previous",
+            CorrectionHandoverPhase.CHECKING to "Checking RTCM",
+            CorrectionHandoverPhase.RESTORING to "Restoring",
+            CorrectionHandoverPhase.DISCONNECTED to "Disconnected",
+        )
+        for ((phase, label) in candidatePhases) {
+            capture(phase.name.lowercase(), label, original.copy(handoverPhase = phase,
+                switching = phase != CorrectionHandoverPhase.DISCONNECTED))
+            compose.onNodeWithText("RTCM active").assertDoesNotExist()
+        }
+        capture("failed-switch", "Previous source could not be restored.",
+            original.copy(connected = false, handoverPhase = CorrectionHandoverPhase.DISCONNECTED,
+                message = "Previous source could not be restored."))
+        capture("idle", "Idle", original.copy(recording = false, connected = false))
+        capture("no-fix", "Position unavailable", original.copy(position = null))
+        capture("refresh", "EUREF · 2/3", original.copy(progress = SwitchingRefresh("EUREF", 2, 3)))
+        capture("phone", "Phone (approximate) · 1 s ago",
+            original.copy(fallback = true, position = original.position?.copy(fromPhone = true, approximate = true)))
+    }
 
     private fun captureAndCheck(width: Int, height: Int, dark: Boolean) {
         val mode = if (dark) "dark" else "light"

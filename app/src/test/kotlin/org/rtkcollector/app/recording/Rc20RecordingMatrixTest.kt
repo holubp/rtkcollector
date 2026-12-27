@@ -98,11 +98,14 @@ class Rc20RecordingMatrixTest {
                     service.onStartCommand(Intent(RecordingForegroundService.ACTION_UPDATE_NTRIP)
                         .putExtra(RecordingForegroundService.EXTRA_SETUP_TOKEN, token), 0, 2)
                     await { rejectedSent.count == 0L && state().ntripSwitchPending }
+                    assertEquals(CorrectionHandoverPhase.CHECKING, state().ntripHandoverPhase)
+                    assertFalse(state().correctionsActive)
                     assertEquals(0L, RecordingSetupBridge.current()?.revision)
                     receiveOnUsb(0x22)
                     releaseRejected.countDown()
                     await { RecordingSetupBridge.result(request.requestId)?.accepted == false && state().correctionsActive &&
                         state().correctionInputBytes == (fresh.size * 2 + rejected.size).toLong() }
+                    assertNull(state().ntripHandoverPhase)
                     receiveOnUsb(0x33)
                     val session = java.nio.file.Paths.get(requireNotNull(state().sessionPath))
                     service.onStartCommand(RecordingForegroundService.fixedBaseStopIntent(service, snapshot.sessionId), 0, 3)

@@ -38,6 +38,10 @@ internal class ComposeRenderFixture(private val rule: ComposeContentTestRule, pr
                 }
             }
         }
+        return draw(name)
+    }
+
+    fun draw(name: String): Bitmap {
         val bounds = rule.onNodeWithTag(name).fetchSemanticsNode().boundsInWindow
         return rule.runOnIdle {
             val bitmap = Bitmap.createBitmap(bounds.width.roundToInt(), bounds.height.roundToInt(), Bitmap.Config.ARGB_8888)

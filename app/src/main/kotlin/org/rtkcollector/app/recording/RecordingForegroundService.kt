@@ -1151,6 +1151,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             ntripRates = "n/a",
             ntripSwitchMessage = null,
             ntripSwitchPending = false,
+            ntripHandoverPhase = null,
             rawRecordingActive = false,
             correctionsActive = false,
             receiverRtkStatus = "n/a",
@@ -2655,6 +2656,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             errorCategory = if (ntripProblem) RecordingErrorCategory.NTRIP else state.errorCategory,
             errorSeverity = if (ntripProblem) RecordingErrorSeverity.DEGRADED else state.errorSeverity,
             correctionsActive = snapshot.correctionsActive,
+            ntripHandoverPhase = if (snapshot.correctionsActive &&
+                state.ntripHandoverPhase == CorrectionHandoverPhase.DISCONNECTED) null else state.ntripHandoverPhase,
         )
         if (ntripProblem) {
             recordRuntimeDiagnostic(
@@ -2963,23 +2966,23 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             synchronized(ntripOperationLock) { if (ntripController === old) ntripController = null }
             return recorder.correctionIngress?.readyForConnection() == true && rtklibWorker == null
         }
-        fun displayPhase(phase: String, message: String?) {
+        fun displayPhase(phase: CorrectionHandoverPhase, message: String) {
             if (!current()) return
-            state = state.copy(ntripState = phase, correctionsActive = false, ntripSwitchMessage = message,
-                ntripSwitchPending = phase != "DISCONNECTED")
+            state = state.copy(correctionsActive = false, ntripSwitchMessage = message,
+                ntripSwitchPending = phase != CorrectionHandoverPhase.DISCONNECTED, ntripHandoverPhase = phase)
             broadcastState()
         }
         if (!current() || !candidate.authorizeDial()) {
             if (current()) rejectCorrectionSwitch(pending, "The committed correction caster changed before switching.")
             return
         }
-        displayPhase("PREVIOUS", "Previous: ${previous?.request?.mountpoint ?: "not connected"}")
+        displayPhase(CorrectionHandoverPhase.PREVIOUS, "Previous: ${previous?.request?.mountpoint ?: "not connected"}")
         if (!retire()) {
             rejectCorrectionSwitch(pending, "Previous correction connection is still stopping; no replacement was opened.")
             return
         }
         if (!current()) return
-        displayPhase("SWITCHING", "Checking ${candidate.request.mountpoint}")
+        displayPhase(CorrectionHandoverPhase.CHECKING, "Checking ${candidate.request.mountpoint}")
         var published: SetupBridgeReceipt? = null
         val attempt = LiveCorrectionAttempt { generation, _ ->
             if (!current()) false
@@ -2989,7 +2992,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 else {
                     published = receipt
                     latestAcceptedSetupState = RecordingSetupBridge.current()
-                    state = state.copy(ntripUrl = ntripDisplayUrl(candidate), ntripSwitchMessage = null, ntripSwitchPending = false)
+                    state = state.copy(ntripUrl = ntripDisplayUrl(candidate), ntripSwitchMessage = null,
+                        ntripSwitchPending = false, ntripHandoverPhase = null)
                     true
                 }
             }
@@ -3012,10 +3016,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             return
         }
         if (previous != null && previous.authorizeDial() && current()) {
-            displayPhase("RESTORING", "Restoring ${previous.request.mountpoint}")
+            displayPhase(CorrectionHandoverPhase.RESTORING, "Restoring ${previous.request.mountpoint}")
             val restoration = LiveCorrectionAttempt { _, _ ->
                 if (!current()) false else {
-                    state = state.copy(ntripSwitchMessage = "Restored ${previous.request.mountpoint}")
+                    state = state.copy(ntripSwitchMessage = "Restored ${previous.request.mountpoint}",
+                        ntripHandoverPhase = null)
                     true
                 }
             }
@@ -3032,7 +3037,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
         if (!current()) return
         synchronized(ntripOperationLock) { activeNtripRuntimeConfig = previous }
-        displayPhase("DISCONNECTED", "Previous source could not be restored.")
+        displayPhase(CorrectionHandoverPhase.DISCONNECTED, "Previous source could not be restored.")
         rejectCorrectionSwitch(pending, "New source was not accepted and previous source is disconnected.")
         if (previous != null && previous.authorizeDial() && current()) {
             // Recover only the last accepted source, with the ordinary runtime retry policy.
@@ -3045,7 +3050,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun rejectCorrectionSwitch(pending: PendingSource, reason: String) {
         if (!running.get() || activeSetupSessionId != pending.request.sessionId) return
         lastSetupReceipt = RecordingSetupBridge.rejectSource(pending, reason) ?: return
-        state = state.copy(ntripSwitchMessage = reason, ntripSwitchPending = false)
+        state = state.copy(ntripSwitchMessage = reason, ntripSwitchPending = false,
+            ntripHandoverPhase = if (state.correctionsActive || state.ntripHandoverPhase == null) null
+                else CorrectionHandoverPhase.DISCONNECTED)
         broadcastState()
     }
 
@@ -4602,6 +4609,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 putExtra(EXTRA_STATE_NTRIP, state.ntripState)
                 putExtra(EXTRA_STATE_NTRIP_SWITCH_MESSAGE, state.ntripSwitchMessage)
                 putExtra(EXTRA_STATE_NTRIP_SWITCH_PENDING, state.ntripSwitchPending)
+                putExtra(EXTRA_STATE_NTRIP_HANDOVER_PHASE, state.ntripHandoverPhase?.name)
                 putExtra(EXTRA_STATE_NTRIP_TRANSPORT_MODE,
                     activeSetupSessionId?.let(RecordingSetupBridge::serviceDial)?.endpoint?.transport?.name)
                 putExtra(EXTRA_STATE_UPLOAD_TRANSPORT_MODE,
@@ -5782,6 +5790,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         const val EXTRA_STATE_NTRIP = "ntripState"
         const val EXTRA_STATE_NTRIP_SWITCH_MESSAGE = "ntripSwitchMessage"
         const val EXTRA_STATE_NTRIP_SWITCH_PENDING = "ntripSwitchPending"
+        const val EXTRA_STATE_NTRIP_HANDOVER_PHASE = "ntripHandoverPhase"
         const val EXTRA_STATE_DISCOVERY_ROVER_LAT = "discoveryRoverLat"
         const val EXTRA_STATE_DISCOVERY_ROVER_LON = "discoveryRoverLon"
         const val EXTRA_STATE_DISCOVERY_ROVER_RECEIPT = "discoveryRoverReceiptElapsed"

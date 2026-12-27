@@ -1,6 +1,7 @@
 package org.rtkcollector.app.ui.dashboard
 
 import android.content.Intent
+import org.rtkcollector.app.recording.CorrectionHandoverPhase
 import org.rtkcollector.app.recording.RecordingForegroundService
 import org.rtkcollector.core.correction.NtripTransportMode
 
@@ -103,13 +104,20 @@ fun dashboardStateFromRecordingIntent(intent: Intent): DashboardState {
             sourceEngine = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_MOCK_LOCATION_SOURCE_ENGINE),
         ),
     )
+    val handoverPhase = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_NTRIP_HANDOVER_PHASE)
+        ?.let { name -> CorrectionHandoverPhase.entries.firstOrNull { it.name == name } }
     val ntrip = NtripCardState(
         url = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_NTRIP_URL) ?: "n/a",
-        status = displayCorrectionNtripStatus(
-            intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_NTRIP),
-        ),
+        status = when (handoverPhase) {
+            CorrectionHandoverPhase.PREVIOUS -> "Previous source"
+            CorrectionHandoverPhase.CHECKING -> "Checking new source"
+            CorrectionHandoverPhase.RESTORING -> "Restoring previous source"
+            CorrectionHandoverPhase.DISCONNECTED -> "Disconnected"
+            null -> displayCorrectionNtripStatus(intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_NTRIP))
+        },
         switchMessage = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_NTRIP_SWITCH_MESSAGE),
         switchPending = intent.getBooleanExtra(RecordingForegroundService.EXTRA_STATE_NTRIP_SWITCH_PENDING, false),
+        handoverPhase = handoverPhase,
         lastUpdated = displayCorrectionLastUpdatedAt(
             positiveLongExtra(intent, RecordingForegroundService.EXTRA_STATE_CORRECTION_LAST_UPDATED_AT),
         ),

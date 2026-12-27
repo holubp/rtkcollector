@@ -4,6 +4,8 @@ import org.rtkcollector.app.mocklocation.MockGpsPhase
 import org.rtkcollector.app.mocklocation.MockGpsRequest
 import org.rtkcollector.app.mocklocation.MockGpsStatus
 
+enum class CorrectionHandoverPhase { PREVIOUS, CHECKING, RESTORING, DISCONNECTED }
+
 /** Separate from receiver state, which has multiple capture and solver producers. */
 internal data class ScopedMockGpsStatus(
     val request: MockGpsRequest? = null,
@@ -83,6 +85,7 @@ data class RecordingServiceState(
     val ntripState: String = "Not configured",
     val ntripSwitchMessage: String? = null,
     val ntripSwitchPending: Boolean = false,
+    val ntripHandoverPhase: CorrectionHandoverPhase? = null,
     val ntripUrl: String = "n/a",
     val ntripTransferred: String = "0 B",
     val ntripRates: String = "n/a",

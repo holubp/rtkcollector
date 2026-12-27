@@ -2389,6 +2389,7 @@ fun RtkCollectorApp(
                             selectedSet.isOptionLocked(ActiveSetupOptionKey.NTRIP_MOUNTPOINT),
                         switching = state.ntrip.switchPending ||
                             pendingSetupSelection?.let { it.option == ActiveSetupOptionKey.NTRIP_MOUNTPOINT && it.failure == null } == true,
+                        handoverPhase = state.ntrip.handoverPhase,
                         activeSession = live?.sessionId, rover = rover, liveMessage = state.ntrip.switchMessage,
                         onBack = { screen = if (switchingFromHome) AppScreen.HOME else AppScreen.SETTINGS },
                         onOpenSaved = { screen = AppScreen.MOUNTPOINT_SELECTOR },

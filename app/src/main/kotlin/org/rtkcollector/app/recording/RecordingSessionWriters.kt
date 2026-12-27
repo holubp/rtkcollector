@@ -20,6 +20,7 @@ import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicLong
 import org.rtkcollector.core.session.SessionSolutionOwnership
 import org.rtkcollector.core.session.UnselectedSolutionStream
+import org.rtkcollector.core.session.SessionFilePlan
 import org.rtkcollector.core.session.independentlyOwnedSolutionFiles
 
 internal interface RecordingSessionWriters : Closeable {
@@ -187,7 +188,9 @@ internal class PathRecordingSessionWriters private constructor(
         fun open(
             sessionDirectory: Path,
             solutionFiles: Set<SessionArtifactFile> = independentlyOwnedSolutionFiles,
-        ): PathRecordingSessionWriters = PathRecordingSessionWriters(SessionWriters.openNew(sessionDirectory, solutionFiles))
+            filePlan: SessionFilePlan = SessionFilePlan.raw(solutionFiles),
+        ): PathRecordingSessionWriters =
+            PathRecordingSessionWriters(SessionWriters.openNew(sessionDirectory, filePlan = filePlan))
     }
 }
 
@@ -450,6 +453,7 @@ internal class SafRecordingSessionWriters(
             sessionName: String,
             onSessionCreated: (Uri) -> Unit = {},
             solutionFiles: Set<SessionArtifactFile> = independentlyOwnedSolutionFiles,
+            filePlan: SessionFilePlan = SessionFilePlan.raw(solutionFiles),
         ): SafRecordingSessionWriters {
             val rootDocumentUri = DocumentsContract.buildDocumentUriUsingTree(
                 treeUri,
@@ -482,31 +486,31 @@ internal class SafRecordingSessionWriters(
                 return stream
             }
 
-            fun appendSolution(artifact: SessionArtifactFile): OutputStream =
-                if (artifact in solutionFiles) appendStream(artifact) else UnselectedSolutionStream
+            fun appendPlanned(artifact: SessionArtifactFile): OutputStream =
+                if (artifact in filePlan) appendStream(artifact) else UnselectedSolutionStream
 
             fun tryAppendStream(artifact: SessionArtifactFile): OutputStream? =
-                runCatching { appendStream(artifact) }.getOrNull()
+                if (artifact in filePlan) runCatching { appendStream(artifact) }.getOrNull() else null
 
             return try {
                 SafRecordingSessionWriters(
                     resolver = resolver,
                     sessionUri = sessionUri,
                     files = files,
-                    receiverRx = appendStream(SessionArtifactFile.RECEIVER_RX_RAW),
-                    txToReceiver = appendStream(SessionArtifactFile.TX_TO_RECEIVER_RAW),
-                    correctionInput = appendStream(SessionArtifactFile.CORRECTION_INPUT_RAW),
+                    receiverRx = appendPlanned(SessionArtifactFile.RECEIVER_RX_RAW),
+                    txToReceiver = appendPlanned(SessionArtifactFile.TX_TO_RECEIVER_RAW),
+                    correctionInput = appendPlanned(SessionArtifactFile.CORRECTION_INPUT_RAW),
                     correctionInputRtcm3 = tryAppendStream(SessionArtifactFile.CORRECTION_INPUT_RTCM3),
-                    baseCasterUploadRtcm3 = appendStream(SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3),
-                    events = appendStream(SessionArtifactFile.EVENTS_JSONL),
-                    qualityLive = appendSolution(SessionArtifactFile.QUALITY_LIVE_JSONL),
-                    receiverSolutionNmea = appendSolution(SessionArtifactFile.RECEIVER_SOLUTION_NMEA),
-                    receiverSolution = appendSolution(SessionArtifactFile.RECEIVER_SOLUTION_JSONL),
-                    receiverPppSolution = appendSolution(SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL),
-                    rtklibSolutionNmea = appendSolution(SessionArtifactFile.RTKLIB_SOLUTION_NMEA),
-                    rtklibSolutionPos = appendSolution(SessionArtifactFile.RTKLIB_SOLUTION_POS),
-                    rtklibStatus = appendSolution(SessionArtifactFile.RTKLIB_STATUS_JSONL),
-                    extractedRtcm = appendStream(SessionArtifactFile.RTCM_EXTRACTED_RTCM3),
+                    baseCasterUploadRtcm3 = appendPlanned(SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3),
+                    events = appendPlanned(SessionArtifactFile.EVENTS_JSONL),
+                    qualityLive = appendPlanned(SessionArtifactFile.QUALITY_LIVE_JSONL),
+                    receiverSolutionNmea = appendPlanned(SessionArtifactFile.RECEIVER_SOLUTION_NMEA),
+                    receiverSolution = appendPlanned(SessionArtifactFile.RECEIVER_SOLUTION_JSONL),
+                    receiverPppSolution = appendPlanned(SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL),
+                    rtklibSolutionNmea = appendPlanned(SessionArtifactFile.RTKLIB_SOLUTION_NMEA),
+                    rtklibSolutionPos = appendPlanned(SessionArtifactFile.RTKLIB_SOLUTION_POS),
+                    rtklibStatus = appendPlanned(SessionArtifactFile.RTKLIB_STATUS_JSONL),
+                    extractedRtcm = appendPlanned(SessionArtifactFile.RTCM_EXTRACTED_RTCM3),
                 )
             } catch (failure: Throwable) {
                 openedStreams.forEach { target -> finaliseOpenedSafStream(target, failure) }

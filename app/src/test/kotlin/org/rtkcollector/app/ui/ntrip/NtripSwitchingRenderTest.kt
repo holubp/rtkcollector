@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -94,10 +95,11 @@ class NtripSwitchingRenderTest {
         val rowHeight = if (width <= 395) 75.09375f else 76.71875f
         val expectedVisible = if (width <= 395) 6 else 7
         val rows = JSONArray()
-        for ((index, row) in reference().ranked.take(expectedVisible).withIndex()) {
-            val bounds = compose.onNodeWithTag("station-${row.key.casterId}-${row.key.mountpoint}")
-                .fetchSemanticsNode().boundsInRoot
+        for (row in reference().ranked) {
+            val bounds = compose.onAllNodesWithTag("station-${row.key.casterId}-${row.key.mountpoint}")
+                .fetchSemanticsNodes().singleOrNull()?.boundsInRoot ?: continue
             val top = bounds.top - content.top
+            if (top < 0f || bounds.height < rowHeight - 2f || top + bounds.height > height + 1f) continue
             rows.put(JSONObject().put("label", row.key.mountpoint).put("top", top.toDouble())
                 .put("height", bounds.height.toDouble()).put("left", (bounds.left - content.left).toDouble())
                 .put("width", bounds.width.toDouble()))

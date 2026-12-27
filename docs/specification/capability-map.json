@@ -347,6 +347,11 @@
       "reason": "Read-only rendering of the approved RC20 visual fixtures on GitHub Actions."
     },
     {
+      "pattern": "tools/compare_rc20_visual_anchors.py",
+      "category": "tooling",
+      "reason": "Hosted comparison of candidate Compose and approved reference row geometry."
+    },
+    {
       "pattern": "tools/check_spec_requirements.py",
       "category": "tooling",
       "reason": "Tracked repository or specification tooling."

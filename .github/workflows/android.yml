@@ -334,9 +334,39 @@ jobs:
               --apksigner "$ANDROID_HOME/build-tools/36.0.0/apksigner"
           done
 
+  visual-comparison:
+    needs: [kotlin-tests, visual-reference]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
+      - name: Download candidate browser reference
+        uses: actions/download-artifact@v4
+        with:
+          name: rc20-browser-visual-${{ inputs.source_sha || github.sha }}
+          path: ${{ runner.temp }}/rc20-pair/browser
+      - name: Download candidate Compose renders
+        uses: actions/download-artifact@v4
+        with:
+          name: rc20-native-visual-${{ inputs.source_sha || github.sha }}
+          path: ${{ runner.temp }}/rc20-pair/native
+      - name: Compare both themes on narrow and standard viewports
+        run: |
+          python3 tools/compare_rc20_visual_anchors.py \
+            "$RUNNER_TEMP/rc20-pair/browser" "$RUNNER_TEMP/rc20-pair/native" "$RUNNER_TEMP/rc20-pair/comparison.json"
+      - name: Publish paired source-bound evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: rc20-paired-visual-${{ inputs.source_sha || github.sha }}
+          path: ${{ runner.temp }}/rc20-pair/
+          if-no-files-found: error
+
   build:
     if: always()
-    needs: [kotlin-tests, assurance, native, release-variant, debug-apk, visual-reference]
+    needs: [kotlin-tests, assurance, native, release-variant, debug-apk, visual-reference, visual-comparison]
     runs-on: ubuntu-latest
     outputs:
       qualified_sha: ${{ steps.qualified.outputs.sha }}
@@ -344,7 +374,7 @@ jobs:
       - name: Require every validation job to pass
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: test "$RESULTS" = "success success success success success success"
+        run: test "$RESULTS" = "success success success success success success success"
       - name: Identify qualified source
         id: qualified
         env:

@@ -35,4 +35,36 @@ class CorrectionChoiceTest {
         assertFalse(choice.matchesSavedPolicy(saved.copy(baseLatDeg = 49.2, baseLonDeg = 16.4)))
         assertThrows(IllegalArgumentException::class.java) { StationKey("owner", "TUBO/OTHER") }
     }
+
+    @Test
+    fun `temporary choices project through their caster without inserting a profile reference`() {
+        val set = RecordingSettingsSet.builtInRoverNtrip()
+        val caster = NtripCasterProfile("owner", "Managed caster", host = "example.invalid")
+        val graph = ActiveSetupProfileGraph(
+            commandProfiles = ProfileStores.defaultCommandProfilesForTests(),
+            usbBaudProfiles = listOf(UsbBaudProfile(set.usbBaudProfileRef.id, "Baud")),
+            ntripCasterProfiles = listOf(caster),
+            recordingOutputProfiles = listOf(RecordingPolicyProfile(set.recordingOutputProfileRef.id, "Outputs")),
+            storageProfiles = listOf(StorageProfile(set.storageProfileRef.id, "Storage")),
+        )
+        val choice = CorrectionChoice.temporary(StationKey(caster.id, "NEW"), 49.2, 16.4)
+        val selections = ActiveSetupSelections(set.id).choose(set, ActiveSetupOptionKey.NTRIP_MOUNTPOINT, SelectionChoice.temporary(choice))
+        val restored = ActiveSetupSelections.fromJson(selections.toJson())
+        val config = ActiveRecordingConfig.resolve(set, restored, graph, "Rover", { null })
+        assertEquals(0, graph.ntripMountpointProfiles.size)
+        assertEquals("NEW", config.ntrip.mountpoint)
+        assertEquals(caster.id, config.ntrip.casterProfileId)
+        assertEquals(null, config.ntrip.sourceProfileId)
+        assertEquals(choice.source.id, config.ntrip.temporaryChoiceId)
+        assertThrows(IllegalArgumentException::class.java) {
+            ActiveRecordingConfig.resolve(set, restored, graph.copy(ntripCasterProfiles = emptyList()), "Rover", { null })
+        }
+        val reapplied = restored.reapply(set)
+        assertFalse(ActiveSetupResolver.resolve(set, reapplied, profileGraph = graph).canStart)
+        val ask = set.copy(optionPolicies = set.optionPolicies.withPolicy(ActiveSetupOptionKey.NTRIP_MOUNTPOINT,
+            SettingsSetOptionPolicy.ASK_EVERY_TIME))
+        val transient = ActiveSetupSelections(ask.id).choose(ask, ActiveSetupOptionKey.NTRIP_MOUNTPOINT, SelectionChoice.temporary(choice))
+        assertTrue(transient.transientChoices.isNotEmpty())
+        assertTrue(ActiveSetupSelections.fromJson(transient.toJson()).transientChoices.isEmpty())
+    }
 }

@@ -13,6 +13,40 @@ import org.robolectric.RuntimeEnvironment
 @RunWith(RobolectricTestRunner::class)
 class ActiveSelectionsStoreTest {
     @Test
+    fun savingDiscoveredStationDoesNotPublishSelectionOrExpireATransientAnswer() {
+        assertTrue(context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE).edit().clear().commit())
+        val store = ProfileStores(context)
+        val caster = NtripCasterProfile("lab-caster", "Lab caster", host = "example.invalid")
+        store.saveNtripCasterProfiles(store.ntripCasterProfiles() + caster)
+        val set = RecordingSettingsSet.builtInRoverNtrip().copy(id = "selection-save-test", isProtected = false,
+            optionPolicies = SettingsSetOptionPolicies.defaults().withPolicy(ActiveSetupOptionKey.NTRIP_MOUNTPOINT,
+                SettingsSetOptionPolicy.ASK_EVERY_TIME))
+        store.saveSettingsSets(store.settingsSets() + set)
+        store.saveSelectedSettingsSetId(set.id)
+        val choice = CorrectionChoice.temporary(StationKey(caster.id, "BASE"), null, null)
+        val selection = store.activeSelections(set).choose(set, ActiveSetupOptionKey.NTRIP_MOUNTPOINT, SelectionChoice.temporary(choice))
+        val revision = store.saveActiveSelections(selection)
+        val before = store.ntripMountpointProfiles().size
+        val reloaded = ProfileStores(context)
+        assertEquals(before, reloaded.ntripMountpointProfiles().size)
+        val location = context.filesDir.resolve("recording-to-protect").path
+        org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry.activate(location)
+        try {
+            val saved = reloaded.saveStation(choice)
+            assertEquals(saved, reloaded.saveStation(choice))
+            assertEquals(before + 1, ProfileStores(context).ntripMountpointProfiles().size)
+            assertEquals(revision, reloaded.selectionRevision(set.id))
+            assertEquals(selection, reloaded.activeSelections(set))
+            assertThrows(StationSaveConflict::class.java) {
+                reloaded.saveStation(CorrectionChoice.temporary(choice.key, 49.2, 16.4))
+            }
+            assertEquals(selection, reloaded.activeSelections(set))
+        } finally {
+            org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry.deactivate(location)
+        }
+    }
+
+    @Test
     fun diagnosticSettingsMigrateAndPersistIndependentlyOfProfiles() {
         val prefs = context.getSharedPreferences("rtkcollector-diagnostics", Context.MODE_PRIVATE)
         assertTrue(prefs.edit().clear().putBoolean("runtimeLoggingEnabled", true).commit())

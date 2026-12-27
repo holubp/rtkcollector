@@ -81,3 +81,6 @@ internal fun CorrectionChoice.matchesSavedPolicy(candidate: NtripMountpointProfi
     return candidateKey == key && candidate.copy(id = source.id, name = source.name,
         mountpoint = source.mountpoint, isProtected = source.isProtected) == source
 }
+
+internal class StationSaveConflict(val savedIds: List<String>) :
+    IllegalArgumentException("Saved profiles for this station differ or are ambiguous. Choose explicitly.")

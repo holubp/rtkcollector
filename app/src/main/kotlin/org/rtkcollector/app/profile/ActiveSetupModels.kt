@@ -73,8 +73,9 @@ data class EffectiveSetupOption(
         get() = applicable && (
             (selectionPresent == false && policy in setOf(SettingsSetOptionPolicy.CHOOSE_ONCE_REMEMBER,
                 SettingsSetOptionPolicy.ASK_EVERY_TIME)) ||
-            (required && dependencyActive && effectiveValueId == null) ||
+            (required && dependencyActive && effectiveValueId == null && selectedChoice?.temporarySource == null) ||
             (selectionPresent == null && selectedChoice?.kind != SelectionChoiceKind.NONE && effectiveValueId == null &&
+                selectedChoice?.temporarySource == null &&
                 policy in setOf(SettingsSetOptionPolicy.CHOOSE_ONCE_REMEMBER, SettingsSetOptionPolicy.ASK_EVERY_TIME))
         )
 
@@ -84,7 +85,7 @@ data class EffectiveSetupOption(
             when (policy) {
                 SettingsSetOptionPolicy.CHOOSE_ONCE_REMEMBER, SettingsSetOptionPolicy.ASK_EVERY_TIME ->
                     selectionPresent == true || effectiveValueId != null || selectedChoice?.kind == SelectionChoiceKind.NONE
-                else -> selectedChoice?.kind == SelectionChoiceKind.NONE && defaultValueId != null ||
+                else -> selectedChoice?.temporarySource != null || selectedChoice?.kind == SelectionChoiceKind.NONE && defaultValueId != null ||
                     effectiveValueId != defaultValueId
             }
 
@@ -102,23 +103,37 @@ data class EffectiveSetupOption(
 
 enum class SelectionProvenance { DEFAULT, LOCKED, ACTIVE, REMEMBERED, TRANSIENT, UNCHOSEN, WORKFLOW_BASELINE }
 
-enum class SelectionChoiceKind { UNCHOSEN, PROFILE, NONE }
+enum class SelectionChoiceKind { UNCHOSEN, PROFILE, NONE, TEMPORARY_SOURCE }
 
-data class SelectionChoice(val kind: SelectionChoiceKind, val profileId: String? = null) {
+data class SelectionChoice(
+    val kind: SelectionChoiceKind,
+    val profileId: String? = null,
+    val temporarySource: NtripMountpointProfile? = null,
+) {
     init {
         require(if (kind == SelectionChoiceKind.PROFILE) !profileId.isNullOrBlank() else profileId == null) {
             "Only a profile choice may contain a nonblank profile ID."
         }
+        require((kind == SelectionChoiceKind.TEMPORARY_SOURCE) == (temporarySource != null)) {
+            "A temporary source choice must contain its source and no profile ID."
+        }
+        temporarySource?.let { CorrectionChoice(StationKey.of(it), null, it) }
     }
 
     companion object {
         fun profile(id: String): SelectionChoice = SelectionChoice(SelectionChoiceKind.PROFILE, id)
         fun none(): SelectionChoice = SelectionChoice(SelectionChoiceKind.NONE)
         fun unchosen(): SelectionChoice = SelectionChoice(SelectionChoiceKind.UNCHOSEN)
+        internal fun temporary(choice: CorrectionChoice): SelectionChoice {
+            require(choice.savedId == null)
+            return SelectionChoice(SelectionChoiceKind.TEMPORARY_SOURCE, temporarySource = choice.source)
+        }
     }
 }
 
-data class UploadSelection(val enabled: Boolean, val profile: SelectionChoice)
+data class UploadSelection(val enabled: Boolean, val profile: SelectionChoice) {
+    init { require(profile.temporarySource == null) { "A temporary correction source cannot be an uploader." } }
+}
 
 data class ActiveSetupSelections(
     val settingsSetId: String,
@@ -131,7 +146,12 @@ data class ActiveSetupSelections(
     val transientAnswerGenerations: Map<ActiveSetupOptionKey, Long> = emptyMap(),
     val transientUploadGeneration: Long? = null,
 ) {
-    init { require(settingsSetId.isNotBlank()) { "Settings set ID is required." } }
+    init {
+        require(settingsSetId.isNotBlank()) { "Settings set ID is required." }
+        require(listOf(rememberedChoices, activeChoices, transientChoices).all { choices ->
+            choices.all { (key, value) -> key == ActiveSetupOptionKey.NTRIP_MOUNTPOINT || value.temporarySource == null }
+        }) { "Temporary correction sources may only be selected for download." }
+    }
 
     internal fun withPublishedChoice(candidate: ActiveSetupSelections, key: ActiveSetupOptionKey): ActiveSetupSelections {
         require(settingsSetId == candidate.settingsSetId) { "Published choice belongs to another settings set." }
@@ -257,10 +277,14 @@ data class ActiveSetupSelections(
 }
 
 private fun SelectionChoice.toJson(): JSONObject = JSONObject().put("kind", kind.name)
-    .apply { profileId?.let { put("profileId", it) } }
+    .apply {
+        profileId?.let { put("profileId", it) }
+        temporarySource?.let { put("temporarySource", it.toJson()) }
+    }
 
 private fun JSONObject.toSelectionChoice(): SelectionChoice = SelectionChoice(
     SelectionChoiceKind.valueOf(getString("kind")), optString("profileId").takeIf(String::isNotBlank),
+    optJSONObject("temporarySource")?.let(NtripMountpointProfile::fromJson),
 )
 
 private fun Map<ActiveSetupOptionKey, SelectionChoice>.toJson(): JSONObject = JSONObject().also { json ->

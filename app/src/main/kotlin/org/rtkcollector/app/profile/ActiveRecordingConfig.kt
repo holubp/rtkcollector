@@ -167,7 +167,7 @@ data class ActiveRecordingConfig(
             require(setup.canStart) { setup.messages.joinToString(" ") { it.message } }
             val profiles = checkNotNull(setup.resolvedProfiles)
             val projected = setup.projectSettingsSet(settingsSet, profileGraph::referenceFor)
-            return fromResolvedProfiles(
+            val config = fromResolvedProfiles(
                 settingsSet = projected,
                 commandProfile = checkNotNull(profiles.command),
                 usbBaudProfile = checkNotNull(profiles.usbBaud),
@@ -183,6 +183,11 @@ data class ActiveRecordingConfig(
                 hasAcceptedBaseCoordinate = profiles.baseCoordinate != null,
                 passwordLookup = passwordLookup,
                 rtklibFileFormat = rtklibFileFormat,
+            )
+            val temporary = setup.option(ActiveSetupOptionKey.NTRIP_MOUNTPOINT)
+                .takeIf { it.dependencyActive }?.selectedChoice?.temporarySource
+            return if (temporary == null) config else config.copy(
+                ntrip = config.ntrip.copy(sourceProfileId = null, temporaryChoiceId = temporary.id),
             )
         }
 
@@ -456,6 +461,7 @@ data class ActiveNtripConfig(
     val sourceProfileId: String? = null,
     val ggaUploadPolicy: String = "",
     val protocolPolicy: String = "NTRIP_V2_PREFERRED_WITH_COMPATIBILITY",
+    val temporaryChoiceId: String? = null,
 ) {
     val isConfigured: Boolean get() = host.isNotBlank() && mountpoint.isNotBlank()
 

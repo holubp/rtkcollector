@@ -585,6 +585,11 @@ private fun remapImportedNtripGraph(
     val settingsSets = backup.settingsSets.map(::remapSettingsSet)
 
     fun remapChoice(key: ActiveSetupOptionKey, choice: SelectionChoice): SelectionChoice {
+        choice.temporarySource?.let { source ->
+            val owner = casterIdMap[source.casterProfileId] ?: source.casterProfileId
+            val temporary = CorrectionChoice(StationKey.of(source), null, source).remapCaster(owner)
+            return SelectionChoice.temporary(temporary)
+        }
         if (choice.kind != SelectionChoiceKind.PROFILE) return choice
         val oldId = requireNotNull(choice.profileId)
         val remapped = when (key) {

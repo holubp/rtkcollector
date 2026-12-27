@@ -186,7 +186,9 @@ data class ActiveSetupProfileGraph(
         }
         val command = lookup(ActiveSetupOptionKey.RECEIVER_COMMAND, commandProfiles, CommandProfile::id)
         val baud = lookup(ActiveSetupOptionKey.USB_BAUD, usbBaudProfiles, UsbBaudProfile::id)
-        val source = lookup(ActiveSetupOptionKey.NTRIP_MOUNTPOINT, ntripMountpointProfiles, NtripMountpointProfile::id)
+        val sourceOption = setup.option(ActiveSetupOptionKey.NTRIP_MOUNTPOINT)
+        val temporarySource = sourceOption.selectedChoice?.temporarySource.takeIf { sourceOption.dependencyActive }
+        val source = temporarySource ?: lookup(ActiveSetupOptionKey.NTRIP_MOUNTPOINT, ntripMountpointProfiles, NtripMountpointProfile::id)
         val upload = lookup(ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD, ntripCasterUploadProfiles, NtripCasterUploadProfile::id)
         val rtklib = lookup(ActiveSetupOptionKey.RTKLIB, rtklibProfiles, RtklibProfile::id)
         val solution = lookup(ActiveSetupOptionKey.SOLUTION_POLICY, solutionPolicyProfiles, SolutionPolicyProfile::id)

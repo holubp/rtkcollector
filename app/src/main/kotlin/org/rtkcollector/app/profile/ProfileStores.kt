@@ -430,6 +430,40 @@ class ProfileStores(context: Context) {
             encode = NtripMountpointProfile::toJson,
         )
 
+    internal fun saveStation(choice: CorrectionChoice, allowSeparateProfile: Boolean = false): String {
+        val result = withRecoveredConfiguration {
+            val graph = storedProfileGraphSnapshot()
+            try {
+                val caster = graph.ntripCasterProfiles.singleOrNull { it.id == choice.key.casterId }
+                    ?: throw IllegalArgumentException("The selected caster no longer exists.")
+                val restriction = graph.settingsSets.firstOrNull { it.id == selectedSettingsSetId() }
+                    ?.correctionCasterRestrictionRef()?.id
+                val source = resolveChoice(choice, caster, restriction)
+                val existing = graph.ntripMountpointProfiles
+                if (choice.savedId != null) {
+                    require(existing.singleOrNull { it.id == choice.savedId }?.let(choice::matchesSavedPolicy) == true) {
+                        "The selected saved station has changed."
+                    }
+                    return@withRecoveredConfiguration Result.success(choice.savedId)
+                }
+                val exact = existing.filter(choice::matchesSavedPolicy)
+                if (exact.size == 1) return@withRecoveredConfiguration Result.success(exact.single().id)
+                val related = existing.filter { runCatching { StationKey.of(it) }.getOrNull() == choice.key }
+                if (related.isNotEmpty() && !allowSeparateProfile) throw StationSaveConflict(related.map { it.id })
+                val saved = source.copyProfile("source-${java.util.UUID.randomUUID()}", source.name)
+                // This append changes no existing owner or active selection. Do not increment selection revisions.
+                journal.publish(mapOf("ntripMountpointProfiles" to
+                    profileJson(existing + saved, NtripMountpointProfile::toJson))) {}
+                Result.success(saved.id)
+            } catch (recovery: GraphRecoveryException) {
+                throw recovery
+            } catch (failure: Exception) {
+                Result.failure(failure)
+            }
+        }
+        return result.getOrThrow()
+    }
+
     fun saveNtripMountpointProfiles(profiles: List<NtripMountpointProfile>) =
         writeProfiles(
             "ntripMountpointProfiles",

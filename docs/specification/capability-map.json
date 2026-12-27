@@ -2976,7 +2976,6 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/RtklibSessionPostprocessor.kt",
           "requirement_ids": [
-            "WF-SOLUTION-001",
             "WF-SOLUTION-001"
           ]
         },

@@ -1219,6 +1219,94 @@ def test_native_result_resets_copied_accuracy_before_assigning_current_covarianc
         assert update.index(f"result->{field}.clear();") < update.index(f"result->{field} =")
 
 
+@pytest.mark.parametrize("case", ["utc", "enu"])
+def test_native_solution_projection_uses_pinned_rtklib(tmp_path, case):
+    """Run the actual bridge projection against RTKLIB's time and coordinate math."""
+    src = _pinned_native_sources()
+    cc = shutil.which("clang") or shutil.which("cc")
+    cxx = shutil.which("clang++") or shutil.which("c++")
+    assert cc and cxx, "C and C++ compilers are required"
+    bridge = _bridge()
+    source = textwrap.dedent(r"""
+        #include <cassert>
+        #include <cmath>
+        #include <limits>
+        #include <sstream>
+        #include <string>
+        #include "rtklib.h"
+    """)
+    if case == "utc":
+        if "static long long mock_time_millis(" in bridge:
+            source += _c_function(bridge, "static long long mock_time_millis(")
+        source += _c_function(bridge, "static long long solution_time_millis(")
+        source += textwrap.dedent(r"""
+            int main() {
+                const double modern[] = {2026, 12, 27, 0, 0, 0.125};
+                const double older[] = {2016, 1, 1, 0, 0, 0.375};
+                const double rollover[] = {2026, 12, 26, 23, 59, 59.9998};
+                sol_t sol{};
+                assert(solution_time_millis(&sol) == 0);
+                sol.time = utc2gpst(epoch2time(modern));
+                assert(solution_time_millis(&sol) == 1798329600125LL);
+                sol.time = utc2gpst(epoch2time(older));
+                assert(solution_time_millis(&sol) == 1451606400375LL);
+                sol.time = utc2gpst(epoch2time(rollover));
+                assert(solution_time_millis(&sol) == 1798329600000LL);
+            }
+        """)
+    else:
+        source += _c_function(bridge, "static std::string double_to_string(")
+        if "static bool local_accuracy(" in bridge:
+            source += _c_function(bridge, "static bool local_accuracy(")
+        update = _c_function(bridge, "static void update_result_from_server(")
+        projection = update[update.index("    result->h_acc_m.clear();"):]
+        source += textwrap.dedent(r"""
+            struct Accuracy { std::string h_acc_m, v_acc_m; };
+            static void calculate(const sol_t &sol, const double *pos, Accuracy *result) {
+                (void)pos;
+        """) + projection
+        source += textwrap.dedent(r"""
+            int main() {
+                Accuracy result{"old-h", "old-v"};
+                sol_t sol{};
+                const double equator[] = {0, 0, 0};
+                sol.qr[0] = 4;
+                sol.qr[1] = 9;
+                sol.qr[2] = 16;
+                calculate(sol, equator, &result);
+                assert(std::fabs(std::stod(result.h_acc_m) - 5) < 1e-9);
+                assert(std::fabs(std::stod(result.v_acc_m) - 2) < 1e-9);
+                const double rotated[] = {0, PI / 4, 0};
+                sol.qr[3] = 2;
+                calculate(sol, rotated, &result);
+                assert(std::fabs(std::stod(result.h_acc_m) - std::sqrt(20.5)) < 1e-9);
+                assert(std::fabs(std::stod(result.v_acc_m) - std::sqrt(8.5)) < 1e-9);
+                sol.qr[3] = 7; // Not positive semidefinite.
+                calculate(sol, rotated, &result);
+                assert(result.h_acc_m.empty() && result.v_acc_m.empty());
+                sol.qr[3] = std::numeric_limits<float>::quiet_NaN();
+                calculate(sol, rotated, &result);
+                assert(result.h_acc_m.empty() && result.v_acc_m.empty());
+                sol.qr[3] = 0;
+                calculate(sol, equator, &result);
+                assert(!result.h_acc_m.empty() && !result.v_acc_m.empty());
+                sol = sol_t{};
+                calculate(sol, equator, &result);
+                assert(result.h_acc_m.empty() && result.v_acc_m.empty());
+            }
+        """)
+    fixture = tmp_path / "projection.cpp"
+    fixture.write_text(source, encoding="utf-8")
+    upstream = tmp_path / "rtkcmn.o"
+    binary = tmp_path / "projection"
+    subprocess.run([cc, "-O1", "-ffunction-sections", "-fdata-sections", "-I", str(src),
+                    "-c", str(src / "rtkcmn.c"), "-o", str(upstream)], check=True, timeout=60)
+    subprocess.run([cxx, "-std=c++17", "-I", str(src), str(fixture), str(upstream),
+                    "-Wl,--gc-sections", "-pthread", "-lm", "-o", str(binary)], check=True, timeout=60)
+    result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.parametrize("line_ending", [b"\n", b"\r\n"], ids=["LF", "Windows-CRLF"])
 def test_mock_stream_cmake_observes_ring_inside_original_write_lock(tmp_path, line_ending):
     cmake = shutil.which("cmake")

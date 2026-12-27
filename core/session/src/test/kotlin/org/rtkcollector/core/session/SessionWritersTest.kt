@@ -150,6 +150,25 @@ class SessionWritersTest {
     }
 
     @Test
+    fun `solution only never opens observation storage and still records commands`() {
+        val opened = mutableMapOf<String, CloseProbe>()
+        val files = setOf(
+            SessionArtifactFile.TX_TO_RECEIVER_RAW,
+            SessionArtifactFile.EVENTS_JSONL,
+            SessionArtifactFile.RTKLIB_SOLUTION_POS,
+        )
+        val plan = SessionFilePlan(files)
+        SessionWriters.openAppendForRecovery(tempDir, filePlan = plan) { path ->
+            CloseProbe().also { opened[path.fileName.toString()] = it }
+        }.use { writers ->
+            writers.appendTxToReceiver(byteArrayOf(21, 22))
+            writers.appendRtklibSolutionPos("accepted position\n")
+        }
+        assertEquals(files.map { it.fileName }.toSet(), opened.keys)
+        assertArrayEquals(byteArrayOf(21, 22), opened.getValue("tx-to-receiver.raw").toByteArray())
+    }
+
+    @Test
     fun `essential event flush is independent of raw flush`() {
         // Inject buffering so the test detects any cross-stream flush even with direct RX writes.
         SessionWriters.openAppendForRecovery(tempDir) { Files.newOutputStream(it).buffered() }.use { writers ->

@@ -115,6 +115,40 @@ jobs:
             **/build/reports/tests/**
           if-no-files-found: error
 
+      - name: Upload native Compose visual evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rc20-native-visual-${{ inputs.source_sha || github.sha }}
+          path: app/build/reports/rc20-visual/
+          if-no-files-found: warn
+
+  visual-reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Provision isolated browser
+        run: |
+          python3 -m venv "$RUNNER_TEMP/rc20-visual"
+          "$RUNNER_TEMP/rc20-visual/bin/pip" install --disable-pip-version-check playwright==1.51.0
+          "$RUNNER_TEMP/rc20-visual/bin/playwright" install --with-deps chromium
+
+      - name: Capture the approved browser fixtures
+        run: |
+          "$RUNNER_TEMP/rc20-visual/bin/python" tools/capture_rc20_visual_reference.py "$RUNNER_TEMP/rc20-reference"
+
+      - name: Upload browser visual evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rc20-browser-visual-${{ inputs.source_sha || github.sha }}
+          path: ${{ runner.temp }}/rc20-reference/
+          if-no-files-found: error
+
   native:
     runs-on: ubuntu-latest
     steps:
@@ -292,7 +326,7 @@ jobs:
 
   build:
     if: always()
-    needs: [kotlin-tests, assurance, native, release-variant, debug-apk]
+    needs: [kotlin-tests, assurance, native, release-variant, debug-apk, visual-reference]
     runs-on: ubuntu-latest
     outputs:
       qualified_sha: ${{ steps.qualified.outputs.sha }}
@@ -300,7 +334,7 @@ jobs:
       - name: Require every validation job to pass
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: test "$RESULTS" = "success success success success success"
+        run: test "$RESULTS" = "success success success success success success"
       - name: Identify qualified source
         id: qualified
         env:

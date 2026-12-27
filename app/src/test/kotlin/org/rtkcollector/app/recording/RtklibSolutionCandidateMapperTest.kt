@@ -10,6 +10,20 @@ import org.rtkcollector.core.solution.SolutionEngine
 
 class RtklibSolutionCandidateMapperTest {
     @Test
+    fun `rtklib display preserves the UTC epoch and leaves missing uncertainty missing`() {
+        val timestamp = 1_798_329_600_125L
+        val candidate = requireNotNull(
+            RtklibSolutionCandidateMapper.toCandidate(
+                RtklibSolutionSnapshot(RtklibFixClass.RTK_FLOAT, timestamp, 50.0, 14.0),
+                receiverFamily = "ublox-m8t",
+            ),
+        )
+        assertEquals(timestamp, candidate.updatedAtMillis)
+        assertNull(candidate.horizontalAccuracyM)
+        assertNull(candidate.verticalAccuracyM)
+    }
+
+    @Test
     fun `rtklib fixed solution becomes realtime solution candidate`() {
         val candidate = requireNotNull(
             RtklibSolutionCandidateMapper.toCandidate(

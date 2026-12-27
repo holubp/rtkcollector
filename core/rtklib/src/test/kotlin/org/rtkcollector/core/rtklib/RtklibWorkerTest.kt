@@ -15,6 +15,39 @@ import org.rtkcollector.core.workflow.WorkflowExamples
 
 class RtklibWorkerTest {
     @Test
+    fun `native UTC serves GGA and mock while native GPST serves synthetic POS`() {
+        val utc = 1_798_329_600_125L
+        val gps = utc + 18_000L
+        val api = object : FakeNativeApi() {
+            override fun feed(handle: Long, streamKind: Int, bytes: ByteArray) =
+                Array(20) { "" }.apply {
+                    this[0] = "RUNNING"
+                    this[5] = "RTK_FIXED"
+                    this[6] = utc.toString()
+                    this[7] = "50"
+                    this[8] = "14"
+                    this[16] = "7"
+                    this[17] = gps.toString()
+                    this[18] = utc.toString()
+                    this[19] = gps.toString()
+                }
+        }
+        RtklibNativeBridge(loadLibrary = {}, nativeApi = api).create().use { backend ->
+            assertTrue(backend.start(validConfig()).started)
+            val native = backend.feed(RtklibInputChunk(RtklibInputStreamKind.ROVER, byteArrayOf(1), 0))
+            val solution = requireNotNull(native.solution)
+            assertEquals(utc, solution.timestampMillis)
+            assertEquals(RtklibMockProvenance(7, gps, utc), solution.mockProvenance)
+            assertNull(solution.horizontalAccuracyM)
+            assertNull(solution.verticalAccuracyM)
+
+            val synthesized = RtklibSolutionOutputSynthesizer.withSyntheticOutputsIfNeeded(native, true, true)
+            assertEquals("000000.125", synthesized.nmeaLines.single().split(',')[1])
+            assertTrue(synthesized.posLines.single().startsWith("2026/12/27 00:00:18.125 "))
+        }
+    }
+
+    @Test
     fun `native provenance is additional and complete or absent`() {
         val api = object : FakeNativeApi() {
             var receivedGeneration: Long? = null

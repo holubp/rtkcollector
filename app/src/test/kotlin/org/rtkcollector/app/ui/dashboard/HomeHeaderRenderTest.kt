@@ -31,7 +31,8 @@ class HomeHeaderRenderTest {
         val flags = mutableStateOf(Triple(false, false, false))
         val fixedMock = base.copy(status = base.status.copy(fixedMockGps = true),
             mockGps = base.mockGps.copy(enabled = true, rateHz = 10, changePending = true))
-        ComposeRenderFixture(compose).capture("home-header", 320, 180, dark = true, fontScale = 1.5f) {
+        val fixture = ComposeRenderFixture(compose) { compose.activity.findViewById(android.R.id.content) }
+        fixture.capture("home-header", 320, 180, dark = true, fontScale = 1.5f) {
             val (recording, starting, present) = flags.value
             HomeHeader(fixedMock.copy(isRecording = recording), starting, present, {}, {})
         }

@@ -48,7 +48,8 @@ class ReorderControlsTest {
 
     @Test
     fun fixtureRendersNonBlankNativePixels() {
-        val bitmap = ComposeRenderFixture(compose).capture("render-sanity", 300, 180, false, 1f) { Text("Rendered") }
+        val fixture = ComposeRenderFixture(compose) { compose.activity.findViewById(android.R.id.content) }
+        val bitmap = fixture.capture("render-sanity", 300, 180, false, 1f) { Text("Rendered") }
         assertEquals(300, bitmap.width)
         assertEquals(180, bitmap.height)
         val background = bitmap.getPixel(bitmap.width - 1, bitmap.height - 1)

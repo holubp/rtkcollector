@@ -133,6 +133,9 @@ data class NtripSourcetableResult(
 )
 
 object NtripSourcetableParser {
+    fun stations(sourcetableText: String): List<StationRow> =
+        parseStationRows(sourcetableText)
+
     fun mountpoints(sourcetableText: String): List<String> {
         val seen = linkedSetOf<String>()
         sourcetableText.lineSequence()

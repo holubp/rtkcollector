@@ -1,5 +1,6 @@
 package org.rtkcollector.core.correction
 
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.IOException
@@ -9,6 +10,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -146,38 +148,140 @@ class NtripSourcetableClient(
     private val request: NtripSourcetableRequest,
     private val connector: NtripSocketConnector = JavaNtripSocketConnector(),
 ) {
+    private val cancelled = AtomicBoolean(false)
+    private val active = AtomicReference<NtripSocket?>()
+
+    fun cancel() {
+        cancelled.set(true)
+        runCatching { active.get()?.close() }
+    }
+
     fun fetch(): NtripSourcetableResult {
         try {
-            val socket = connector.connect(request.policy)
-            return socket.use {
-                socket.output.write(request.render().toByteArray(Charsets.US_ASCII))
-                socket.output.flush()
-                val rawText = socket.input.readSourcetableBytes(MAX_SOURCETABLE_BYTES).toString(Charsets.ISO_8859_1)
-                NtripSourcetableResult(
-                    mountpoints = NtripSourcetableParser.mountpoints(rawText),
-                    rawText = rawText,
-                )
+            check(!cancelled.get()) { "Sourcetable request cancelled" }
+            return connector.connect(request.policy).use { socket ->
+                check(active.compareAndSet(null, socket)) { "Sourcetable request already running" }
+                try {
+                    check(!cancelled.get()) { "Sourcetable request cancelled" }
+                    socket.output.write(request.render().toByteArray(Charsets.US_ASCII))
+                    socket.output.flush()
+                    val rawText = readTable(BufferedInputStream(BoundedSourcetableInput(socket.input)))
+                    check(!cancelled.get()) { "Sourcetable request cancelled" }
+                    NtripSourcetableResult(NtripSourcetableParser.mountpoints(rawText), rawText)
+                } finally {
+                    active.compareAndSet(socket, null)
+                }
             }
         } catch (exception: Exception) {
-            throw IOException(ntripTlsFailureMessage(exception) ?: "NTRIP sourcetable fetch failed", exception)
+            throw IOException(
+                if (cancelled.get()) "NTRIP sourcetable request cancelled"
+                else ntripTlsFailureMessage(exception) ?: "NTRIP sourcetable fetch failed or was incomplete",
+                exception,
+            )
         }
     }
 
-    private fun InputStream.readSourcetableBytes(maxBytes: Int): ByteArray {
-        val output = ByteArrayOutputStream()
-        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-        while (output.size() < maxBytes) {
-            val count = read(buffer, 0, minOf(buffer.size, maxBytes - output.size()))
-            if (count == -1) break
-            output.write(buffer, 0, count)
-            if (output.toString(Charsets.ISO_8859_1.name()).contains("ENDSOURCETABLE", ignoreCase = true)) break
+    private fun readTable(input: InputStream): String {
+        val status = input.tableLine(MAX_HEADER_BYTES)?.trim()?.split(Regex("[ \\t]+")).orEmpty()
+        val classic = status.firstOrNull().equals("SOURCETABLE", ignoreCase = true)
+        check(status.getOrNull(1) == "200" && (classic || status.first() in setOf("HTTP/1.0", "HTTP/1.1"))) {
+            "Caster did not return a successful sourcetable status"
         }
-        return output.toByteArray()
+        val framing = mutableMapOf<String, String>()
+        var headerBytes = status.sumOf(String::length) + status.size + 2
+        var firstRow: String? = null
+        while (true) {
+            val line = input.tableLine(MAX_HEADER_BYTES - headerBytes) ?: error("Incomplete sourcetable headers")
+            if (line.isEmpty()) break
+            // Some Rev1 casters place the first table row directly after the status line.
+            if (classic && (line.substringBefore(';').uppercase(java.util.Locale.ROOT) in setOf("STR", "CAS", "NET") ||
+                        line.isTableEnd())) {
+                firstRow = line
+                break
+            }
+            val separator = line.indexOf(':')
+            check(separator > 0) { "Invalid sourcetable header" }
+            val name = line.substring(0, separator).trim().lowercase(java.util.Locale.ROOT)
+            if (name == "content-length" || name == "transfer-encoding") {
+                check(framing.put(name, line.substring(separator + 1).trim()) == null) {
+                    "Duplicate sourcetable framing header"
+                }
+            }
+            headerBytes += line.length + 2
+        }
+
+        val transfer = framing["transfer-encoding"]
+        val length = framing["content-length"]
+        val body = when {
+            transfer != null -> {
+                check(firstRow == null && length == null && transfer.equals("chunked", ignoreCase = true)) {
+                    "Unsupported sourcetable transfer encoding"
+                }
+                val output = ByteArrayOutputStream()
+                streamNtripChunks(input, cancelled::get, requireTerminator = true) { output.write(it) }
+                output.toString(Charsets.ISO_8859_1.name())
+            }
+            length != null -> {
+                val count = length.toIntOrNull()?.takeIf { it in 0..MAX_SOURCETABLE_BYTES && length.all(Char::isDigit) }
+                    ?: error("Invalid sourcetable content length")
+                check(firstRow == null) { "Invalid framed sourcetable" }
+                val bytes = ByteArray(count)
+                var index = 0
+                while (index < bytes.size) {
+                    val read = input.read(bytes, index, bytes.size - index)
+                    check(read > 0) { "Sourcetable ended before declared content length" }
+                    index += read
+                }
+                bytes.toString(Charsets.ISO_8859_1)
+            }
+            else -> buildString {
+                var line = firstRow ?: input.tableLine(MAX_SOURCETABLE_BYTES)
+                while (line != null && !cancelled.get()) {
+                    appendLine(line)
+                    if (line.isTableEnd()) break
+                    line = input.tableLine(MAX_SOURCETABLE_BYTES)
+                }
+            }
+        }
+        check(body.lineSequence().lastOrNull { it.isNotBlank() }?.isTableEnd() == true) {
+            "Sourcetable terminator is missing"
+        }
+        return body
     }
 
     private companion object {
         const val MAX_SOURCETABLE_BYTES = 1024 * 1024
-        const val DEFAULT_BUFFER_SIZE = 4096
+        const val MAX_HEADER_BYTES = 64 * 1024
+
+        fun String.isTableEnd() = trim().equals("ENDSOURCETABLE", ignoreCase = true)
+
+        fun InputStream.tableLine(limit: Int): String? {
+            val bytes = ByteArrayOutputStream()
+            while (true) {
+                val byte = read()
+                if (byte < 0 && bytes.size() == 0) return null
+                if (byte < 0 || byte == '\n'.code) {
+                    return bytes.toString(Charsets.ISO_8859_1.name()).removeSuffix("\r")
+                }
+                check(bytes.size() < limit) { "Sourcetable line exceeds the limit" }
+                bytes.write(byte)
+            }
+        }
+
+        class BoundedSourcetableInput(private val input: InputStream) : InputStream() {
+            private var remaining = MAX_SOURCETABLE_BYTES
+
+            override fun read(): Int {
+                check(remaining > 0) { "Sourcetable exceeds 1 MiB" }
+                return input.read().also { if (it >= 0) remaining-- }
+            }
+
+            override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+                if (length == 0) return 0
+                check(remaining > 0) { "Sourcetable exceeds 1 MiB" }
+                return input.read(bytes, offset, minOf(remaining, length)).also { if (it > 0) remaining -= it }
+            }
+        }
     }
 }
 
@@ -590,91 +694,7 @@ class NtripClient(
         onRtcmBytes: (ByteArray) -> Unit,
     ): Long {
         require(initialPayload.isEmpty()) { "Chunked NTRIP response unexpectedly included payload bytes with headers." }
-        var bytesRead = 0L
-        while (!cancelled.get()) {
-            val sizeLine = input.readAsciiLine(MAX_CHUNK_METADATA_LINE_BYTES) ?: break
-            val sizeText = sizeLine
-                .substringBefore(';')
-                .trim()
-            require(sizeText.isNotEmpty() && sizeText.all { it.digitToIntOrNull(radix = 16) != null }) {
-                "Invalid chunk size in NTRIP stream"
-            }
-            val chunkSize = sizeText.toLongOrNull(radix = 16)
-                ?: error("Invalid chunk size in NTRIP stream")
-            if (chunkSize == 0L) {
-                input.discardChunkTrailers()
-                break
-            }
-            bytesRead += input.readChunkPayload(chunkSize, onRtcmBytes)
-            if (cancelled.get()) break
-            input.expectCrLf()
-        }
-        return bytesRead
-    }
-
-    private fun InputStream.readAsciiLine(maxBytes: Int): String? {
-        val line = ByteArrayOutputStream()
-        var previous = -1
-        var bytesRead = 0
-        while (true) {
-            val next = read()
-            if (next == -1) {
-                if (line.size() == 0 && previous == -1) return null
-                error("NTRIP chunk metadata line ended unexpectedly")
-            }
-            bytesRead++
-            if (bytesRead > maxBytes) error("NTRIP chunk metadata line exceeds the configured limit")
-            if (previous == '\r'.code && next == '\n'.code) {
-                val bytes = line.toByteArray()
-                return bytes.copyOf(bytes.size - 1).toString(Charsets.US_ASCII)
-            }
-            line.write(next)
-            previous = next
-        }
-    }
-
-    private fun InputStream.discardChunkTrailers() {
-        var totalBytes = 0
-        while (true) {
-            val line = readAsciiLine(MAX_CHUNK_METADATA_LINE_BYTES)
-                ?: error("NTRIP chunk trailers ended unexpectedly")
-            totalBytes += line.toByteArray(Charsets.US_ASCII).size + CRLF.size
-            if (totalBytes > MAX_CHUNK_TRAILERS_BYTES) {
-                error("NTRIP chunk trailers exceed the configured limit")
-            }
-            if (line.isEmpty()) return
-        }
-    }
-
-    private fun InputStream.readChunkPayload(
-        byteCount: Long,
-        onRtcmBytes: (ByteArray) -> Unit,
-    ): Long {
-        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-        var remaining = byteCount
-        var bytesRead = 0L
-        while (remaining > 0 && !cancelled.get()) {
-            var count = read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
-            if (count == -1) {
-                error("NTRIP chunk payload ended unexpectedly")
-            }
-            if (count == 0) {
-                val next = read()
-                if (next == -1) error("NTRIP chunk payload ended unexpectedly")
-                buffer[0] = next.toByte()
-                count = 1
-            }
-            onRtcmBytes(buffer.copyOf(count))
-            remaining -= count
-            bytesRead += count
-        }
-        return bytesRead
-    }
-
-    private fun InputStream.expectCrLf() {
-        val cr = read()
-        val lf = read()
-        require(cr == '\r'.code && lf == '\n'.code) { "NTRIP chunk was not terminated with CR/LF." }
+        return streamNtripChunks(input, cancelled::get, requireTerminator = false, onRtcmBytes)
     }
 
     private fun stoppedBeforeConnection(): NtripConnectionResult.Failure =
@@ -738,7 +758,104 @@ class NtripClient(
         val HEADER_TERMINATOR = byteArrayOf('\r'.code.toByte(), '\n'.code.toByte(), '\r'.code.toByte(), '\n'.code.toByte())
         const val DEFAULT_BUFFER_SIZE = 4096
         const val MAX_HEADER_BYTES = 64 * 1024
-        const val MAX_CHUNK_METADATA_LINE_BYTES = 8 * 1024
-        const val MAX_CHUNK_TRAILERS_BYTES = 64 * 1024
     }
 }
+
+private fun streamNtripChunks(
+    input: InputStream,
+    cancelled: () -> Boolean,
+    requireTerminator: Boolean,
+    onRtcmBytes: (ByteArray) -> Unit,
+): Long {
+    val buffer = ByteArray(4096)
+    var bytesRead = 0L
+    while (!cancelled()) {
+        val sizeLine = input.readAsciiLine(MAX_CHUNK_METADATA_LINE_BYTES)
+        ?: if (requireTerminator) error("NTRIP chunk body ended before its terminator") else break
+        val sizeText = sizeLine
+            .substringBefore(';')
+            .trim()
+        require(sizeText.isNotEmpty() && sizeText.all { it.digitToIntOrNull(radix = 16) != null }) {
+            "Invalid chunk size in NTRIP stream"
+        }
+        val chunkSize = sizeText.toLongOrNull(radix = 16)
+            ?: error("Invalid chunk size in NTRIP stream")
+        if (chunkSize == 0L) {
+            input.discardChunkTrailers()
+            break
+        }
+        bytesRead += input.readChunkPayload(chunkSize, buffer, cancelled, onRtcmBytes)
+        if (cancelled()) break
+        input.expectCrLf()
+    }
+    return bytesRead
+}
+
+private fun InputStream.readAsciiLine(maxBytes: Int): String? {
+    val line = ByteArrayOutputStream()
+    var previous = -1
+    var bytesRead = 0
+    while (true) {
+        val next = read()
+        if (next == -1) {
+            if (line.size() == 0 && previous == -1) return null
+            error("NTRIP chunk metadata line ended unexpectedly")
+        }
+        bytesRead++
+        if (bytesRead > maxBytes) error("NTRIP chunk metadata line exceeds the configured limit")
+        if (previous == '\r'.code && next == '\n'.code) {
+            val bytes = line.toByteArray()
+            return bytes.copyOf(bytes.size - 1).toString(Charsets.US_ASCII)
+        }
+        line.write(next)
+        previous = next
+    }
+}
+
+private fun InputStream.discardChunkTrailers() {
+    var totalBytes = 0
+    while (true) {
+        val line = readAsciiLine(MAX_CHUNK_METADATA_LINE_BYTES)
+            ?: error("NTRIP chunk trailers ended unexpectedly")
+        totalBytes += line.toByteArray(Charsets.US_ASCII).size + 2
+        if (totalBytes > MAX_CHUNK_TRAILERS_BYTES) {
+            error("NTRIP chunk trailers exceed the configured limit")
+        }
+        if (line.isEmpty()) return
+    }
+}
+
+private fun InputStream.readChunkPayload(
+    byteCount: Long,
+    buffer: ByteArray,
+    cancelled: () -> Boolean,
+    onRtcmBytes: (ByteArray) -> Unit,
+): Long {
+    var remaining = byteCount
+    var bytesRead = 0L
+    while (remaining > 0 && !cancelled()) {
+        var count = read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+        if (count == -1) {
+            error("NTRIP chunk payload ended unexpectedly")
+        }
+        if (count == 0) {
+            val next = read()
+            if (next == -1) error("NTRIP chunk payload ended unexpectedly")
+            buffer[0] = next.toByte()
+            count = 1
+        }
+        onRtcmBytes(buffer.copyOf(count))
+        remaining -= count
+        bytesRead += count
+    }
+    return bytesRead
+}
+
+private fun InputStream.expectCrLf() {
+    val cr = read()
+    val lf = read()
+    require(cr == '\r'.code && lf == '\n'.code) { "NTRIP chunk was not terminated with CR/LF." }
+}
+
+private const val MAX_CHUNK_METADATA_LINE_BYTES = 8 * 1024
+private const val MAX_CHUNK_TRAILERS_BYTES = 64 * 1024

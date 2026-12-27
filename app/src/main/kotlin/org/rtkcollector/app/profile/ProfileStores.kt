@@ -32,11 +32,13 @@ class ProfileStores(context: Context) {
     private val ownerSecrets by lazy { NtripSecretStore(applicationContext) }
     private val preferences = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
     private val coordinatePreferences = context.getSharedPreferences("accepted-base-coordinates", Context.MODE_PRIVATE)
-    private val journal = ProfileGraphJournal(
+    private val orderPersistence = DisplayOrderPersistence(applicationContext.filesDir.resolve("display-orders.json").toPath(),
+        legacyOrder = { preferences.getString(DISPLAY_ORDERS_KEY, null) })
+    private val journal = ProfileGraphJournal(GraphWithDisplayOrders(
         NamespacedPreferenceCommitTarget(
             SharedPreferencesCommitTarget(preferences),
             SharedPreferencesCommitTarget(coordinatePreferences),
-        ), preferences,
+        ), orderPersistence), preferences,
     )
 
     fun requireConfigurationRecovered() = synchronized(CONFIGURATION_LOCK) {
@@ -54,11 +56,75 @@ class ProfileStores(context: Context) {
     }
 
     fun displayOrders(): Map<DisplayFamily, List<String>> = withRecoveredConfiguration {
-        readDisplayOrders()
+        runCatching { readDisplayOrders() }.getOrDefault(emptyMap())
     }
 
     private fun readDisplayOrders(): Map<DisplayFamily, List<String>> =
-        JSONObject(preferences.getString(DISPLAY_ORDERS_KEY, null) ?: "{}").readDisplayOrders()
+        JSONObject(orderPersistence.allValues()[DISPLAY_ORDERS_KEY] ?: "{}").readDisplayOrders()
+
+    private fun readDisplayOrderRevisions(): Map<DisplayFamily, Long> =
+        JSONObject(orderPersistence.allValues()[DISPLAY_ORDER_REVISIONS_KEY] ?: "{}").let { values ->
+            values.keys().asSequence().associate { key ->
+                DisplayFamily.valueOf(key) to values.getLong(key).also { require(it >= 0) }
+            }
+        }
+
+    internal fun displayOrderDraft(family: DisplayFamily, scope: OrderViewScope): OrderDraft? = withRecoveredConfiguration {
+        val saved = runCatching { readDisplayOrders() to readDisplayOrderRevisions() }.getOrNull()
+            ?: return@withRecoveredConfiguration null
+        currentOrderDraft(storedProfileGraphSnapshot(), family, scope, saved.first, saved.second)
+    }
+
+    internal fun saveDisplayOrder(draft: OrderDraft, ids: List<String>): Boolean = withRecoveredConfiguration {
+        val saved = runCatching { readDisplayOrders() to readDisplayOrderRevisions() }.getOrNull()
+            ?: return@withRecoveredConfiguration false
+        val graph = storedProfileGraphSnapshot()
+        val current = currentOrderDraft(graph, draft.family, draft.scope, saved.first, saved.second)
+        if (draft != current) return@withRecoveredConfiguration false
+        val merged = runCatching { current.merge(ids) }.getOrNull() ?: return@withRecoveredConfiguration false
+        if (current.full == merged) return@withRecoveredConfiguration true
+        val order = saved.first + (draft.family to merged)
+        val revisions = saved.second + (draft.family to Math.addExact(draft.revision, 1L))
+        // Keep order-specific write failures inside this transaction: no graph recovery, no transient-choice reset.
+        runCatching {
+            orderPersistence.commit(mapOf(
+                DISPLAY_ORDERS_KEY to StoredPreferenceValue.StringValue(order.displayOrdersJson().toString()),
+                DISPLAY_ORDER_REVISIONS_KEY to StoredPreferenceValue.StringValue(displayOrderRevisionsJson(revisions)),
+            ))
+        }.getOrDefault(false)
+    }
+
+    private fun currentOrderDraft(
+        graph: SettingsBackupFile,
+        family: DisplayFamily,
+        scope: OrderViewScope,
+        saved: Map<DisplayFamily, List<String>>,
+        revisions: Map<DisplayFamily, Long>,
+    ): OrderDraft {
+        val labels = graph.displayLabels(family)
+        val full = reconcileDisplayOrder(saved[family].orEmpty(), labels.keys.toList())
+        val filter = selectedDeviceFilter()
+        val activeSet = graph.settingsSets.firstOrNull { it.id == selectedSettingsSetId() }
+        val caster = activeSet?.correctionCasterRestrictionRef()?.id
+        val allowed = when (scope) {
+            OrderViewScope.FULL -> labels.keys
+            OrderViewScope.DEVICE -> when (family) {
+                DisplayFamily.SETTINGS_SET -> graph.settingsSets.filter(filter::matchesSettingsSet).map { it.id }.toSet()
+                DisplayFamily.COMMANDS -> graph.commandProfiles.filter(filter::matchesCommandProfile).map { it.id }.toSet()
+                DisplayFamily.WORKFLOW -> availableWorkflowIds(filter, displayWorkflowIds).toSet()
+                else -> labels.keys
+            }
+            OrderViewScope.ACTIVE_MOUNTPOINTS -> graph.ntripMountpointProfiles.filter {
+                caster == null || it.casterProfileId == caster
+            }.map { it.id }.toSet()
+        }
+        val key = when (scope) {
+            OrderViewScope.FULL -> "full"
+            OrderViewScope.DEVICE -> filter.storageValue
+            OrderViewScope.ACTIVE_MOUNTPOINTS -> JSONArray(listOf(activeSet?.id, caster)).toString()
+        }
+        return OrderDraft(family, full, full.filter(allowed::contains), labels, key, revisions[family] ?: 0L, scope)
+    }
 
     /** Call once while idle before normal startup reads or recording Start. */
     fun prepareIdleConfiguration(): ConfigurationReadiness = synchronized(CONFIGURATION_LOCK) {
@@ -723,11 +789,17 @@ class ProfileStores(context: Context) {
             )
         }
 
+        val previousOrders = readDisplayOrders()
+        val restoredOrders = backup.ordersAfterRestore(previousOrders, settingsSets.map { it.id })
+        val orderRevisions = readDisplayOrderRevisions().toMutableMap()
+        DisplayFamily.entries.filter { restoredOrders[it] != previousOrders[it] }.forEach { family ->
+            orderRevisions[family] = Math.addExact(orderRevisions[family] ?: 0L, 1L)
+        }
         val changes = linkedMapOf<String, String?>().apply {
             putAll(values)
             backup.rtklibFileFormat?.let { put(RTKLIB_FILE_FORMAT_KEY, it.name) }
-            put(DISPLAY_ORDERS_KEY, backup.ordersAfterRestore(readDisplayOrders(), settingsSets.map { it.id })
-                .displayOrdersJson().toString())
+            put(DISPLAY_ORDERS_KEY, restoredOrders.displayOrdersJson().toString())
+            put(DISPLAY_ORDER_REVISIONS_KEY, displayOrderRevisionsJson(orderRevisions))
             put("activeSetupSelections", activeSelectionsJson(backup.activeSetupSelections))
             put("migrationRecovery", migrationRecoveryJson(backup.migrationRecovery))
             put("profileOwnershipMigrationVersion", "1")
@@ -867,7 +939,7 @@ class ProfileStores(context: Context) {
             storedSettingsSets(), preferences.getString("selectedSettingsSetId", null),
             preferences.getString("selectedWorkflowId", null), preferences.getString("lastActiveNtripMountpointProfileId", null),
             emptyMap(), SettingsSetExportOptions(), activeSetupSelections = readActiveSelections(), migrationRecovery = readMigrationRecovery(),
-            rtklibFileFormat = rtklibFileFormat(), displayOrders = readDisplayOrders(),
+            rtklibFileFormat = rtklibFileFormat(), displayOrders = runCatching { readDisplayOrders() }.getOrNull(),
         )
         if (!retainOriginal) return backup
         val original = backup.toJson()

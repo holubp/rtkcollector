@@ -13,6 +13,7 @@ internal sealed interface StoredPreferenceValue {
 
 internal interface PreferenceCommitTarget {
     fun allValues(): Map<String, *>
+    fun value(key: String): Any? = allValues()[key]
 
     /** Applies changes before returning, matching Android's process-visible commit(false) behavior. */
     fun commit(changes: Map<String, StoredPreferenceValue?>): Boolean

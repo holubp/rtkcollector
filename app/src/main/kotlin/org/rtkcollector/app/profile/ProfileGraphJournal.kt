@@ -17,7 +17,7 @@ internal class ProfileGraphJournal(
         val held = heldPrior[authorityKey]
         val prior = held ?: run {
             val raw = try {
-                target.allValues()[JOURNAL_KEY]
+                target.value(JOURNAL_KEY)
             } catch (_: Exception) {
                 throw GraphRecoveryException("Settings recovery storage is unreadable.")
             } ?: return@synchronized false

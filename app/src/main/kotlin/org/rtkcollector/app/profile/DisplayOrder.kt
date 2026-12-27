@@ -42,6 +42,29 @@ internal fun Map<DisplayFamily, List<String>>.displayOrdersJson(): JSONObject = 
     forEach { (family, ids) -> json.put(family.name, JSONArray(ids)) }
 }
 
+internal fun displayOrderRevisionsJson(revisions: Map<DisplayFamily, Long>): String =
+    JSONObject(revisions.mapKeys { (family, _) -> family.name }).toString()
+
+internal fun SettingsBackupFile.displayLabels(family: DisplayFamily): Map<String, String> = when (family) {
+    DisplayFamily.SETTINGS_SET -> settingsSets.associate { it.id to it.name }
+    DisplayFamily.COMMANDS -> commandProfiles.associate { it.id to it.name }
+    DisplayFamily.NTRIP_CASTER -> ntripCasterProfiles.associate { it.id to it.name }
+    DisplayFamily.NTRIP_MOUNTPOINT -> ntripMountpointProfiles.associate { it.id to it.name }
+    DisplayFamily.NTRIP_CASTER_UPLOAD -> ntripCasterUploadProfiles.associate { it.id to it.name }
+    DisplayFamily.USB_BAUD -> usbBaudProfiles.associate { it.id to it.name }
+    DisplayFamily.RECORDING_OUTPUTS -> recordingPolicyProfiles.associate { it.id to it.name }
+    DisplayFamily.RTKLIB -> rtklibProfiles.associate { it.id to it.name }
+    DisplayFamily.SOLUTION_POLICY -> solutionPolicyProfiles.associate { it.id to it.name }
+    DisplayFamily.STORAGE -> storageProfiles.associate { it.id to it.name }
+    DisplayFamily.WORKFLOW -> displayWorkflowIds.associateWith { id ->
+        when (id) {
+            "base-calibration" -> "Temporary base"
+            "fixed-base" -> "Fixed base"
+            else -> roverWorkflowLabel(id)
+        }
+    }
+}
+
 internal fun SettingsBackupFile.representedIds(family: DisplayFamily): List<String> = when (family) {
     DisplayFamily.SETTINGS_SET -> settingsSets.map { it.id }
     DisplayFamily.COMMANDS -> commandProfiles.map { it.id }
@@ -66,6 +89,8 @@ internal fun reconcileDisplayOrder(preferred: List<String>, canonical: List<Stri
 }
 
 /** Snapshot of one visible list; unsupported or pinned rows are outside [movable]. */
+internal enum class OrderViewScope { FULL, DEVICE, ACTIVE_MOUNTPOINTS }
+
 internal data class OrderDraft(
     val family: DisplayFamily,
     val full: List<String>,
@@ -73,6 +98,7 @@ internal data class OrderDraft(
     val labels: Map<String, String>,
     val filterKey: String,
     val revision: Long,
+    val scope: OrderViewScope = OrderViewScope.FULL,
 ) {
     private val movableSet = movable.toSet()
 

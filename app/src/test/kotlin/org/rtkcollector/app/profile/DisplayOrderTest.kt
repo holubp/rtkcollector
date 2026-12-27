@@ -1,10 +1,65 @@
 package org.rtkcollector.app.profile
 
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 
 class DisplayOrderTest {
+    @Test
+    fun `failed atomic order publication leaves the restart view unchanged and never touches the graph`(@TempDir root: Path) {
+        val location = root.resolve("order.json")
+        val legacy = """{"COMMANDS":["second","first"]}"""
+        val graphValues = mutableMapOf("activeSetupSelectionRevisions" to """{"running":5}""")
+        var graphCommits = 0
+        val graph = object : PreferenceCommitTarget {
+            override fun allValues(): Map<String, *> = graphValues
+            override fun commit(changes: Map<String, StoredPreferenceValue?>): Boolean {
+                graphCommits++
+                changes.forEach { (key, value) ->
+                    if (value == null) graphValues.remove(key)
+                    else graphValues[key] = (value as StoredPreferenceValue.StringValue).value
+                }
+                return true
+            }
+        }
+        var diskFails = false
+        val store = DisplayOrderPersistence(location, { legacy }) { from, to ->
+            if (diskFails) throw IOException("test write failure")
+            Files.move(from, to, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        }
+        val combined = GraphWithDisplayOrders(graph, store)
+        fun change(order: String, revisions: String) = mapOf(
+            DISPLAY_ORDERS_KEY to StoredPreferenceValue.StringValue(order),
+            DISPLAY_ORDER_REVISIONS_KEY to StoredPreferenceValue.StringValue(revisions),
+        )
+        assertEquals(legacy, store.allValues()[DISPLAY_ORDERS_KEY])
+        assertTrue(store.commit(change("""{"COMMANDS":["first","second"]}""", """{"COMMANDS":1}""")))
+        val committed = store.allValues()
+        diskFails = true
+        assertFalse(store.commit(change(legacy, """{"COMMANDS":2}""")))
+        assertEquals(committed, store.allValues())
+        assertEquals(committed, DisplayOrderPersistence(location, { legacy }).allValues())
+        assertEquals("""{"running":5}""", combined.value("activeSetupSelectionRevisions"))
+        assertEquals(0, graphCommits)
+        assertEquals(listOf("order.json"), Files.list(root).use { it.map { file -> file.fileName.toString() }.toList() })
+
+        assertThrows(GraphPublicationException::class.java) {
+            ProfileGraphJournal(combined).publish(mapOf(DISPLAY_ORDERS_KEY to legacy,
+                "activeSetupSelectionRevisions" to """{"running":6}""")) {}
+        }
+        assertEquals(committed, DisplayOrderPersistence(location, { legacy }).allValues())
+        assertEquals("""{"running":5}""", combined.value("activeSetupSelectionRevisions"))
+        assertEquals(null, combined.value(ProfileGraphJournal.JOURNAL_KEY))
+    }
+
     @Test
     fun `filtered edits replace visible slots in all eleven families`() {
         val full = listOf("M1", "U1", "M2", "U2")

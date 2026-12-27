@@ -129,6 +129,7 @@ fun dashboardStateFromRecordingIntent(intent: Intent): DashboardState {
     val casterUpload = casterUploadCardFrom(intent)
     val rtklib = rtklibCardFrom(intent)
     val satelliteMonitor = satelliteMonitorFrom(intent)
+    val solutionOnly = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_OBSERVATION_STORAGE) == "SOLUTION_ONLY"
     val files = FilesCardState(
         sessionLocation = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_SESSION_PATH) ?: "n/a",
         sessionTotalBytes = formatBytes(
@@ -139,6 +140,9 @@ fun dashboardStateFromRecordingIntent(intent: Intent): DashboardState {
         ntripBytes = formatBytes(intent.getLongExtra(RecordingForegroundService.EXTRA_STATE_CORRECTION_BYTES, 0)),
         nmeaBytes = formatBytes(intent.getLongExtra(RecordingForegroundService.EXTRA_STATE_NMEA_BYTES, 0)),
         zipShareEnabled = !running,
+        receiverBytesReceived = if (solutionOnly) formatBytes(
+            intent.getLongExtra(RecordingForegroundService.EXTRA_STATE_RECEIVER_BYTES_RECEIVED, 0)
+        ) else null,
     )
     val mockGps = MockGpsDashboardState(
         enabled = running && intent.getBooleanExtra(RecordingForegroundService.EXTRA_STATE_MOCK_GPS_ENABLED, false),
@@ -181,6 +185,7 @@ fun dashboardStateFromRecordingIntent(intent: Intent): DashboardState {
             errorSeverity = errorSeverity,
         ).copy(
             receiverBusy = receiverBusy,
+            solutionOnlyStorage = solutionOnly,
             solutionSavingFailed = intent.getBooleanExtra(RecordingForegroundService.EXTRA_STATE_SOLUTION_SAVING_FAILED, false),
             failedSolutionFiles = intent.getStringArrayExtra(RecordingForegroundService.EXTRA_STATE_FAILED_SOLUTION_FILES)
                 .orEmpty().toList(),

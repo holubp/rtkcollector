@@ -137,8 +137,8 @@ data class ActiveRecordingConfig(
             RtklibStartValidator.configuresM8tObservations(commands)) {
             "Solution-only recording requires the M8T phone RTKLIB rover with RAWX/SFRBX, command TX audit and no correction TX or caster upload."
         }
-        require(!recording.exportNmea || RtklibStartValidator.configuresM8tNavigation(commands)) {
-            "Solution-only receiver NMEA requires UBX NAV-PVT output."
+        require(!(recording.exportNmea || recording.exportJsonSolution) || RtklibStartValidator.configuresM8tNavigation(commands)) {
+            "Solution-only receiver position export requires UBX NAV-PVT output."
         }
     }
 

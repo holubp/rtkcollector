@@ -39,6 +39,7 @@ data class DashboardState(
     val receiverBusy: Boolean = isRecording,
     val solutionSavingFailed: Boolean = false,
     val failedSolutionFiles: List<String> = emptyList(),
+    val solutionOnlyStorage: Boolean = false,
 ) {
     fun withCurrentMockStatus(status: MockGpsStatus, setup: SetupBridgeState?): DashboardState {
         val running = setup
@@ -98,6 +99,7 @@ data class DashboardState(
                 satelliteMonitor = planned.satelliteMonitor,
                 correctionTransport = planned.correctionTransport,
                 uploadTransport = planned.uploadTransport,
+                solutionOnlyStorage = planned.solutionOnlyStorage,
             )
         }
 
@@ -839,6 +841,7 @@ data class FilesCardState(
     val ntripBytes: String = "0 B",
     val nmeaBytes: String = "0 B",
     val zipShareEnabled: Boolean = false,
+    val receiverBytesReceived: String? = null,
 ) {
     val hasRecording: Boolean
         get() = sessionLocation.isNotBlank() && !sessionLocation.equals("n/a", ignoreCase = true)

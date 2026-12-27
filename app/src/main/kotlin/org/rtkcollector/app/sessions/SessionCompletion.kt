@@ -2,7 +2,21 @@ package org.rtkcollector.app.sessions
 
 import org.json.JSONObject
 
-data class SessionCompletionAssessment(val state: String, val label: String, val sessionId: String?)
+data class SessionCompletionAssessment(
+    val state: String,
+    val label: String,
+    val sessionId: String?,
+    val replayBlockReason: String? = null,
+)
+
+internal const val NO_RAW_REPLAY_LABEL = "No raw data · Cannot regenerate"
+
+internal fun declaredRawReplayBlock(metadata: JSONObject?): String? = when {
+    metadata == null || !metadata.has("observationStorage") -> null
+    metadata.optString("observationStorage") == "RAW" -> null
+    metadata.optString("observationStorage") == "SOLUTION_ONLY" -> NO_RAW_REPLAY_LABEL
+    else -> "Unrecognized observation storage policy; raw regeneration unavailable"
+}
 
 internal fun assessSessionCompletion(metadata: JSONObject?, active: Boolean, location: String = ""): SessionCompletionAssessment {
     val identity = metadata?.optString("sessionUuid")?.takeIf { UUID_PATTERN.matches(it) }
@@ -23,7 +37,7 @@ internal fun assessSessionCompletion(metadata: JSONObject?, active: Boolean, loc
         "LEGACY_STOPPED" -> "Stopped (legacy evidence)"
         else -> "Incomplete; cause unknown"
     }
-    return SessionCompletionAssessment(state, label, identity)
+    return SessionCompletionAssessment(state, label, identity, declaredRawReplayBlock(metadata))
 }
 
 internal fun sessionCompletionLabel(metadata: JSONObject?, active: Boolean): String = assessSessionCompletion(metadata, active).label

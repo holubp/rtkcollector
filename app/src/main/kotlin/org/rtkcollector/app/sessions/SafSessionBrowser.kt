@@ -23,7 +23,7 @@ object SafSessionBrowser {
             entries += SessionBrowserEntry(
                 id = uri.toString(),
                 title = if (currentSessionActive) "Current recording" else (uri.displayName(resolver) ?: "Last session"),
-                subtitle = "${assessment.label}: $uri",
+                subtitle = "${assessment.label}: $uri" + assessment.replayBlockReason?.let { "\n$it" }.orEmpty(),
                 completionAssessment = assessment,
                 location = uri.toString(),
                 kind = if (currentSessionActive) SessionEntryKind.CURRENT_ACTIVE else SessionEntryKind.CURRENT_STOPPED,
@@ -42,7 +42,7 @@ object SafSessionBrowser {
                 entries += SessionBrowserEntry(
                     id = child.uri.toString(),
                     title = child.displayName,
-                    subtitle = "${assessment.label}: ${child.uri}",
+                    subtitle = "${assessment.label}: ${child.uri}" + assessment.replayBlockReason?.let { "\n$it" }.orEmpty(),
                     completionAssessment = assessment,
                     location = child.uri.toString(),
                     kind = SessionEntryKind.RECORDING,

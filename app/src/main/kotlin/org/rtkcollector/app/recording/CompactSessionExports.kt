@@ -124,6 +124,7 @@ internal object CompactSessionExports {
         ActiveRecordingSessionRegistry.withDestructiveOperation(dir.toString(), "compact") {
             val metadata = metadata(dir)
             if (ActiveRecordingSessionRegistry.isAnyActive() ||
+                org.rtkcollector.app.sessions.declaredRawReplayBlock(metadata) != null ||
                 metadata.optString("stopOutcome") != "FINALIZED" ||
                 metadata.optString("stopReason") != "USER" ||
                 metadata.isNull("stoppedAt") || metadata.optString("stoppedAt").isBlank() ||

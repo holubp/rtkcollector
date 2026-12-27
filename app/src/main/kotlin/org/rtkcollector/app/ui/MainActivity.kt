@@ -7076,7 +7076,8 @@ private fun ProfileStores.plannedDashboardState(
                 )
             }
             ?: CasterUploadCardState(),
-    )
+    ).copy(solutionOnlyStorage = recordingPolicyProfile?.observationStorage ==
+        org.rtkcollector.core.session.ObservationStorage.SOLUTION_ONLY)
 }
 
 internal fun RecordingSettingsSet?.selectedMountpointLabel(

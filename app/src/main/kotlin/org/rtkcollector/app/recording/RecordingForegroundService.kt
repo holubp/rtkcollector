@@ -1435,7 +1435,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             activeRecorder = recorder
             lateinit var solutions: LiveSolutionWriters
             if (!startupOwner.retainForCleanup(lease) {
-                val selected = sessionSolutionFiles(intent)
+                val selected = sessionSolutionFiles(intent, savesObservations)
                 val outputLease = ownership.retain()
                 try {
                     solutions = LiveSolutionWriters(
@@ -3949,7 +3949,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun openSessionWritersUnchecked(intent: Intent, storage: ObservationStorage, onSessionCreated: (String) -> Unit): OpenedRecordingSession {
         val sessionName = createSessionName()
-        val solutionFiles = sessionSolutionFiles(intent)
+        val solutionFiles = sessionSolutionFiles(intent, storage == ObservationStorage.RAW)
         val filePlan = if (storage == ObservationStorage.RAW) SessionFilePlan.raw(solutionFiles)
             else SessionFilePlan.solutionOnly(solutionFiles)
         return if (intent.getStringExtra(EXTRA_STORAGE_KIND) == "SAF_TREE") {
@@ -3980,12 +3980,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
     }
 
-    private fun sessionSolutionFiles(intent: Intent): Set<SessionArtifactFile> = buildSet {
+    private fun sessionSolutionFiles(intent: Intent, savesObservations: Boolean): Set<SessionArtifactFile> = buildSet {
         add(SessionArtifactFile.QUALITY_LIVE_JSONL)
         if (intent.getBooleanExtra(EXTRA_EXPORT_NMEA, true)) add(SessionArtifactFile.RECEIVER_SOLUTION_NMEA)
         if (intent.getBooleanExtra(EXTRA_EXPORT_JSON_SOLUTION, true)) {
             add(SessionArtifactFile.RECEIVER_SOLUTION_JSONL)
-            add(SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL)
+            if (savesObservations) add(SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL)
         }
         if (intent.getBooleanExtra(EXTRA_RTKLIB_ENABLED, false)) {
             add(SessionArtifactFile.RTKLIB_STATUS_JSONL)
@@ -4587,15 +4587,15 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     record.bytes.getOrNull(2) == 0x01.toByte() && record.bytes.getOrNull(3) == 0x07.toByte() -> {
                         ubloxFrequencyTracker.record(UbloxMessageKind.NAV_PVT, nowMillis)
                         UbloxNavPvtParser.parse(record.bytes, nowMillis)?.let { telemetry ->
-                            if (exportJsonSolution) {
-                                solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_JSONL, telemetry.toJson())
-                            }
-                            val usableGga = !requireValidPositionForExport || (
+                            val usablePosition = !requireValidPositionForExport || (
                                 telemetry.utcTime != null &&
                                     RecordingAlarmEvidence.validPosition(telemetry.latDeg, telemetry.lonDeg,
                                         telemetry.fixClass != null && telemetry.fixClass != FixClass.NONE)
                                 )
-                            if (exportNmea && usableGga) {
+                            if (exportJsonSolution && usablePosition) {
+                                solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_JSONL, telemetry.toJson())
+                            }
+                            if (exportNmea && usablePosition) {
                                 UbloxNmeaExporter.exportGga(telemetry)?.let { sentence ->
                                     solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_NMEA, sentence)
                                 }

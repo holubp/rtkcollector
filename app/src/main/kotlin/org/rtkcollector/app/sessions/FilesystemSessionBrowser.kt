@@ -22,11 +22,13 @@ object FilesystemSessionBrowser {
             ?.takeIf(Files::exists)
             ?.let { path ->
                 val assessment = completion(path, currentSessionActive)
+                val replayBlock = rawReplayBlock(path, assessment)
                 SessionBrowserEntry(
                     id = path.toString(),
                     title = if (currentSessionActive) "Current recording" else "Last session",
-                    subtitle = "${assessment.label}: $path",
+                    subtitle = "${assessment.label}: $path" + replayBlock?.let { "\n$it" }.orEmpty(),
                     completionAssessment = assessment,
+                    rawReplayBlockReason = replayBlock,
                     location = path.toString(),
                     kind = if (currentSessionActive) SessionEntryKind.CURRENT_ACTIVE else SessionEntryKind.CURRENT_STOPPED,
                     modifiedEpochMillis = modifiedMillis(path),
@@ -46,11 +48,13 @@ object FilesystemSessionBrowser {
                     .forEach { path ->
                         if (Files.isDirectory(path) && looksLikeSessionDirectory(path)) {
                             val assessment = completion(path, false)
+                            val replayBlock = rawReplayBlock(path, assessment)
                             entries += SessionBrowserEntry(
                                 id = path.toString(),
                                 title = path.name,
-                                subtitle = "${assessment.label}: $path",
+                                subtitle = "${assessment.label}: $path" + replayBlock?.let { "\n$it" }.orEmpty(),
                                 completionAssessment = assessment,
+                                rawReplayBlockReason = replayBlock,
                                 location = path.toString(),
                                 kind = SessionEntryKind.RECORDING,
                                 modifiedEpochMillis = modifiedMillis(path),
@@ -114,6 +118,14 @@ object FilesystemSessionBrowser {
         reportedActive || ActiveRecordingSessionRegistry.isActive(path.toString()),
         path.toString(),
     )
+
+    private fun rawReplayBlock(path: Path, assessment: SessionCompletionAssessment): String? =
+        assessment.replayBlockReason ?: if (assessment.state == "ACTIVE") null else {
+            val raw = path.resolve("receiver-rx.raw")
+            val present = runCatching { Files.isRegularFile(raw, java.nio.file.LinkOption.NOFOLLOW_LINKS) && Files.size(raw) > 0 }
+                .getOrDefault(false)
+            if (present) null else "Receiver raw capture missing or empty; raw regeneration unavailable"
+        }
 
     private fun modifiedMillis(path: Path): Long =
         runCatching { Files.getLastModifiedTime(path).toMillis() }.getOrDefault(0L)

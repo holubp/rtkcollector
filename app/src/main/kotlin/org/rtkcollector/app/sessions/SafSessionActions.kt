@@ -126,8 +126,6 @@ object SafSessionActions {
         options: Um980NmeaExportOptions,
         onProgress: (Um980NmeaReexportProgress) -> Unit,
     ): Long {
-        val receiverRxRaw = sessionUri.findChild(resolver, SessionArtifactFile.RECEIVER_RX_RAW.fileName)
-            ?: return 0L
         val metadata = sessionUri.findChild(resolver, SessionArtifactFile.SESSION_JSON.fileName)?.let { file ->
             resolver.openInputStream(file.uri)?.bufferedReader()?.use { reader ->
                 val json = StringBuilder()
@@ -141,6 +139,9 @@ object SafSessionActions {
                 org.json.JSONObject(json.toString())
             }
         }
+        declaredRawReplayBlock(metadata)?.let { throw IllegalArgumentException(it) }
+        val receiverRxRaw = sessionUri.findChild(resolver, SessionArtifactFile.RECEIVER_RX_RAW.fileName)
+            ?: return 0L
         val previous = sessionUri.findChild(resolver, SessionArtifactFile.RECEIVER_SOLUTION_NMEA.fileName)
         if (previous != null && !SafNmeaReplacement.mayReplace(metadata?.optString("stopOutcome")) {
                 resolver.openInputStream(previous.uri)

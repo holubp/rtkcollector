@@ -7,6 +7,7 @@ import java.nio.file.StandardCopyOption
 import org.json.JSONObject
 import org.rtkcollector.app.profile.RecordingPolicyProfile
 import org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry
+import org.rtkcollector.app.sessions.declaredRawReplayBlock
 import org.rtkcollector.receiver.unicore.Um980NmeaExportOptions
 
 internal object SessionExportRecovery {
@@ -21,7 +22,9 @@ internal object SessionExportRecovery {
         val output = dir.resolve("receiver-solution.nmea")
         return ActiveRecordingSessionRegistry.withDestructiveOperation(dir.toString(), "regenerate NMEA") {
             require(!Files.isSymbolicLink(dir) && !Files.isSymbolicLink(output))
-            val metadata = runCatching { CompactSessionExports.metadata(dir) }.getOrNull()
+            val metadata = if (Files.notExists(dir.resolve("session.json"), NOFOLLOW_LINKS)) null
+                else CompactSessionExports.metadata(dir)
+            declaredRawReplayBlock(metadata)?.let { throw IllegalArgumentException(it) }
             val raw = dir.resolve("receiver-rx.raw")
             require(Files.isRegularFile(raw, NOFOLLOW_LINKS))
             val replayOptions = options(metadata, fallback)
@@ -69,6 +72,7 @@ internal object SessionExportRecovery {
         ActiveRecordingSessionRegistry.withDestructiveOperation(dir.toString(), "rebuild JSON") {
             require(!CompactSessionExports.isPacked(dir)) { "Restore the recorded exports first." }
             val metadata = CompactSessionExports.metadata(dir)
+            declaredRawReplayBlock(metadata)?.let { throw IllegalArgumentException(it) }
             require(CompactSessionExports.isUm980(metadata.optString("receiverDriverId"))) { "UM980 recording required." }
             val rx = dir.resolve("receiver-rx.raw")
             require(Files.isRegularFile(rx, NOFOLLOW_LINKS) && Files.size(rx) > 0) { "Missing receiver-rx.raw" }

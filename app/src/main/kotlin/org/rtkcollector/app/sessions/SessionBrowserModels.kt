@@ -49,6 +49,7 @@ data class SessionBrowserEntry(
     val capabilities: SessionActionCapabilities? = null,
     val completionAssessment: SessionCompletionAssessment? = null,
     val packedExports: Boolean = false,
+    val rawReplayBlockReason: String? = completionAssessment?.replayBlockReason,
 ) {
     val isActive: Boolean
         get() = kind == SessionEntryKind.CURRENT_ACTIVE
@@ -94,14 +95,14 @@ data class SessionBrowserEntry(
         get() = effectiveCapabilities.shareNmea
 
     val canReexportNmea: Boolean
-        get() = effectiveCapabilities.reexportNmea
+        get() = rawReplayBlockReason == null && effectiveCapabilities.reexportNmea
 
     val canRecoverExports: Boolean
-        get() = filesystemBacked && canReexportNmea && (packedExports ||
-            org.rtkcollector.app.recording.CompactSessionExports.isUm980(receiverFamily.orEmpty()))
+        get() = filesystemBacked && if (packedExports) effectiveCapabilities.reexportNmea else
+            canReexportNmea && org.rtkcollector.app.recording.CompactSessionExports.isUm980(receiverFamily.orEmpty())
 
     val canRegenerateRtklib: Boolean
-        get() = effectiveCapabilities.regenerateRtklib
+        get() = rawReplayBlockReason == null && effectiveCapabilities.regenerateRtklib
 
     val canArchive: Boolean
         get() = effectiveCapabilities.archive

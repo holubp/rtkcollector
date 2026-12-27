@@ -79,6 +79,10 @@ object RtklibSessionPostprocessor {
         if (!Files.isDirectory(sessionDirectory)) {
             return RtklibPostprocessResult.failed("RTKLIB postprocess requires a session directory: $sessionDirectory")
         }
+        val metadata = sessionMetadata(sessionDirectory).getOrElse { error ->
+            return RtklibPostprocessResult.failed(error.message ?: "session.json could not be read.")
+        }
+        metadata.replayBlockReason?.let { return RtklibPostprocessResult.failed(it) }
         val receiverRxRaw = sessionDirectory.resolve(SessionArtifactFile.RECEIVER_RX_RAW.fileName)
         if (!Files.isRegularFile(receiverRxRaw) || Files.size(receiverRxRaw) <= 0L) {
             return RtklibPostprocessResult.failed("${SessionArtifactFile.RECEIVER_RX_RAW.fileName} is required for RTKLIB postprocessing.")
@@ -90,9 +94,6 @@ object RtklibSessionPostprocessor {
             return RtklibPostprocessResult.failed("${SessionArtifactFile.CORRECTION_INPUT_RTCM3.fileName} is required for RTKLIB postprocessing.")
         }
 
-        val metadata = sessionMetadata(sessionDirectory).getOrElse { error ->
-            return RtklibPostprocessResult.failed(error.message ?: "session.json could not be read.")
-        }
         val roverFormat = metadata.roverFormat ?: roverFormatFor(metadata.receiverFamily)
             ?: return RtklibPostprocessResult.failed("Unsupported RTKLIB receiver family: ${metadata.receiverFamily ?: "unknown"}")
         val outputNmea = sessionDirectory.resolve(mode.outputNmeaFile.fileName)
@@ -224,6 +225,7 @@ object RtklibSessionPostprocessor {
         val parsed = JSONObject(String(Files.readAllBytes(json), StandardCharsets.UTF_8))
         SessionRtklibMetadata(
             completion = assessSessionCompletion(parsed, active = false).state,
+            replayBlockReason = org.rtkcollector.app.sessions.declaredRawReplayBlock(parsed),
             receiverFamily = parsed.optString("receiverDriverId").takeIf(String::isNotBlank),
             isRover = parsed.optString("receiverRole", "ROVER") == "ROVER" &&
                 parsed.optString("rtklibPreset", "ROVER_KINEMATIC_RTK") == "ROVER_KINEMATIC_RTK",
@@ -254,6 +256,7 @@ object RtklibSessionPostprocessor {
 
     private data class SessionRtklibMetadata(
         val completion: String? = null,
+        val replayBlockReason: String? = null,
         val isRover: Boolean = false,
         val receiverFamily: String? = null,
         val roverFormat: String? = null,

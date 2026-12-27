@@ -570,6 +570,7 @@ private fun CompactDashboard(
         DashboardAlerts(
             displayedError = displayedError,
             savingWarning = state.solutionSavingWarning(),
+            solutionOnlyStorage = state.solutionOnlyStorage,
             recordingReliabilityWarning = recordingReliabilityWarning,
             loggingAdvisory = loggingAdvisory,
             alarmContent = alarmContent,
@@ -691,6 +692,7 @@ private fun RailDashboard(
             DashboardAlerts(
                 displayedError = displayedError,
                 savingWarning = state.solutionSavingWarning(),
+                solutionOnlyStorage = state.solutionOnlyStorage,
                 recordingReliabilityWarning = recordingReliabilityWarning,
                 loggingAdvisory = loggingAdvisory,
                 alarmContent = alarmContent,
@@ -726,6 +728,7 @@ private fun DashboardState.solutionSavingWarning(): String? = when {
 private fun DashboardAlerts(
     displayedError: DashboardErrorSnapshot?,
     savingWarning: String?,
+    solutionOnlyStorage: Boolean,
     recordingReliabilityWarning: String?,
     loggingAdvisory: String?,
     alarmContent: (@Composable () -> Unit)?,
@@ -734,11 +737,19 @@ private fun DashboardAlerts(
     onCopyError: () -> Unit,
 ) {
     val warning = recordingReliabilityWarning?.takeIf { it.isNotBlank() }
-    if (displayedError == null && savingWarning == null && warning == null && loggingAdvisory == null && alarmContent == null) return
+    if (displayedError == null && savingWarning == null && !solutionOnlyStorage &&
+        warning == null && loggingAdvisory == null && alarmContent == null) return
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         alarmContent?.invoke()
         ErrorStrip(snapshot = displayedError, onCopy = onCopyError)
+        if (solutionOnlyStorage) {
+            Text(
+                org.rtkcollector.app.sessions.NO_RAW_REPLAY_LABEL,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
         savingWarning?.let { text ->
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -2094,9 +2105,11 @@ private fun RecordingCard(
     ) {
         MajorValue(state.files.sessionLocation)
         Metric("Session total", state.files.sessionTotalBytes)
-        Metric("receiver-rx.raw", state.files.receiverRxBytes)
+        val received = state.files.receiverBytesReceived
+        if (received == null) Metric("receiver-rx.raw", state.files.receiverRxBytes)
+        else Metric("Receiver RX (not saved)", received)
         Metric("TX to receiver", state.files.txToReceiverBytes)
-        Metric("correction-input.raw", state.files.ntripBytes)
+        if (received == null) Metric("correction-input.raw", state.files.ntripBytes)
         Metric("NMEA export", state.files.nmeaBytes)
         Metric("ZIP share", state.files.zipShareLabel)
     }

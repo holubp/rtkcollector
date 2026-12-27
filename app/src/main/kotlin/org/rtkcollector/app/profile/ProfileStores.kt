@@ -47,8 +47,10 @@ class ProfileStores(context: Context) {
         preferences.getString(RTKLIB_FILE_FORMAT_KEY, null)?.let(RtklibFileFormat::valueOf) ?: RtklibFileFormat.BOTH
     }
 
-    fun saveRtklibFileFormat(value: RtklibFileFormat) = withRecoveredConfiguration {
-        journal.publish(mapOf(RTKLIB_FILE_FORMAT_KEY to value.name)) {}
+    fun saveRtklibFileFormat(value: RtklibFileFormat) {
+        withRecoveredConfiguration {
+            journal.publish(mapOf(RTKLIB_FILE_FORMAT_KEY to value.name)) {}
+        }
     }
 
     fun displayOrders(): Map<DisplayFamily, List<String>> = withRecoveredConfiguration {

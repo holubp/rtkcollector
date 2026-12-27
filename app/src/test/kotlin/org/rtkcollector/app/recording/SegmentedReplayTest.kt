@@ -145,7 +145,7 @@ class SegmentedReplayTest {
                         Files.write(request.outputPos, (posHeader + if (id == 1L) a else restored).toByteArray())
                         return RtklibPostprocessResult.success()
                     }
-                }, RtklibFileFormat.POS)
+                }, RtklibFileFormat.POS_ONLY)
 
         assertFalse(run(failLast = true).success)
         assertEquals(listOf(1L, 3L, 4L), invoked)

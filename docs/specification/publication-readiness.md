@@ -345,31 +345,33 @@ Provenance: AGENTS.md; PRIVACY.md; docs/play-publication.md; docs/third-party-li
 
 Evidence obligations: EV-PLAY-BUILD-001-AUTO, EV-PLAY-BUILD-001-MANUAL
 
-### PLAY-BUILD-002: Android Test Sources Must Compile Before Push
+### PLAY-BUILD-002: GitHub Actions Qualification Before Integration And Release
 
 Status: Normative
 
-Every pushed change MUST pass an explicit Android test-source compilation
-gate. Compiling production Kotlin or dry-running Gradle tasks alone MUST NOT be
-accepted as evidence that unit-test source, test fixtures and test-only
-dependencies are complete.
+Dedicated development and testing branches MAY be pushed before checks pass,
+including failing regression tests. Automated tests and builds MUST run on
+GitHub-hosted Actions runners, never on a tablet and without a Codespaces
+dependency. Development pushes and pull requests MUST trigger CI. Integration
+(including main) and release MUST require successful CI for the exact candidate.
+Missing, pending, skipped, cancelled, failed or stale checks MUST NOT qualify.
+Release signing and publication MUST wait for successful qualification of the
+selected source commit. A development push does not authorize either action.
 
-On a full Android build host, both the app JVM unit-test and instrumentation
-test source sets MUST compile and the complete JVM unit-test suite MUST run. A
-constrained Termux host MAY bypass the known
-non-runnable Android resource-processing binary only if it still compiles app
-JVM unit-test Kotlin against a generated debug `R.jar`, runs every app JVM test
-that does not require Robolectric's dynamically selected Android runtime,
-runs every pure JVM module test, verifies the standard task aliases, and CI
-repeats the full-host compilation and complete test execution. Tests skipped
-locally for this host limitation MUST remain compiled locally and executed in
-CI. The locally excluded test-class list MUST exactly match the source files
-that use `RobolectricTestRunner`; broad or stale exclusions are forbidden. The
-pre-push gate MUST reject test sources, resources, fixtures and gate scripts
-that exist locally but are not tracked by Git, including ignored inputs,
-because those inputs would be missing from the clean checkout used by CI and
-other developers. It MUST start from clean Gradle outputs and keep the explicit
-constrained-host JVM-module task list aligned with every test-bearing module.
+A clean checkout MUST compile the app JVM and instrumentation test source sets
+through the standard compatibility aliases and run the complete JVM suite,
+including Robolectric and both distribution variants. Production compilation
+or Gradle dry-runs alone MUST NOT qualify. Test sources, resources, fixtures
+and gate scripts MUST be tracked; include ignored files in the contributor
+input inventory. CI MUST reject untracked test inputs in its checkout and
+start from clean Gradle outputs. Retained constrained-host exclusion lists
+MUST match the exact Robolectric test classes and JVM-module task lists MUST
+cover every test-bearing module; constrained runs cannot replace CI.
+
+All specification, regression, native, formatting, security, signing and
+release-variant checks MUST remain blocking for promotion. Pending specification
+approval MUST NOT prevent independent compilation and regression feedback.
+Trusted-base checks and owner review remain mandatory for external PRs.
 
 CI MUST execute unit tests before independent native APK assembly. A missing
 native source checkout or native compiler failure MUST NOT cause the test step
@@ -382,17 +384,16 @@ Missing test dependencies and stale test APIs have repeatedly reached shared
 branches when only production compilation or Gradle task selection was checked.
 
 Applies to:
-- Contributor and agent pre-push verification.
-- Android CI.
-- Android Gradle compatibility aliases.
+- Contributor and agent development branches, integration and release.
+- Android CI and Gradle compatibility aliases.
 
 Verification:
-- Automated: `tools/test_check_android_test_compilation.py`.
-- Automated: `scripts/pre_push_check.sh`.
-- Automated: `:app:termuxTestDebugUnitTest` on constrained Termux hosts.
-- Automated: Android CI runs the gate in standard mode and executes tests
-  before provisioning native sources and assembling the APK; test reports are
-  uploaded with an unconditional post-test step.
+- Automated: `tools/test_check_android_test_compilation.py` and
+  `tools/test_sign_sideload_apk.py`.
+- Automated: `.github/workflows/android.yml` runs the full-host gate, checks
+  every required job and retains reports on failure.
+- Automated: `.github/workflows/release-debug-apk.yml` qualifies the selected
+  SHA before signing.
 
 Traceability:
 - Source: `tools/check_android_test_compilation.py`.

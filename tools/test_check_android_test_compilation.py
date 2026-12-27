@@ -8,6 +8,56 @@ import check_android_test_compilation as gate
 
 
 class AndroidTestCompilationGateTest(unittest.TestCase):
+    def test_development_pushes_and_pr_candidates_use_the_full_hosted_gate(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/android.yml").read_text()
+        triggers, jobs = workflow.split("\njobs:", 1)
+        for branch in ("main", "codex/**", "dev/**", "test/**", "integration/**"):
+            self.assertIn(branch, triggers)
+        self.assertIn("pull_request:", triggers)
+        self.assertIn("workflow_call:", triggers)
+        self.assertNotIn("self-hosted", workflow)
+        self.assertNotIn("continue-on-error:", workflow)
+        for job in ("kotlin-tests", "assurance", "native", "release-variant", "debug-apk"):
+            body = jobs.split(f"\n  {job}:\n", 1)[1].split("\n  \n")[0]
+            body = body.split("\n  build:", 1)[0].split("uses: actions/checkout@", 1)[1]
+            self.assertIn("ref: ${{ inputs.source_sha || github.sha }}", body.split("- name:", 1)[0])
+        for job in ("kotlin-tests", "assurance"):
+            header = jobs.split(f"\n  {job}:\n", 1)[1].split("steps:", 1)[0]
+            self.assertNotIn("needs:", header)
+        self.assertIn("run: sh scripts/pre_push_check.sh android", jobs)
+        self.assertIn("run: sh scripts/pre_push_check.sh assurance", jobs)
+        self.assertIn("needs: [kotlin-tests, assurance, native, release-variant, debug-apk]", jobs)
+        script = (root / "scripts/pre_push_check.sh").read_text()
+        self.assertIn("--full --summary-json", script)
+        self.assertIn("test_spec*.py", script)
+        self.assertIn("test_sign_sideload_apk.py", script)
+
+    def test_aggregate_rejects_missing_or_unsuccessful_jobs(self) -> None:
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/android.yml").read_text()
+        aggregate = workflow.split("\n  build:\n", 1)[1]
+        self.assertIn("if: always()", aggregate)
+        self.assertIn("join(needs.*.result, ' ')", aggregate)
+        command = aggregate.split("run: ", 1)[1].splitlines()[0]
+        for status in ("success", "skipped", "cancelled", "failure", ""):
+            with self.subTest(status=status):
+                results = ("success success success success " + status).strip()
+                run = subprocess.run(["sh", "-c", command], env={"RESULTS": results})
+                self.assertEqual(run.returncode == 0, status == "success")
+
+    def test_release_qualifies_and_builds_the_same_sha_before_using_secrets(self) -> None:
+        release = (Path(__file__).resolve().parents[1] / ".github/workflows/release-debug-apk.yml").read_text()
+        preflight, build = release.split("\n  build-and-attach:", 1)
+        self.assertIn("git rev-parse HEAD", preflight)
+        self.assertIn("uses: ./.github/workflows/android.yml", preflight)
+        self.assertIn("source_sha: ${{ needs.select.outputs.sha }}", preflight)
+        self.assertNotIn("secrets:", preflight)
+        self.assertNotIn("contents: write", preflight)
+        self.assertIn("needs: [select, qualify]", build.split("steps:", 1)[0])
+        self.assertIn("ref: ${{ needs.select.outputs.sha }}", build)
+        self.assertNotIn("if: always()", build)
+        self.assertLess(build.index("Verify exact source checkout"), build.index("secrets."))
+
     def test_ci_does_not_require_gradlew_executable_bit(self) -> None:
         root = Path(__file__).resolve().parents[1]
         workflow = (root / ".github" / "workflows" / "android.yml").read_text(

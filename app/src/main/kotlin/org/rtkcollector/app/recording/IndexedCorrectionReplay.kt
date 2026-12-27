@@ -122,7 +122,9 @@ private fun hasLegacySourceChange(session: Path, metadata: JSONObject?): Boolean
     val events = session.resolve(SessionArtifactFile.EVENTS_JSONL.fileName)
     if (!Files.isRegularFile(events, NOFOLLOW_LINKS)) return false
     require(Files.size(events) <= 128L * 1024 * 1024) { "Legacy source history is too large to verify." }
-    return Files.newBufferedReader(events).use { reader ->
+    // The historic event file is advisory and can end in malformed bytes.
+    // The ASCII event discriminator is still detectable without decoding other records.
+    return Files.newBufferedReader(events, Charsets.ISO_8859_1).use { reader ->
         val line = StringBuilder()
         var ended = false
         var switched = false

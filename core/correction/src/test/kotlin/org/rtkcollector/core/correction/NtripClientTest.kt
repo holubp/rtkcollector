@@ -372,6 +372,76 @@ class NtripClientTest {
     }
 
     @Test
+    fun `physical generations encompass failed opens fallback and recovery without socket overlap`() {
+        val operations = mutableListOf<String>()
+        var generation = 0L
+        var opened = false
+        var attempts = 0
+        val lifecycle = object : CorrectionDialLifecycle {
+            override fun beginDial(): Long = (++generation).also { operations += "begin:$it" }
+            override fun onPayload(generation: Long, bytes: ByteArray) {
+                assertTrue(opened)
+                operations += "data:$generation:${bytes.single()}"
+            }
+            override fun endDial(generation: Long) {
+                assertFalse(opened)
+                operations += "end:$generation"
+            }
+        }
+        val client = NtripClient(defaultRequest(), object : NtripSocketConnector {
+            override fun connect(policy: NtripEndpointSecurityPolicy): NtripSocket {
+                assertFalse(opened)
+                operations += "dial:$generation"
+                val response = when (++attempts) {
+                    1 -> throw java.io.IOException("Test connection refused")
+                    2 -> "HTTP/1.1 505 HTTP Version Not Supported\r\n\r\n".toByteArray()
+                    else -> "ICY 200 OK\r\n\r\n".toByteArray() + byteArrayOf(0x33)
+                }
+                opened = true
+                return object : NtripSocket by FakeNtripSocket(response) {
+                    override fun close() {
+                        assertTrue(opened)
+                        operations += "close:$generation"
+                        opened = false
+                    }
+                }
+            }
+        }, NtripReconnectPolicy(maxAttempts = 3, delayMillis = 0), dialLifecycle = lifecycle)
+
+        assertInstanceOf(NtripConnectionResult.Completed::class.java, client.runWithReconnect())
+        assertEquals(listOf("begin:1", "dial:1", "end:1",
+            "begin:2", "dial:2", "close:2", "end:2",
+            "begin:3", "dial:3", "data:3:51", "close:3", "end:3",
+            "begin:4", "dial:4", "data:4:51", "close:4", "end:4"), operations)
+    }
+
+    @Test
+    fun `failed socket close prevents compatibility replacement and does not report retirement`() {
+        var begins = 0
+        var dials = 0
+        var ends = 0
+        val client = NtripClient(defaultRequest(), object : NtripSocketConnector {
+            override fun connect(policy: NtripEndpointSecurityPolicy): NtripSocket {
+                dials++
+                return object : NtripSocket by FakeNtripSocket(
+                    "HTTP/1.1 505 HTTP Version Not Supported\r\n\r\n".toByteArray(),
+                ) {
+                    override fun close() { throw java.io.IOException("Test close unconfirmed") }
+                }
+            }
+        }, NtripReconnectPolicy(maxAttempts = 3, delayMillis = 0), dialLifecycle = object : CorrectionDialLifecycle {
+            override fun beginDial(): Long = (++begins).toLong()
+            override fun onPayload(generation: Long, bytes: ByteArray) = Unit
+            override fun endDial(generation: Long) { ends++ }
+        })
+        val result = client.runWithReconnect() as NtripConnectionResult.Failure
+        assertEquals(NtripFailureKind.DIAL_OWNERSHIP_FAILED, result.failure.kind)
+        assertEquals(1, begins)
+        assertEquals(1, dials)
+        assertEquals(0, ends)
+    }
+
+    @Test
     fun `redacted metadata does not expose plaintext credentials`() {
         val request = NtripRequest(
             host = "caster.example",

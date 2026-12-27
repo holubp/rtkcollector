@@ -402,6 +402,7 @@ enum class NtripFailureKind {
     AUTHORIZATION_FAILED,
     UNSUPPORTED_RESPONSE,
     STREAM_FAILED,
+    DIAL_OWNERSHIP_FAILED,
 }
 
 data class NtripFailure(
@@ -416,15 +417,24 @@ sealed class NtripConnectionResult {
     data class Failure(val failure: NtripFailure) : NtripConnectionResult()
 }
 
+/** A physical connection owns its events and bytes until close has completed. */
+interface CorrectionDialLifecycle {
+    fun beginDial(): Long
+    fun onStatus(generation: Long, status: CorrectionStatus) {}
+    fun onPayload(generation: Long, bytes: ByteArray)
+    fun endDial(generation: Long)
+}
+
 class NtripClient(
     private val request: NtripRequest,
     private val connector: NtripSocketConnector = JavaNtripSocketConnector(),
     private val reconnectPolicy: NtripReconnectPolicy = NtripReconnectPolicy(),
     private val delay: (Long) -> Unit = { Thread.sleep(it) },
+    private val dialLifecycle: CorrectionDialLifecycle? = null,
 ) {
     private val cancelled = AtomicBoolean(false)
     @Volatile
-    private var activeSocket: NtripSocket? = null
+    private var activeSocket: SocketOwner? = null
     @Volatile
     private var reconnectDelayThread: Thread? = null
 
@@ -438,77 +448,123 @@ class NtripClient(
         ggaLines: Iterable<String> = emptyList(),
         onState: (CorrectionStatus) -> Unit = {},
         onRtcmBytes: (ByteArray) -> Unit = {},
-    ): NtripConnectionResult =
-        connectOnceWithRequest(
-            activeRequest = request,
-            ggaLines = ggaLines,
-            onState = onState,
-            onRtcmBytes = onRtcmBytes,
-            allowCompatibilityFallback = true,
-        )
+    ): NtripConnectionResult = connectWithCompatibility(ggaLines, onState, onRtcmBytes)
 
-    private fun connectOnceWithRequest(
-        activeRequest: NtripRequest,
+    /** A probe never opens a compatibility socket or performs reconnects. */
+    fun probeOnce(
         ggaLines: Iterable<String> = emptyList(),
         onState: (CorrectionStatus) -> Unit = {},
-        onRtcmBytes: (ByteArray) -> Unit = {},
-        allowCompatibilityFallback: Boolean,
+    ): NtripConnectionResult = dial(request, ggaLines, onState, {})
+
+    private fun connectWithCompatibility(
+        ggaLines: Iterable<String>,
+        onState: (CorrectionStatus) -> Unit,
+        onRtcmBytes: (ByteArray) -> Unit,
+    ): NtripConnectionResult {
+        val first = dial(request, ggaLines, onState, onRtcmBytes)
+        if (first !is NtripConnectionResult.Failure || !request.shouldTryCompatibilityFallback(first.failure)) return first
+        return dial(request.withProtocolVersion(NtripProtocolVersion.NTRIP_V1), ggaLines, onState, onRtcmBytes)
+    }
+
+    @Synchronized
+    private fun dial(
+        activeRequest: NtripRequest,
+        ggaLines: Iterable<String>,
+        onState: (CorrectionStatus) -> Unit,
+        onRtcmBytes: (ByteArray) -> Unit,
     ): NtripConnectionResult {
         if (cancelled.get()) {
             onState(CorrectionStatus(NtripConnectionState.STOPPED))
             return stoppedBeforeConnection()
         }
-        onState(CorrectionStatus(NtripConnectionState.CONNECTING))
-        val socket = try {
-            connector.connect(activeRequest.policy)
-        } catch (exception: Exception) {
-            return failure(
-                kind = if (ntripTlsFailureMessage(exception) != null) NtripFailureKind.TLS_FAILED
-                    else NtripFailureKind.CONNECT_FAILED,
-                state = NtripConnectionState.CONNECTING,
-                message = ntripTlsFailureMessage(exception)
-                    ?: "Failed to connect to NTRIP caster ${activeRequest.host}:${activeRequest.port}",
-                onState = onState,
-            )
+        if (activeSocket != null || dialBlocked) return ownershipFailure(onState)
+        val generation = try {
+            dialLifecycle?.beginDial()
+        } catch (_: Exception) {
+            return ownershipFailure(onState)
         }
-
-        activeSocket = socket
-        return socket.use {
-            try {
+        fun state(status: CorrectionStatus) {
+            if (generation != null) dialLifecycle?.onStatus(generation, status)
+            onState(status)
+        }
+        fun bytes(payload: ByteArray) {
+            if (generation != null) dialLifecycle?.onPayload(generation, payload)
+            onRtcmBytes(payload)
+        }
+        fun attempt(): NtripConnectionResult {
+            state(CorrectionStatus(NtripConnectionState.CONNECTING))
+            val owner = try {
+                SocketOwner(connector.connect(activeRequest.policy)).also { activeSocket = it }
+            } catch (exception: Exception) {
+                val tlsError = ntripTlsFailureMessage(exception)
+                return failure(
+                    kind = if (tlsError != null) NtripFailureKind.TLS_FAILED else NtripFailureKind.CONNECT_FAILED,
+                    state = NtripConnectionState.CONNECTING,
+                    message = tlsError ?: "Failed to connect to NTRIP caster ${activeRequest.host}:${activeRequest.port}",
+                    onState = ::state,
+                )
+            }
+            val socket = owner.socket
+            if (cancelled.get()) return stoppedBeforeConnection()
+            return try {
                 writeRequestAndGga(socket.output, activeRequest, ggaLines)
-                onState(CorrectionStatus(NtripConnectionState.AUTHENTICATING))
+                state(CorrectionStatus(NtripConnectionState.AUTHENTICATING))
                 val header = readHeader(socket.input)
                 val accepted = evaluateHeader(header.text)
                 if (accepted != null) {
-                    if (allowCompatibilityFallback && activeRequest.shouldTryCompatibilityFallback(accepted)) {
-                        return@use connectOnceWithRequest(
-                            activeRequest = activeRequest.withProtocolVersion(NtripProtocolVersion.NTRIP_V1),
-                            ggaLines = ggaLines,
-                            onState = onState,
-                            onRtcmBytes = onRtcmBytes,
-                            allowCompatibilityFallback = false,
-                        )
-                    }
-                    onState(CorrectionStatus(accepted.state, lastError = accepted.message))
-                    return@use NtripConnectionResult.Failure(accepted)
+                    state(CorrectionStatus(accepted.state, lastError = accepted.message))
+                    return NtripConnectionResult.Failure(accepted)
                 }
 
-                onState(CorrectionStatus(NtripConnectionState.STREAMING))
+                state(CorrectionStatus(NtripConnectionState.STREAMING))
                 val bytesRead = if (header.isChunkedTransferEncoding()) {
-                    streamChunkedPayload(header.payload, socket.input, onRtcmBytes)
+                    streamChunkedPayload(header.payload, socket.input, ::bytes)
                 } else {
-                    streamPayload(header.payload, socket.input, onRtcmBytes)
+                    streamPayload(header.payload, socket.input, ::bytes)
                 }
                 NtripConnectionResult.Completed(bytesRead)
-            } catch (exception: Exception) {
-                failure(
+            } catch (_: Exception) {
+                if (cancelled.get()) stoppedBeforeConnection() else failure(
                     kind = NtripFailureKind.STREAM_FAILED,
                     state = NtripConnectionState.STREAMING,
                     message = "NTRIP stream failed",
-                    onState = onState,
+                    onState = ::state,
                 )
-            } finally {
-                activeSocket = null
+            }
+        }
+        val result = try {
+            attempt()
+        } catch (_: Exception) {
+            ownershipFailure {}
+        }
+        return finishDial(generation, result, onState)
+    }
+
+    private var dialBlocked = false
+
+    private fun finishDial(generation: Long?, result: NtripConnectionResult, onState: (CorrectionStatus) -> Unit): NtripConnectionResult {
+        return try {
+            activeSocket?.close()
+            activeSocket = null
+            if (generation != null) dialLifecycle?.endDial(generation)
+            result
+        } catch (_: Exception) {
+            dialBlocked = true
+            ownershipFailure(onState)
+        }
+    }
+
+    private fun ownershipFailure(onState: (CorrectionStatus) -> Unit) = failure(
+        NtripFailureKind.DIAL_OWNERSHIP_FAILED, NtripConnectionState.STOPPED,
+        "NTRIP correction connection could not transfer ownership.", onState = onState,
+    )
+
+    private class SocketOwner(val socket: NtripSocket) {
+        private var closed = false
+        @Synchronized fun close() {
+            if (!closed) {
+                socket.close()
+                closed = true
             }
         }
     }
@@ -720,6 +776,7 @@ class NtripClient(
             NtripFailureKind.TLS_FAILED,
             NtripFailureKind.AUTHENTICATION_FAILED,
             NtripFailureKind.AUTHORIZATION_FAILED,
+            NtripFailureKind.DIAL_OWNERSHIP_FAILED,
         )
 
     private fun cancelledResult(cause: Throwable? = null): NtripConnectionResult.Failure =

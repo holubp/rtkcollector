@@ -49,3 +49,54 @@ matrix and exact semantic review. Owner-authored release follows the explicit
 owner-governance exception above; it is not universal GitHub-protected compliance.
 Main protection was absent at discovery; no setting has been changed. External
 PR enforcement must be configured/verified before claiming it is active.
+
+## RC20 Requirement Digests
+
+**Pending owner review.** Proposed decision: `2026-12-27-rc20-contracts`.
+The [decision summary](conflict-review.md#rc20-contract-proposal) groups
+the proposed changes. Each ID links to the exact text used by the
+[hosted review context](https://github.com/holubp/rtkcollector/actions/runs/52162305865)
+at [`52c5cc0`](https://github.com/holubp/rtkcollector/commit/52c5cc003eaf72f534d2a85c0a9f24d15097f58b).
+The table covers 20 revisions, four promotions to normative status and ten
+new requirements. Any change to a digest needs a new review.
+
+A decision by `human:holubp` on these 34 entries covers only the proposed
+requirements. It does not approve the capability inventory, test results,
+implementation, merge or release. See [verification ownership](traceability.md#rc20-change-impact).
+
+| Requirement | Change | Subject | Requirement digest |
+| --- | --- | --- | --- |
+| [`ANDROID-ALARM-005`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/android-runtime.md#L124) | Revise | Alarm Isolation | `sha256:d43b422b4605c027b365738869b17fd6432b2973d5c56a78d6762271e460d9f4` |
+| [`ANDROID-CONFIG-001`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/android-runtime.md#L690) | Revise | Running Configuration Uses A Service-Owned Snapshot | `sha256:6031cc6c6e08192bbb83da2bbe3a366390a8916d7f3b7541659bc0e6d6b70116` |
+| [`ANDROID-CORRECTION-005`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/android-runtime.md#L931) | New | Verified Manual Handover | `sha256:df62d578d7df76eebd7f6f62f931e6ef0c86d865b2168d6b1c1bb39e47da8dfc` |
+| [`ANDROID-DISCOVERY-001`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/android-runtime.md#L980) | New | Local Position For Station Ranking | `sha256:673a83761eac26bfc06af215841f389265b2d27ba4a9b3d497da90998807724c` |
+| [`ANDROID-DISCOVERY-002`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/android-runtime.md#L1011) | New | Revision-Bound Station Cache | `sha256:41fe2856f0064b0d8806d9ec095ca5ad47900d7a72c6d5f7ce440ee6142e47d7` |
+| [`ANDROID-MOCK-003`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/android-runtime.md#L835) | Revise | Mock Provider Publishing Is Observable | `sha256:7371e016ce2e1e60e76ea6d2afccbe661060f2a9495408dfccb7a8b3c7b2d5a1` |
+| [`ANDROID-MOCK-004`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/android-runtime.md#L800) | Revise | Mock Location Uses Maximum Safe Public Location Fields | `sha256:e31237c1225e67ccd3f6067c23800346c0ea8b6e1993d033c1ad2b952303ed03` |
+| [`ANDROID-RECORDING-001`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/android-runtime.md#L1046) | New | Solution-Only Recording Failure | `sha256:d3aa05927d7a49f3c0f621712eda652c015dcad102d0b0b73ed21da1c7f0708a` |
+| [`ARCH-CORR-001`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/functional-requirements.md#L117) | Revise | Correction Input Is Recorded Separately | `sha256:135802df40019e9b1b3b391ac1da1bccb56f3e6cfe8f80a9deaeeee322825dc5` |
+| [`ARCH-RAW-001`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/functional-requirements.md#L5) | Revise | Receiver RX Raw Stream Is Authoritative | `sha256:42c1a3708843dc4e8accd651244e6d07bdf4fc64cba7419aecefd0d7aa1c76a7` |
+| [`ARCH-RAW-004`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/functional-requirements.md#L78) | Revise | Raw Writes Have A Bounded Flush Window | `sha256:57e12eb22bcfa9667efbe31e88f2d912d38280abbc34d5e345e4dec831ece42d` |
+| [`ARCH-WRITER-002`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/functional-requirements.md#L176) | Revise | Finalisation Waits For Writer-Using Workers | `sha256:13e78a823a3e4fb164e62efdd1c6e3c3590d2fc43edf4df682369667a61e819e` |
+| [`ARCH-WRITER-003`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/functional-requirements.md#L155) | Revise | Cancellation Preserves Accepted Bytes | `sha256:2e779822f6e12d06b65a26538a9121a1274c231d70a7843faa097440c0069526` |
+| [`ARCH-WRITER-004`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/functional-requirements.md#L548) | New | Bounded Independent Solution Writers | `sha256:d6250f682cc5e9965a83b557bee89051f294b8063e689e60ae3682c89fc5b587` |
+| [`PLAY-PERM-001`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/publication-readiness.md#L148) | Revise | Release Manifest Uses Only Release-Justified Permissions | `sha256:fde63fa4026d57d0784c8e159c4cfb8bbaf869146a7e85cf18dfe7a898ee40dc` |
+| [`SEC-IMPORT-003`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/security-privacy.md#L176) | Revise | Profile Graph Restore Is One Validated Store Transaction | `sha256:55868f3ff91faa5204234e7b87f4cc189ebc1e6df4eb0698b7c78af2f331e8c5` |
+| [`SEC-NTRIP-OWNER-001`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/security-privacy.md#L333) | New | One Credential Owner Per Physical Dial | `sha256:29c0b14e34998dbcc9e5ab49a32a60aed78973c8df9772cc2c085c19e58ac9e2` |
+| [`SESSION-FILES-001`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/session-artifacts.md#L18) | Revise | Required Artifact Separation | `sha256:3a690c127a43715751add034b9f8bb1e3608e60584747d207a2648bee26148c2` |
+| [`SESSION-RTKLIB-001`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/session-artifacts.md#L223) | Promote | RTKLIB Outputs Are Separate Advisory Artifacts | `sha256:7ab7d801b647d411eb0f53e44075c630d4bc560a4809615001f39b4fcdc2bf58` |
+| [`SESSION-SEGMENTS-001`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/session-artifacts.md#L307) | New | Verifiable Correction Boundaries | `sha256:1abf8ee6feb222034da708c93948fc5e6f6a48d1ae5a12bb23b6edf3f1e89597` |
+| [`SESSION-SEGMENTS-002`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/session-artifacts.md#L341) | New | Independent Replay By Accepted Segment | `sha256:6dcce17cda3aace5ea2d6d71665db2212bec395f0c8df4032392628bd0b311bf` |
+| [`SESSION-UM980-REPLAY-001`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/session-artifacts.md#L260) | Promote | Screened UM980 Rover Replay | `sha256:bd0329ee3a6e203f8757da150e7e6bb14bb713a80f17f810b06742d39945c97c` |
+| [`UI-DEVICE-001`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/ui-requirements.md#L24) | Revise | Home USB Presence | `sha256:dc9f88ee1409c5566422de0aaa784b51cf6df5f41571718630940cfb8b8d544a` |
+| [`UI-ORDER-001`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/ui-requirements.md#L863) | New | Independent Profile And Workflow Display Order | `sha256:6d9bdb802f78bd2f82b5e99166741e96dfd0a60dd2b9094b980c0eb82783c78a` |
+| [`UI-PROFILE-003`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/ui-requirements.md#L718) | Revise | Profile References Preserve Owner Content | `sha256:4101a3558e2f50ebc8e0215ae4a6f47cffc010e171c8cb341de9e913c331f963` |
+| [`UI-SETUP-002`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/ui-requirements.md#L451) | Revise | Settings Set Options Have Explicit Application Policy | `sha256:fd3c3387e271c9bf3beaa50554166fd57c2b8acefa72fe40407647cc39fc5f64` |
+| [`UI-SWITCH-001`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/ui-requirements.md#L901) | New | Nearby Station Selection | `sha256:41701cb8981b983e70b0a805d74f6dc1cc5b7a5e389f71aa1b24298f8a0f63b2` |
+| [`WF-BUILTIN-SETTINGS-001`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/workflows.md#L238) | Revise | Built-In Rover Settings Require Explicit NTRIP Selection | `sha256:1c93de87df5d0243ee820e0abe55b94ca51023b90b39c29fdabca79b737f8c87` |
+| [`WF-PROFILE-FILTER-001`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/workflows.md#L195) | Revise | Device Filter Scopes Profile Selection | `sha256:33cb12e96c5853463d23c99b2b7c422a3e6c0ee349988e035b64324d9a500649` |
+| [`WF-ROVER-NTRIP-001`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/workflows.md#L21) | Revise | Rover With NTRIP To Receiver | `sha256:d7c0281bfb5f6325747156b05a48d26e12a53a188e2c058792a062c1e40010e5` |
+| [`WF-ROVER-RTKLIB-001`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/workflows.md#L38) | Promote | Rover With NTRIP To RTKLIB | `sha256:369ab553f500786f1e9617afcf3f4af92f84662772ea0b5a9f361862df3bbbfd` |
+| [`WF-RTKLIB-001`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/workflows.md#L430) | Promote | In-Phone RTKLIB Is An Optional Engine | `sha256:f98d49f178592c2f8becef75382515b45238d0602bfb1f574366612517840ab0` |
+| [`WF-SETTINGS-DEPENDENCY-001`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/workflows.md#L323) | Revise | Correction Source Owns Its Caster Reference | `sha256:b451fac9f7b68158cab88a02ab12eabaf4573bee4bdd37265494f4980674e05f` |
+| [`WF-SOLUTION-001`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/workflows.md#L392) | Revise | Device And RTKLIB Solutions Stay Separately Selectable | `sha256:c783ec7cf2bb949770436cc91dbf6647c1eb7f4ef620f504c09d4ae7e0951ff7` |

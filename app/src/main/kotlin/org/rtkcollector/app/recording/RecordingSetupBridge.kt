@@ -258,7 +258,9 @@ open class RecordingSetupAuthority {
         fun reject(reason: String) = SourcePreparation.Terminal(
             record(request, SetupPatchResult.Rejected(request.requestId, reason)),
         )
-        receipts[request.requestId]?.let { return SourcePreparation.Terminal(it) }
+        receipts[request.requestId]?.takeIf { it.sessionId == request.sessionId }?.let {
+            return SourcePreparation.Terminal(it)
+        }
         preparedSource?.let { (_, existing) ->
             return if (existing.request == request) SourcePreparation.InProgress
             else if (existing.request.requestId == request.requestId) null
@@ -312,7 +314,7 @@ open class RecordingSetupAuthority {
         val current = running.snapshot()
             ?: return record(pending.request, SetupPatchResult.Rejected(
                 pending.request.requestId, "No recording configuration is active."))
-        if (receipts.containsKey(pending.request.requestId)) return receipts[pending.request.requestId]
+        receipts[pending.request.requestId]?.takeIf { it.sessionId == pending.request.sessionId }?.let { return it }
         val candidate = RunningSetupConfiguration().apply { begin(current) }.updateSource(
             pending.request, pending.source, pending.caster,
         ) { secretId -> pending.password.takeIf { secretId == pending.caster.secretId } }
@@ -335,8 +337,10 @@ open class RecordingSetupAuthority {
         admit: (RunningSetupSnapshot) -> Boolean = { true },
     ): SetupBridgeReceipt? {
         val pending = staged.remove(token ?: return null) as? Pending.Mock ?: return null
-        receipts[pending.request.requestId]?.let { return it }
-        if (preparedSource?.second?.request?.requestId == pending.request.requestId) return null
+        receipts[pending.request.requestId]?.takeIf { it.sessionId == pending.request.sessionId }?.let { return it }
+        if (preparedSource?.second?.request?.let {
+                it.sessionId == pending.request.sessionId && it.requestId == pending.request.requestId
+            } == true) return null
         if (preparedSource != null) return record(pending.request, SetupPatchResult.Rejected(
             pending.request.requestId, "A correction source switch is already in progress.",
         ))

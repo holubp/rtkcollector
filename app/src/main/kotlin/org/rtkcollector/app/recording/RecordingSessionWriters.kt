@@ -22,11 +22,14 @@ import org.rtkcollector.core.session.SessionSolutionOwnership
 import org.rtkcollector.core.session.UnselectedSolutionStream
 import org.rtkcollector.core.session.SessionFilePlan
 import org.rtkcollector.core.session.independentlyOwnedSolutionFiles
+import org.rtkcollector.core.session.StreamFingerprint
+import org.rtkcollector.core.session.fingerprintCorrectionInput
 
 internal interface RecordingSessionWriters : Closeable {
     val totalBytesWritten: Long
     fun writeSessionJson(json: String)
     fun appendReceiverRx(bytes: ByteArray)
+    fun retainedRoverFingerprint(): StreamFingerprint = error("Retained rover fingerprint is not available.")
     fun appendTxToReceiver(bytes: ByteArray)
     fun appendCorrectionInput(bytes: ByteArray)
     fun appendCorrectionBoundary(record: String): Unit = error("Correction index storage is not enabled.")
@@ -84,6 +87,8 @@ internal class PathRecordingSessionWriters private constructor(
         delegate.appendReceiverRx(bytes)
         count(bytes.size.toLong())
     }
+
+    override fun retainedRoverFingerprint(): StreamFingerprint = delegate.retainedRoverFingerprint()
 
     override fun appendTxToReceiver(bytes: ByteArray) {
         delegate.appendTxToReceiver(bytes)
@@ -256,6 +261,12 @@ internal class SafRecordingSessionWriters(
     override fun appendReceiverRx(bytes: ByteArray) {
         receiverRx.write(bytes)
         count(bytes.size)
+    }
+
+    override fun retainedRoverFingerprint(): StreamFingerprint {
+        val uri = requireNotNull(files[SessionArtifactFile.RECEIVER_RX_RAW.fileName]) { "Retained rover data is missing." }
+        return checkNotNull(resolver.openInputStream(uri)) { "Retained rover data is unreadable." }
+            .use(::fingerprintCorrectionInput)
     }
 
     override fun appendTxToReceiver(bytes: ByteArray) {
@@ -536,8 +547,7 @@ internal class SafRecordingSessionWriters(
                     rtklibSolutionPos = appendPlanned(SessionArtifactFile.RTKLIB_SOLUTION_POS),
                     rtklibStatus = appendPlanned(SessionArtifactFile.RTKLIB_STATUS_JSONL),
                     extractedRtcm = appendPlanned(SessionArtifactFile.RTCM_EXTRACTED_RTCM3),
-                    correctionIndex = SessionArtifactFile.CORRECTION_SEGMENTS_JSONL
-                        .takeIf { it in filePlan }?.let(::appendStream),
+                    correctionIndex = tryAppendStream(SessionArtifactFile.CORRECTION_SEGMENTS_JSONL),
                 )
             } catch (failure: Throwable) {
                 openedStreams.forEach { target -> finaliseOpenedSafStream(target, failure) }

@@ -39,13 +39,24 @@ interface NtripRuntimeClient {
     fun cancel()
 }
 
-class DefaultNtripRuntimeClient(private val delegate: NtripClient) : NtripRuntimeClient {
+class DefaultNtripRuntimeClient(
+    private val delegate: NtripClient,
+    private val lifecycleHandlesPayload: Boolean = false,
+    private val initialProofAccepted: (() -> Boolean)? = null,
+) : NtripRuntimeClient {
     override fun run(
         ggaLines: Iterable<String>,
         onState: (CorrectionStatus) -> Unit,
         onRtcmBytes: (ByteArray) -> Unit,
     ): NtripConnectionResult =
-        delegate.runWithReconnect(ggaLines = ggaLines, onState = onState, onRtcmBytes = onRtcmBytes)
+        delegate.runWithReconnect(
+            ggaLines = ggaLines,
+            onState = if (lifecycleHandlesPayload) ({ status ->
+                if (status.state != NtripConnectionState.STREAMING) onState(status)
+            }) else onState,
+            onRtcmBytes = if (lifecycleHandlesPayload) ({}) else onRtcmBytes,
+            initialProofAccepted = initialProofAccepted,
+        )
 
     override fun cancel() {
         delegate.cancel()

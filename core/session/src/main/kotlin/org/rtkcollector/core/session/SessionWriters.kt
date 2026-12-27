@@ -43,6 +43,10 @@ class SessionWriters private constructor(
         receiverRx.write(bytes)
     }
 
+    fun retainedRoverFingerprint(): StreamFingerprint =
+        Files.newInputStream(sessionDirectory.resolve(SessionArtifactFile.RECEIVER_RX_RAW.fileName))
+            .use(::fingerprintCorrectionInput)
+
     fun appendTxToReceiver(bytes: ByteArray) {
         txToReceiver.write(bytes)
     }
@@ -231,8 +235,7 @@ class SessionWriters private constructor(
                     rtklibSolutionPos = openPlanned(SessionArtifactFile.RTKLIB_SOLUTION_POS),
                     rtklibStatus = openPlanned(SessionArtifactFile.RTKLIB_STATUS_JSONL),
                     extractedRtcm = openPlanned(SessionArtifactFile.RTCM_EXTRACTED_RTCM3),
-                    correctionIndex = SessionArtifactFile.CORRECTION_SEGMENTS_JSONL
-                        .takeIf { it in filePlan }?.let(::openRequired),
+                    correctionIndex = openOptional(SessionArtifactFile.CORRECTION_SEGMENTS_JSONL),
                 )
             } catch (failure: Throwable) {
                 openedStreams.forEach { target ->

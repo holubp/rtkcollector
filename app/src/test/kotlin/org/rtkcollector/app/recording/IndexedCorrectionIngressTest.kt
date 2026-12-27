@@ -17,13 +17,13 @@ class IndexedCorrectionIngressTest {
         val journal = StringBuilder()
         var duringCommit: RxAdmission? = null
         lateinit var intake: IndexedCorrectionIngress
-        intake = IndexedCorrectionIngress(rover, true, { raw.write(it) }) { row ->
+        intake = IndexedCorrectionIngress(rover, true, { raw.write(it) }, { row ->
             if (row.contains("\"outcome\":\"admit\"")) {
                 duringCommit = rover.admit(4, 1)
                 assertFalse(intake.permits(checkNotNull(duringCommit)))
             }
             journal.append(row)
-        }
+        })
         val before = rover.admit(3, 1)
         val generation = intake.begin("source-a")
         intake.payload(generation, byteArrayOf(1, 2))
@@ -44,9 +44,9 @@ class IndexedCorrectionIngressTest {
     @Test
     fun failedJournalDecisionDetachesRoverAndBlocksReplayWithoutStoppingRoverReads() {
         val rover = RoverAdmission()
-        val intake = IndexedCorrectionIngress(rover, true, {}) { row ->
+        val intake = IndexedCorrectionIngress(rover, true, {}, { row ->
             if (row.contains("\"outcome\"")) throw IOException("test write failure")
-        }
+        })
         val generation = intake.begin("source-a")
         try {
             intake.decide(generation, SegmentDecision.Admit(emptyList(), 0))

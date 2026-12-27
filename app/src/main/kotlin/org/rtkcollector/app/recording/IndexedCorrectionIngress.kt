@@ -16,6 +16,7 @@ internal class IndexedCorrectionIngress(
     private val retainInputs: Boolean,
     private val appendCorrection: (ByteArray) -> Unit,
     private val appendBoundary: (String) -> Unit,
+    private val observeCorrection: (Int) -> Unit = {},
 ) {
     private data class Dial(val generation: Long, val decided: Boolean = false)
 
@@ -48,6 +49,7 @@ internal class IndexedCorrectionIngress(
         if (poisoned || sealed || bytes.isEmpty() || dial?.generation != generation) return null
         val start = correctionEnd
         correctionEnd = Math.addExact(start, bytes.size.toLong())
+        observeCorrection(bytes.size)
         if (retainInputs) protect {
             appendCorrection(bytes)
             correctionHash.appended(bytes)

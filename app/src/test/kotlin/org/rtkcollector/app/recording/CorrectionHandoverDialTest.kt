@@ -59,9 +59,9 @@ class CorrectionHandoverDialTest {
         var routed = false
         val raw = ByteArrayOutputStream()
         val rover = RoverAdmission()
-        val ingress = IndexedCorrectionIngress(rover, true, { raw.write(it) }) { row ->
+        val ingress = IndexedCorrectionIngress(rover, true, { raw.write(it) }, { row ->
             if (row.contains("\"outcome\":\"admit\"")) running = false
-        }
+        })
         val dial = CorrectionHandoverDial(
             "base-b", ingress, { 10L }, { now }, { null }, { true }, { running }, { true }, 15_000L,
             commit = { _, _ -> committed = true; true }, retire = {},

@@ -576,6 +576,7 @@ class NtripClient(
         ggaLines: Iterable<String> = emptyList(),
         onState: (CorrectionStatus) -> Unit = {},
         onRtcmBytes: (ByteArray) -> Unit = {},
+        initialProofAccepted: (() -> Boolean)? = null,
     ): NtripConnectionResult {
         var lastFailure: NtripConnectionResult.Failure? = null
         repeat(reconnectPolicy.maxAttempts) { attemptIndex ->
@@ -583,7 +584,17 @@ class NtripClient(
                 onState(CorrectionStatus(NtripConnectionState.STOPPED, lastError = lastFailure?.failure?.message))
                 return lastFailure ?: stoppedBeforeConnection()
             }
-            val result = connectOnce(ggaLines = ggaLines, onState = onState, onRtcmBytes = onRtcmBytes)
+            val isTentative = attemptIndex == 0 && initialProofAccepted != null
+            val result = if (isTentative) probeOnce(ggaLines = ggaLines, onState = onState)
+                else connectOnce(ggaLines = ggaLines, onState = onState, onRtcmBytes = onRtcmBytes)
+            if (isTentative && initialProofAccepted?.invoke() != true) {
+                val rejected = result as? NtripConnectionResult.Failure ?: NtripConnectionResult.Failure(
+                    NtripFailure(NtripFailureKind.STREAM_FAILED, NtripConnectionState.STOPPED,
+                        "The correction connection ended before it proved a usable stream."),
+                )
+                onState(CorrectionStatus(NtripConnectionState.STOPPED, lastError = rejected.failure.message))
+                return rejected
+            }
             when (result) {
                 is NtripConnectionResult.Completed -> {
                     if (attemptIndex < reconnectPolicy.maxAttempts - 1 && !cancelled.get()) {

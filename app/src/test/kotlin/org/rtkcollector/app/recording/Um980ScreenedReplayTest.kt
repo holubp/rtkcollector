@@ -12,6 +12,7 @@ import kotlin.test.assertTrue
 import org.rtkcollector.app.profile.ExportStorage
 import org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry
 import org.rtkcollector.app.testing.TestFiles
+import org.rtkcollector.core.rtklib.RtklibFileFormat
 import org.rtkcollector.core.rtklib.RtklibPostprocessBackend
 import org.rtkcollector.core.rtklib.RtklibPostprocessMode
 import org.rtkcollector.core.rtklib.RtklibPostprocessRequest
@@ -38,16 +39,34 @@ class Um980ScreenedReplayTest {
     private fun pos(time: String, q: Int = 2, ns: Int = 8, sd: String = "0.030", lon: String = "16.0", age: String = "-1.0") =
         "2026/11/21 13:00:$time 49.0 $lon 300 $q $ns $sd 0.040 0.08 0 0 0 $age 2.0"
 
-    private fun replay(vararg rows: String) = RtklibSessionPostprocessor.postprocessFilesystemSession(
+    private fun replay(vararg rows: String, format: RtklibFileFormat = RtklibFileFormat.BOTH) =
+        RtklibSessionPostprocessor.postprocessFilesystemSession(
         dir, mode, object : RtklibPostprocessBackend {
             override fun postprocess(request: RtklibPostprocessRequest): RtklibPostprocessResult {
                 this@Um980ScreenedReplayTest.request = request
-                TestFiles.writeString(request.outputNmea, "complete nmea")
-                TestFiles.writeString(request.outputPos, "%  UTC   latitude(deg)\n" + rows.joinToString("\n"))
+                if (request.writeNmea) TestFiles.writeString(request.outputNmea, "complete nmea")
+                if (request.writePos) TestFiles.writeString(request.outputPos, "%  UTC   latitude(deg)\n" + rows.joinToString("\n"))
                 return RtklibPostprocessResult.success()
             }
-        },
+        }, format,
     )
+
+    @Test
+    fun `NMEA only screens with scratch POS without replacing unselected POS artifacts`() {
+        session()
+        TestFiles.writeString(refs, ref("00.000"))
+        val rawPos = TestFiles.writeString(dir.resolve("$prefix.pos"), "old solver POS")
+        val screenedPos = TestFiles.writeString(dir.resolve("$prefix-screened.pos"), "old screened POS")
+        val result = replay(pos("00.000"), format = RtklibFileFormat.NMEA_ONLY)
+        assertTrue(result.success, result.message)
+        assertTrue(request!!.writeNmea && request!!.writePos)
+        assertEquals(1L, result.screenedPoints)
+        assertEquals("old solver POS", TestFiles.readString(rawPos))
+        assertEquals("old screened POS", TestFiles.readString(screenedPos))
+        assertTrue(Files.isRegularFile(gpx))
+        assertTrue(Files.isRegularFile(dir.resolve("$prefix-decisions.csv")))
+    }
+
 
     @Test
     fun `tuned replay preserves evidence and splits gaps without promoting floats`() {

@@ -151,7 +151,7 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
     for signature in (
         "static std::string fix_class_for(", "static std::string double_to_string(",
         "static std::string long_to_string(", "static long long solution_time_millis(",
-        "static void update_result_from_server(",
+        "static bool local_accuracy(", "static void update_result_from_server(",
         "static int write_mock_stamped_rover(", 'extern "C" void rtkcollector_mock_rover_frame(',
         'extern "C" void rtkcollector_mock_rover_solved(',
     ):
@@ -776,6 +776,7 @@ def test_native_jni_allocation_failure_releases_locals_and_preserves_pending_exc
         using jclass = jobject;
         using jstring = jobject;
         using jobjectArray = jobject;
+        constexpr int SOLUTION_FIELD_COUNT = 20;
         struct JNIEnv {
             Object objects[64];
             int calls = 0, live = 0, fail_at = 0, sets = 0, utf_calls = 0, utf_releases = 0;
@@ -797,7 +798,7 @@ def test_native_jni_allocation_failure_releases_locals_and_preserves_pending_exc
             jclass FindClass(const char *) { return allocate(); }
             jstring NewStringUTF(const char *value) { assert(value); return allocate(); }
             jobjectArray NewObjectArray(int count, jclass type, jobject) {
-                assert(count == 19 && type && type->live && !exception);
+                assert(count == SOLUTION_FIELD_COUNT && type && type->live && !exception);
                 return allocate();
             }
             void DeleteLocalRef(jobject object) {
@@ -806,7 +807,7 @@ def test_native_jni_allocation_failure_releases_locals_and_preserves_pending_exc
                 --live;
             }
             void SetObjectArrayElement(jobjectArray array, int index, jstring item) {
-                assert(array && array->live && item && item->live && !exception && index < 19);
+                assert(array && array->live && item && item->live && !exception && index < SOLUTION_FIELD_COUNT);
                 ++sets;
                 if (index == set_fail_at) exception = "original array element exception";
             }
@@ -833,7 +834,7 @@ def test_native_jni_allocation_failure_releases_locals_and_preserves_pending_exc
             NativeResult result;
             for (bool throws : {false, true}) {
                 // FindClass, NewObjectArray and every NewStringUTF allocation.
-                for (int fail_at = 1; fail_at <= 21; ++fail_at) {
+                for (int fail_at = 1; fail_at <= SOLUTION_FIELD_COUNT + 2; ++fail_at) {
                     JNIEnv env;
                     env.fail_at = fail_at;
                     env.failure_throws = throws;
@@ -844,10 +845,10 @@ def test_native_jni_allocation_failure_releases_locals_and_preserves_pending_exc
             }
             JNIEnv success;
             jobjectArray array = to_java_result(&success, nullptr, result);
-            assert(array && success.live == 1 && success.sets == 19 && !success.ExceptionCheck());
+            assert(array && success.live == 1 && success.sets == SOLUTION_FIELD_COUNT && !success.ExceptionCheck());
             success.DeleteLocalRef(array);
             assert(success.live == 0);
-            for (int index = 0; index < 19; ++index) {
+            for (int index = 0; index < SOLUTION_FIELD_COUNT; ++index) {
                 JNIEnv set_failure;
                 set_failure.set_fail_at = index;
                 assert(!to_java_result(&set_failure, nullptr, result));

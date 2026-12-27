@@ -218,25 +218,10 @@ internal fun RecordingServiceState.applyBestSolutionDisplayDelta(
     formatMeters: (Double) -> String,
     formatSatellites: (Int?, Int?) -> String,
 ): RecordingServiceState {
-    if (delta.bestSolutionSource == "n/a") {
-        return copy(
-            bestSolutionSource = "n/a",
-            bestSolutionFix = "n/a",
-            bestSolutionAgeMs = null,
-            baseCandidateLatDeg = null,
-            baseCandidateLonDeg = null,
-            baseCandidateEllipsoidalHeightM = null,
-            baseCandidateMslAltitudeM = null,
-            ubloxFrequency = ubloxFrequency,
-        )
-    }
-
-    val nextLatDeg = delta.latDeg ?: latDeg
-    val nextLonDeg = delta.lonDeg ?: lonDeg
-    val nextSatellitesUsed = delta.satellitesUsed ?: satellitesUsed
-    val nextSatellitesInView = delta.satellitesInView ?: satellitesInView
-    val nextSatellites = formatSatellites(nextSatellitesUsed, nextSatellitesInView)
-
+    val nextLatDeg = delta.latDeg
+    val nextLonDeg = delta.lonDeg
+    val nextSatellitesUsed = delta.satellitesUsed
+    val nextSatellitesInView = delta.satellitesInView
     return copy(
         bestSolutionSource = delta.bestSolutionSource,
         bestSolutionFix = delta.bestSolutionFix,
@@ -246,20 +231,20 @@ internal fun RecordingServiceState.applyBestSolutionDisplayDelta(
         latLon = if (nextLatDeg != null && nextLonDeg != null) {
             formatLatLon(nextLatDeg, nextLonDeg)
         } else {
-            latLon
+            "n/a"
         },
-        ellipsoidalHeight = delta.ellipsoidalHeightM?.let(formatMeters) ?: ellipsoidalHeight,
-        altitude = delta.mslAltitudeM?.let(formatMeters) ?: altitude,
+        ellipsoidalHeight = delta.ellipsoidalHeightM?.let(formatMeters) ?: "n/a",
+        altitude = delta.mslAltitudeM?.let(formatMeters) ?: "n/a",
         baseCandidateLatDeg = delta.latDeg,
         baseCandidateLonDeg = delta.lonDeg,
         baseCandidateEllipsoidalHeightM = delta.ellipsoidalHeightM,
         baseCandidateMslAltitudeM = delta.mslAltitudeM,
-        horizontalAccuracy = delta.horizontalAccuracyM?.let(formatMeters) ?: horizontalAccuracy,
-        verticalAccuracy = delta.verticalAccuracyM?.let(formatMeters) ?: verticalAccuracy,
-        utcTime = delta.utcTime ?: utcTime,
+        horizontalAccuracy = delta.horizontalAccuracyM?.let(formatMeters) ?: "n/a",
+        verticalAccuracy = delta.verticalAccuracyM?.let(formatMeters) ?: "n/a",
+        utcTime = delta.utcTime ?: "n/a",
         satellitesUsed = nextSatellitesUsed,
         satellitesInView = nextSatellitesInView,
-        satellites = nextSatellites.takeUnless { it == "n/a" } ?: satellites,
+        satellites = formatSatellites(nextSatellitesUsed, nextSatellitesInView),
         ubloxFrequency = ubloxFrequency,
     )
 }

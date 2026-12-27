@@ -129,7 +129,6 @@ import org.rtkcollector.receiver.unicore.NmeaGgaFix
 import org.rtkcollector.receiver.unicore.NmeaGgaParser
 import org.rtkcollector.receiver.unicore.NmeaGsaParser
 import org.rtkcollector.receiver.unicore.NmeaGstParser
-import org.rtkcollector.receiver.unicore.NmeaGsvInViewTracker
 import org.rtkcollector.receiver.unicore.NmeaGsvParser
 import org.rtkcollector.receiver.unicore.NmeaSatelliteMonitorMapper
 import org.rtkcollector.receiver.unicore.Um980AsciiSolution
@@ -467,7 +466,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private var deviceSolutionWallClock: () -> Long = System::currentTimeMillis
     private var ubloxStreamParser = UbloxStreamParser()
     @Volatile private var ubloxFrequencyDisplay: Pair<Long, String>? = null
-    private var lastUbloxNavSatAtMillis: Long? = null
+    @Volatile private var lastUbloxNavSat: Pair<Long, Int?>? = null
     private val routineStateBroadcastRateLimiter =
         StateBroadcastRateLimiter(ROUTINE_STATE_BROADCAST_INTERVAL_MILLIS)
     private var sharedNmeaGgaParser: NmeaGgaParser = NmeaGgaParser()
@@ -1431,6 +1430,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             activeUsbVid = usbDevice.vendorId
             activeUsbPid = usbDevice.productId
             solutionCandidates.clear()
+            lastUbloxNavSat = null
             ubloxStreamParser = UbloxStreamParser()
             ubloxFrequencyDisplay = null
             sharedNmeaGgaParser = NmeaGgaParser()
@@ -2783,12 +2783,16 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     private fun updateMockLocation(intent: Intent) {
+        val nextMockExtras = readMockExtrasPolicy()
         val receipt = RecordingSetupBridge.acceptMock(intent.getStringExtra(EXTRA_SETUP_TOKEN)) { snapshot ->
             synchronized(mockAdmissionLock) {
                 val session = mockSession
+                val accepted = session?.accepted
                 val admitted = running.get() && !stopping.get() && !alarmDestroyed &&
                     state.lifecycle == RecordingLifecycleState.RECORDING &&
-                    session?.initial?.sessionId == snapshot.sessionId && session.admit(snapshot.mockRequest())
+                    session?.initial?.sessionId == snapshot.sessionId && session.admit(
+                        snapshot.mockRequest(accepted?.takeIf { it.enabled }?.omitSatelliteExtras ?: nextMockExtras),
+                    )
                 if (admitted) dashboardPublicationEpoch.incrementAndGet()
                 admitted
             }
@@ -2798,14 +2802,20 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         broadcastState()
     }
 
-    private fun beginMockSession(snapshot: RunningSetupSnapshot) = synchronized(mockAdmissionLock) {
-        if (!running.get() || stopping.get() || alarmDestroyed) return@synchronized
-        val request = snapshot.mockRequest()
-        dashboardPublicationEpoch.incrementAndGet()
-        mockSession = RecordingMockSession(
-            request, snapshot.config.solutionPolicy.mockPolicy, snapshot.config.rtklib.enabled,
-            mockGps, SystemClock::elapsedRealtime,
-        ).also { it.admit(request) }
+    private fun readMockExtrasPolicy(): Boolean =
+        runCatching { org.rtkcollector.app.settings.MockExtrasSettings(this).shouldOmit() }
+            .getOrElse { org.rtkcollector.app.settings.omitSatelliteExtras(Build.MANUFACTURER.orEmpty(), Build.VERSION.SDK_INT, null) }
+
+    private fun beginMockSession(snapshot: RunningSetupSnapshot) {
+        val request = snapshot.mockRequest(readMockExtrasPolicy())
+        synchronized(mockAdmissionLock) {
+            if (!running.get() || stopping.get() || alarmDestroyed) return
+            dashboardPublicationEpoch.incrementAndGet()
+            mockSession = RecordingMockSession(
+                request, snapshot.config.solutionPolicy.mockPolicy, snapshot.config.rtklib.enabled,
+                mockGps, SystemClock::elapsedRealtime,
+            ).also { it.admit(request) }
+        }
     }
 
     private fun retireMockSession(expectedSessionId: String? = null) = synchronized(mockAdmissionLock) {
@@ -3587,6 +3597,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         satelliteMonitorController.clear()
         shutdownCommands = emptyList()
         solutionCandidates.clear()
+        lastUbloxNavSat = null
         releaseWakeLock()
         if (errorBeforeDeferredFinalization != null) {
             state = state.restoreErrorAfterCompletedFinalization(errorBeforeDeferredFinalization)
@@ -4099,14 +4110,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 else if (snapshot.state == org.rtkcollector.core.rtklib.RtklibEngineState.RUNNING) recoverAlarm(RecordingAlarmEvidence.RTKLIB)
             }
             val solution = snapshot.latestSolution
+            val candidate = solution?.let { RtklibSolutionCandidateMapper.toCandidate(it, activeReceiverFamily) }
+            if (candidate == null) solutionCandidates.remove("RTKLIB")
             solution?.let { rtklibSolution ->
                 val newAlarmEpoch = if (running.get()) alarmRtklibEpoch.accept(rtklibSolution.timestampMillis) != null else false
-                RtklibSolutionCandidateMapper.toCandidate(
-                    snapshot = rtklibSolution,
-                    receiverFamily = activeReceiverFamily,
-                )?.let { candidate ->
-                    if (newAlarmEpoch) offerSelectedAlarmPosition(candidate)
-                    solutionCandidates[candidate.sourceId] = candidate
+                candidate?.let {
+                    if (newAlarmEpoch) offerSelectedAlarmPosition(it)
+                    solutionCandidates[it.sourceId] = it
                 }
                 offerSatelliteMonitorObservations(
                     engines = listOf(SatelliteMonitorEngine.RTKLIB),
@@ -4120,16 +4130,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             state = state.copy(
                 rtklibState = snapshot.state.name,
                 rtklibLastError = snapshot.lastError ?: state.rtklibLastError,
-                rtklibFixClass = solution?.fixClass?.name ?: state.rtklibFixClass,
+                rtklibFixClass = solution?.fixClass?.name ?: "n/a",
                 rtklibSolutionAgeMs = solution?.timestampMillis?.let { timestamp ->
                     (System.currentTimeMillis() - timestamp).coerceAtLeast(0L)
-                } ?: state.rtklibSolutionAgeMs,
-                rtklibLatLon = latLonDisplay(solution?.latDeg, solution?.lonDeg)
-                    .takeUnless { it == "n/a" } ?: state.rtklibLatLon,
-                rtklibEllipsoidalHeight = metersDisplay(solution?.ellipsoidalHeightM)
-                    .takeUnless { it == "n/a" } ?: state.rtklibEllipsoidalHeight,
-                rtklibAccuracyHv = accuracyPairDisplay(solution?.horizontalAccuracyM, solution?.verticalAccuracyM)
-                    .takeUnless { it == "n/a" } ?: state.rtklibAccuracyHv,
+                },
+                rtklibLatLon = latLonDisplay(solution?.latDeg, solution?.lonDeg),
+                rtklibEllipsoidalHeight = metersDisplay(solution?.ellipsoidalHeightM),
+                rtklibAccuracyHv = accuracyPairDisplay(solution?.horizontalAccuracyM, solution?.verticalAccuracyM),
                 rtklibRoverQueueBytes = snapshot.roverQueueBytes,
                 rtklibCorrectionQueueBytes = snapshot.correctionQueueBytes,
                 rtklibDroppedRoverBytes = snapshot.droppedRoverBytes,
@@ -4323,6 +4330,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 putExtra(EXTRA_STATE_BEST_SOLUTION_SOURCE, state.bestSolutionSource)
                 putExtra(EXTRA_STATE_BEST_SOLUTION_FIX, state.bestSolutionFix)
                 putExtra(EXTRA_STATE_MOCK_LOCATION_SOLUTION_AGE_MS, mockStatus.status?.ageMs ?: -1L)
+                putExtra(EXTRA_STATE_MOCK_LOCATION_SOURCE_ENGINE, mockStatus.status?.sourceEngine?.name)
                 putExtra(EXTRA_STATE_BASE_AVERAGE_SUMMARY, state.baseAverageSummary)
                 putExtra(EXTRA_STATE_BASE_AVERAGE_WARNING, state.baseAverageWarning)
                 putExtra(EXTRA_STATE_BASE_AVERAGE_ACTIVE, state.baseAverageActive)
@@ -4382,7 +4390,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             SolutionSourcePolicy.RTKLIB_ONLY -> SatelliteMonitorEngine.RTKLIB
             SolutionSourcePolicy.DEVICE_INTERNAL_ONLY -> SatelliteMonitorEngine.IN_DEVICE_RTK
             SolutionSourcePolicy.OFF -> SatelliteMonitorEngine.IN_DEVICE_RTK
-            SolutionSourcePolicy.AUTO_BEST ->
+            SolutionSourcePolicy.AUTO_BEST, SolutionSourcePolicy.RTKLIB_PREFERRED ->
                 solutionCandidates[state.bestSolutionSource]?.engine
                     ?.toSatelliteMonitorEngine()
                     ?: if (state.bestSolutionSource.contains("RTKLIB", ignoreCase = true)) {
@@ -4487,12 +4495,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                 receivedAtEpochMillis = nowMillis,
                                 observations = telemetry.satelliteSignalObservations,
                             )
-                            lastUbloxNavSatAtMillis = nowMillis
-                            state = state.copy(
-                                satellitesUsed = telemetry.satellitesUsed,
-                                satellitesInView = telemetry.satellitesInView,
-                                satellites = satelliteDisplay(telemetry.satellitesUsed, telemetry.satellitesInView),
-                            )
+                            lastUbloxNavSat = nowMillis to telemetry.satellitesInView
                         }
                     }
                     record.bytes.getOrNull(2) == 0x01.toByte() && record.bytes.getOrNull(3) == 0x04.toByte() -> {
@@ -4525,11 +4528,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         ubloxFrequencyDisplay?.takeIf { nowMillis - it.first in 0 until 5_000L }?.second
             ?: DEFAULT_UBLOX_FREQUENCY_DISPLAY
 
-    private fun freshUbloxSatellitesInView(nowMillis: Long): Int? {
-        val updatedAt = lastUbloxNavSatAtMillis ?: return null
-        return state.satellitesInView
-            ?.takeIf { nowMillis - updatedAt <= UBLOX_NAV_SAT_FRESH_MILLIS }
-    }
+    private fun freshUbloxSatellitesInView(nowMillis: Long): Int? =
+        lastUbloxNavSat?.takeIf { nowMillis - it.first in 0..UBLOX_NAV_SAT_FRESH_MILLIS }?.second
 
     private fun applyTickStateDelta(
         delta: BestSolutionStateDelta,
@@ -4566,19 +4566,15 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 }
             }
         }
-        if (candidate == null) return
+        if (candidate == null) {
+            solutionCandidates.remove(sourceId)
+            applyTickStateDelta(BestSolutionTickLogic.compute(solutionCandidates.values, nowMillis, screenSolutionPolicy), nowMillis)
+            return
+        }
         mockRead.offer(candidate, mockTime)
         offerAlarmPosition(candidate)
-        if (candidate.isPrimaryScreenCandidateFor(activeReceiverFamily)) {
-            state = state.withSelectedSolution(candidate, nowMillis)
-            if (activeReceiverFamily.startsWith("ublox", ignoreCase = true)) {
-                applyTickStateDelta(
-                    BestSolutionTickLogic.stateDeltaForCandidate(candidate, nowMillis),
-                    nowMillis,
-                )
-            }
-        }
         solutionCandidates[candidate.sourceId] = candidate
+        applyTickStateDelta(BestSolutionTickLogic.compute(solutionCandidates.values, nowMillis, screenSolutionPolicy), nowMillis)
     }
 
     private fun startCoordinateAveraging() {
@@ -4680,7 +4676,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         var gsaParser = NmeaGsaParser()
         var gstParser = NmeaGstParser()
         var gsvParser = NmeaGsvParser()
-        var gsvTracker = NmeaGsvInViewTracker()
         var nmeaExporter = NmeaSentenceExtractor()
         var solutionParser = Um980AsciiSolutionParser()
         var obsvmaParser = Um980ObsvmaParser()
@@ -4698,7 +4693,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 gsaParser = NmeaGsaParser()
                 gstParser = NmeaGstParser()
                 gsvParser = NmeaGsvParser()
-                gsvTracker = NmeaGsvInViewTracker()
                 nmeaExporter = NmeaSentenceExtractor()
                 solutionParser = Um980AsciiSolutionParser()
                 obsvmaParser = Um980ObsvmaParser()
@@ -4743,15 +4737,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                     }
                                     state = state.copy(
                                         ggaFixQuality = fix.fixQuality,
-                                        latDeg = fix.latDeg ?: state.latDeg,
-                                        lonDeg = fix.lonDeg ?: state.lonDeg,
-                                        latLon = latLonDisplay(fix.latDeg, fix.lonDeg).takeUnless { it == "n/a" } ?: state.latLon,
-                                        altitude = metersDisplay(fix.altitudeM).takeUnless { it == "n/a" } ?: state.altitude,
-                                        ellipsoidalHeight = metersDisplay(fix.ellipsoidalHeightM).takeUnless { it == "n/a" }
-                                            ?: state.ellipsoidalHeight,
-                                        utcTime = fix.utcTime.ifBlank { state.utcTime },
-                                        satellitesUsed = fix.satelliteCount ?: state.satellitesUsed,
-                                        satellites = satelliteDisplay(fix.satelliteCount, state.satellitesInView),
                                         hdopVdop = dopPairDisplay(fix.hdop, state.vdop),
                                         differentialAge = fix.differentialAgeS?.let { "%.1f s".format(java.util.Locale.US, it) }
                                             ?: state.differentialAge,
@@ -4772,24 +4757,15 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                         ),
                                     )
                                     state = state.copy(
-                                        satellitesUsed = dop.satellitesUsed ?: state.satellitesUsed,
                                         pdop = dop.pdop?.let { "%.1f".format(java.util.Locale.US, it) } ?: state.pdop,
                                         vdop = dop.vdop ?: state.vdop,
                                         hdopVdop = dopPairDisplay(dop.hdop, dop.vdop ?: state.vdop),
-                                        satellites = satelliteDisplay(
-                                            used = dop.satellitesUsed ?: state.satellitesUsed,
-                                            inView = state.satellitesInView,
-                                        ).takeUnless { it == "n/a" } ?: state.satellites,
                                     )
                                 }
                                 gstParser.accept(record.bytes).forEach { error ->
-                                    val horizontal = listOfNotNull(error.latErrorM, error.lonErrorM).maxOrNull()
                                     state = state.copy(
-                                        utcTime = error.utcTime.ifBlank { state.utcTime },
                                         latError = error.latErrorM?.let(::metersDisplay) ?: state.latError,
                                         lonError = error.lonErrorM?.let(::metersDisplay) ?: state.lonError,
-                                        horizontalAccuracy = horizontal?.let(::metersDisplay) ?: state.horizontalAccuracy,
-                                        verticalAccuracy = error.heightErrorM?.let(::metersDisplay) ?: state.verticalAccuracy,
                                     )
                                 }
                                 gsvParser.accept(record.bytes).forEach { view ->
@@ -4803,14 +4779,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                             view = view,
                                             observedAtEpochMillis = now,
                                         ),
-                                    )
-                                    val satellitesInView = gsvTracker.accept(view)
-                                    state = state.copy(
-                                        satellitesInView = satellitesInView ?: state.satellitesInView,
-                                        satellites = satelliteDisplay(
-                                            used = state.satellitesUsed,
-                                            inView = satellitesInView ?: state.satellitesInView,
-                                        ).takeUnless { it == "n/a" } ?: state.satellites,
                                     )
                                 }
                             }
@@ -4852,11 +4820,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                             }
                                             state = state.copy(
                                                 bestnavPositionType = solution.positionType,
-                                                latDeg = solution.latDeg ?: state.latDeg,
-                                                lonDeg = solution.lonDeg ?: state.lonDeg,
-                                                latLon = latLonDisplay(solution.latDeg, solution.lonDeg).takeUnless { it == "n/a" } ?: state.latLon,
-                                                ellipsoidalHeight = metersDisplay(solution.heightM).takeUnless { it == "n/a" }
-                                                    ?: state.ellipsoidalHeight,
                                             ).withReceiverRtkAsciiSolution(solution)
                                             val now = System.currentTimeMillis()
                                             applyPrimaryScreenCandidate(solution.toBestnavCandidate(now), now, "UM980-BESTNAV", mockRead)
@@ -5002,18 +4965,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun RecordingServiceState.withUm980Telemetry(telemetry: Um980Telemetry): RecordingServiceState =
         copy(
             bestnavPositionType = telemetry.positionType?.takeIf { telemetry.source == "BESTNAVB" } ?: bestnavPositionType,
-            latDeg = telemetry.latDeg ?: latDeg,
-            lonDeg = telemetry.lonDeg ?: lonDeg,
-            latLon = latLonDisplay(telemetry.latDeg, telemetry.lonDeg).takeUnless { it == "n/a" } ?: latLon,
-            altitude = metersDisplay(telemetry.altitudeM).takeUnless { it == "n/a" } ?: altitude,
-            ellipsoidalHeight = metersDisplay(telemetry.ellipsoidalHeightM).takeUnless { it == "n/a" } ?: ellipsoidalHeight,
             latError = telemetry.latErrorM?.let(::metersDisplay) ?: latError,
             lonError = telemetry.lonErrorM?.let(::metersDisplay) ?: lonError,
-            horizontalAccuracy = telemetry.latErrorM?.let(::metersDisplay) ?: horizontalAccuracy,
-            verticalAccuracy = telemetry.verticalAccuracyM?.let(::metersDisplay) ?: verticalAccuracy,
-            utcTime = telemetry.utcTime ?: utcTime,
-            satellitesUsed = telemetry.satellitesUsed ?: satellitesUsed,
-            satellitesInView = telemetry.satellitesInView ?: telemetry.satellitesTracked ?: satellitesInView,
             pdop = telemetry.pdop?.let { "%.1f".format(java.util.Locale.US, it) } ?: pdop,
             vdop = telemetry.vdop ?: vdop,
             hdopVdop = dopPairDisplay(telemetry.hdop, telemetry.vdop).takeUnless { it == "n/a" } ?: hdopVdop,
@@ -5021,10 +4974,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             baseline = telemetry.baselineLengthM?.let(::distanceDisplay)
                 ?: baselineDisplay(telemetry.latDeg ?: latDeg, telemetry.lonDeg ?: lonDeg, ntripBaseLatDeg, ntripBaseLonDeg)
                 ?: baseline,
-            satellites = satelliteDisplay(
-                used = telemetry.satellitesUsed,
-                inView = telemetry.satellitesInView ?: telemetry.satellitesTracked,
-            ).takeUnless { it == "n/a" } ?: satellites,
         )
 
     private fun RecordingServiceState.withReceiverRtkAsciiSolution(solution: Um980AsciiSolution): RecordingServiceState {
@@ -5500,6 +5449,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         const val EXTRA_STATE_BEST_SOLUTION_SOURCE = "bestSolutionSource"
         const val EXTRA_STATE_BEST_SOLUTION_FIX = "bestSolutionFix"
         const val EXTRA_STATE_MOCK_LOCATION_SOLUTION_AGE_MS = "mockLocationSolutionAgeMs"
+        const val EXTRA_STATE_MOCK_LOCATION_SOURCE_ENGINE = "mockLocationSourceEngine"
         const val EXTRA_STATE_BASE_AVERAGE_SUMMARY = "baseAverageSummary"
         const val EXTRA_STATE_BASE_AVERAGE_WARNING = "baseAverageWarning"
         const val EXTRA_STATE_BASE_AVERAGE_ACTIVE = "baseAverageActive"
@@ -5565,8 +5515,8 @@ private const val RTCM_STATUS_RECENT_MILLIS = 10_000L
 private const val RTK_EVIDENCE_RECENT_MILLIS = 10_000L
 private const val RTK_STALE_DIFFERENTIAL_AGE_SECONDS = 5.0
 
-private fun RunningSetupSnapshot.mockRequest() = MockGpsRequest(
-    sessionId, revision, config.recording.enableMockLocation, config.recording.mockLocationRateHz,
+private fun RunningSetupSnapshot.mockRequest(omitSatelliteExtras: Boolean) = MockGpsRequest(
+    sessionId, revision, config.recording.enableMockLocation, config.recording.mockLocationRateHz, omitSatelliteExtras,
 )
 
 /** The physical read origin is independent of mock eligibility and survives a soft stall. */
@@ -5633,7 +5583,8 @@ internal class RecordingMockSession(
 ) {
     val feed = MockFixFeed(policy)
     private val roverEpochs = if (rtklibEnabled &&
-        (policy == SolutionSourcePolicy.AUTO_BEST || policy == SolutionSourcePolicy.RTKLIB_ONLY)
+        (policy == SolutionSourcePolicy.AUTO_BEST || policy == SolutionSourcePolicy.RTKLIB_ONLY ||
+            policy == SolutionSourcePolicy.RTKLIB_PREFERRED)
     ) MockRoverEpochs(nowMs) else null
     @Volatile var accepted: MockGpsRequest? = null
         private set

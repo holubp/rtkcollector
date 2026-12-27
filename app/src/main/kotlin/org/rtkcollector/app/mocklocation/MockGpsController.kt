@@ -2,7 +2,10 @@ package org.rtkcollector.app.mocklocation
 
 import java.util.concurrent.RejectedExecutionException
 
-data class MockGpsRequest(val sessionId: String, val revision: Long, val enabled: Boolean, val rateHz: Int)
+data class MockGpsRequest(
+    val sessionId: String, val revision: Long, val enabled: Boolean, val rateHz: Int,
+    val omitSatelliteExtras: Boolean = false,
+)
 
 enum class MockGpsPhase { OFF, PENDING, WAITING_FOR_FIX, PUBLISHED, NOT_PERMITTED, FAILED, CLEANUP_PENDING, RESET_REQUIRED }
 enum class MockGpsIssue { PERMISSION, ADD, ENABLE, PUBLISH, REMOVE, MARKER, OWNERSHIP_UNCERTAIN, ACTIVATION_REQUIRED, UNAVAILABLE }
@@ -18,6 +21,7 @@ data class MockGpsStatus(
     val recoveryAction: MockGpsRecoveryAction? = null,
     val recoveryToken: Long? = null,
     val receiverGeneration: Long? = null,
+    val sourceEngine: org.rtkcollector.core.solution.SolutionEngine? = null,
 )
 
 class MockGpsController(
@@ -145,7 +149,7 @@ class MockGpsController(
         val fix = statusFix ?: return latest
         val age = nowMs() - fix.receivedMs
         if (age !in 0..MAX_AGE_MS || !sameConnection(fix)) {
-            latest.copy(phase = MockGpsPhase.WAITING_FOR_FIX, ageMs = null, intervalMs = null)
+            latest.copy(phase = MockGpsPhase.WAITING_FOR_FIX, ageMs = null, intervalMs = null, sourceEngine = null)
         } else {
             latest.copy(ageMs = age)
         }
@@ -508,7 +512,7 @@ class MockGpsController(
                 return
             }
             publishStarted = true
-            platform.publish(fix.update)
+            platform.publish(fix.update.copy(omitSatelliteExtras = checkNotNull(work.request).omitSatelliteExtras))
             val completed = nowMs()
             consume(fix)
             if (key != null) sent[key] = maxOf(completed, fix.receivedMs) + MAX_AGE_MS
@@ -654,6 +658,7 @@ class MockGpsController(
             val result = MockGpsStatus(
                 work.request?.sessionId, work.request?.revision, phase, interval, age, issue, action, recovery?.token,
                 displayedFix?.observation?.generation ?: feed?.generation(),
+                displayedFix?.observation?.snapshot?.engine,
             )
             if (latest == result) return
             latest = result

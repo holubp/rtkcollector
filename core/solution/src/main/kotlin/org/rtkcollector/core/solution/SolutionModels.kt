@@ -12,6 +12,8 @@ enum class SolutionSourcePolicy {
     DEVICE_INTERNAL_ONLY,
     RTKLIB_ONLY,
     OFF,
+    /** Mock output only. Falls back to a qualified receiver observation. */
+    RTKLIB_PREFERRED,
 }
 
 enum class FixClass(val rank: Int) {

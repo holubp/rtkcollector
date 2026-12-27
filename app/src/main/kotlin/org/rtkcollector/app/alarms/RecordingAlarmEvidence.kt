@@ -21,7 +21,7 @@ object RecordingAlarmEvidence {
         SolutionSourcePolicy.OFF -> false
         SolutionSourcePolicy.RTKLIB_ONLY -> sourceIsRtklib
         SolutionSourcePolicy.DEVICE_INTERNAL_ONLY -> !sourceIsRtklib
-        SolutionSourcePolicy.AUTO_BEST -> sourceIsRtklib == autoIsRtklib
+        SolutionSourcePolicy.AUTO_BEST, SolutionSourcePolicy.RTKLIB_PREFERRED -> sourceIsRtklib == autoIsRtklib
     }
 }
 

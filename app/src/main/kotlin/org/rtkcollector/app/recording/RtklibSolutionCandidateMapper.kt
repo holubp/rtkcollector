@@ -1,5 +1,7 @@
 package org.rtkcollector.app.recording
 
+import java.time.Instant
+
 import org.rtkcollector.core.rtklib.RtklibFixClass
 import org.rtkcollector.core.rtklib.RtklibSolutionSnapshot
 import org.rtkcollector.core.solution.FixClass
@@ -22,6 +24,7 @@ internal object RtklibSolutionCandidateMapper {
             engine = SolutionEngine.RTKLIB_REALTIME,
             fixClass = fix,
             updatedAtMillis = snapshot.timestampMillis,
+            utcTime = snapshot.timestampMillis.takeIf { it > 0 }?.let { Instant.ofEpochMilli(it).toString() },
             latDeg = lat,
             lonDeg = lon,
             ellipsoidalHeightM = snapshot.ellipsoidalHeightM,

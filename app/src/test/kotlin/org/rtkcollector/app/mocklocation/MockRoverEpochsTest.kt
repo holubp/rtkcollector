@@ -103,7 +103,9 @@ class MockRoverEpochsTest {
             epochs.offerNative(feed, rtk, null)
             assertNull(feed.select(1))
             epochs.offerNative(feed, rtk, RtklibMockProvenance(1, epoch, epoch - 18_000))
-            val expected = if (policy in setOf(SolutionSourcePolicy.AUTO_BEST, SolutionSourcePolicy.RTKLIB_ONLY)) {
+            val expected = if (policy in setOf(
+                SolutionSourcePolicy.AUTO_BEST, SolutionSourcePolicy.RTKLIB_ONLY, SolutionSourcePolicy.RTKLIB_PREFERRED,
+            )) {
                 SolutionEngine.RTKLIB_REALTIME
             } else null
             assertEquals(expected, feed.select(1)?.engine)

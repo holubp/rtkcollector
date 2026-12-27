@@ -3862,8 +3862,12 @@ fun RtkCollectorApp(
                 }
             }
             if (showMockGpsDialog) {
+                val extrasSettings = remember(context) { org.rtkcollector.app.settings.MockExtrasSettings(context) }
+                var omitExtras by remember(extrasSettings) { mutableStateOf(extrasSettings.shouldOmit()) }
                 MockGpsSelectorDialog(
                     selected = state.mockGps,
+                    omitSatelliteExtras = omitExtras,
+                    onOmitSatelliteExtras = { omitExtras = it; extrasSettings.setOmit(it) },
                     onSelect = { enabled, rateHz ->
                         updateMockGpsSelection(enabled = enabled, rateHz = rateHz)
                         showMockGpsDialog = false
@@ -5246,7 +5250,8 @@ private fun ProfileStores.profileEditorData(
         }
         ProfileKind.SOLUTION_POLICY -> solutionPolicyProfiles().first { it.id == target.id }.let { profile ->
             val options = SolutionSourcePolicy.entries.map { policy ->
-                EditableProfileOption(policy.name, policy.name.replace('_', ' ').lowercase().replaceFirstChar(Char::uppercase))
+                EditableProfileOption(policy.name, if (policy == SolutionSourcePolicy.RTKLIB_PREFERRED) "RTKLIB preferred"
+                    else policy.name.replace('_', ' ').lowercase().replaceFirstChar(Char::uppercase))
             }
             ProfileEditorData(
                 title = "Edit solution policy",
@@ -5256,7 +5261,7 @@ private fun ProfileStores.profileEditorData(
                         key = "screenPolicy",
                         label = "Dashboard solution source",
                         value = profile.screenPolicy.name,
-                        optionItems = options,
+                        optionItems = options.filterNot { it.value == SolutionSourcePolicy.RTKLIB_PREFERRED.name },
                     ),
                     EditableProfileField(
                         key = "mockPolicy",
@@ -5300,6 +5305,8 @@ private fun ProfileEditorData.asProtectedProfileView(isProtected: Boolean): Prof
 @Composable
 private fun MockGpsSelectorDialog(
     selected: MockGpsDashboardState,
+    omitSatelliteExtras: Boolean,
+    onOmitSatelliteExtras: (Boolean) -> Unit,
     onSelect: (enabled: Boolean, rateHz: Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -5324,6 +5331,14 @@ private fun MockGpsSelectorDialog(
                         selected = selected.enabled && selected.rateHz == rateHz,
                         onClick = { onSelect(true, rateHz) },
                     )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Omit satellite extras", modifier = Modifier.weight(1f))
+                    Switch(checked = omitSatelliteExtras, onCheckedChange = onOmitSatelliteExtras)
                 }
             }
         },

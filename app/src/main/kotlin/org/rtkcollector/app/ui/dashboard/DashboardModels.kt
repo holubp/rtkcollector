@@ -64,7 +64,7 @@ data class DashboardState(
                     status.phase.name, null, null, issue = status.issue?.name,
                 ))
                 currentStatus -> fix.copy(mockLocation = displayMockLocationMonitor(status.phase.name,
-                    status.intervalMs, status.ageMs, issue = status.issue?.name))
+                    status.intervalMs, status.ageMs, issue = status.issue?.name, sourceEngine = status.sourceEngine?.name))
                 running?.mockEnabled == false -> fix.copy(mockLocation = "Off")
                 currentSetup && mockGps.receiverGeneration != null -> fix
                 mockGps.enabled || running?.mockEnabled == true -> fix.copy(mockLocation = "Pending")

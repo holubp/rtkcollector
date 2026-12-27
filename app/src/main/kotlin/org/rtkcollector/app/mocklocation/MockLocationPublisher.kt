@@ -15,6 +15,7 @@ data class MockLocationUpdate(
     val timeMillis: Long,
     val satellitesUsed: Int?,
     val satellitesInView: Int?,
+    val omitSatelliteExtras: Boolean = false,
 )
 
 internal fun Float?.isMockAccuracy() = this != null && isFinite() && this >= 0f
@@ -108,6 +109,7 @@ class AndroidMockLocationSink(
 }
 
 internal fun mockLocationExtras(update: MockLocationUpdate): Bundle? {
+    if (update.omitSatelliteExtras) return null
     val extras = Bundle()
     update.satellitesUsed?.let { used ->
         extras.putInt("satellites", used)

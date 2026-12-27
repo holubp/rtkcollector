@@ -4,7 +4,7 @@ Last reviewed: 2026-12-27
 
 ## RC20 integration (2026-12-27)
 
-**In progress (contracts only).** Both designs at `2deb917` were approved for planning. The
+**In progress (implementation).** Both designs at `2deb917` were approved for planning. The
 [22-task implementation plan](plans/2026-12-27-rc20.md) now incorporates
 the six blockers and three amendments from the independent plan review.
 The [review index](plans/2026-12-27-rc20.md#independent-plan-review-2026-12-27)
@@ -22,6 +22,11 @@ See [T1 change impact](../specification/traceability.md#rc20-change-impact).
 Capability-map approval, implementation, the final independent Astra xhigh safety
 review, GitHub Actions, native visual comparisons and hardware runs remain
 separate gates. No RC20 release is authorized by design approval.
+
+Development is on `codex/rc20-implementation`. The
+[solver-boundary native checks](https://github.com/holubp/rtkcollector/actions/runs/52166388985)
+passed at `58644bd` (37 tests). The full Kotlin and later task checkpoints
+must be checked separately. No hardware run or final safety review is claimed.
 
 ## Manual NTRIP switching (RC20)
 

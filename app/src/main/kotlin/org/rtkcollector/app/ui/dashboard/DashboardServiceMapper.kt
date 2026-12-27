@@ -63,7 +63,11 @@ fun dashboardStateFromRecordingIntent(intent: Intent): DashboardState {
     val bestSolutionSource = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_BEST_SOLUTION_SOURCE) ?: "n/a"
     val bestSolutionFix = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_BEST_SOLUTION_FIX) ?: "n/a"
     val fix = FixCardState(
-        fixType = displayFixType(bestnavPositionType, ggaFixQuality, bestSolutionFix),
+        fixType = if (intent.hasExtra(RecordingForegroundService.EXTRA_STATE_BEST_SOLUTION_FIX)) {
+            displayFixClass(bestSolutionFix)
+        } else {
+            displayFixType(bestnavPositionType, ggaFixQuality, bestSolutionFix)
+        },
         satellites = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_SATELLITES) ?: "n/a",
         pdop = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_PDOP) ?: "n/a",
         hdopVdop = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_HDOP_VDOP) ?: "n/a",
@@ -96,6 +100,7 @@ fun dashboardStateFromRecordingIntent(intent: Intent): DashboardState {
                 RecordingForegroundService.EXTRA_STATE_MOCK_LOCATION_SOLUTION_AGE_MS,
             ),
             issue = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_MOCK_GPS_ISSUE),
+            sourceEngine = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_MOCK_LOCATION_SOURCE_ENGINE),
         ),
     )
     val ntrip = NtripCardState(
@@ -504,6 +509,7 @@ internal fun displayMockLocationMonitor(
     lastIntervalMs: Long?,
     solutionAgeMs: Long?,
     issue: String? = null,
+    sourceEngine: String? = null,
 ): String {
     val status = when (state) {
         "PUBLISHED" -> "Published"
@@ -520,6 +526,10 @@ internal fun displayMockLocationMonitor(
     lastIntervalMs?.takeIf { it > 0L }?.let {
         parts[0] += " %.1f Hz".format(java.util.Locale.US, 1000.0 / it.toDouble())
         parts += "last ${it} ms"
+    }
+    when (sourceEngine) {
+        "RTKLIB_REALTIME" -> parts += "RTKLIB"
+        "DEVICE_INTERNAL", "RECEIVER_PPP", "GENERIC_NMEA" -> parts += "Receiver"
     }
     solutionAgeMs?.let { parts += "age ${it} ms" }
     return parts.joinToString(" | ")

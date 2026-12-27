@@ -85,7 +85,7 @@ class MockFixFeedTest {
     }
 
     @Test fun rtkPreferredUsesEligibleSolverThenFallsBackAndReturns() {
-        val feed = MockFixFeed(SolutionSourcePolicy.valueOf("RTKLIB_PREFERRED"))
+        val feed = MockFixFeed(SolutionSourcePolicy.RTKLIB_PREFERRED)
         val generation = feed.generation()
         val device = candidate("receiver", fix = FixClass.RTK_FIXED)
         val solver = candidate("solver", engine = SolutionEngine.RTKLIB_REALTIME)

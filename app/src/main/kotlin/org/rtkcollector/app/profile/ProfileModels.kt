@@ -676,6 +676,7 @@ data class SolutionPolicyProfile(
     fun validate() {
         require(id.isNotBlank()) { "Solution policy profile id must not be blank." }
         require(name.isNotBlank()) { "Solution policy profile name must not be blank." }
+        require(screenPolicy != SolutionSourcePolicy.RTKLIB_PREFERRED) { "RTKLIB preferred applies only to Mock GPS." }
     }
 
     fun copyProfile(id: String, name: String): SolutionPolicyProfile =

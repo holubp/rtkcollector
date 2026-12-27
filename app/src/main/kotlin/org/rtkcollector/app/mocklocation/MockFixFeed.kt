@@ -131,12 +131,21 @@ class MockFixFeed(private val policy: SolutionSourcePolicy) {
         val current = generation()
         val eligible = tracks.mapNotNull { (source, track) ->
             val sample = track.sample ?: return@mapNotNull null
-            if (sample.generation != current || sample.receipt?.valid == false) {
+            if (sample.generation != current || sample.receipt?.valid == false ||
+                (policy == SolutionSourcePolicy.RTKLIB_PREFERRED &&
+                    (sample.epoch <= track.invalidThrough ||
+                        track.consumedEpoch?.let { sample.epoch <= it } == true))) {
                 return@mapNotNull null
             }
             Triple(source, sample, sample.candidate.copy(updatedAtMillis = sample.receivedMs))
         }
-        val selected = BestSolutionSelector.select(eligible.map { it.third }, nowMs, policy = policy) ?: return null
+        val candidates = eligible.map { it.third }
+        val selected = if (policy == SolutionSourcePolicy.RTKLIB_PREFERRED) {
+            BestSolutionSelector.select(candidates, nowMs, policy = SolutionSourcePolicy.RTKLIB_ONLY)
+                ?: BestSolutionSelector.select(candidates, nowMs, policy = SolutionSourcePolicy.DEVICE_INTERNAL_ONLY)
+        } else {
+            BestSolutionSelector.select(candidates, nowMs, policy = policy)
+        } ?: return null
         val selectedSource = Source(selected.engine, selected.receiverFamily, selected.sourceId)
         val (key, sample) = eligible.first { it.first == selectedSource }
         if (generation() != current) return null

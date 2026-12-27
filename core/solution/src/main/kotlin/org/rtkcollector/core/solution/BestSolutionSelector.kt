@@ -25,7 +25,7 @@ object BestSolutionSelector {
 
     private fun SolutionCandidate.matches(policy: SolutionSourcePolicy): Boolean =
         when (policy) {
-            SolutionSourcePolicy.AUTO_BEST -> true
+            SolutionSourcePolicy.AUTO_BEST, SolutionSourcePolicy.RTKLIB_PREFERRED -> true
             SolutionSourcePolicy.DEVICE_INTERNAL_ONLY -> engine != SolutionEngine.RTKLIB_REALTIME
             SolutionSourcePolicy.RTKLIB_ONLY -> engine == SolutionEngine.RTKLIB_REALTIME
             SolutionSourcePolicy.OFF -> false

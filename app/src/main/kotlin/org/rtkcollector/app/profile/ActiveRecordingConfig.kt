@@ -53,6 +53,9 @@ data class ActiveRecordingConfig(
     }
 
     fun validateForStart() {
+        require(solutionPolicy.screenPolicy != SolutionSourcePolicy.RTKLIB_PREFERRED) {
+            "RTKLIB preferred applies only to Mock GPS."
+        }
         require(rtklib.enabled || solutionPolicy.screenPolicy != SolutionSourcePolicy.RTKLIB_ONLY) {
             "Screen RTKLIB_ONLY requires an active RTKLIB workflow."
         }

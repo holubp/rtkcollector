@@ -13,6 +13,20 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class MockLocationPublisherTest {
     @Test
+    fun `Huawei API 29 omits the entire extras bundle by default and honors explicit overrides`() {
+        fun omit(manufacturer: String, sdk: Int, configured: Boolean?) =
+            org.rtkcollector.app.settings.omitSatelliteExtras(manufacturer, sdk, configured)
+        assertEquals(true, omit("HUAWEI", 29, null))
+        assertEquals(false, omit("Huawei", 30, null))
+        assertEquals(false, omit("Other", 29, null))
+        assertEquals(false, omit("Huawei", 29, false))
+        assertEquals(true, omit("Other", 30, true))
+        val update = MockLocationUpdate(50.0, 14.0, 300.0, null, 2f, null, 1000, 10, 13)
+        assertNull(mockLocationExtras(update.copy(omitSatelliteExtras = true)))
+        assertEquals(10, mockLocationExtras(update)?.getInt("satellitesUsed"))
+    }
+
+    @Test
     fun `publishes fresh snapshot when enabled`() {
         val sink = FakeMockLocationSink()
         val publisher = MockLocationPublisher(sink)

@@ -1205,6 +1205,36 @@
       "pattern": "docs/superpowers/specs/2026-12-26-mock-gps-lifecycle-design.md",
       "category": "documentation",
       "reason": "Approved mock GPS lifecycle design source; translated requirements require separate approval."
+    },
+    {
+      "pattern": "docs/superpowers/plans/2026-12-27-rc20.md",
+      "category": "documentation",
+      "reason": "RC20 planning or reference material; not implementation or verification evidence."
+    },
+    {
+      "pattern": "docs/superpowers/specs/2026-12-27-m8t-recording-and-profile-order-design.md",
+      "category": "documentation",
+      "reason": "RC20 planning or reference material; not implementation or verification evidence."
+    },
+    {
+      "pattern": "docs/superpowers/specs/2026-12-27-ntrip-switching-design.md",
+      "category": "documentation",
+      "reason": "RC20 planning or reference material; not implementation or verification evidence."
+    },
+    {
+      "pattern": "docs/superpowers/specs/references/rc20-home-status.html",
+      "category": "documentation",
+      "reason": "RC20 planning or reference material; not implementation or verification evidence."
+    },
+    {
+      "pattern": "docs/superpowers/specs/references/rc20-ntrip-switching-icons.txt",
+      "category": "documentation",
+      "reason": "RC20 planning or reference material; not implementation or verification evidence."
+    },
+    {
+      "pattern": "docs/superpowers/specs/references/rc20-ntrip-switching.html",
+      "category": "documentation",
+      "reason": "RC20 planning or reference material; not implementation or verification evidence."
     }
   ],
   "capabilities": [

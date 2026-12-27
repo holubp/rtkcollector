@@ -105,14 +105,14 @@ class SideloadSigningTest(unittest.TestCase):
         self.assertIn("sh gradlew :app:assembleSideloadRelease", workflow)
         self.assertIn("app-sideload-release-unsigned.apk", workflow)
         signing = workflow.split("- name: Sign APK with stable", 1)[1].split("- name: Stage checksum", 1)[0]
-        self.assertIn('if [[ "${{ steps.selection.outputs.variant }}" == release ]]; then', signing)
+        self.assertIn('if [[ "${{ needs.select.outputs.variant }}" == release ]]; then', signing)
         self.assertIn("INPUT=app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk", signing)
         self.assertIn("manifest debuggable", workflow)
         self.assertIn("manifest version-code", workflow)
         self.assertIn('if [[ "$RELEASE_TAG" == v1.0-RC19 ]]; then EXPECTED_VERSION_CODE=20; fi', workflow)
         self.assertIn("librtkcollector_rtklib.so", workflow)
         self.assertIn('archive --format=tar.gz --prefix=upstream/ "$REV" src license.txt', workflow)
-        self.assertIn("if: steps.selection.outputs.variant == 'debug'", workflow.split("- name: Attach APK", 1)[1])
+        self.assertIn("if: needs.select.outputs.variant == 'debug'", workflow.split("- name: Attach APK", 1)[1])
 
     def test_android_ci_tests_before_apk_assembly(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/android.yml").read_text()

@@ -107,8 +107,8 @@ Owner decision `2026-10-30-owner-external-pr-governance`: GitHub-level required
 review/protection is intended for externally authored pull requests, not work
 authored by `holubp`. Owner-authorized direct changes and releases do not require
 a second GitHub reviewer or universal branch protection. This does not waive
-approved requirements, local pre-push checks, independent code/specification
-review, clean-host CI or release signing/artifact verification.
+approved requirements, independent code/specification review, mandatory
+GitHub Actions qualification or release signing/artifact verification.
 
 External pull requests require trusted-base specification checking and owner
 review before merge. Classify them by the authenticated PR author, not commit
@@ -310,9 +310,8 @@ repo, useful reviewer roles include:
 - Kotlin/domain-model maintainer.
 - Receiver-protocol reviewer for UM980, u-blox or generic NMEA/RTCM work.
 
-Do not use subagents as a substitute for final local verification. The
-coordinating agent remains responsible for inspecting the diff, running relevant
-tests and reporting exact results.
+The coordinator inspects the final diff and verifies the actual GitHub Actions
+jobs, reports and commit identity. Worker summaries do not replace this check.
 
 ## Validation Expectations
 
@@ -320,35 +319,25 @@ Use JDK 21 for host Android tests and CI: merged-manifest Robolectric tests may
 select API 36, which cannot run on Java 17. Do not lower SDK coverage to make an
 older test JVM pass. Production bytecode targets remain Java 17.
 
-Prefer the strongest feasible verification for the touched code:
+Use GitHub-hosted Actions exclusively for automated testing and builds. No
+tablet/Termux tasks, self-hosted runner or Codespace. This supersedes older
+local pre-push instructions and test-before-commit guidance for development
+checkpoints. See CONTRIBUTING.md for the promotion procedure.
 
-- Pure Kotlin model/parser/session/correction changes: run targeted module
-  tests and broader `./gradlew test` when the environment supports it.
-- Android app changes: run `:app:compileDebugKotlin`; run `assembleDebug` on a
-  host where Android SDK native tools can execute.
-- Before every push, run `sh scripts/pre_push_check.sh`. This is a blocking
-  gate: production compilation and Gradle task dry-runs alone do not prove that
-  app unit-test sources, test fixtures and test-only dependencies are complete.
-  The gate also rejects untracked test inputs that would be absent from a clean
-  checkout. On Termux it compiles every app JVM test and runs the non-Robolectric
-  tests through `:app:termuxTestDebugUnitTest`; Robolectric classes
-  remain compile-checked locally and execute in clean-host CI.
-  The gate must compile the app test source sets. CI must repeat the full-host
-  check and execute the tests before any independent native assembly step can
-  stop the job.
-- Invoke the Gradle wrapper as `sh gradlew` in Linux/Termux automation. Android
-  shared storage does not reliably preserve the executable bit, so CI commands
-  must not assume `./gradlew` is directly executable.
-- Android Gradle/AGP task changes must preserve Android Studio compatibility
-  aliases used by IDE import/build actions. Keep `:app:unitTestClasses` and
-  `:app:androidTestClasses` available unless verified obsolete, and check them
-  with `sh gradlew :app:unitTestClasses :app:androidTestClasses --dry-run`.
-  In Termux, `tools/check_android_test_compilation.py` compiles production
-  Kotlin, seeds the generated debug `R.jar`, and compiles the JVM unit-test
-  sources while excluding only the non-runnable resource-processing task. It
-  then dry-runs both compatibility aliases. Full Android test/resource
-  compilation remains mandatory in CI, Windows Android Studio or another host
-  with working Android SDK native tools.
+- Push dedicated `codex/**`, `dev/**` and `test/**` branches for testing, including
+  RED checkpoints. Inspect Git status and ignored test inputs first: a clean
+  runner cannot see files left only on the author's machine. Do not push
+  private samples, credentials, signing files or unrelated drafts.
+- Require the successful `build` aggregate from `android.yml` on the exact
+  candidate before integration into `main` or `integration/**`, tagging,
+  signing or publication. Never promote pending, stale, skipped or failed
+  checks. A push to an integration branch is not a way to start testing.
+- Keep full specification assurance, security checks, Python regressions,
+  native tests and Android tests mandatory. Run full Android compilation,
+  both distribution suites, release checks and debug assembly in Actions.
+  Preserve `:app:unitTestClasses` and `:app:androidTestClasses` compatibility
+  aliases. Use `sh gradlew` and the standard clean-host gate, not a dry-run.
+  A native build failure must not prevent JVM regression execution.
 - Clean CI native builds must provision the exact RTKLIB-EX commit recorded in
   `third_party/rtklib-ex/snapshot.json`; the ignored local upstream checkout is
   not part of a Git clone and must never be assumed to exist.
@@ -392,14 +381,9 @@ Prefer the strongest feasible verification for the touched code:
   separate from post-switch mode/log commands: send init, send the baud switch,
   reconfigure the host serial bridge without purging RX/TX, drain through the
   recorded RX path, then send mode/log commands.
-- On Android shared-storage workspaces, avoid running multiple Gradle compiles
-  in parallel. Kotlin incremental cache files can collide and produce false
-  unresolved-reference errors; rerun verification sequentially after stopping
-  daemons.
 
-Known local caveat: Android SDK Java tools work in Termux, but Google native
-tools such as `aapt2` may be x86-64 Linux binaries and may not run on this
-aarch64 Android/noexec environment. Do not misreport that as a source failure.
+Physical receiver tests and manual device observations are separate evidence.
+Do not upload private recordings to hosted runners.
 
 ## Repository Hygiene
 

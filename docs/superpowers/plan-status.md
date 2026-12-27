@@ -2,6 +2,20 @@
 
 Last reviewed: 2026-12-27
 
+## RC20 integration (2026-12-27)
+
+**Open.** Both designs at `2deb917` were approved for planning. The
+[22-task implementation plan](plans/2026-12-27-rc20.md) now incorporates
+the six blockers and three amendments from the independent plan review.
+The [review index](plans/2026-12-27-rc20.md#independent-plan-review-2026-12-27)
+maps each to its tasks and required regression cases. Inline execution was
+requested. The owner directed GitHub Actions-only qualification. Dedicated
+development pushes can run red; integration and release require successful
+CI for the exact candidate. T1 formal reconciliation remains open.
+Formal approvals, implementation, the final independent Astra xhigh safety
+review, GitHub Actions, native visual comparisons and hardware runs remain
+separate gates. No RC20 release is authorized by design approval.
+
 ## Manual NTRIP switching (RC20)
 
 **Open.** [Switching design](specs/2026-12-27-ntrip-switching-design.md)
@@ -12,8 +26,8 @@ RTKLIB regeneration per accepted base segment, assembled in time order
 without filling gaps. Track SW-UI, SW-POS, SW-CACHE, SW-SELECT, SW-LIVE and
 SW-REPLAY separately. Android screenshot comparisons against the pinned
 reference are required before release. The interactive preview is not Android
-evidence. Written design review, formal reconciliation, implementation, CI
-and field testing remain open. No new GGA transmission or automatic roaming.
+evidence. Plan tasks 13-20 cover discovery, selection, handover and replay.
+No new GGA transmission or automatic roaming.
 
 ## M8T recording, Home status, list ordering and RC19 field follow-up (2026-12-27)
 
@@ -31,9 +45,8 @@ recording, current or next setup, or service state. Five additional checks
 cover RTKLIB time conversion, consistent
 dashboard fixes, local accuracy estimates, buffered solution loss and optional
 Mock GPS satellite extras. The dashboard failure was reproduced on RC19.
-The cause of the Huawei system restart is unconfirmed. Combined design review,
-formal contract reconciliation, implementation, automated checks and P30 Pro
-validation remain pending.
+The cause of the Huawei system restart is unconfirmed. Plan tasks 2-12 cover
+the recording and presentation changes. The P30 Pro run remains pending.
 
 ## Mock GPS lifecycle and live rate changes (2026-12-26)
 

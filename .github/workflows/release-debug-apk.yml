@@ -9,15 +9,18 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: sideload-release-${{ inputs.tag }}
   cancel-in-progress: false
 
 jobs:
-  build-and-attach:
+  select:
     runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      variant: ${{ steps.selection.outputs.variant }}
     env:
       RELEASE_TAG: ${{ inputs.tag }}
 
@@ -48,14 +51,44 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Verify exact source checkout
+      - name: Resolve immutable candidate
+        id: source
         shell: bash
         run: |
-          if [[ "${{ steps.selection.outputs.variant }}" == release ]]; then
-            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  qualify:
+    needs: select
+    uses: ./.github/workflows/android.yml
+    with:
+      source_sha: ${{ needs.select.outputs.sha }}
+
+  build-and-attach:
+    needs: [select, qualify]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - name: Check out qualified source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.select.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify exact source checkout
+        shell: bash
+        env:
+          QUALIFIED_SHA: ${{ needs.qualify.outputs.qualified_sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$QUALIFIED_SHA"
+          if [[ "${{ needs.select.outputs.variant }}" == release ]]; then
+            test "$QUALIFIED_SHA" = "$GITHUB_SHA"
           fi
           if [[ "$RELEASE_TAG" != v1.0 ]]; then
-            test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+            test "$QUALIFIED_SHA" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
           fi
 
       - name: Check out reviewed signing tooling
@@ -92,11 +125,11 @@ jobs:
             --metadata "$RUNNER_TEMP/rtklib-ex-snapshot.json"
 
       - name: Build sideload debug APK
-        if: steps.selection.outputs.variant == 'debug'
+        if: needs.select.outputs.variant == 'debug'
         run: sh gradlew :app:assembleSideloadDebug --no-parallel
 
       - name: Build and verify 1.0 release candidate
-        if: steps.selection.outputs.variant == 'release'
+        if: needs.select.outputs.variant == 'release'
         shell: bash
         run: |
           sh gradlew :app:assembleSideloadRelease --no-parallel
@@ -124,9 +157,9 @@ jobs:
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0" >/dev/null
           mkdir -p release-assets
-          ASSET="rtkcollector-${RELEASE_TAG}-sideload-${{ steps.selection.outputs.variant }}.apk"
+          ASSET="rtkcollector-${RELEASE_TAG}-sideload-${{ needs.select.outputs.variant }}.apk"
           INPUT=app/build/outputs/apk/sideload/debug/app-sideload-debug.apk
-          if [[ "${{ steps.selection.outputs.variant }}" == release ]]; then
+          if [[ "${{ needs.select.outputs.variant }}" == release ]]; then
             INPUT=app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk
           fi
           python3 .release-tooling/tools/sign_sideload_apk.py \
@@ -141,14 +174,14 @@ jobs:
       - name: Stage checksum
         shell: bash
         run: |
-          ASSET="rtkcollector-${RELEASE_TAG}-sideload-${{ steps.selection.outputs.variant }}.apk"
+          ASSET="rtkcollector-${RELEASE_TAG}-sideload-${{ needs.select.outputs.variant }}.apk"
           (
             cd release-assets
             sha256sum "$ASSET" | tee "$ASSET.sha256"
           )
 
       - name: Include exact native source and license for 1.0
-        if: steps.selection.outputs.variant == 'release'
+        if: needs.select.outputs.variant == 'release'
         shell: bash
         run: |
           UPSTREAM=third_party/rtklib-ex/upstream
@@ -162,12 +195,12 @@ jobs:
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: rtkcollector-${{ inputs.tag }}-sideload-${{ steps.selection.outputs.variant }}
+          name: rtkcollector-${{ inputs.tag }}-sideload-${{ needs.select.outputs.variant }}
           path: release-assets/
           if-no-files-found: error
 
       - name: Attach APK to prerelease
-        if: steps.selection.outputs.variant == 'debug'
+        if: needs.select.outputs.variant == 'debug'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash

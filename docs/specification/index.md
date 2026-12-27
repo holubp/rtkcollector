@@ -73,7 +73,7 @@ empty-list value is `sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f
 Changing a supporting file or mapping stales the associated receipt and semantic
 context; regenerate them rather than copying old attestations forward.
 
-Local/release checks require a full review, while trusted-base external-PR CI
+Actions qualification and release checks require a full review, while trusted-base external-PR CI
 requires the exact changed scope. They must not overwrite each other's evidence.
 The semantic-review file may contain one schema 5 attestation or a schema 1
 ledger with an `attestations` array of schema 5 records. A ledger must contain
@@ -88,7 +88,7 @@ Repository governance is owner-specific. Under the explicit decision
 second GitHub reviewer or universal branch protection. External PR authors must
 pass the trusted-base changed-scope check and owner review before merge. The
 workflow tests the PR author's authenticated login, not the merging actor.
-Local gates, independent audit, full release CI and stable signing remain
+GitHub Actions qualification, independent audit, full release CI and stable signing remain
 mandatory for owner work. No GitHub settings were changed by this decision;
 do not describe unconfigured contributor protection as technically enforced.
 The generic checker's protected-enforcement trust boundary describes universal
@@ -109,12 +109,11 @@ artifacts. User-facing operational documentation remains distinct: it can be a
 supporting realization only when it contains the actual required guidance, and
 must not replace a formal requirement or assurance decision.
 
-Run the full release gate with:
-
-```sh
-python3 tools/specification/spec_check.py --root . --full --summary-json
-sh scripts/pre_push_check.sh
-```
+Use the [development and promotion procedure](../../CONTRIBUTING.md).
+GitHub Actions runs the complete gate, including `spec_check.py --full`,
+after dedicated development pushes and before integration or release.
+Development checkpoints may fail; promotion may not. A failed assurance job
+provides the candidate review context for reconciliation, not an attestation.
 
 Use source-ledger.md and conflict-review.md for current reconciliation authority
 and pending decisions. Keep local review contexts/checkpoints in the ignored

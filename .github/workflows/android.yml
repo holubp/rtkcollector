@@ -2,16 +2,71 @@ name: Android / Kotlin Bootstrap
 
 on:
   push:
-    branches: [ main, "codex/**" ]
+    branches: [ main, "integration/**", "codex/**", "dev/**", "test/**" ]
   pull_request:
+  workflow_call:
+    inputs:
+      source_sha:
+        type: string
+        required: true
+    outputs:
+      qualified_sha:
+        value: ${{ jobs.build.outputs.qualified_sha }}
+
+permissions:
+  contents: read
 
 jobs:
+  assurance:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check candidate diff formatting
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        shell: bash
+        run: |
+          # First branch push or release: compare with the preceding release.
+          if [[ -z "$BASE" || "$BASE" == 0000000000000000000000000000000000000000 ]]; then
+            BASE=$(git describe --tags --match 'v*' --abbrev=0 HEAD^)
+          fi
+          git diff --check "$BASE" HEAD
+
+      - name: Check repository contracts, signing and security
+        if: ${{ !cancelled() }}
+        run: sh scripts/pre_push_check.sh assurance
+
+      - name: Check full specification, approvals, evidence and semantic review
+        if: ${{ !cancelled() }}
+        run: python3 tools/specification/spec_check.py --root . --full --summary-json
+
+      - name: Collect exact review scope for failed qualification
+        if: failure()
+        run: python3 tools/specification/spec_check.py --root . --full --review-context > "$RUNNER_TEMP/review-context.json"
+
+      - name: Upload review scope
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: specification-review-context
+          path: ${{ runner.temp }}/review-context.json
+          if-no-files-found: error
+
   kotlin-tests:
     runs-on: ubuntu-latest
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -25,8 +80,8 @@ jobs:
       - name: Test Android test-compilation gate
         run: python3 -m unittest discover -s tools -p 'test_check_android_test_compilation.py' -v
 
-      - name: Run repository pre-push gate
-        run: sh scripts/pre_push_check.sh
+      - name: Compile test sources and run the complete suite
+        run: sh scripts/pre_push_check.sh android
 
       - name: Verify both NTRIP distribution variants
         run: sh gradlew :app:testGooglePlayDebugUnitTest :app:testSideloadDebugUnitTest :app:compileGooglePlayDebugKotlin :app:compileSideloadDebugKotlin --no-parallel
@@ -46,6 +101,9 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
 
       - name: Provision pinned RTKLIB-EX source
         shell: bash
@@ -83,6 +141,9 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -128,6 +189,9 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -176,10 +240,17 @@ jobs:
 
   build:
     if: always()
-    needs: [kotlin-tests, native, release-variant, debug-apk]
+    needs: [kotlin-tests, assurance, native, release-variant, debug-apk]
     runs-on: ubuntu-latest
+    outputs:
+      qualified_sha: ${{ steps.qualified.outputs.sha }}
     steps:
       - name: Require every validation job to pass
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: test "$RESULTS" = "success success success success"
+        run: test "$RESULTS" = "success success success success success"
+      - name: Identify qualified source
+        id: qualified
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+        run: echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"

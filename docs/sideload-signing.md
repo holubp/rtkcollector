@@ -86,7 +86,10 @@ signing must therefore remain on ephemeral CI runners, never cached or uploaded.
 
 ## Verify A Release
 
-1. Run the repository tests in clean-host CI; do not rely on Termux APK assembly.
+1. Require the successful Actions `build` check on the exact commit before
+   tagging. The current workflow resolves the tag once and runs the same
+   full CI on that SHA without signing secrets. Only the qualified commit
+   may proceed to the signing job; a changed tag or missing result blocks it.
 2. Dispatch `release-debug-apk.yml` for the approved existing prerelease tag.
 3. Require a successful signing/verification step before release upload.
 4. Download the APK, `.sha256` and `.signing.txt` assets independently.

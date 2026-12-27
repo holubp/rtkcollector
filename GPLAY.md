@@ -124,18 +124,12 @@ build intentionally fails if it cannot package the RTKLIB native library.
    Do not substitute an RTKLIB branch name or a newer upstream HEAD. The final
    `git status --short` must remain empty before the release metadata is added.
 
-4. Run the mandatory repository gate before building the release artifact. In
-   Git Bash from Git for Windows, run:
-
-   ```sh
-   sh scripts/pre_push_check.sh
-   ```
-
-   This is mandatory, not a substituteable compilation preview. It checks the
-   formal specification gate and compiles every Android test source set,
-   including Android Studio compatibility task aliases. Retain the complete log
-   with the release record. Resolve a host-tool failure on a compatible Windows
-   host rather than treating it as a passing source check.
+4. Verify the **Android / Kotlin Bootstrap** GitHub Actions run on the exact
+   release commit before packaging. Require the successful `build` aggregate,
+   including full specification assurance, both Android test source sets,
+   regression suites, native, security, lint and variant checks. Retain the
+   run URL, SHA and reports. Do not substitute a local build or dry-run for
+   qualification. Any source change requires a fresh run.
 
 5. Confirm the release identity before continuing:
 

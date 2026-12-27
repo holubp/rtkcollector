@@ -183,19 +183,10 @@ In this order, you will have a working mental model in roughly 90 minutes:
 - `app/` JVM tests: also JUnit 5, but uses Android-named classes that compile
   against the debug Android variant. Compiling only `compileDebugKotlin` is not
   sufficient: it misses stale test calls, missing test fixtures and absent
-  test-only dependencies. Before every push, run the repository gate:
-
-  ```bash
-  sh scripts/pre_push_check.sh
-  ```
-
-  On a normal Android build host the gate compiles both `unitTestClasses` and
-  `androidTestClasses`. On Termux/aarch64 it compiles production Kotlin, seeds
-  the already-generated debug `R.jar`, compiles the JVM unit-test sources while
-  excluding only `processDebugResources`, and verifies both compatibility task
-  aliases with a dry-run. CI repeats the normal full-host compilation and runs
-  the tests before native APK assembly, so the Termux workaround and an
-  unrelated native-build failure cannot hide a missing test dependency.
+  test-only dependencies. Follow [development and promotion](../CONTRIBUTING.md).
+  The full-host Actions job compiles both test source sets and runs every JVM
+  suite before APK assembly. The independent assurance and native jobs remain
+  mandatory even when the Kotlin job passes.
 - Pattern: pure logic is extracted out of the service into testable Kotlin
   classes (`RecordingStartPreflight`, `NtripUpdatePolicy`,
   `Um980BaudTransition`, `PersistentReceiverWritePolicy`). Follow this
@@ -269,42 +260,11 @@ module external native build task listed by:
 ./gradlew :app:tasks --all | grep -i externalNativeBuild
 ```
 
-The native build is intentionally conditional in `app/build.gradle.kts`: if no
-valid NDK is found, local Kotlin/JVM checks can still run, but the APK is not a
-complete RTKLIB-EX build. This is expected on some Termux/aarch64 setups where
-the Android SDK payload exists but native Linux build tools or a valid NDK are
-not runnable. In that environment, use these source-level checks instead and
-validate the APK on Android Studio, CI or another host with a working NDK:
-
-```bash
-python3 -m py_compile tools/update_rtklib_ex.py tools/um980_rtklib_sample_check.py tools/check_spec_requirements.py
-python3 -m pytest tools/test_*.py
-python3 tools/check_spec_requirements.py docs/specification
-clang++ -std=c++17 -Ithird_party/rtklib-ex/upstream/src \
-  -DENAGLO -DENAGAL -DENAQZS -DENACMP -DNFREQ=3 -DNEXOBS=3 \
-  -fsyntax-only app/src/main/cpp/rtklib_bridge.cpp
-sh gradlew :core:workflow:test :core:rtklib:test :core:session:test \
-  :receiver:unicore-n4:test :receiver:ublox-m8:test :app:compileDebugKotlin
-```
-
-The normal pre-push command is:
-
-```bash
-sh scripts/pre_push_check.sh
-```
-
-After Android Gradle Plugin or app build-task changes, the underlying Android
-Studio compatibility task names can also be checked directly:
-
-```bash
-sh gradlew :app:unitTestClasses :app:androidTestClasses --dry-run
-```
-
-These aliases intentionally map old IDE-requested task names to current AGP
-tasks. A dry-run proves only that task selection works; it does not compile any
-test source. `scripts/pre_push_check.sh` is therefore still required. Full
-Android-test/resource packaging runs on Windows Android Studio, CI or another
-host with working Android SDK native tools.
+GitHub Actions provisions the pinned native checkout on hosted runners.
+The historical `scripts/pre_push_check.sh` filename denotes CI lanes, not a
+local hook. Its Android lane runs the clean standard gate, including the
+`:app:unitTestClasses` and `:app:androidTestClasses` compatibility aliases.
+Neither a dry-run nor a constrained-host build qualifies a change.
 
 Do not mark RTKLIB-EX native integration as fully validated until
 `assembleDebug` has run on a host with a working NDK and at least one suitable

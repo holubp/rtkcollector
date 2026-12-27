@@ -1,8 +1,26 @@
 #!/bin/sh
 set -eu
 
+# Historical filename retained for the repository's checked input inventory.
+# Both lanes and the independent full specification step are mandatory in CI.
+if [ "${GITHUB_ACTIONS:-}" != true ]; then
+    echo "Push a development branch for GitHub Actions qualification; no local builds." >&2
+    exit 2
+fi
+
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
+
+case "${1:-}" in
+    android)
+        exec python3 tools/check_android_test_compilation.py --root "$ROOT" --mode standard
+        ;;
+    assurance) ;;
+    *)
+        echo "Expected the android or assurance lane; neither alone qualifies a candidate." >&2
+        exit 2
+        ;;
+esac
 
 echo "Checking pending diff formatting..."
 git diff --check
@@ -31,11 +49,4 @@ echo "Checking specification assurance tooling..."
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ROOT/tools${PYTHONPATH:+:$PYTHONPATH}" \
     python3 -m unittest discover -s tools -p 'test_spec*.py' -v
 
-echo "Checking approved specification assurance, evidence and semantic review..."
-PYTHONDONTWRITEBYTECODE=1 \
-    python3 tools/specification/spec_check.py --root "$ROOT" --full --summary-json
-
-echo "Compiling Android test source sets and running feasible tests..."
-python3 tools/check_android_test_compilation.py --root "$ROOT" --mode auto
-
-echo "Pre-push checks passed."
+echo "Repository contract tests passed; the full specification check is a separate step."

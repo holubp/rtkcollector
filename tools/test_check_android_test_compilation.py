@@ -19,9 +19,11 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
         self.assertNotIn("self-hosted", workflow)
         self.assertNotIn("continue-on-error:", workflow)
         for job in ("kotlin-tests", "assurance", "native", "release-variant", "debug-apk"):
-            body = jobs.split(f"\n  {job}:\n", 1)[1].split("\n  \n")[0]
-            body = body.split("\n  build:", 1)[0].split("uses: actions/checkout@", 1)[1]
-            self.assertIn("ref: ${{ inputs.source_sha || github.sha }}", body.split("- name:", 1)[0])
+            body = jobs.split(f"\n  {job}:\n", 1)[1].split("    steps:", 1)[1]
+            checkout = body.split("      - name:", 2)[1]
+            self.assertIn("uses: actions/checkout@", checkout)
+            self.assertIn("ref: ${{ inputs.source_sha || github.sha }}", checkout)
+            self.assertIn("persist-credentials: false", checkout)
         for job in ("kotlin-tests", "assurance"):
             header = jobs.split(f"\n  {job}:\n", 1)[1].split("steps:", 1)[0]
             self.assertNotIn("needs:", header)
@@ -29,7 +31,7 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
         self.assertIn("run: sh scripts/pre_push_check.sh assurance", jobs)
         self.assertIn("needs: [kotlin-tests, assurance, native, release-variant, debug-apk]", jobs)
         script = (root / "scripts/pre_push_check.sh").read_text()
-        self.assertIn("--full --summary-json", script)
+        self.assertIn("tools/specification/spec_check.py --root . --full --summary-json", jobs)
         self.assertIn("test_spec*.py", script)
         self.assertIn("test_sign_sideload_apk.py", script)
 
@@ -55,6 +57,10 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
         self.assertNotIn("contents: write", preflight)
         self.assertIn("needs: [select, qualify]", build.split("steps:", 1)[0])
         self.assertIn("ref: ${{ needs.select.outputs.sha }}", build)
+        self.assertIn("QUALIFIED_SHA: ${{ needs.qualify.outputs.qualified_sha }}", build)
+        self.assertIn('test "$(git rev-parse HEAD)" = "$QUALIFIED_SHA"', build)
+        self.assertIn('test "$QUALIFIED_SHA" = "$GITHUB_SHA"', build)
+        self.assertIn('test "$QUALIFIED_SHA" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"', build)
         self.assertNotIn("if: always()", build)
         self.assertLess(build.index("Verify exact source checkout"), build.index("secrets."))
 
@@ -68,7 +74,7 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
         self.assertIn("run: sh gradlew assembleDebug --no-parallel", workflow)
         self.assertIn("run: sh scripts/pre_push_check.sh", workflow)
         self.assertIn(
-            "python3 tools/check_android_test_compilation.py --root \"$ROOT\" --mode auto",
+            "python3 tools/check_android_test_compilation.py --root \"$ROOT\" --mode standard",
             (root / "scripts" / "pre_push_check.sh").read_text(encoding="utf-8"),
         )
 
@@ -78,7 +84,7 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
             encoding="utf-8"
         )
 
-        test_step = workflow.index("- name: Run repository pre-push gate")
+        test_step = workflow.index("- name: Compile test sources and run the complete suite")
         variant_step = workflow.index("- name: Verify both NTRIP distribution variants")
         report_step = workflow.index("- name: Upload test reports")
         provision_step = workflow.index("- name: Provision pinned RTKLIB-EX source")

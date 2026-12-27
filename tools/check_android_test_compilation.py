@@ -224,9 +224,12 @@ def is_test_input(relative: Path) -> bool:
         return True
     return relative.as_posix() in {
         ".github/workflows/android.yml",
+        ".github/workflows/release-debug-apk.yml",
+        ".github/workflows/spec-compliance.yml",
         "scripts/pre_push_check.sh",
         "tools/check_android_test_compilation.py",
         "tools/test_check_android_test_compilation.py",
+        "tools/test_sign_sideload_apk.py",
     }
 
 
@@ -320,7 +323,7 @@ def run_gate(
 
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Compile Android test source sets as a pre-push quality gate.",
+        description="Compile Android test source sets for GitHub Actions qualification.",
     )
     parser.add_argument(
         "--root",

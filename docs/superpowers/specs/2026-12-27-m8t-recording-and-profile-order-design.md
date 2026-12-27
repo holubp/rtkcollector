@@ -1,0 +1,242 @@
+# M8T rover recording, RTKLIB output and init profile order
+
+2026-12-27 | Design for review | Baseline: v1.0-RC19 (`9924166`)
+
+This is a proposal, not a change to the approved recording contract. The
+operator needs to know where corrections go, whether a session can be replayed,
+and which position was saved when Mock GPS switched sources. Keep old sessions
+readable. Do not change the UM980 capture defaults or introduce an M8T base
+converter, automated receiver probing or a new release as part of this design.
+
+## What the operator chooses
+
+Offer five protected, inspectable and copyable **u-blox M8T** settings sets.
+These are presets, not five new workflows. Each references the owning init,
+USB, recording, solution and (where used) RTKLIB profiles by stable ID.
+
+| Settings set suffix | Save rover observations | Save correction input | Live RTKLIB | Mock GPS |
+|---|---|---|---|---|
+| Raw recording | Yes | Not connected | Off | Off |
+| Raw + RTKLIB | Yes | Yes | On | Off |
+| Raw + RTKLIB + Mock GPS | Yes | Yes | On | On |
+| RTKLIB (no raw) | No | No | On | Off |
+| RTKLIB + Mock GPS (no raw) | No | No | On | On |
+
+Use the existing safe 1 Hz M8T USB profile or its raw + status/mock variant
+for Mock GPS. Both request RAWX, SFRBX and NAV-PVT. Do not implicitly switch
+constellations or select the more intrusive 5 Hz script. Provide an explicit
+M8T-compatible USB choice, not a UM980 baud switch. For a serial adapter
+require the operator's compatible link settings rather than guessing a baud.
+Use single-frequency kinematic RTKLIB. No built-in selects a source uploader,
+caster credentials or a fixed mountpoint. Require explicit mountpoint selection
+for a fresh activation of each RTKLIB built-in; never borrow the previous
+caster or silently replace a selection when starting. Preserve user copies.
+Use explicit selection or Re-apply of a built-in as fresh activation. Returning
+from the profile editor or restoring the same active set after restart is not
+a new activation: restore its valid explicit selection under the existing
+per-set persistence rules. An ask-every-time choice never survives a failed
+Start, Stop or restart. Selecting a different set and then reactivating a
+built-in clears its mountpoint; copied presets follow their own policy.
+
+Use one set of names on Home, in Settings, in activation prompts and at Start:
+
+| Existing ID | Operator label | Correction destinations |
+|---|---|---|
+| `plain-rover` | Plain rover | None |
+| `rover-ntrip` | Rover: NTRIP → Receiver | Receiver |
+| `rover-rtklib` | Rover: NTRIP → RTKLIB | Phone RTKLIB only |
+| `rover-ntrip-rtklib` | Rover: NTRIP → Receiver + RTKLIB | Both |
+
+Keep the IDs and base workflows. Under the M8T filter offer only Plain rover
+and Rover: NTRIP → RTKLIB. UM980 and Any retain their full choices. Keep an
+incompatible current selection visible and marked, including in the menu;
+do not silently change it. Filtering is not receiver detection or permission
+to bypass validation. Upload is a separate base-only operation.
+
+The four M8T RTKLIB presets must activate `rover-rtklib`, not plain rover.
+Derive activation and selection policies as one consistent choice. Repair
+recognized legacy M8T sets and partial migrations, including the old
+`ublox-m8t-rover-rtklib` before a mountpoint is chosen. Preserve valid user
+choices, locks, IDs, mountpoint ownership and credentials. Do not repurpose
+a legacy ID for a preset that disables raw storage. Reapply and Start use
+the same resolved settings that Home displays; name the offending option
+if a real conflict remains.
+
+Limit automatic plain-rover repair to the legacy ID above with M8T identity,
+an enabled RTKLIB reference and the known old activation defaults. Also repair
+the inconsistent M8T `rover-rtklib` + `SET_SPECIFIC` + chooser combination
+left by the old migration, with an enabled RTKLIB reference: use specific,
+changeable activation. Preserve locked selections. Do not infer this intent
+from a display name, a mountpoint or a dormant RTKLIB reference alone.
+Leave valid user-select and leave-current policies intact. Surface ambiguous
+conflicts for editing and test migration twice for idempotence.
+
+## Saving observations versus saving solutions
+
+Keep byte-exact capture as the default. Existing/imported profiles and missing
+new fields never opt into solution-only storage. Only an explicit, validated
+M8T live RTKLIB-only route may use the new solution-only recording policy.
+It is a recording-output choice, independent of Mock GPS, and not an extra
+compact-export level. Reject incompatible combinations before USB or network
+I/O. Show **No raw data · Cannot regenerate** in the selected setup and
+session details. A copied set must retain this visible distinction.
+
+- In raw mode append RX before advisory work, preserve corrections when used,
+  keep TX separate and keep current durability, recovery and failure isolation.
+  Never discard raw bytes because a solution exists.
+- In solution-only mode read USB and NTRIP normally, with bounded in-memory
+  delivery to the same decoders. Do not open, spool, mirror or subsequently
+  delete receiver observations or correction input. Keep the existing separate
+  app-command TX audit, not a second copy of either input. Never transmit
+  downloaded corrections to the M8T in this route.
+- Track bytes received and monotonic stream offsets independently of bytes
+  saved. A file length of zero is not a USB stall or missing RTKLIB provenance.
+  Retain service ownership, reconnect/re-init, alarms, progress and deliberate
+  Stop behavior. Use the same session and invalidate stale candidates across
+  reconnects. Never wait for Android location calls, Compose or RTKLIB on USB.
+- Retain metadata, redacted diagnostic events and the requested solution files.
+  Record the effective storage policy, output formats, source policy, drops,
+  interruptions and actual files. Distinguish intentional omission from damage
+  or a partial close in session discovery, recovery, ZIP, sharing and SAF.
+  Disable operations needing absent inputs with the reason; never offer raw
+  regeneration from the receiver NMEA track. Do not compact away unique files.
+
+### The independent fallback track
+
+For **M8T RTKLIB + Mock GPS (no raw)** save the receiver's own valid NAV-PVT
+positions throughout the session as `receiver-solution.nmea`, using the
+existing u-blox GGA exporter. This is a separate continuous reference, not
+gap filling in an RTKLIB file. It starts with the first usable receiver fix,
+not with a switch of the mock source. Do not require hardware NMEA output.
+It must survive a missing RTKLIB solution, denied mock permission, disabling
+the mock chip, and selection of **POS only** for RTKLIB. Never invent fixes
+when NAV-PVT is invalid or absent. Indicate actual gaps and unavailable output.
+Keep the non-mock solution-only preset RTKLIB-only by default. Raw profiles
+retain their normal independent receiver export policy.
+
+The resolved recording-output profile owns this track via its receiver NMEA
+export flag, not the settings set's name, Mock GPS permission or live chip.
+Copies inherit the flag. Changing mock enablement alone in either direction
+never changes file selection. An explicit receiver export edit on an editable
+copy applies to the next session. Show the effective outputs before Start.
+
+For both mock presets, default to 1 Hz and **RTKLIB preferred**. Use fresh,
+valid, attributable RTKLIB positions first, even if a receiver candidate is
+also present; otherwise publish fresh M8T fixes. Switch back automatically.
+If neither qualifies, publish nothing. Use the existing freshness, epoch,
+ellipsoidal-height, reconnect and Android authorization rules. Do not silently
+substitute AUTO_BEST (quality-ranked) or RTKLIB_ONLY. Preserve the existing
+other source choices. Show the actual mock source separately from the RTKLIB
+state. Screen, mock and file output are independent. Changing mock source
+must never change the contents of either track.
+
+If a requested writer or RTKLIB fails, report which output was lost and
+retain all successful files. A live mock fix does not prove a file is being
+written. Use RTKLIB as the main positioning engine in RTKLIB presets; a mock
+fallback must not mask its loss. Preserve existing alarm settings and arming
+rules. Waiting for the first fix, temporarily missing solutions, backpressure
+or a recoverable USB/NTRIP outage never imply permanent writer failure.
+Continue recovery. None of these changes relaxes raw-mode fatal storage rules.
+
+**Decision for review: permanent loss of every solution output.** A viable
+path needs both a usable writer and a producer still able to recover within
+this session. An open POS file does not count if RTKLIB has failed irreversibly.
+As long as any path remains viable, continue recording with an explicit
+degraded state for failed outputs, including if only receiver NMEA survives.
+If none remains in a solution-only session, the recommendation is to raise
+the existing recording-interruption alarm, stop via normal finalization,
+retain partial artifacts and mark the session incomplete. Do not present
+this as user Stop. The alternative is to keep operating live (including Mock
+GPS) with a persistent recording-failed state until deliberate Stop. This
+decision never applies to a healthy raw capture.
+
+## One RTKLIB file preference
+
+Advanced settings → RTKLIB output format: **NMEA only**, **POS only** or
+**NMEA + POS** (default). Applies to all receivers, including UM980, for live,
+forward, combined and screened regeneration. Remove per-profile controls and
+runtime overrides. Snapshot the choice at Start or regeneration invocation;
+edits take effect on the next job, not halfway through writing. Include the
+preference in settings backup and transactional restore. Accept legacy profile
+flags without letting them override the global preference. On upgrade or legacy
+import without a global value, preserve an existing global choice, otherwise
+default to both so no previously requested format is lost.
+
+This controls RTKLIB files only. It never switches off a decoder, changes fix
+selection, suppresses the receiver track or disables a requested GPX. A
+regeneration uses the current preference, not the historical recording's.
+Validate and publish only selected formats. Never overwrite or delete an
+unselected prior result; identify what this run produced. Preserve transactional
+replacement and rollback, including on cancellation and storage failure.
+For screened UM980 GPX, use a temporary POS intermediate if necessary for
+screening, do not publish either POS file in NMEA-only mode, and retain the
+screening decisions and requested GPX. Apply empty-result retirement only to
+outputs owned by this invocation. Clear temporary files on all exit paths.
+
+## Init/shutdown profile order
+
+In the management screen, put **Reorder** at top right. While reordering,
+replace ordinary actions with **Cancel / Save** and show right-hand drag
+handles on the name rows, edge auto-scroll and accessible move up/down actions.
+Drag by handle; scrolling elsewhere must not reorder or activate a profile.
+Built-ins may move but remain read-only. Cancel or Back discards the draft.
+
+Use one persisted ID order. A filtered edit permutes only matching slots, not
+the whole list. Example: `[M1, U1, M2, U2]` becomes `[M2, U1, M1, U2]` when M2
+moves above M1 under M8T. An out-of-filter active row is pinned and cannot
+move in that view. Any allows all rows. Save only against the original list
+and filter; if they change concurrently, reload rather than overwrite changes.
+Do not change active IDs, profile contents, locks or settings references.
+Home, Menu, console and other init-profile pickers must respect this order.
+Preserve order across restarts, built-in refresh and settings export/import;
+append new defaults without moving known IDs. Validate missing/duplicate IDs
+before saving. Reuse the ordered command-profile array.
+
+## Alternatives and approval boundary
+
+The operator chose filtered-slot reordering over switching to Any, explicit
+destination labels over ambiguous workflow names, a single app preference
+over per-profile overrides, and receiver fallback over suspending mock output
+whenever RTKLIB is unavailable. The separate receiver file was chosen over
+leaving the operator with only an unrecoverable RTKLIB gap. Recording raw data
+then deleting it is not equivalent to processing without storing it.
+
+This design proposes the 1 Hz defaults, continuous receiver export in the
+no-raw mock preset, migration defaults and failure handling above. Exact class
+boundaries, accessible drag implementation and test fixture construction
+are builder decisions. No new behavior is authorized by this draft.
+
+Before implementation reconcile the formal contract and capability map,
+especially ARCH-RAW-001..004, ARCH-CORR-001, ARCH-TX-001, ARCH-WRITER-001,
+WF-ROVER-RTKLIB-001, WF-RTKLIB-001, WF-BUILTIN-SETTINGS-001,
+WF-SETTINGS-OWNERSHIP-001, WF-PROFILE-FILTER-001, WF-SOLUTION-001,
+RX-UBLOX-M8T-001, RX-UBLOX-RTKLIB-001, ANDROID-CAPTURE-001,
+ANDROID-CONFIG-001, ANDROID-ALARM-001/004/005, ANDROID-MOCK-001/003,
+SESSION-FILES-001, SESSION-NMEA-001, SESSION-META-001, SESSION-RTKLIB-001,
+SESSION-UM980-REPLAY-001, UI-SETUP-005/006/009, UI-PROFILE-001..003
+and SEC-IMPORT-002/003.
+Scope any raw exception explicitly; raw safety remains mandatory elsewhere.
+Update verification matrix, guidance and user docs; obtain required digest-bound
+approvals separately. This design does not approve any test result or release.
+
+## Acceptance evidence to collect
+
+1. Exercise all five sets from selection through Start, including legacy,
+   missing-mountpoint, contradictory-policy and incompatible-filter cases.
+   Verify raw and RTCM bytes or their intentional absence, USB TX and metadata.
+2. With distinct receiver and RTKLIB positions, interrupt and resume RTKLIB.
+   Verify source switches, continuous independent GGA through the gap, no
+   cross-contamination, stale-fix suppression, and no writes from mock callbacks.
+   Repeat with denied/blocked mock calls, queue pressure, USB reconnect,
+   writer failure, interrupted finalisation and loss of both sources. Exercise
+   an irrecoverable engine with open files, one surviving writer versus none,
+   and copies of both no-raw presets with mock enablement inverted.
+3. Check all three preferences on M8T and UM980 live and replay; test screened
+   UM980 GPX, output rollback and unselected-file hashes. Verify no-raw sessions
+   cannot regenerate, remain shareable and survive reopening without fake files.
+4. Verify drag, keyboard/accessibility, pinned rows, Cancel, save, restarts,
+   built-in updates and legacy/current backup round trips on mixed profiles.
+5. Run repository gates and clean-host CI with generated fixtures. Separately
+   field-test M8T USB with a real RTCM3 mountpoint, mock permission changes
+   and reconnect, and confirm UM980 raw recording remains byte-exact. Keep
+   private recordings out of CI; report unexecuted device checks as such.

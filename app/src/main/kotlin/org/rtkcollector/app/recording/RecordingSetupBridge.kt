@@ -33,7 +33,19 @@ data class SetupBridgeReceipt(
     val profileIds: Map<ActiveSetupOptionKey, String?>,
     val message: String?,
     val settingsSetId: String? = null,
+    val correctionGeneration: Long? = null,
 )
+
+internal class PendingSource(
+    val request: SetupPatchRequest,
+    val candidate: RunningSetupSnapshot,
+)
+
+internal sealed interface SourcePreparation {
+    class Prepared(val pending: PendingSource) : SourcePreparation
+    data class Terminal(val receipt: SetupBridgeReceipt) : SourcePreparation
+    data object InProgress : SourcePreparation
+}
 
 /** Adds only identities and selection constraints to already-redacted session metadata. */
 internal fun withRecordingSetupProvenance(
@@ -82,6 +94,7 @@ open class RecordingSetupAuthority {
     private val usedSessionIds = LinkedHashSet<String>()
     private var activeBasePosition: AcceptedBaseCoordinate? = null
     private var activeSelectionLease: StartSelectionLease? = null
+    private var preparedSource: Pair<Pending.Source, PendingSource>? = null
 
     fun stageStart(snapshot: RunningSetupSnapshot, basePosition: AcceptedBaseCoordinate? = null,
         selectionLease: StartSelectionLease? = null): String = try {
@@ -228,6 +241,57 @@ open class RecordingSetupAuthority {
     }
 
     @Synchronized
+    internal fun prepareSource(
+        token: String?,
+        validateCandidate: (RunningSetupSnapshot) -> Unit = {},
+    ): SourcePreparation? {
+        val source = staged.remove(token ?: return null) as? Pending.Source ?: return null
+        val request = source.request
+        fun reject(reason: String) = SourcePreparation.Terminal(
+            record(request, SetupPatchResult.Rejected(request.requestId, reason)),
+        )
+        receipts[request.requestId]?.let { return SourcePreparation.Terminal(it) }
+        preparedSource?.let { (_, existing) ->
+            return if (existing.request == request) SourcePreparation.InProgress
+            else if (existing.request.requestId == request.requestId) null
+            else reject("A correction source switch is already in progress.")
+        }
+        val current = running.snapshot() ?: return reject("No recording configuration is active.")
+        val result = RunningSetupConfiguration().apply { begin(current) }.updateSource(
+            request, source.source, source.caster,
+        ) { secretId -> source.password.takeIf { secretId == source.caster.secretId } }
+        if (result is SetupPatchResult.Rejected) return SourcePreparation.Terminal(record(request, result))
+        val snapshot = (result as SetupPatchResult.Accepted).snapshot
+        try {
+            validateCandidate(snapshot)
+        } catch (_: IllegalArgumentException) {
+            return reject("Selected correction endpoint cannot be used.")
+        }
+        val prepared = PendingSource(request, snapshot)
+        preparedSource = source to prepared
+        return SourcePreparation.Prepared(prepared)
+    }
+
+    @Synchronized
+    internal fun commitSource(pending: PendingSource, generation: Long): SetupBridgeReceipt? {
+        require(generation > 0) { "A committed correction source requires a physical connection generation." }
+        val (staged, reserved) = preparedSource ?: return null
+        if (reserved !== pending) return null
+        preparedSource = null
+        val result = running.updateSource(staged.request, staged.source, staged.caster) { secretId ->
+            staged.password.takeIf { secretId == staged.caster.secretId }
+        }
+        return record(staged.request, result, correctionGeneration = generation)
+    }
+
+    @Synchronized
+    internal fun rejectSource(pending: PendingSource, reason: String): SetupBridgeReceipt? {
+        if (preparedSource?.second !== pending) return null
+        preparedSource = null
+        return record(pending.request, SetupPatchResult.Rejected(pending.request.requestId, reason))
+    }
+
+    @Synchronized
     fun acceptSource(
         token: String?,
         validateCandidate: (RunningSetupSnapshot) -> Unit = {},
@@ -259,6 +323,11 @@ open class RecordingSetupAuthority {
         admit: (RunningSetupSnapshot) -> Boolean = { true },
     ): SetupBridgeReceipt? {
         val pending = staged.remove(token ?: return null) as? Pending.Mock ?: return null
+        receipts[pending.request.requestId]?.let { return it }
+        if (preparedSource?.second?.request?.requestId == pending.request.requestId) return null
+        if (preparedSource != null) return record(pending.request, SetupPatchResult.Rejected(
+            pending.request.requestId, "A correction source switch is already in progress.",
+        ))
         return record(pending.request, running.updateMock(pending.request, pending.output, admit))
     }
 
@@ -294,6 +363,7 @@ open class RecordingSetupAuthority {
         val lease = synchronized(this) {
             if (running.snapshot()?.sessionId != sessionId) return
             running.stop(sessionId)
+            preparedSource = null
             activeBasePosition = null
             staged.entries.removeAll { it.value !is Pending.Start }
             receipts.clear()
@@ -309,12 +379,12 @@ open class RecordingSetupAuthority {
         leases.forEach(StartSelectionLease::finish)
     }
 
-    private fun record(request: SetupPatchRequest, result: SetupPatchResult): SetupBridgeReceipt {
+    private fun record(request: SetupPatchRequest, result: SetupPatchResult, correctionGeneration: Long? = null): SetupBridgeReceipt {
         val snapshot = running.snapshot()
         val receipt = when (result) {
             is SetupPatchResult.Accepted -> SetupBridgeReceipt(result.requestId, result.snapshot.sessionId,
                 true, result.snapshot.revision, result.selectionRevision, result.snapshot.profileIds.toMap(), null,
-                result.snapshot.settingsSetId)
+                result.snapshot.settingsSetId, correctionGeneration)
             is SetupPatchResult.Rejected -> SetupBridgeReceipt(result.requestId, request.sessionId,
                 false, snapshot?.revision ?: -1L, request.selectionRevision,
                 snapshot?.profileIds?.toMap().orEmpty(), result.reason, snapshot?.settingsSetId)

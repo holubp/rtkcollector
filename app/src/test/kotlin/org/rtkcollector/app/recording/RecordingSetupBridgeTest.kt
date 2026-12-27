@@ -336,6 +336,41 @@ class RecordingSetupBridgeTest {
     }
 
     @Test
+    fun `source reservation publishes only on proof and binds one physical generation`() {
+        val bridge = RecordingSetupAuthority()
+        bridge.acceptStart(bridge.stageStart(snapshot()))
+        val request = SetupPatchRequest("proof", "session", 0, 4)
+        fun stage() = bridge.stageSourceUpdate(request, "set", source(), caster(), null)
+        val prepared = bridge.prepareSource(stage()) as SourcePreparation.Prepared
+        assertEquals(0L, bridge.current()?.revision)
+        assertNull(bridge.result(request.requestId))
+        assertEquals(SourcePreparation.InProgress, bridge.prepareSource(stage()))
+        val mock = bridge.stageMockUpdate(request.copy(requestId = "mock"), "set", output())
+        assertFalse(requireNotNull(bridge.acceptMock(mock)).accepted)
+        assertEquals(0L, bridge.current()?.revision)
+
+        val receipt = requireNotNull(bridge.commitSource(prepared.pending, 7L))
+        assertTrue(receipt.accepted)
+        assertEquals(7L, receipt.correctionGeneration)
+        assertEquals(1L, bridge.current()?.revision)
+        assertNull(bridge.commitSource(prepared.pending, 8L))
+        assertEquals(SourcePreparation.Terminal(receipt), bridge.prepareSource(stage()))
+    }
+
+    @Test
+    fun `stopping invalidates the outstanding correction reservation`() {
+        val bridge = RecordingSetupAuthority()
+        bridge.acceptStart(bridge.stageStart(snapshot()))
+        val request = SetupPatchRequest("proof", "session", 0, 4)
+        val token = bridge.stageSourceUpdate(request, "set", source(), caster(), null)
+        val prepared = bridge.prepareSource(token) as SourcePreparation.Prepared
+        bridge.stop("session")
+        assertNull(bridge.commitSource(prepared.pending, 1L))
+        assertNull(bridge.current())
+        assertNull(bridge.result(request.requestId))
+    }
+
+    @Test
     fun `live patches reject a different originating settings set`() {
         val bridge = RecordingSetupAuthority()
         bridge.acceptStart(bridge.stageStart(snapshot()))

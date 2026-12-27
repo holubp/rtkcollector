@@ -45,12 +45,16 @@ data class RtklibPostprocessResult(
     val message: String? = null,
     val screenedPoints: Long? = null,
     val publishedFiles: List<String> = emptyList(),
+    val processedSegments: Int? = null,
+    val segmentGaps: List<RtklibSegmentGap> = emptyList(),
 ) {
     companion object {
         fun success(): RtklibPostprocessResult = RtklibPostprocessResult(success = true)
         fun failed(message: String): RtklibPostprocessResult = RtklibPostprocessResult(success = false, message = message)
     }
 }
+
+data class RtklibSegmentGap(val generation: Long?, val reason: String)
 
 interface RtklibPostprocessBackend {
     fun postprocess(request: RtklibPostprocessRequest): RtklibPostprocessResult

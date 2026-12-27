@@ -30,7 +30,9 @@ import org.rtkcollector.core.rtklib.RtklibProgressListener
 import org.rtkcollector.core.rtklib.RtklibPostprocessResult
 import org.rtkcollector.core.rtklib.RtklibFileFormat
 import org.rtkcollector.core.rtklib.RtklibPreset
+import org.rtkcollector.core.rtklib.RtklibSegmentGap
 import org.rtkcollector.core.session.SessionArtifactFile
+import org.rtkcollector.core.session.SegmentDecision
 
 object RtklibSessionPostprocessor {
     private val stages = listOf("Converting rover", "Converting corrections",
@@ -86,14 +88,11 @@ object RtklibSessionPostprocessor {
         val indexed = runCatching { verifyIndexedCorrection(sessionDirectory) }.getOrElse { failure ->
             return RtklibPostprocessResult.failed(failure.message ?: "Correction source boundaries could not be verified.")
         }
-        if (indexed != null) {
-            return RtklibPostprocessResult.failed("This session requires independent replay of each correction segment.")
-        }
-        val receiverRxRaw = sessionDirectory.resolve(SessionArtifactFile.RECEIVER_RX_RAW.fileName)
+        val receiverRxRaw = indexed?.rover ?: sessionDirectory.resolve(SessionArtifactFile.RECEIVER_RX_RAW.fileName)
         if (!Files.isRegularFile(receiverRxRaw) || Files.size(receiverRxRaw) <= 0L) {
             return RtklibPostprocessResult.failed("${SessionArtifactFile.RECEIVER_RX_RAW.fileName} is required for RTKLIB postprocessing.")
         }
-        val correctionRtcm3 = runCatching { CompactSessionExports.correctionSource(sessionDirectory) }.getOrElse {
+        val correctionRtcm3 = indexed?.corrections ?: runCatching { CompactSessionExports.correctionSource(sessionDirectory) }.getOrElse {
             return RtklibPostprocessResult.failed(it.message ?: "Correction input failed verification.")
         }
         if (!Files.isRegularFile(correctionRtcm3) || Files.size(correctionRtcm3) <= 0L) {
@@ -110,6 +109,8 @@ object RtklibSessionPostprocessor {
         }
         val outputs = linkedMapOf<Path, Path?>()
         val scratch = mutableListOf<Path>()
+        var segments: RtklibPostprocessResult? = null
+        val segmentStarts = mutableSetOf<Long>()
         fun scratchOutput(suffix: String): Path =
             Files.createTempFile(sessionDirectory, ".rtklib-private-", suffix).also { scratch.add(it) }
         fun requireNotCancelled() {
@@ -125,8 +126,7 @@ object RtklibSessionPostprocessor {
             requireNotCancelled()
             val temporaryNmea = if (format.nmea) stage(outputNmea) else scratchOutput(".nmea")
             val temporaryPos = if (format.pos) stage(outputPos) else scratchOutput(".pos")
-            val result = backend.postprocess(
-                RtklibPostprocessRequest(
+            val request = RtklibPostprocessRequest(
                     preset = metadata.preset,
                     roverFormat = roverFormat,
                     frequencyCount = if (screened) 3 else metadata.frequencyCount,
@@ -140,8 +140,11 @@ object RtklibSessionPostprocessor {
                     progress = if (onProgress == null) null else RtklibProgressListener { stage, value ->
                         stages.getOrNull(stage)?.let { report(it, value.takeIf { it in 0..100 }) }
                     },
-                ),
             )
+            val result = if (indexed == null) backend.postprocess(request) else {
+                replaySegments(sessionDirectory, indexed, request, backend, segmentStarts, ::report)
+                    .also { segments = it }
+            }
             requireNotCancelled()
             if (!result.success) return result
             check(!format.nmea || (Files.isRegularFile(temporaryNmea) && Files.size(temporaryNmea) > 0)) {
@@ -153,7 +156,7 @@ object RtklibSessionPostprocessor {
             if (!screened) {
                 report("Saving outputs")
                 requireNotCancelled()
-                return publishOutputs(outputs)
+                return publishOutputs(outputs).withSegmentSummary(segments)
             }
 
             report("Screening positions")
@@ -166,6 +169,7 @@ object RtklibSessionPostprocessor {
                 screenedPos,
                 stage(gpx),
                 stage(sessionDirectory.resolve(SessionArtifactFile.UM980_SCREEN_DECISIONS.fileName)),
+                segmentStarts,
             )
             if (count == 0L) {
                 // A successful empty run must retire tracks from earlier runs.
@@ -177,11 +181,101 @@ object RtklibSessionPostprocessor {
             report("Saving outputs")
             requireNotCancelled()
             val published = publishOutputs(outputs)
-            return if (published.success) published.copy(screenedPoints = count) else published
+            return if (published.success) published.copy(screenedPoints = count).withSegmentSummary(segments) else published
         } catch (error: Throwable) {
             return RtklibPostprocessResult.failed(error.message ?: "RTKLIB postprocess failed.")
         } finally {
             (outputs.values.filterNotNull() + scratch).forEach { runCatching { Files.deleteIfExists(it) } }
+        }
+    }
+
+    private fun RtklibPostprocessResult.withSegmentSummary(summary: RtklibPostprocessResult?) =
+        if (!success || summary == null) this else copy(
+            processedSegments = summary.processedSegments, segmentGaps = summary.segmentGaps,
+        )
+
+    private fun replaySegments(
+        directory: Path,
+        evidence: VerifiedIndexedCorrection,
+        request: RtklibPostprocessRequest,
+        backend: RtklibPostprocessBackend,
+        segmentStarts: MutableSet<Long>,
+        report: (String, Int?) -> Unit,
+    ): RtklibPostprocessResult {
+        val scratch = Files.createTempDirectory(directory, ".rtklib-segments-")
+        try {
+            val gaps = mutableListOf<RtklibSegmentGap>()
+            val admitted = evidence.spans.filter { span ->
+                when (span.decision) {
+                    is SegmentDecision.Admit -> true
+                    SegmentDecision.Cancel -> false.also { gaps += RtklibSegmentGap(span.generation, "Connection cancelled") }
+                    SegmentDecision.Reject -> false.also { gaps += RtklibSegmentGap(span.generation, "Connection rejected") }
+                }
+            }
+            report("Assigning rover observations", null)
+            val staged = SegmentedReplay.stageRover(evidence.rover, request.roverFormat, admitted, scratch)
+            if (staged.crossingObservations > 0) {
+                gaps += RtklibSegmentGap(null, "${staged.crossingObservations} rover observations crossed a source boundary")
+            }
+            var processed = 0
+            val nmea = if (request.writeNmea) Files.newBufferedWriter(request.outputNmea) else null
+            nmea.use { nmeaWriter ->
+                val pos = if (request.writePos) Files.newBufferedWriter(request.outputPos) else null
+                pos.use { posWriter ->
+                    val nmeaMerge = nmeaWriter?.let { SegmentedReplay.Merger(it, nmea = true) }
+                    val posMerge = posWriter?.let { SegmentedReplay.Merger(it, nmea = false) }
+                    val base = scratch.resolve("base.rtcm3")
+                    val segmentNmea = scratch.resolve("segment.nmea")
+                    val segmentPos = scratch.resolve("segment.pos")
+                    for ((index, span) in admitted.withIndex()) {
+                        if (Thread.currentThread().isInterrupted) throw InterruptedException("RTKLIB regeneration cancelled.")
+                        val rover = staged.observations[index]
+                        if (rover == null) {
+                            gaps += RtklibSegmentGap(span.generation, "No complete rover observations")
+                            continue
+                        }
+                        val reference = Files.newOutputStream(base).buffered().use {
+                            SegmentedReplay.stageBase(evidence.corrections, span, it)
+                        }
+                        if (!reference) {
+                            gaps += RtklibSegmentGap(span.generation, "No verified base reference position")
+                            continue
+                        }
+                        Files.newOutputStream(rover, java.nio.file.StandardOpenOption.APPEND).buffered().use { out ->
+                            Files.newInputStream(staged.navigation).use { it.copyTo(out) }
+                        }
+                        Files.deleteIfExists(segmentNmea)
+                        Files.deleteIfExists(segmentPos)
+                        report("Solving correction segment ${index + 1} of ${admitted.size}", null)
+                        val result = backend.postprocess(request.copy(receiverRxRaw = rover, correctionRtcm3 = base,
+                            outputNmea = segmentNmea, outputPos = segmentPos))
+                        if (!result.success) return result.copy(message = "Correction segment ${span.generation}: " +
+                            (result.message ?: "RTKLIB failed."))
+                        val priorPos = posMerge?.epochs
+                        val priorNmea = nmeaMerge?.epochs
+                        posMerge?.let { merger ->
+                            merger.append(segmentPos) { segmentStarts += Math.addExact(merger.epochs, 1L) }
+                        }
+                        nmeaMerge?.append(segmentNmea)
+                        if (posMerge?.epochs == priorPos && nmeaMerge?.epochs == priorNmea) {
+                            gaps += RtklibSegmentGap(span.generation, "No additional solution epochs")
+                        } else {
+                            check(posMerge == null || posMerge.epochs != priorPos) { "RTKLIB returned mismatched POS and NMEA output." }
+                            check(nmeaMerge == null || nmeaMerge.epochs != priorNmea) { "RTKLIB returned mismatched POS and NMEA output." }
+                            processed++
+                        }
+                        Files.deleteIfExists(rover)
+                    }
+                }
+            }
+            if (processed == 0) return RtklibPostprocessResult.failed(
+                "No correction segment produced a solution. Previous outputs were preserved.",
+            ).copy(processedSegments = 0, segmentGaps = gaps)
+            return RtklibPostprocessResult.success().copy(processedSegments = processed, segmentGaps = gaps)
+        } finally {
+            Files.walk(scratch).use { it.sorted(Comparator.reverseOrder()).forEach { path ->
+                runCatching { Files.deleteIfExists(path) }
+            } }
         }
     }
 
@@ -310,13 +404,14 @@ private object Um980TrackScreen {
     private val space = Regex("\\s+")
     private val maxInterval = Duration.ofMillis(500)
 
-    fun write(pos: Path, sessionDirectory: Path, screened: Path, gpx: Path, decisions: Path): Long {
+    fun write(pos: Path, sessionDirectory: Path, screened: Path, gpx: Path, decisions: Path,
+        segmentStarts: Set<Long> = emptySet()): Long {
         fun render(cursor: ReferenceCursor): Long =
             Files.newBufferedReader(pos).use { input ->
                 Files.newBufferedWriter(screened).use { kept ->
                     Files.newBufferedWriter(gpx).use { track ->
                         Files.newBufferedWriter(decisions).use { log ->
-                            screen(input, cursor, kept, track, log)
+                            screen(input, cursor, kept, track, log, segmentStarts)
                         }
                     }
                 }
@@ -336,6 +431,7 @@ private object Um980TrackScreen {
         kept: Writer,
         track: Writer,
         log: Writer,
+        segmentStarts: Set<Long>,
     ): Long {
         track.write("""<?xml version="1.0" encoding="UTF-8"?>
             |<gpx version="1.1" creator="RtkCollector" xmlns="http://www.topografix.com/GPX/1/1"><trk>
@@ -354,6 +450,10 @@ private object Um980TrackScreen {
                 continue
             }
             candidates++
+            if (segment && candidates in segmentStarts) {
+                track.write("</trkseg>\n")
+                segment = false
+            }
             val fields = line.trim().split(space)
             val time = if (utc && fields.size == 15) {
                 try {

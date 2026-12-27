@@ -778,6 +778,8 @@ fun RtkCollectorApp(
             val backend = RtklibNativeBridge()
             var tracks = 0
             var points = 0L
+            var processedSegments = 0
+            val replayGaps = linkedMapOf<String, Int>()
             val published = linkedSetOf<String>()
             selected.forEachIndexed { index, entry ->
                 val title = "RTKLIB ${index + 1}/${selected.size}: $modeLabel"
@@ -795,24 +797,32 @@ fun RtkCollectorApp(
                     },
                 )
                 if (!result.success) {
-                    error(result.message ?: "RTKLIB postprocess failed for ${entry.title}.")
+                    val reasons = result.segmentGaps.map { it.reason }.distinct().take(3)
+                    val detail = if (reasons.isEmpty()) "" else " ${reasons.joinToString("; ")}."
+                    error((result.message ?: "RTKLIB postprocess failed for ${entry.title}.") + detail)
                 }
+                processedSegments += result.processedSegments ?: 0
+                result.segmentGaps.forEach { gap -> replayGaps.merge(gap.reason, 1, Int::plus) }
                 result.screenedPoints?.let { count ->
                     if (count > 0) tracks++
                     points += count
                 }
                 published += result.publishedFiles
             }
+            val segmentSummary = if (processedSegments == 0) "" else " Solved $processedSegments correction segments."
+            val gapSummary = if (replayGaps.isEmpty()) "" else replayGaps.entries.take(3)
+                .joinToString(prefix = " Skipped: ", separator = "; ", postfix = ".") { (reason, count) -> "$reason ($count)" }
             if (mode == RtklibPostprocessMode.UM980_SCREENED) {
                 val summary = if (tracks == 0) {
                     "No points passed screening. No GPX created. See the session ZIP for diagnostics."
                 } else {
                     "Screened GPX in $tracks of ${selected.size} session ZIPs ($points points)."
                 }
-                runOnMain(context) { Toast.makeText(context, summary, Toast.LENGTH_LONG).show() }
+                runOnMain(context) { Toast.makeText(context, summary + segmentSummary + gapSummary, Toast.LENGTH_LONG).show() }
             } else if (published.isNotEmpty()) {
                 val summary = "Saved ${format.label} in ${selected.size} recording(s)."
-                runOnMain(context) { Toast.makeText(context, summary, Toast.LENGTH_SHORT).show() }
+                runOnMain(context) { Toast.makeText(context, summary + segmentSummary + gapSummary,
+                    if (gapSummary.isEmpty()) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show() }
             }
         }
     }

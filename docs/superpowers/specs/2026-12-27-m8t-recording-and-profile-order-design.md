@@ -138,17 +138,32 @@ rules. Waiting for the first fix, temporarily missing solutions, backpressure
 or a recoverable USB/NTRIP outage never imply permanent writer failure.
 Continue recovery. None of these changes relaxes raw-mode fatal storage rules.
 
-**Decision for review: permanent loss of every solution output.** A viable
+### Recording failed, live positioning continues
+
+In an active solution-only session a viable
 path needs both a usable writer and a producer still able to recover within
 this session. An open POS file does not count if RTKLIB has failed irreversibly.
 As long as any path remains viable, continue recording with an explicit
 degraded state for failed outputs, including if only receiver NMEA survives.
-If none remains in a solution-only session, the recommendation is to raise
-the existing recording-interruption alarm, stop via normal finalization,
-retain partial artifacts and mark the session incomplete. Do not present
-this as user Stop. The alternative is to keep operating live (including Mock
-GPS) with a persistent recording-failed state until deliberate Stop. This
-decision never applies to a healthy raw capture.
+
+If every solution output has permanently failed, raise one recording-interruption
+episode under the existing alarm settings. Do **not** stop the foreground
+service or finalize the session because of this failure. Keep USB, NTRIP,
+reconnection, monitoring, any functioning RTKLIB processing and enabled Mock
+GPS running until deliberate Stop. Maintain the same source and freshness
+rules. Detach failed outputs without blocking producers, buffering an unbounded
+backlog or enabling raw storage. This is not a USB failure.
+
+Show **Recording failed: no positions are being saved** on Home and in the
+ongoing notification. Keep the actual live source and fix status separate.
+Acknowledgement silences this episode, not the persistent failed state. Neither
+a fresh fix nor a reconnect clears the failure or repeats the same alarm.
+Keep Stop and session protections active. Only confirmed Stop ends this live
+operation; cancelling or timing out the dialog changes nothing. Retain all
+partial files and mark the recording incomplete. If final metadata cannot be
+written, report that failure and never infer successful completion on reopen.
+This exception does not bypass startup validation, unrelated fatal safety
+conditions or raw-mode storage rules.
 
 ## One RTKLIB file preference
 
@@ -198,7 +213,9 @@ The operator chose filtered-slot reordering over switching to Any, explicit
 destination labels over ambiguous workflow names, a single app preference
 over per-profile overrides, and receiver fallback over suspending mock output
 whenever RTKLIB is unavailable. The separate receiver file was chosen over
-leaving the operator with only an unrecoverable RTKLIB gap. Recording raw data
+leaving the operator with only an unrecoverable RTKLIB gap. The operator chose
+continued live positioning over automatic shutdown after loss of all solution
+outputs so other apps can still use Mock GPS. Recording raw data
 then deleting it is not equivalent to processing without storing it.
 
 This design proposes the 1 Hz defaults, continuous receiver export in the
@@ -211,7 +228,8 @@ especially ARCH-RAW-001..004, ARCH-CORR-001, ARCH-TX-001, ARCH-WRITER-001,
 WF-ROVER-RTKLIB-001, WF-RTKLIB-001, WF-BUILTIN-SETTINGS-001,
 WF-SETTINGS-OWNERSHIP-001, WF-PROFILE-FILTER-001, WF-SOLUTION-001,
 RX-UBLOX-M8T-001, RX-UBLOX-RTKLIB-001, ANDROID-CAPTURE-001,
-ANDROID-CONFIG-001, ANDROID-ALARM-001/004/005, ANDROID-MOCK-001/003,
+ANDROID-CONFIG-001, ANDROID-SERVICE-001, ANDROID-STORAGE-001,
+ANDROID-ALARM-001/003/004/005, ANDROID-MOCK-001/003, UI-STOP-001, UI-DASH-006,
 SESSION-FILES-001, SESSION-NMEA-001, SESSION-META-001, SESSION-RTKLIB-001,
 SESSION-UM980-REPLAY-001, UI-SETUP-005/006/009, UI-PROFILE-001..003
 and SEC-IMPORT-002/003.
@@ -231,6 +249,12 @@ approvals separately. This design does not approve any test result or release.
    writer failure, interrupted finalisation and loss of both sources. Exercise
    an irrecoverable engine with open files, one surviving writer versus none,
    and copies of both no-raw presets with mock enablement inverted.
+   Fail the last writer while RTKLIB still produces positions: verify live
+   mock delivery, persistent failure across acknowledgement, Activity recreation
+   and reconnect, no repeated alarm for that episode, and no new raw files.
+   Cancel Stop, then confirm Stop and verify partial files and incomplete
+   status after reopening. Repeat a fatal raw-storage fault in raw mode and
+   verify it still stops recording.
 3. Check all three preferences on M8T and UM980 live and replay; test screened
    UM980 GPX, output rollback and unselected-file hashes. Verify no-raw sessions
    cannot regenerate, remain shareable and survive reopening without fake files.

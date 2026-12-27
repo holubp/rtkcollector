@@ -71,7 +71,7 @@ internal fun NtripSwitchingScreen(state: SwitchingState, onAction: (SwitchingAct
                 horizontalArrangement = Arrangement.spacedBy(11.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (showSourceGlyph) StationGlyph(if (state.switching) "refresh" else "tower", activeColor, Modifier.size(24.dp))
                 Column(Modifier.weight(1f)) {
-                    val heading = if (connected) "Active source" else if (state.recording) "Previous source" else "Selected source"
+                    val heading = if (connected) "Connected" else if (state.recording) "Previous source" else "Selected source"
                     Text(listOfNotNull(heading, state.currentRow?.candidate?.casterName).joinToString(" · "),
                         color = activeColor, fontSize = 12.sp, lineHeight = 16.sp)
                     Text(state.current?.mountpoint ?: "None", color = activeColor, fontSize = 16.sp,
@@ -214,7 +214,7 @@ private fun StationListRow(row: StationView, active: Boolean, compact: Boolean, 
             Row(Modifier.padding(top = 1.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 if (active) StationGlyph("check", colors.good, Modifier.size(12.dp))
-                Text((if (active) "Active · " else "") + stationLocality(row),
+                Text((if (active) "Connected · " else "") + stationLocality(row),
                     color = if (active) colors.good else colors.secondary, fontSize = 12.sp, lineHeight = 16.sp)
             }
             val systems = stationSystemsLabel(row)

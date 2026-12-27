@@ -3792,7 +3792,8 @@
           "pattern": "core/correction/src/main/kotlin/org/rtkcollector/core/correction/NtripTransportSecurity.kt",
           "requirement_ids": [
             "SEC-NTRIP-TLS-001",
-            "SEC-NTRIP-TLS-003"
+            "SEC-NTRIP-TLS-003",
+            "SEC-NTRIP-OWNER-001"
           ]
         }
       ],

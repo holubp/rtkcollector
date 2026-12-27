@@ -248,7 +248,12 @@ object RtklibSessionPostprocessor {
                         Files.deleteIfExists(segmentPos)
                         report("Solving correction segment ${index + 1} of ${admitted.size}", null)
                         val result = backend.postprocess(request.copy(receiverRxRaw = rover, correctionRtcm3 = base,
-                            outputNmea = segmentNmea, outputPos = segmentPos))
+                            outputNmea = segmentNmea, outputPos = segmentPos, segmentGeneration = span.generation))
+                        if (!result.success && result.insufficientData) {
+                            gaps += RtklibSegmentGap(span.generation, result.message ?: "Insufficient paired observations")
+                            Files.deleteIfExists(rover)
+                            continue
+                        }
                         if (!result.success) return result.copy(message = "Correction segment ${span.generation}: " +
                             (result.message ?: "RTKLIB failed."))
                         val priorPos = posMerge?.epochs

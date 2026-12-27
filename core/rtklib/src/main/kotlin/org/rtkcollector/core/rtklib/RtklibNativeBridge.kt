@@ -21,9 +21,12 @@ class RtklibNativeBridge(
             outputNmea = if (request.writeNmea) request.outputNmea.toString() else "",
             outputPos = if (request.writePos) request.outputPos.toString() else "",
             progress = request.progress,
+            strictSegment = request.segmentGeneration != null,
         )
         return if (error.isNullOrBlank()) {
             RtklibPostprocessResult.success()
+        } else if (request.segmentGeneration != null && error.startsWith(SEGMENT_GAP)) {
+            RtklibPostprocessResult.failed(error.removePrefix(SEGMENT_GAP)).copy(insufficientData = true)
         } else {
             RtklibPostprocessResult.failed(error)
         }
@@ -59,6 +62,15 @@ class RtklibNativeBridge(
             outputPos: String,
             progress: RtklibProgressListener?,
         ): String?
+        fun postprocess(
+            preset: String, roverFormat: String, frequencyCount: Int, solutionType: String,
+            receiverRxRaw: String, correctionRtcm3: String, outputNmea: String, outputPos: String,
+            progress: RtklibProgressListener?, strictSegment: Boolean,
+        ): String? {
+            require(!strictSegment) { "Native replay backend does not support strict correction segments." }
+            return postprocess(preset, roverFormat, frequencyCount, solutionType,
+                receiverRxRaw, correctionRtcm3, outputNmea, outputPos, progress)
+        }
         fun stop(handle: Long)
         fun destroy(handle: Long)
     }
@@ -186,6 +198,12 @@ class RtklibNativeBridge(
             outputNmea: String,
             outputPos: String,
             progress: RtklibProgressListener?,
+        ): String? = postprocess(preset, roverFormat, frequencyCount, solutionType,
+            receiverRxRaw, correctionRtcm3, outputNmea, outputPos, progress, strictSegment = false)
+        override fun postprocess(
+            preset: String, roverFormat: String, frequencyCount: Int, solutionType: String,
+            receiverRxRaw: String, correctionRtcm3: String, outputNmea: String, outputPos: String,
+            progress: RtklibProgressListener?, strictSegment: Boolean,
         ): String? = nativeRtklibPostprocess(
             preset,
             roverFormat,
@@ -197,6 +215,7 @@ class RtklibNativeBridge(
             outputPos,
             outputNmea.isNotEmpty(),
             outputPos.isNotEmpty(),
+            strictSegment,
             progress,
         )
         override fun stop(handle: Long) = nativeRtklibStop(handle)
@@ -205,6 +224,7 @@ class RtklibNativeBridge(
 
     companion object {
         const val LIBRARY_NAME: String = "rtkcollector_rtklib"
+        private const val SEGMENT_GAP = "RTKCOLLECTOR_SEGMENT_GAP:"
     }
 }
 
@@ -248,6 +268,7 @@ private external fun nativeRtklibPostprocess(
     outputPos: String,
     writeNmea: Boolean,
     writePos: Boolean,
+    strictSegment: Boolean,
     progress: RtklibProgressListener?,
 ): String?
 private external fun nativeRtklibStop(handle: Long)

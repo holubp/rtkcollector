@@ -26,11 +26,13 @@ data class RtklibPostprocessRequest(
     val progress: RtklibProgressListener? = null,
     val writeNmea: Boolean = true,
     val writePos: Boolean = true,
+    val segmentGeneration: Long? = null,
 ) {
     init {
         require(roverFormat.isNotBlank()) { "RTKLIB postprocess rover format is required." }
         require(frequencyCount in 1..3) { "RTKLIB postprocess frequency count must be 1, 2 or 3." }
         require(writeNmea || writePos) { "At least one RTKLIB output must be requested." }
+        require(segmentGeneration == null || segmentGeneration > 0) { "Invalid replay segment generation." }
         if (mode == RtklibPostprocessMode.UM980_SCREENED) {
             require(writePos && preset == RtklibPreset.ROVER_KINEMATIC_RTK && frequencyCount == 3 &&
                 roverFormat in setOf("UNICORE_OBSVMB", "UNICORE_OBSVMCMPB")) {
@@ -47,6 +49,7 @@ data class RtklibPostprocessResult(
     val publishedFiles: List<String> = emptyList(),
     val processedSegments: Int? = null,
     val segmentGaps: List<RtklibSegmentGap> = emptyList(),
+    val insufficientData: Boolean = false,
 ) {
     companion object {
         fun success(): RtklibPostprocessResult = RtklibPostprocessResult(success = true)

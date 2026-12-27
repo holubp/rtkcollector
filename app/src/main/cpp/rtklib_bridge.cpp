@@ -596,10 +596,40 @@ static std::string postprocess_work_path(const std::string &output_pos, const ch
 
 struct RinexConversionOutput {
     gtime_t first_epoch{};
+    gtime_t last_epoch{};
+    bool no_observations = false;
     std::string observation;
     std::vector<std::string> navigation;
     std::vector<std::string> generated_files;
 };
+
+enum class RinexReference { PRESENT, MISSING, UNREADABLE };
+
+static RinexReference read_rinex_reference(const std::string &observation_file) {
+    std::ifstream input(observation_file);
+    if (!input) return RinexReference::UNREADABLE;
+    std::string line;
+    bool found_valid_position = false;
+    while (std::getline(input, line)) {
+        if (line.size() < 60) continue;
+        if (line.compare(60, 13, "END OF HEADER") == 0) {
+            return found_valid_position ? RinexReference::PRESENT : RinexReference::MISSING;
+        }
+        if (line.compare(60, 19, "APPROX POSITION XYZ") == 0) {
+            double x{}, y{}, z{};
+            found_valid_position = std::sscanf(line.c_str(), "%lf %lf %lf", &x, &y, &z) == 3 &&
+                std::isfinite(x) && std::isfinite(y) && std::isfinite(z) && (x != 0.0 || y != 0.0 || z != 0.0);
+        }
+    }
+    return RinexReference::UNREADABLE;
+}
+
+static const char *strict_segment_gap(const char *reason) {
+    if (std::strcmp(reason, "rover") == 0) return "RTKCOLLECTOR_SEGMENT_GAP:No usable rover observations";
+    if (std::strcmp(reason, "base") == 0) return "RTKCOLLECTOR_SEGMENT_GAP:No base observations paired with the rover interval";
+    if (std::strcmp(reason, "reference") == 0) return "RTKCOLLECTOR_SEGMENT_GAP:No converted RINEX base reference";
+    return "RTKCOLLECTOR_SEGMENT_GAP:No valid navigation messages";
+}
 
 static bool has_observation_epoch(const std::string &path) {
     // convrnx can report tstart even if all signals were filtered out.
@@ -621,12 +651,16 @@ static bool convert_raw_to_rinex(
     const std::string &prefix,
     gtime_t reference_time,
     RinexConversionOutput *output,
-    std::string *error
+    std::string *error,
+    gtime_t start = {},
+    gtime_t end = {}
 ) {
     rnxopt_t rnxopt{};
     configure_rinex_options(&rnxopt, frequency_count);
     // RTCM MSM times need a week reference from the recording, not the replay clock.
     rnxopt.trtcm = reference_time;
+    rnxopt.ts = start;
+    rnxopt.te = end;
     std::array<std::string, RINEX_OUTPUT_FILE_COUNT> names = {
         prefix + ".obs",
         prefix + ".nav",
@@ -660,7 +694,9 @@ static bool convert_raw_to_rinex(
         if (file_non_empty(names[i])) output->generated_files.push_back(names[i]);
     }
     output->first_epoch = rnxopt.tstart;
-    if (has_observation_epoch(names[0])) output->observation = names[0];
+    output->last_epoch = rnxopt.tend;
+    output->no_observations = !has_observation_epoch(names[0]);
+    if (!output->no_observations) output->observation = names[0];
     else if (rnxopt.tstart.time) {
         *error = format == STRFMT_RTCM3 ? "RTKLIB base" : "RTKLIB rover";
         *error += " conversion produced no usable observation epochs. Check the recorded signals and frequency settings.";
@@ -1227,6 +1263,7 @@ Java_org_rtkcollector_core_rtklib_RtklibNativeBridgeKt_nativeRtklibPostprocess(
     jstring output_pos,
     jboolean write_nmea,
     jboolean write_pos,
+    jboolean strict_segment,
     jobject observer
 ) try {
     if (env->ExceptionCheck()) return nullptr;
@@ -1289,7 +1326,9 @@ Java_org_rtkcollector_core_rtklib_RtklibNativeBridgeKt_nativeRtklibPostprocess(
             rover_rinex.generated_files.begin(),
             rover_rinex.generated_files.end());
         if (!rover_ok || !rover_rinex.first_epoch.time) {
-            if (error.empty()) {
+            if (strict_segment && rover_rinex.no_observations) {
+                error = strict_segment_gap("rover");
+            } else if (error.empty()) {
                 error = "RTKLIB rover raw conversion produced no observations. Check receiver-rx.raw for ";
                 error += rover_format_id == STRFMT_UBX ? "UBX RXM-RAWX" : "UM980 OBSVMB or OBSVMCMPB";
                 error += " measurements. Position reports alone are not sufficient.";
@@ -1303,14 +1342,25 @@ Java_org_rtkcollector_core_rtklib_RtklibNativeBridgeKt_nativeRtklibPostprocess(
                 base_prefix,
                 rover_rinex.first_epoch,
                 &base_rinex,
-                &error);
+                &error,
+                strict_segment ? rover_rinex.first_epoch : gtime_t{},
+                strict_segment ? rover_rinex.last_epoch : gtime_t{});
             generated_files.insert(
                 generated_files.end(),
                 base_rinex.generated_files.begin(),
                 base_rinex.generated_files.end());
 
+            const auto reference = strict_segment && base_ok ?
+                read_rinex_reference(base_rinex.observation) : RinexReference::PRESENT;
             if (!base_ok || !base_rinex.first_epoch.time) {
-                if (error.empty()) error = "RTKLIB correction conversion produced no base observations";
+                if (strict_segment && base_rinex.no_observations) error = strict_segment_gap("base");
+                else if (error.empty()) error = "RTKLIB correction conversion produced no base observations";
+            } else if (reference == RinexReference::MISSING) {
+                error = strict_segment_gap("reference");
+            } else if (reference == RinexReference::UNREADABLE) {
+                error = "RTKLIB could not read the converted RINEX base observation header";
+            } else if (strict_segment && rover_rinex.navigation.empty() && base_rinex.navigation.empty()) {
+                error = strict_segment_gap("navigation");
             } else {
                 inputs.push_back(rover_rinex.observation);
                 inputs.push_back(base_rinex.observation);

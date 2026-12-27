@@ -13,6 +13,29 @@ import java.util.concurrent.atomic.AtomicReference
 
 class CaptureRuntimeTest {
     @Test
+    fun `solution-only capture still delivers admissions and audits outgoing bytes`() {
+        val receiver = byteArrayOf(11, 12, 13)
+        val command = byteArrayOf(21, 22)
+        val transport = FakeSerialTransport(reads = queueOf(receiver))
+        val transmitted = mutableListOf<Byte>()
+        val recorder = object : RawRecorder {
+            override fun appendReceiverBytes(bytes: ByteArray) = error("Observation RX must not be written")
+            override fun appendCorrectionInputBytes(bytes: ByteArray) = error("Corrections must not be persisted")
+            override fun appendTransmittedBytes(bytes: ByteArray) { transmitted.addAll(bytes.asList()) }
+            override fun close() = Unit
+        }
+        val observed = mutableListOf<Pair<RxAdmission, ByteArray>>()
+        val runtime = CaptureRuntime(transport, recorder, MemoryEvents(), rxAdmission = RoverAdmission(),
+            recordObservations = false, admittedAdvisoryFanout = { bytes, stamp, _ -> observed.add(stamp to bytes) })
+        runtime.open()
+        assertEquals(receiver.size, runtime.readOnce(32, 7L))
+        assertEquals(RxAdmission(0, 3, 7, null), observed.single().first)
+        assertArrayEquals(receiver, observed.single().second)
+        runtime.sendToReceiver(command)
+        assertArrayEquals(command, transmitted.toByteArray())
+    }
+
+    @Test
     fun `read admitted before a slow raw append keeps its original generation and offsets`() {
         val admission = RoverAdmission()
         assertEquals(0L, admission.transition(null, 20L))

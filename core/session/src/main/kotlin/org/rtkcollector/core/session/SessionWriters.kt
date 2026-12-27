@@ -172,18 +172,22 @@ class SessionWriters private constructor(
         fun openNew(
             sessionDirectory: Path,
             solutionFiles: Set<SessionArtifactFile> = independentlyOwnedSolutionFiles,
+            filePlan: SessionFilePlan = SessionFilePlan.raw(solutionFiles),
         ): SessionWriters {
             requireNewSessionDirectory(sessionDirectory)
-            return openAppendForRecovery(sessionDirectory, solutionFiles) { path -> path.appendStream() }
+            return openAppendForRecovery(sessionDirectory, filePlan = filePlan) { path -> path.appendStream() }
         }
 
-        fun openAppendForRecovery(sessionDirectory: Path): SessionWriters {
-            return openAppendForRecovery(sessionDirectory) { path -> path.appendStream() }
+        fun openAppendForRecovery(
+            sessionDirectory: Path,
+            filePlan: SessionFilePlan = SessionFilePlan.raw(),
+        ): SessionWriters {
+            return openAppendForRecovery(sessionDirectory, filePlan) { path -> path.appendStream() }
         }
 
         internal fun openAppendForRecovery(
             sessionDirectory: Path,
-            solutionFiles: Set<SessionArtifactFile> = independentlyOwnedSolutionFiles,
+            filePlan: SessionFilePlan = SessionFilePlan.raw(),
             streamFactory: (Path) -> OutputStream,
         ): SessionWriters {
             Files.createDirectories(sessionDirectory)
@@ -195,27 +199,27 @@ class SessionWriters private constructor(
                     openedStreams += OpenedSessionWriterTarget(artifact, stream)
                 }
             fun openOptional(artifact: SessionArtifactFile): OutputStream? =
-                runCatching { openRequired(artifact) }.getOrNull()
-            fun openSolution(artifact: SessionArtifactFile): OutputStream =
-                if (artifact in solutionFiles) openRequired(artifact) else UnselectedSolutionStream
+                if (artifact in filePlan) runCatching { openRequired(artifact) }.getOrNull() else null
+            fun openPlanned(artifact: SessionArtifactFile): OutputStream =
+                if (artifact in filePlan) openRequired(artifact) else UnselectedSolutionStream
 
             return try {
                 SessionWriters(
                     sessionDirectory = sessionDirectory,
-                    receiverRx = openRequired(SessionArtifactFile.RECEIVER_RX_RAW),
-                    txToReceiver = openRequired(SessionArtifactFile.TX_TO_RECEIVER_RAW),
-                    correctionInput = openRequired(SessionArtifactFile.CORRECTION_INPUT_RAW),
+                    receiverRx = openPlanned(SessionArtifactFile.RECEIVER_RX_RAW),
+                    txToReceiver = openPlanned(SessionArtifactFile.TX_TO_RECEIVER_RAW),
+                    correctionInput = openPlanned(SessionArtifactFile.CORRECTION_INPUT_RAW),
                     correctionInputRtcm3 = openOptional(SessionArtifactFile.CORRECTION_INPUT_RTCM3),
-                    baseCasterUploadRtcm3 = openRequired(SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3),
-                    events = openRequired(SessionArtifactFile.EVENTS_JSONL),
-                    qualityLive = openSolution(SessionArtifactFile.QUALITY_LIVE_JSONL),
-                    receiverSolutionNmea = openSolution(SessionArtifactFile.RECEIVER_SOLUTION_NMEA),
-                    receiverSolution = openSolution(SessionArtifactFile.RECEIVER_SOLUTION_JSONL),
-                    receiverPppSolution = openSolution(SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL),
-                    rtklibSolutionNmea = openSolution(SessionArtifactFile.RTKLIB_SOLUTION_NMEA),
-                    rtklibSolutionPos = openSolution(SessionArtifactFile.RTKLIB_SOLUTION_POS),
-                    rtklibStatus = openSolution(SessionArtifactFile.RTKLIB_STATUS_JSONL),
-                    extractedRtcm = openRequired(SessionArtifactFile.RTCM_EXTRACTED_RTCM3),
+                    baseCasterUploadRtcm3 = openPlanned(SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3),
+                    events = openPlanned(SessionArtifactFile.EVENTS_JSONL),
+                    qualityLive = openPlanned(SessionArtifactFile.QUALITY_LIVE_JSONL),
+                    receiverSolutionNmea = openPlanned(SessionArtifactFile.RECEIVER_SOLUTION_NMEA),
+                    receiverSolution = openPlanned(SessionArtifactFile.RECEIVER_SOLUTION_JSONL),
+                    receiverPppSolution = openPlanned(SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL),
+                    rtklibSolutionNmea = openPlanned(SessionArtifactFile.RTKLIB_SOLUTION_NMEA),
+                    rtklibSolutionPos = openPlanned(SessionArtifactFile.RTKLIB_SOLUTION_POS),
+                    rtklibStatus = openPlanned(SessionArtifactFile.RTKLIB_STATUS_JSONL),
+                    extractedRtcm = openPlanned(SessionArtifactFile.RTCM_EXTRACTED_RTCM3),
                 )
             } catch (failure: Throwable) {
                 openedStreams.forEach { target ->

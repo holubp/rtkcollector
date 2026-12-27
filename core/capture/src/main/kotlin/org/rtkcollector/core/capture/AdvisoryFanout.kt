@@ -43,6 +43,7 @@ data class AdvisoryReadContext(
     val receivedMillis: Long,
     val byteCount: Int,
     val gapBefore: Boolean,
+    val admission: RxAdmission? = null,
 )
 
 class AsyncAdvisoryFanout(
@@ -65,7 +66,7 @@ class AsyncAdvisoryFanout(
 
     private class Chunk(
         val bytes: ByteArray, val receivedMillis: Long, val dropsBefore: Long, val generation: Long,
-        val origin: Any?, val continuityOrigin: Any?,
+        val origin: Any?, val continuityOrigin: Any?, val admission: RxAdmission?,
     )
     private val queue = ArrayBlockingQueue<Chunk>(queueCapacity)
     private val droppedChunks = AtomicLong(0)
@@ -116,7 +117,8 @@ class AsyncAdvisoryFanout(
                 }
                 processedChunk = true
                 previousOrigin = chunk.continuityOrigin
-                val context = AdvisoryReadContext(chunk.origin, chunk.generation, chunk.receivedMillis, chunk.bytes.size, gap)
+                val context = AdvisoryReadContext(chunk.origin, chunk.generation, chunk.receivedMillis, chunk.bytes.size, gap,
+                    chunk.admission)
                 runCatching { onProcessing(chunk.bytes.size, chunk.receivedMillis) }
                 runCatching {
                     onChunk(context)
@@ -148,12 +150,13 @@ class AsyncAdvisoryFanout(
     fun accept(
         bytes: ByteArray, generation: Long, origin: Any? = null,
         receivedMillis: Long = elapsedMillis(), continuityOrigin: Any? = origin,
+        admission: RxAdmission? = null,
     ) {
         val accepted = synchronized(shutdownLock) {
             if (!accepting) {
                 return
             }
-            queue.offer(Chunk(bytes.copyOf(), receivedMillis, droppedChunks.get(), generation, origin, continuityOrigin)).also {
+            queue.offer(Chunk(bytes.copyOf(), receivedMillis, droppedChunks.get(), generation, origin, continuityOrigin, admission)).also {
                 if (!it) droppedChunks.incrementAndGet()
             }
         }

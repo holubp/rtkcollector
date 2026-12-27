@@ -12,7 +12,14 @@ class CaptureRuntime(
     private val advisoryReadStamp: () -> Long = { 0L },
     private val stampedAdvisoryFanout: ((ByteArray, Long, Long) -> Unit)? = null,
     private val elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val rxAdmission: RoverAdmission? = null,
+    private val admittedAdvisoryFanout: ((ByteArray, RxAdmission, Long) -> Unit)? = null,
+    private val recordObservations: Boolean = true,
 ) {
+    init {
+        require(admittedAdvisoryFanout == null || rxAdmission != null)
+    }
+
     fun open() {
         if (!transport.isOpen) {
             transport.open()
@@ -27,7 +34,7 @@ class CaptureRuntime(
     fun readOnce(maxBytes: Int, stamp: Long): Int = readReceiverBytesOnce(maxBytes, stamp).size
 
     fun readReceiverBytesOnce(maxBytes: Int): ByteArray =
-        readReceiverBytesOnce(maxBytes, if (stampedAdvisoryFanout != null) advisoryReadStamp() else 0L)
+        readReceiverBytesOnce(maxBytes, if (stampedAdvisoryFanout != null || rxAdmission != null) advisoryReadStamp() else 0L)
 
     private fun readReceiverBytesOnce(maxBytes: Int, stamp: Long): ByteArray {
         require(maxBytes > 0) { "maxBytes must be positive" }
@@ -36,11 +43,15 @@ class CaptureRuntime(
             return bytes
         }
 
-        val receivedMillis = if (stampedAdvisoryFanout != null) elapsedMillis() else 0L
-        recorder.appendReceiverBytes(bytes)
+        val admission = rxAdmission?.admit(bytes.size, stamp)
+        val receivedMillis = if (stampedAdvisoryFanout != null || admittedAdvisoryFanout != null) elapsedMillis() else 0L
+        if (recordObservations) recorder.appendReceiverBytes(bytes)
         runAdvisory("advisory-fanout-error") {
-            if (stampedAdvisoryFanout != null) stampedAdvisoryFanout.invoke(bytes, stamp, receivedMillis)
-            else advisoryFanout?.accept(bytes)
+            when {
+                admittedAdvisoryFanout != null -> admittedAdvisoryFanout.invoke(bytes, checkNotNull(admission), receivedMillis)
+                stampedAdvisoryFanout != null -> stampedAdvisoryFanout.invoke(bytes, stamp, receivedMillis)
+                else -> advisoryFanout?.accept(bytes)
+            }
         }
         runAdvisory("advisory-error") {
             advisoryReceiverBytes(bytes)
@@ -60,7 +71,7 @@ class CaptureRuntime(
         if (bytes.isEmpty()) {
             return
         }
-        recorder.appendCorrectionInputBytes(bytes)
+        if (recordObservations) recorder.appendCorrectionInputBytes(bytes)
         sendToReceiver(bytes)
     }
 

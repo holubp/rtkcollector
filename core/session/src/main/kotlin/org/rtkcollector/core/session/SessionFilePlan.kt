@@ -1,0 +1,25 @@
+package org.rtkcollector.core.session
+
+/** Streams allowed to open. Atomic metadata and session indexes are owned separately. */
+class SessionFilePlan(files: Set<SessionArtifactFile>) {
+    private val files = files.toSet()
+
+    operator fun contains(file: SessionArtifactFile): Boolean = file in files
+
+    companion object {
+        fun raw(solutionFiles: Set<SessionArtifactFile> = independentlyOwnedSolutionFiles): SessionFilePlan =
+            SessionFilePlan(observationFiles + commonFiles + solutionFiles)
+
+        fun solutionOnly(solutionFiles: Set<SessionArtifactFile>): SessionFilePlan =
+            SessionFilePlan(commonFiles + solutionFiles)
+
+        private val commonFiles = setOf(SessionArtifactFile.TX_TO_RECEIVER_RAW, SessionArtifactFile.EVENTS_JSONL)
+        private val observationFiles = setOf(
+            SessionArtifactFile.RECEIVER_RX_RAW,
+            SessionArtifactFile.CORRECTION_INPUT_RAW,
+            SessionArtifactFile.CORRECTION_INPUT_RTCM3,
+            SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3,
+            SessionArtifactFile.RTCM_EXTRACTED_RTCM3,
+        )
+    }
+}

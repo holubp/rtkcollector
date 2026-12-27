@@ -589,8 +589,8 @@ class NtripClient(
                 else connectOnce(ggaLines = ggaLines, onState = onState, onRtcmBytes = onRtcmBytes)
             if (isTentative && initialProofAccepted?.invoke() != true) {
                 val rejected = result as? NtripConnectionResult.Failure ?: NtripConnectionResult.Failure(
-                    NtripFailure(NtripFailureKind.STREAM_FAILED, NtripConnectionState.STOPPED,
-                        "The correction connection ended before it proved a usable stream."),
+                    NtripFailure(kind = NtripFailureKind.STREAM_FAILED, state = NtripConnectionState.STOPPED,
+                        message = "The correction connection ended before it proved a usable stream."),
                 )
                 onState(CorrectionStatus(NtripConnectionState.STOPPED, lastError = rejected.failure.message))
                 return rejected

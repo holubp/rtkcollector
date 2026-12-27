@@ -3,7 +3,9 @@ package org.rtkcollector.core.correction
 import java.time.Instant
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class CorrectionProbeTest {
@@ -15,7 +17,10 @@ class CorrectionProbeTest {
         val corrupt = proving.clone().also { it[it.lastIndex] = (it.last() + 1).toByte() }
         var offset = 0L
         assertInstanceOf(ProbeResult.Waiting::class.java, probe.accept(GENERATION - 1, 0, proving, 0, UTC, null))
-        for (frame in listOf(reference, msm4(epochAt(UTC - 16_000)), msm4(epochAt(UTC), hasCell = false), corrupt)) {
+        for (frame in listOf(
+            reference, msm4(epochAt(UTC - 16_000)), msm4(epochAt(UTC), hasCell = false),
+            msm4(epochAt(UTC), truncated = true), msm4(epochAt(UTC), station = 8), corrupt,
+        )) {
             assertInstanceOf(ProbeResult.Waiting::class.java, probe.accept(GENERATION, offset, frame, 1, UTC, null))
             offset += frame.size
         }
@@ -71,16 +76,56 @@ class CorrectionProbeTest {
 
     private fun epochAt(utc: Long) = Math.floorMod(utc - GPS_EPOCH + 18_000L, 604_800_000L)
 
+    @Test
+    fun `proof is rechecked at the exact age and deadline boundaries`() {
+        val probe = CorrectionProbe(GENERATION, 0, 10_000)
+        val frames = baseReference() + msm4(epochAt(UTC))
+        val result = assertInstanceOf(ProbeResult.Verified::class.java, probe.accept(GENERATION, 0, frames, 0, UTC, null))
+        assertTrue(probe.stillEligible(result, 19_999, UTC + 10_000, null))
+        assertFalse(probe.stillEligible(result, 19_999, UTC + 10_001, null))
+        assertTrue(probe.stillEligible(result, 19_999, UTC - 1_000, null))
+        assertFalse(probe.stillEligible(result, 19_999, UTC - 1_001, null))
+        assertFalse(probe.stillEligible(result, 20_000, UTC, null))
+        val replay = CorrectionProbe(GENERATION, 0, 15_000, lastAcceptedEpochUtcMs = UTC)
+        assertInstanceOf(ProbeResult.Waiting::class.java, replay.accept(GENERATION, 0, frames, 0, UTC, null))
+    }
+
+    @Test
+    fun `week and day rollover preserve BDT and GLONASS clock scales`() {
+        val bdtTime = Instant.parse("2026-12-26T23:59:55Z").toEpochMilli()
+        val bdt = msm4(Math.floorMod(bdtTime - GPS_EPOCH + 4_000L, 604_800_000L), type = 1124)
+        val glotTime = Instant.parse("2026-12-26T20:59:59Z").toEpochMilli()
+        val glot = msm4((6L shl 27) + 86_399_000L, type = 1084)
+        for ((bytes, epoch) in listOf(bdt to bdtTime, glot to glotTime)) {
+            val result = assertInstanceOf(ProbeResult.Verified::class.java, CorrectionProbe(GENERATION, 0, 15_000)
+                .accept(GENERATION, 0, bytes, 2_000, epoch + 2_000, null))
+            assertEquals(epoch, result.epochUtcMs)
+        }
+    }
+
+    @Test
+    fun `overflow and noncontiguous input cannot authorize a probe`() {
+        val overflow = CorrectionProbe(GENERATION, 0, 15_000)
+        assertEquals(ProbeResult.Failed(ProbeResult.Reason.BUFFER_LIMIT),
+            overflow.accept(GENERATION, 0, ByteArray(CorrectionProbe.MAX_PROBE_BYTES + 1), 0, UTC, null))
+        val discontinuity = CorrectionProbe(GENERATION, 0, 15_000)
+        val metadata = baseReference()
+        assertEquals(ProbeResult.Waiting, discontinuity.accept(GENERATION, 5, metadata, 0, UTC, null))
+        assertEquals(ProbeResult.Failed(ProbeResult.Reason.DISCONTINUOUS_INPUT),
+            discontinuity.accept(GENERATION, metadata.size + 6L, msm4(epochAt(UTC)), 1, UTC, null))
+    }
+
     private fun baseReference() = frame(
         12 to 1006L, 12 to 7L, 6 to 0L, 4 to 0L, 38 to 63_781_370_000L,
         2 to 0L, 38 to 0L, 2 to 0L, 38 to 0L, 16 to 0L,
     )
 
-    private fun msm4(epoch: Long, hasCell: Boolean = true): ByteArray {
-        val header = arrayOf(12 to 1074L, 12 to 7L, 30 to epoch, 19 to 0L,
+    private fun msm4(epoch: Long, hasCell: Boolean = true, type: Long = 1074, station: Long = 7,
+        truncated: Boolean = false): ByteArray {
+        val header = arrayOf(12 to type, 12 to station, 30 to epoch, 19 to 0L,
             64 to Long.MIN_VALUE, 32 to (1L shl 30), 1 to if (hasCell) 1L else 0L,
             8 to 80L, 10 to 0L)
-        return if (!hasCell) frame(*header) else frame(*header,
+        return if (!hasCell || truncated) frame(*header) else frame(*header,
             15 to 5L, 22 to 7L, 4 to 0L, 1 to 0L, 6 to 40L)
     }
 

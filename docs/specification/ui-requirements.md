@@ -873,14 +873,16 @@ editors and base handoff. Exclude Device, history, temporary sources and
 distance-ranked discovery. Never reorder source arrays, backups or defaults.
 
 In a draft replace row actions with right drag handles; retain names, lock
-and current markers. Support handle-only drag after either stable
-case-insensitive A-Z or Z-A display-name sort, edge scroll and accessible
-keyboard moves. Only visible eligible slots may move.
+and current markers. Show A-Z and Z-A icons, Cancel and Save in a reachable
+header. Support handle-only drag before or after either stable case-insensitive
+display-name sort, edge scroll and keyboard and accessibility move actions.
+The rest of the row scrolls. Only visible eligible slots may move.
 Sort on names without status or distances. Neither sorting nor dragging
 may select a row. All eleven orders are independent; use workflow IDs for
 workflows. In every filtered view, reject Save if the filter, order, list
-or eligible IDs changed. Ordinary telemetry is not a list change. Pin Off first and
-pin other placeholders and excluded rows. Built-ins can move, not change.
+or eligible IDs changed. Ordinary telemetry is not a list change. Pin Off
+first and pin other placeholders and excluded rows. Built-ins can move,
+not change.
 Cancel, dismiss and Back discard. Save MUST atomically reject stale or
 invalid permutations and preserve the last good order on failure. Preserve
 survivors by ID; append new IDs in canonical order. Never activate, issue a
@@ -909,12 +911,15 @@ resolved caster offer All without guessing. Keep rows usable during refresh.
 
 Use compact separated rows, right-aligned km, locality, advertised GPS,
 GAL, GLO, BDS then extras and RTCM version. Highlight the connected row
-with an accent, check and state text. A separate Save/Saved bookmark
-never selects or deletes. A row opens details with identity, distance
+with an accent, check and state text. A separate trailing Save/Saved
+bookmark never selects, deletes or opens details. Tapping the rest of the
+row opens a bottom sheet with identity, distance
 and difference when known, format, systems, Save, Cancel and Select (idle)
 or Switch now (recording). Current offers Close. Dismissal does nothing.
 Distinguish temporary, connected, pending, Previous, Restoring and
-Disconnected without color alone. Separate Virtual & network services.
+Disconnected without color alone. Green means actually connected; use
+Previous during handover and Disconnected on failed restoration. Separate
+Virtual & network services in an expandable section outside the ranking.
 Preserve plaintext tags and eligibility. No automatic roaming.
 
 At 100% font use A's geometry, palette and typography with the 395 dp

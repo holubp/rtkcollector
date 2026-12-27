@@ -932,13 +932,16 @@ Evidence obligations: EV-ANDROID-STATE-002-AUTO
 
 Status: Normative
 
-Ranked and ordinary live selection MUST keep one service-owned physical
-connection at most. Retire the old intake before replacement. Fence RTCM
+Ranked and ordinary live selection MUST share the same service handover.
+Allow at most one physical correction stream at a time. This does not
+preclude independent sourcetable requests. Retire the old intake before
+replacement, including before a protocol retry. Fence RTCM
 assembly, queued RX, pending and in-flight TX, solver, callbacks, station,
 age and baseline by connection generation, including retry and rollback.
 Defer rather than mix inputs when an owner has not retired. Never reset
-receiver firmware. Start a fresh base and ambiguity context. Keep the
-previous selection but not a green Connected claim during interruption.
+receiver firmware. Start a fresh base and ambiguity context. Clear stale
+station, baseline, age and solver proof. Keep the previous selection but
+not a green Connected claim during interruption.
 
 A candidate or restoration gets one socket and one monotonic 20 s window
 including negotiation; expire at 20,000 ms even in silence. Fail closed on
@@ -946,18 +949,20 @@ probe overflow above 256 KiB. Require a complete CRC-valid usable RTCM3
 observation for this station, route and dial, not a header or metadata.
 Validate body, cells, epoch, rollover and time scale. Re-evaluate the
 current clocks, generation, owner and station before releasing any frames.
-Reject stale, duplicate
-and replayed proof. Check UTC at decision and independently a same-session,
+Reject stale, duplicate and replayed proof. Check UTC at decision and
+independently a same-session,
 same-USB-generation rover epoch with original monotonic age 0..5,000 ms if
 available. Require observation age from -1,000 ms to the smaller of 15 s
-and the configured route limit against each reference. No position fix,
-phone fallback or frozen pre-handshake time is proof.
+and the configured route limit (15 s if unset) against each reference.
+Ignore expired or foreign receiver clocks. No position fix is required;
+neither phone fallback nor a frozen pre-handshake time is proof.
 
 Revalidate admission with Stop and the deadline. Commit the boundary before
 the success receipt or dispatch. A failed journal write MUST discard
-pending data and prevent a success receipt. Route only admitted complete setup and
-observation frames in order, then the remaining same-socket suffix once.
-On post-disruption failure retire the candidate, try the previous owner
+pending data and prevent a success receipt. Route only admitted complete
+setup and observation frames in order, then the remaining same-socket
+suffix once. Keep the configured targets unchanged. On post-disruption
+failure retire the candidate and, unless stopped, try the previous owner
 once with identical proof and show a redacted reason. Report Restored only
 on proof. Otherwise remain disconnected on the previous choice; bounded
 ordinary recovery may target only that choice. No authentication loop,
@@ -977,20 +982,22 @@ Evidence obligations: EV-ANDROID-CORRECTION-005-AUTO, EV-ANDROID-CORRECTION-005-
 Status: Normative
 
 While visible, ranking MUST prefer a fresh valid external-rover solution
-including eligible RTKLIB, independent of mock. Never start USB, a solver
-or recording to browse. Only with device-local opt-in (default off) and no
-rover may a visible discovery or selection screen request foreground coarse
+including eligible RTKLIB, independent of mock. Never use a previous
+session's position or start USB, a solver or recording to browse. Only
+with device-local opt-in (default off) and no fresh rover position may
+a visible discovery or selection screen request foreground coarse
 location. Reject mocked fixes and elapsed ages outside 0..30 s. Suspend
 immediately on rover return, opt-out, background or exit. Identify source,
 approximation and age. Phone location MUST NOT be sent or used in GGA,
 recordings, mock, station metadata, averaging, logging, backup or storage.
 
-Use one snapshot and local geodesic km per pass. Rank on unrounded distance,
-then caster identity and exact mountpoint. Prefer valid known coordinates
-for the same station. Never invent zero, retarget a gesture or change open
-sheet identity. With no fix show Position unavailable and allow ordinary
-manual selection. Add known km to ordinary Home and Menu lists without
-reordering them.
+Use one snapshot per pass and compute geodesic distance locally in km.
+Rank nearest first by unrounded distance, breaking ties by caster ID and
+exact mountpoint. Prefer valid coordinates for that station and caster over
+approximate advertised coordinates. Refresh while visible without retargeting
+a gesture or open sheet. With no fix show Position unavailable and ordinary
+manual selection, not unranked recommendations. Show known km right-aligned
+in Home and Menu mountpoint lists without reordering; omit unknown distances.
 
 Verification:
 - Automated: ties, expiry, fallback denial, own mock rejection, lifecycle,
@@ -1011,16 +1018,19 @@ Cache sanitized structured rows from complete responses atomically, in
 private non-backed-up storage separate from settings, per caster ID and
 revision. Never hash passwords into cache keys. Show cached rows first.
 Refresh missing and at least 24-hour-old tables sequentially in scope or
-manually on demand. Bound reads to 1 MiB,
-require successful complete responses and retain prior good data on failure
-or cancellation. Show per-caster progress, failures and completed results;
+manually on demand. Bound reads to 1 MiB, require successful complete
+responses and retain prior good data on failure or cancellation. Continue
+after an individual failure without automatic retry loops. Show per-caster
+progress, failures and completed results;
 Cancel stops discovery only. Reject late results and invalidate incompatible
 entries on edit, rotation, deletion or restore.
 
 Parse STR identity, place, country, advertised systems, format, valid
 coordinates and network/NMEA flags defensively. Include known saved physical
-stations, keep typed sources accessible, never merge accounts or profile
-policies by name. Rank only eligible physical RTCM3 sources. VRS/NEAR are
+stations even when absent from the table. Preserve manual access to typed,
+unlisted and legacy sources. Deduplicate by caster ID and case-sensitive
+mountpoint, never by name across accounts or different saved policies.
+Rank only eligible physical RTCM3 sources. VRS/NEAR are
 unranked and unavailable; GGA-required is unavailable, not proof of VRS.
 No new GGA or automatic selection. Unknown is not zero.
 

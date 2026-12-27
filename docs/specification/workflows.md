@@ -344,7 +344,9 @@ disabled and not applicable MUST remain distinct states.
 Discovery MUST support a per-set temporary source (caster ID and revision,
 exact mountpoint and complete validated policy), not a profile overlay,
 cache dependency or implicit Save. Persist an opaque choice ID and caster
-reference, not the owner's credentials, endpoint or cached row. Persist until replaced or Re-apply,
+reference, not the owner's credentials, endpoint or cached row. Restore
+against the remapped owner ID, not a profile guessed from the name.
+Persist until replaced or Re-apply,
 subject to fixed constraints, fresh activation and ask-every-time expiry.
 Revalidate changed or missing owners, never substitute credentials. Only
 eligible download routes may select. A fixed caster restricts both scopes;

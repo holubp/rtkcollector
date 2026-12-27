@@ -1,10 +1,10 @@
-name: Sideload APK (RC upload or 1.0 staging)
+name: Sideload APK (qualified release staging)
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing v1.0-RC1..19 source tag, or v1.0 to stage main
+        description: Existing v1.0-RC17..19 source tag, or v1.0 to stage main
         required: true
         type: string
       expected_sha:
@@ -41,9 +41,6 @@ jobs:
             v1.0-RC17|v1.0-RC18|v1.0-RC19)
               echo "ref=refs/tags/$RELEASE_TAG" >> "$GITHUB_OUTPUT"
               echo "variant=release" >> "$GITHUB_OUTPUT" ;;
-            v1.0-RC[1-9]|v1.0-RC1[0-6])
-              echo "ref=refs/tags/$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-              echo "variant=debug" >> "$GITHUB_OUTPUT" ;;
             *) echo "Unsupported release tag" >&2; exit 1 ;;
           esac
 
@@ -114,12 +111,7 @@ jobs:
             --ref "$RTKLIB_REF" \
             --metadata "$RUNNER_TEMP/rtklib-ex-snapshot.json"
 
-      - name: Build sideload debug APK
-        if: needs.select.outputs.variant == 'debug'
-        run: sh gradlew :app:assembleSideloadDebug --no-parallel
-
       - name: Build and verify 1.0 release candidate
-        if: needs.select.outputs.variant == 'release'
         shell: bash
         run: |
           sh gradlew :app:assembleSideloadRelease --no-parallel
@@ -139,27 +131,21 @@ jobs:
             unzip -p "$APK" "lib/$abi/librtkcollector_rtklib.so" | wc -c | grep -Eq '^[[:space:]]*[1-9][0-9]*$'
           done
 
-      - name: Prepare unsigned handoff
+      - name: Bind APK, native source and license to a single manifest
         id: transfer
         shell: bash
         run: |
           mkdir -p handoff
-          INPUT=app/build/outputs/apk/sideload/debug/app-sideload-debug.apk
-          if [[ "${{ needs.select.outputs.variant }}" == release ]]; then
-            INPUT=app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk
-          fi
+          INPUT=app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk
           cp "$INPUT" handoff/source.apk
-          echo "digest=$(sha256sum handoff/source.apk | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
-
-      - name: Include exact native source and license for 1.0
-        if: needs.select.outputs.variant == 'release'
-        shell: bash
-        run: |
           UPSTREAM=third_party/rtklib-ex/upstream
           REV="$(python3 -c 'import json; print(json.load(open("third_party/rtklib-ex/snapshot.json"))["resolvedCommit"])')"
           test "$(git -C "$UPSTREAM" rev-parse HEAD)" = "$REV"
           git -C "$UPSTREAM" archive --format=tar.gz --prefix=upstream/ "$REV" src license.txt > handoff/rtklib-ex-source.tar.gz
           git -C "$UPSTREAM" show "$REV:license.txt" > handoff/rtklib-ex-license.txt
+          cd handoff
+          sha256sum source.apk rtklib-ex-source.tar.gz rtklib-ex-license.txt > SHA256SUMS
+          echo "digest=$(sha256sum SHA256SUMS | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         id: candidate
@@ -221,12 +207,11 @@ jobs:
             test "$(git -C .release-tooling rev-parse 'FETCH_HEAD^{commit}')" = "$SOURCE_SHA"
           fi
           [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
-          printf '%s  handoff/source.apk\n' "$DIGEST" | sha256sum --check
+          printf '%s  handoff/SHA256SUMS\n' "$DIGEST" | sha256sum --check
+          (cd handoff && sha256sum --check SHA256SUMS)
           mkdir -p release-assets
-          if [[ "${{ needs.select.outputs.variant }}" == release ]]; then
-            cp handoff/rtklib-ex-source.tar.gz handoff/rtklib-ex-license.txt release-assets/
-            (cd release-assets && sha256sum rtklib-ex-source.tar.gz rtklib-ex-license.txt > rtklib-ex.sha256)
-          fi
+          cp handoff/rtklib-ex-source.tar.gz handoff/rtklib-ex-license.txt release-assets/
+          (cd release-assets && sha256sum rtklib-ex-source.tar.gz rtklib-ex-license.txt > rtklib-ex.sha256)
 
       - name: Sign APK with stable sideload identity
         env:
@@ -262,29 +247,3 @@ jobs:
           name: rtkcollector-${{ inputs.tag }}-sideload-${{ needs.select.outputs.variant }}
           path: release-assets/
           if-no-files-found: error
-
-  attach:
-    needs: [select, sign-and-stage]
-    if: needs.select.outputs.variant == 'debug'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      RELEASE_TAG: ${{ inputs.tag }}
-      SOURCE_SHA: ${{ needs.select.outputs.sha }}
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: rtkcollector-${{ inputs.tag }}-sideload-debug
-          path: release-assets
-      - name: Attach APK to prerelease
-        if: needs.select.outputs.variant == 'debug'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          git init -q
-          git fetch --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "refs/tags/$RELEASE_TAG"
-          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$SOURCE_SHA"
-          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq '.isPrerelease' | grep -qx true
-          gh release upload "$RELEASE_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber

@@ -8,7 +8,7 @@ certificates and therefore could not update one another.
 
 ## Release Contract
 
-The GitHub sideload APK workflow signs older RC debug builds and stages
+The GitHub sideload APK workflow stages only
 non-debuggable RC17, RC18, RC19 and 1.0 builds with the same dedicated persistent sideload
 key. Signing a debug build does **not** turn it into a production/Play build.
 The workflow has no fallback to ephemeral debug signing.
@@ -97,8 +97,12 @@ signing must therefore remain on ephemeral CI runners, never cached or uploaded.
    full CI on that SHA without signing secrets. Only the qualified commit
    may proceed to the signing job; a changed tag or missing result blocks it.
 2. Once this workflow is integrated, dispatch it **from main** with the
-   existing tag and expected 40-character peeled source commit. The read-only
-   package runner transfers the APK by SHA-256 to a separate signing runner.
+   supported tag and expected 40-character peeled source commit. RC16 and
+   earlier lack the required release manifest and cannot qualify. Do not
+   bypass current checks to rebuild a historical APK. The package runner
+   hands off the APK, native source and license with a digest-bound manifest
+   to a separate signing runner. Release artifacts are staged, never attached
+   automatically.
    Verify the dispatch and source commits independently. Unknown tags fail;
    authorizing a new RC requires an explicit variant and version-code check.
 3. Require a successful signing/verification step before release upload.

@@ -1881,13 +1881,13 @@
       "kind": "test",
       "state": "not-run",
       "target": "tools/test_sign_sideload_apk.py",
-      "verified_at": "2026-12-27T18:32:37Z",
+      "verified_at": "2026-12-27T18:42:29Z",
       "verified_commit": "",
       "runner": "",
       "artifact_ref": "",
       "artifact_digest": "",
       "reason": "Rebound to the Actions-only qualification scope. No trusted passing receipt is enrolled; CI results and manual evidence are separate.",
-      "supporting_digest": "sha256:29f06007a2f619514892968a3aa43e5ee3102e6da1bb1a053c3256c2be7de6f5"
+      "supporting_digest": "sha256:17165d19b7d443021e8b0e89e591f920623048aef4bccff34b9c1af28fea10a7"
     },
     {
       "id": "EV-RELEASE-SIGN-001-MANUAL",
@@ -1897,13 +1897,13 @@
       "kind": "manual",
       "state": "not-run",
       "target": "manual:release-sign-001",
-      "verified_at": "2026-12-27T18:32:37Z",
+      "verified_at": "2026-12-27T18:42:29Z",
       "verified_commit": "",
       "runner": "",
       "artifact_ref": "",
       "artifact_digest": "",
       "reason": "Rebound to the Actions-only qualification scope. No trusted passing receipt is enrolled; CI results and manual evidence are separate.",
-      "supporting_digest": "sha256:29f06007a2f619514892968a3aa43e5ee3102e6da1bb1a053c3256c2be7de6f5"
+      "supporting_digest": "sha256:17165d19b7d443021e8b0e89e591f920623048aef4bccff34b9c1af28fea10a7"
     },
     {
       "id": "EV-RELEASE-SIGN-001-OWNER",
@@ -1913,13 +1913,13 @@
       "kind": "manual",
       "state": "not-run",
       "target": "docs/sideload-signing.md",
-      "verified_at": "2026-12-27T18:32:37Z",
+      "verified_at": "2026-12-27T18:42:29Z",
       "verified_commit": "",
       "runner": "",
       "artifact_ref": "",
       "artifact_digest": "",
       "reason": "Rebound to the Actions-only qualification scope. No trusted passing receipt is enrolled; CI results and manual evidence are separate.",
-      "supporting_digest": "sha256:29f06007a2f619514892968a3aa43e5ee3102e6da1bb1a053c3256c2be7de6f5"
+      "supporting_digest": "sha256:17165d19b7d443021e8b0e89e591f920623048aef4bccff34b9c1af28fea10a7"
     },
     {
       "id": "EV-PLAY-DISCLOSURE-001-REVIEW",
@@ -1929,13 +1929,13 @@
       "kind": "review",
       "state": "not-run",
       "target": "review:play-disclosure-001",
-      "verified_at": "2026-12-27T18:32:37Z",
+      "verified_at": "2026-12-27T18:42:29Z",
       "verified_commit": "",
       "runner": "",
       "artifact_ref": "",
       "artifact_digest": "",
       "reason": "Rebound to the Actions-only qualification scope. No trusted passing receipt is enrolled; CI results and manual evidence are separate.",
-      "supporting_digest": "sha256:20ada8758bd0d99a98ea5e8e4ae0fb30d2928b78a740d41182f1da266974c137"
+      "supporting_digest": "sha256:b1fe51ca58f8656758b537adb24ff136df65f19a813ef646e243d61694035e5c"
     },
     {
       "id": "EV-PLAY-DISCLOSURE-001-MANUAL",
@@ -1945,13 +1945,13 @@
       "kind": "manual",
       "state": "not-run",
       "target": "manual:play-disclosure-001",
-      "verified_at": "2026-12-27T18:32:37Z",
+      "verified_at": "2026-12-27T18:42:29Z",
       "verified_commit": "",
       "runner": "",
       "artifact_ref": "",
       "artifact_digest": "",
       "reason": "Rebound to the Actions-only qualification scope. No trusted passing receipt is enrolled; CI results and manual evidence are separate.",
-      "supporting_digest": "sha256:20ada8758bd0d99a98ea5e8e4ae0fb30d2928b78a740d41182f1da266974c137"
+      "supporting_digest": "sha256:b1fe51ca58f8656758b537adb24ff136df65f19a813ef646e243d61694035e5c"
     },
     {
       "id": "EV-PLAY-DATA-001-REVIEW",

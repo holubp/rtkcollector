@@ -27,11 +27,14 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
         for job in ("kotlin-tests", "assurance"):
             header = jobs.split(f"\n  {job}:\n", 1)[1].split("steps:", 1)[0]
             self.assertNotIn("needs:", header)
-        self.assertIn("run: sh scripts/pre_push_check.sh android", jobs)
-        self.assertIn("run: sh scripts/pre_push_check.sh assurance", jobs)
+        self.assertIn('run: sh "$RUNNER_TEMP/scripts/pre_push_check.sh" android', jobs)
+        self.assertIn('run: sh "$RUNNER_TEMP/scripts/pre_push_check.sh" assurance', jobs)
         self.assertIn("needs: [kotlin-tests, assurance, native, release-variant, debug-apk]", jobs)
         script = (root / "scripts/pre_push_check.sh").read_text()
         self.assertIn("tools/specification/spec_check.py --root . --full --summary-json", jobs)
+        self.assertEqual(jobs.count('git archive "$GITHUB_SHA" scripts/pre_push_check.sh'), 2)
+        self.assertIn('root.find(".//skipped")', jobs)
+        self.assertIn("name: native-test-reports", jobs)
         self.assertIn("test_spec*.py", script)
         self.assertIn("test_sign_sideload_apk.py", script)
 
@@ -72,9 +75,9 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
 
         self.assertNotIn("run: ./gradlew", workflow)
         self.assertIn("run: sh gradlew assembleDebug --no-parallel", workflow)
-        self.assertIn("run: sh scripts/pre_push_check.sh", workflow)
+        self.assertIn('run: sh "$RUNNER_TEMP/scripts/pre_push_check.sh"', workflow)
         self.assertIn(
-            "python3 tools/check_android_test_compilation.py --root \"$ROOT\" --mode standard",
+            'python3 "$RUNNER_TEMP/tools/check_android_test_compilation.py" --root "$ROOT" --mode standard',
             (root / "scripts" / "pre_push_check.sh").read_text(encoding="utf-8"),
         )
 

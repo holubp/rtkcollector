@@ -27,6 +27,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Load lane driver from the dispatcher, not a historical tag
+        shell: bash
+        run: |
+          git archive "$GITHUB_SHA" scripts/pre_push_check.sh tools/check_android_test_compilation.py |
+            tar -x -C "$RUNNER_TEMP"
+
       - name: Check candidate diff formatting
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -40,7 +46,7 @@ jobs:
 
       - name: Check repository contracts, signing and security
         if: ${{ !cancelled() }}
-        run: sh scripts/pre_push_check.sh assurance
+        run: sh "$RUNNER_TEMP/scripts/pre_push_check.sh" assurance
 
       - name: Check full specification, approvals, evidence and semantic review
         if: ${{ !cancelled() }}
@@ -66,7 +72,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.source_sha || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Load lane driver from the dispatcher, not a historical tag
+        shell: bash
+        run: |
+          git archive "$GITHUB_SHA" scripts/pre_push_check.sh tools/check_android_test_compilation.py |
+            tar -x -C "$RUNNER_TEMP"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -81,7 +94,7 @@ jobs:
         run: python3 -m unittest discover -s tools -p 'test_check_android_test_compilation.py' -v
 
       - name: Compile test sources and run the complete suite
-        run: sh scripts/pre_push_check.sh android
+        run: sh "$RUNNER_TEMP/scripts/pre_push_check.sh" android
 
       - name: Verify both NTRIP distribution variants
         run: sh gradlew :app:testGooglePlayDebugUnitTest :app:testSideloadDebugUnitTest :app:compileGooglePlayDebugKotlin :app:compileSideloadDebugKotlin --no-parallel
@@ -123,9 +136,25 @@ jobs:
           NATIVE_TEST_PYTHON="$RUNNER_TEMP/rtkcollector-native-tests/bin/python"
           "$NATIVE_TEST_PYTHON" -m pip install --disable-pip-version-check "pytest==9.1.1"
           export RTKCOLLECTOR_NATIVE_TEST_SOURCE_DIR="$GITHUB_WORKSPACE/third_party/rtklib-ex/upstream/src"
-          "$NATIVE_TEST_PYTHON" -m pytest -q \
+          "$NATIVE_TEST_PYTHON" -m pytest -q --junitxml="$RUNNER_TEMP/native.xml" \
             tools/test_rtklib_native_build_files.py \
             tools/test_rtklib_native_server_backend.py
+          "$NATIVE_TEST_PYTHON" - "$RUNNER_TEMP/native.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          root = ET.parse(sys.argv[1])
+          cases = root.findall(".//testcase")
+          if not cases or root.find(".//skipped") is not None:
+              raise SystemExit("Required native tests missing or skipped")
+          PY
+
+      - name: Upload native test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-test-reports
+          path: ${{ runner.temp }}/native.xml
+          if-no-files-found: error
 
   release-variant:
     needs: kotlin-tests

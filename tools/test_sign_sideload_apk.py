@@ -57,10 +57,10 @@ class SideloadSigningTest(unittest.TestCase):
         with patch.dict(os.environ, self.environment), patch("sign_sideload_apk.run_tool", runner):
             sign_apk(self.source, self.output, Path("apksigner"))
 
-    def test_workflow_re_signs_before_checksum_and_publication(self):
+    def test_workflow_re_signs_before_checksum_and_staging(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/release-debug-apk.yml").read_text()
         self.assertLess(workflow.index("Sign APK with stable"), workflow.index("Stage checksum"))
-        self.assertLess(workflow.index("Stage checksum"), workflow.index("Attach APK"))
+        self.assertLess(workflow.index("Stage checksum"), workflow.index("Upload workflow artifacts"))
         self.assertIn("ref: ${{ github.sha }}", workflow)
         self.assertIn(".release-tooling/tools/sign_sideload_apk.py", workflow)
         self.assertIn('"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"', workflow)
@@ -72,7 +72,7 @@ class SideloadSigningTest(unittest.TestCase):
         selector = textwrap.dedent(workflow.split("- name: Validate requested tag", 1)[1]
                                    .split("run: |", 1)[1].split("\n\n", 1)[0])
         for tag, ref, expected in [
-            ("v1.0-RC16", "refs/heads/main", "debug"),
+            ("v1.0-RC16", "refs/heads/main", None),
             ("v1.0-RC17", "refs/tags/v1.0-RC17", None),
             ("v1.0-RC17", "refs/heads/main", "release"),
             ("v1.0-RC17", "refs/tags/v1.0-RC16", None),
@@ -109,7 +109,6 @@ class SideloadSigningTest(unittest.TestCase):
         build, signing = workflow.split("\n  sign-and-stage:", 1)
         self.assertNotIn("secrets.", build)
         self.assertNotIn("contents: write", build)
-        self.assertIn('if [[ "${{ needs.select.outputs.variant }}" == release ]]; then', build)
         self.assertIn("INPUT=app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk", build)
         self.assertIn('test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"', build)
         self.assertNotIn("sh gradlew", signing)
@@ -117,13 +116,17 @@ class SideloadSigningTest(unittest.TestCase):
         self.assertIn("environment: sideload-signing", signing)
         self.assertLess(signing.index("sha256sum --check"), signing.index("secrets."))
         self.assertIn("needs.package.outputs.digest", signing)
-        self.assertIn("FETCH_HEAD^{commit}", signing.split("- name: Attach APK", 1)[1])
+        self.assertIn("FETCH_HEAD^{commit}", signing)
+        self.assertIn("sha256sum source.apk rtklib-ex-source.tar.gz rtklib-ex-license.txt", workflow)
+        self.assertIn("sha256sum --check SHA256SUMS", signing)
         self.assertIn("manifest debuggable", workflow)
         self.assertIn("manifest version-code", workflow)
         self.assertIn("v1.0-RC19|v1.0) EXPECTED_VERSION_CODE=20", workflow)
         self.assertIn("librtkcollector_rtklib.so", workflow)
         self.assertIn('archive --format=tar.gz --prefix=upstream/ "$REV" src license.txt', workflow)
-        self.assertIn("if: needs.select.outputs.variant == 'debug'", workflow.split("- name: Attach APK", 1)[1])
+        self.assertNotIn("gh release upload", workflow)
+        self.assertNotIn("contents: write", workflow)
+        self.assertNotIn("assembleSideloadDebug", workflow)
 
     def test_android_ci_tests_before_apk_assembly(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/android.yml").read_text()

@@ -8,12 +8,12 @@ if [ "${GITHUB_ACTIONS:-}" != true ]; then
     exit 2
 fi
 
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ROOT=${GITHUB_WORKSPACE:?Missing Actions checkout}
 cd "$ROOT"
 
 case "${1:-}" in
     android)
-        exec python3 tools/check_android_test_compilation.py --root "$ROOT" --mode standard
+        exec python3 "$RUNNER_TEMP/tools/check_android_test_compilation.py" --root "$ROOT" --mode standard
         ;;
     assurance) ;;
     *)

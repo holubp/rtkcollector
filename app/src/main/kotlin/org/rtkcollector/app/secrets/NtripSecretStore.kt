@@ -6,6 +6,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.KeyStore
+import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -40,7 +41,8 @@ class NtripSecretStore(
 
     fun requireUnallocated(secretIds: Set<String>) = synchronized(preferences) {
         secretIds.forEach { id ->
-            require(id.isNotBlank() && !preferences.contains("$id.iv") && !preferences.contains("$id.ciphertext")) {
+            require(id.isNotBlank() && !preferences.contains("$id.iv") && !preferences.contains("$id.ciphertext") &&
+                !preferences.contains("$id.revision")) {
                 "NTRIP secret binding is already allocated."
             }
         }
@@ -65,6 +67,7 @@ class NtripSecretStore(
         encrypted.forEach { (secretId, secret) ->
             changes["$secretId.iv"] = secret.iv
             changes["$secretId.ciphertext"] = secret.ciphertext
+            changes["$secretId.revision"] = UUID.randomUUID().toString()
         }
         preferences.commitStringChangesWithRollback(
             changes = changes,
@@ -98,6 +101,11 @@ class NtripSecretStore(
     // A partial entry must also be replaceable or explicitly removable from the editor.
     fun hasPassword(secretId: String): Boolean = synchronized(preferences) {
         preferences.contains("$secretId.iv") || preferences.contains("$secretId.ciphertext")
+    }
+
+    /** The token is random and updated in the same commit as the encrypted entry. */
+    internal fun <T> withCredentialRevision(secretId: String?, block: (String?) -> T): T = synchronized(preferences) {
+        block(secretId?.takeIf(String::isNotBlank)?.let { preferences.getString("$it.revision", null) })
     }
 
     fun knownSecretIds(): Set<String> =

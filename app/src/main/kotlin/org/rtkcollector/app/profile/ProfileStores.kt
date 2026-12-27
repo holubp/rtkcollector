@@ -388,6 +388,71 @@ class ProfileStores(context: Context) {
             encode = NtripCasterProfile::toJson,
         )
 
+    private fun readCommittedCasters(): List<NtripCasterProfile> {
+        val raw = preferences.getString("ntripCasterProfiles", null) ?: return defaultNtripCasterProfiles()
+        val entries = JSONArray(raw)
+        return (0 until entries.length()).map { NtripCasterProfile.fromJson(entries.getJSONObject(it)) }
+    }
+
+    private fun readCasterRevisions(): Map<String, Long> =
+        JSONObject(preferences.getString("casterDialRevisions", null) ?: "{}").let { values ->
+            values.keys().asSequence().associateWith { key -> values.getLong(key).also { require(it >= 0L) } }
+        }
+
+    internal fun casterRevision(id: String): CasterRevision? = withRecoveredConfiguration {
+        val caster = readCommittedCasters().singleOrNull { it.id == id } ?: return@withRecoveredConfiguration null
+        val configRevision = readCasterRevisions()[id] ?: 0L
+        ownerSecrets.withCredentialRevision(caster.secretId.takeIf { caster.username.isNotBlank() }) {
+            CasterRevision(id, configRevision, it)
+        }
+    }
+
+    private fun <T> withCasterRevision(expected: CasterRevision, action: (NtripCasterProfile) -> T): T? =
+        withRecoveredConfiguration {
+            val caster = readCommittedCasters().singleOrNull { it.id == expected.casterId }
+                ?: return@withRecoveredConfiguration null
+            if ((readCasterRevisions()[caster.id] ?: 0L) != expected.revision) return@withRecoveredConfiguration null
+            ownerSecrets.withCredentialRevision(caster.secretId.takeIf { caster.username.isNotBlank() }) { current ->
+                if (current == expected.credentialRevision) action(caster) else null
+            }
+        }
+
+    internal fun resolveForDial(expected: CasterRevision, editorPassword: String? = null): CasterDialSnapshot? =
+        withCasterRevision(expected) { caster ->
+            // Catch only validation/decryption for this owner, inside the lock. Other setup state is untouched.
+            runCatching {
+                validateCorrectionProtocolPolicy(caster.protocolPolicy)
+                val endpoint = caster.toCore(allowInsecure = false)
+                val credentials = caster.username.takeIf(String::isNotBlank)?.let { name ->
+                    val password = editorPassword ?: caster.secretId.takeIf(String::isNotBlank)
+                        ?.let(ownerSecrets::getPassword).orEmpty()
+                    org.rtkcollector.core.correction.NtripCredentials(name, password)
+                }
+                CasterDialSnapshot(expected, caster.name, endpoint, caster.protocolPolicy, credentials)
+            }.getOrNull()
+        }
+
+    internal fun <T> ifCurrentCaster(expected: CasterRevision, action: () -> T): T? =
+        withCasterRevision(expected) { action() }
+
+    internal fun stationCache(): StationCache = StationCache(
+        applicationContext.noBackupFilesDir.resolve("ntrip-discovery").toPath(),
+    ) { key, action -> ifCurrentCaster(key, action) == true }
+
+    internal fun saveLegacySourcetableNames(expected: CasterRevision, names: List<String>): Boolean =
+        withCasterRevision(expected) { caster ->
+            val sanitized = names.filter { runCatching { StationKey(caster.id, it) }.isSuccess }
+            val profiles = readCommittedCasters().map {
+                if (it.id == caster.id) it.copy(sourcetableMountpoints = sanitized) else it
+            }
+            try {
+                journal.publish(mapOf("ntripCasterProfiles" to profileJson(profiles, NtripCasterProfile::toJson))) {}
+                true
+            } catch (_: GraphPublicationException) {
+                false
+            }
+        } == true
+
     fun saveNtripCasterProfiles(
         profiles: List<NtripCasterProfile>,
         freshlyAcknowledgedEditorProfileId: String? = null,
@@ -831,6 +896,10 @@ class ProfileStores(context: Context) {
         }
         val changes = linkedMapOf<String, String?>().apply {
             putAll(values)
+            val ownersReplaced = if (SettingsBackupProfileFamily.NTRIP_CASTER in backup.includedProfileFamilies)
+                backup.ntripCasterProfiles.mapTo(linkedSetOf(), NtripCasterProfile::id) else emptySet()
+            put("casterDialRevisions", JSONObject(casterRevisionsAfterChange(readCasterRevisions(),
+                readCommittedCasters(), backup.ntripCasterProfiles, ownersReplaced)).toString())
             backup.rtklibFileFormat?.let { put(RTKLIB_FILE_FORMAT_KEY, it.name) }
             put(DISPLAY_ORDERS_KEY, restoredOrders.displayOrdersJson().toString())
             put(DISPLAY_ORDER_REVISIONS_KEY, displayOrderRevisionsJson(orderRevisions))
@@ -942,6 +1011,13 @@ class ProfileStores(context: Context) {
     private fun writePreference(key: String, value: String?) {
         validatePriorProfileGraph()
         val changes = linkedMapOf(key to value)
+        if (key == "ntripCasterProfiles") {
+            val profiles = JSONArray(value ?: "[]")
+            val updated = (0 until profiles.length()).map { NtripCasterProfile.fromJson(profiles.getJSONObject(it)) }
+            changes["casterDialRevisions"] = JSONObject(casterRevisionsAfterChange(
+                readCasterRevisions(), readCommittedCasters(), updated,
+            )).toString()
+        }
         val graphChanged = key.endsWith("Profiles") || key == "settingsSets"
         if (graphChanged) changes["activeSetupSelectionRevisions"] = selectionRevisionsJson(revisionsAfterGraphChange())
         journal.publish(changes, stageSecrets = {})

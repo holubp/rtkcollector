@@ -1,0 +1,49 @@
+package org.rtkcollector.app.profile
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.rtkcollector.core.correction.NtripCredentials
+import org.rtkcollector.core.correction.NtripProtocolVersion
+import org.rtkcollector.core.correction.NtripTransportMode
+
+class CasterDialSnapshotTest {
+    @Test
+    fun `endpoint account transport protocol binding and deletion each retire the earlier caster revision`() {
+        val owner = NtripCasterProfile("owner", "Original", host = "first.example.invalid", username = "old", secretId = "old")
+        val original = mapOf(owner.id to 9L)
+        val changes = listOf(
+            owner.copy(host = "second.example.invalid"),
+            owner.copy(username = "new"),
+            owner.copy(port = 2102),
+            owner.copy(secretId = "new"),
+            owner.copy(transportMode = NtripTransportMode.PLAINTEXT),
+            owner.copy(protocolPolicy = "NTRIP_V1_ONLY"),
+        ).filterNot { it == owner }
+        changes.forEach { change ->
+            assertEquals(10L, casterRevisionsAfterChange(original, listOf(owner), listOf(change))[owner.id])
+        }
+        val deleted = casterRevisionsAfterChange(original, listOf(owner), emptyList())
+        assertEquals(10L, deleted.getValue(owner.id))
+        assertEquals(11L, casterRevisionsAfterChange(deleted, emptyList(), listOf(owner)).getValue(owner.id))
+        assertEquals(original, casterRevisionsAfterChange(original, listOf(owner),
+            listOf(owner.copy(name = "Display only", sourcetableMountpoints = listOf("MOUNT")))))
+    }
+
+    @Test
+    fun `dial request carries only its captured credentials transport and protocol`() {
+        val owner = NtripCasterProfile("owner", "Name", host = "first.example.invalid", port = 443, protocolPolicy = "NTRIP_V1_ONLY")
+        val revision = CasterRevision(owner.id, 9L, "credential-version")
+        val snapshot = CasterDialSnapshot(revision, owner.name, owner.toCore(false), owner.protocolPolicy,
+            NtripCredentials("synthetic-user", "synthetic-password"))
+        val request = snapshot.request()
+        assertEquals(NtripProtocolVersion.NTRIP_V1, request.protocolVersion)
+        assertEquals(NtripTransportMode.TLS, request.policy.transport)
+        assertEquals(owner.host, request.host)
+        assertEquals("synthetic-password", request.credentials?.password)
+        assertTrue(request.render().startsWith("GET / HTTP/1.0"))
+        assertFalse(snapshot.toString().contains("synthetic-password"))
+        assertFalse(request.toString().contains("synthetic-password"))
+    }
+}

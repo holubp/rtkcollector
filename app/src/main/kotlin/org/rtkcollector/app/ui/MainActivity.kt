@@ -290,9 +290,6 @@ import org.rtkcollector.receiver.unicore.Um980PersistentBaudPlan
 import org.rtkcollector.receiver.unicore.Um980PersistentBaudStep
 import org.rtkcollector.receiver.unicore.Um980NmeaExportOptions
 import org.rtkcollector.receiver.unicore.Um980RuntimeCommandValidator
-import org.rtkcollector.core.correction.NtripCredentials
-import org.rtkcollector.core.correction.NtripSourcetableClient
-import org.rtkcollector.core.correction.NtripSourcetableRequest
 import org.rtkcollector.core.correction.NtripTlsVerification
 import org.rtkcollector.core.correction.NtripTransportMode
 import org.rtkcollector.core.rtklib.RtklibNativeBridge
@@ -4226,7 +4223,6 @@ private fun refreshNtripCasterMountpoints(
 ) {
     val host = values["host"].orEmpty().trim()
     val port = values["port"]?.toIntOrNull() ?: 2101
-    val username = values["username"].orEmpty().trim()
     if (host.isBlank()) {
         onFailure("NTRIP host is blank.")
         return
@@ -4235,11 +4231,18 @@ private fun refreshNtripCasterMountpoints(
         onFailure("NTRIP port must be 1..65535.")
         return
     }
-    val existing = profileStore.ntripCasterProfiles().firstOrNull { it.id == targetId }
-    if (existing == null) {
+    val committed = runCatching {
+        profileStore.withRecoveredConfiguration {
+            val existing = profileStore.ntripCasterProfiles().singleOrNull { it.id == targetId }
+            val revision = profileStore.casterRevision(targetId)
+            if (existing != null && revision != null) existing to revision else null
+        }
+    }.getOrNull()
+    if (committed == null) {
         onFailure("NTRIP caster profile no longer exists.")
         return
     }
+    val (existing, revision) = committed
     val policy = runCatching { existing.securityForEditorRefresh(values, false) }
         .getOrElse { error ->
             onFailure(error.message ?: "NTRIP TLS policy is invalid.")
@@ -4249,34 +4252,23 @@ private fun refreshNtripCasterMountpoints(
         onFailure("Save the changed caster before refreshing its mountpoints.")
         return
     }
+    val entered = credentialSubmission(values, existing.host, existing.port, existing.username, existing.transportMode.name)
 
     Thread(
         {
             runCatching {
-                val credentials = username.takeIf(String::isNotBlank)?.let { account ->
-                    val entered = credentialSubmission(values, existing.host, existing.port,
-                        existing.username, existing.transportMode.name)
-                    val password = entered ?: existing.secretId.takeIf(String::isNotBlank)
-                        ?.let(NtripSecretStore(context)::getPassword).orEmpty()
-                    NtripCredentials(username = account, password = password)
+                val snapshot = requireNotNull(profileStore.resolveForDial(revision, entered)) {
+                    "Caster changed or its saved credentials are unavailable."
                 }
-                NtripSourcetableClient(
-                    NtripSourcetableRequest(
-                        policy = policy,
-                        credentials = credentials,
-                    ),
-                ).fetch()
+                require(snapshot.endpoint == policy) { "Save the changed caster before refreshing its mountpoints." }
+                snapshot.client({ profileStore.ifCurrentCaster(revision) { true } == true }).fetch()
             }.onSuccess { result ->
                 runOnMain(context) {
                     runCatching {
-                        profileStore.withRecoveredConfiguration {
-                            val profiles = profileStore.ntripCasterProfiles()
-                            require(profiles.singleOrNull { it.id == targetId } == existing) {
+                        if (entered == null) {
+                            require(profileStore.saveLegacySourcetableNames(revision, result.mountpoints)) {
                                 "Caster changed during refresh. Try again."
                             }
-                            profileStore.saveNtripCasterProfiles(profiles.map {
-                                if (it.id == targetId) it.copy(sourcetableMountpoints = result.mountpoints) else it
-                            })
                         }
                     }.onSuccess { onSuccess(result.mountpoints.size) }
                         .onFailure { onFailure("Could not save this caster's mountpoints. Refresh again.") }

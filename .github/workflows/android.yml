@@ -124,9 +124,10 @@ jobs:
           if-no-files-found: warn
 
   visual-reference:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out repository
+        uses: actions/checkout@v4
         with:
           ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false

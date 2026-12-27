@@ -18,7 +18,7 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
         self.assertIn("workflow_call:", triggers)
         self.assertNotIn("self-hosted", workflow)
         self.assertNotIn("continue-on-error:", workflow)
-        for job in ("kotlin-tests", "assurance", "native", "release-variant", "debug-apk"):
+        for job in ("kotlin-tests", "assurance", "native", "release-variant", "debug-apk", "visual-reference"):
             body = jobs.split(f"\n  {job}:\n", 1)[1].split("    steps:", 1)[1]
             checkout = body.split("      - name:", 2)[1]
             self.assertIn("uses: actions/checkout@", checkout)
@@ -29,7 +29,7 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
             self.assertNotIn("needs:", header)
         self.assertIn('run: sh "$RUNNER_TEMP/scripts/pre_push_check.sh" android', jobs)
         self.assertIn('run: sh "$RUNNER_TEMP/scripts/pre_push_check.sh" assurance', jobs)
-        self.assertIn("needs: [kotlin-tests, assurance, native, release-variant, debug-apk]", jobs)
+        self.assertIn("needs: [kotlin-tests, assurance, native, release-variant, debug-apk, visual-reference]", jobs)
         script = (root / "scripts/pre_push_check.sh").read_text()
         self.assertIn("tools/specification/spec_check.py --root . --full --summary-json", jobs)
         self.assertEqual(jobs.count('git archive "$GITHUB_SHA" scripts/pre_push_check.sh'), 2)
@@ -46,7 +46,7 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
         command = aggregate.split("run: ", 1)[1].splitlines()[0]
         for status in ("success", "skipped", "cancelled", "failure", ""):
             with self.subTest(status=status):
-                results = ("success success success success " + status).strip()
+                results = ("success success success success success " + status).strip()
                 run = subprocess.run(["sh", "-c", command], env={"RESULTS": results})
                 self.assertEqual(run.returncode == 0, status == "success")
 

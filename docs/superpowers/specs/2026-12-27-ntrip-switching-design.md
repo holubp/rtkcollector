@@ -29,6 +29,7 @@ Keep future GGA and network-service work separate.
 | Lifetime | Remember the active choice without filling the profile library. Save is explicit. Clearing at Stop or app exit would force rediscovery. |
 | Refresh | Show cached results immediately and refresh missing or stale data after 24 hours, with manual refresh. Avoid rereading every caster on every visit or requiring manual updates only. |
 | Handover | Close the old stream first. Reconnect to it on failure. No simultaneous correction streams, no leaving a failed new selection as the only target. A brief correction gap is possible. |
+| Offline regeneration | A: solve each accepted base segment independently and assemble one chronological result with gaps. Export-only support was rejected because switching should not cost the operator in-app postprocessing. |
 | Station type | Separate identified virtual/network services from physical stations. They have no reliable physical distance to rank; do not hide them or pretend their advertised coordinates are the baseline. |
 
 ## Accepted visual reference (SW-UI)
@@ -266,6 +267,56 @@ Reacquiring RTK can take time; a new fixed solution is not the switch criterion.
    frames, reuse previous-base solver state as current or silently regenerate
    across incompatible correction sources.
 
+## Regeneration after switching bases (SW-REPLAY)
+
+Keep the existing Regenerate RTKLIB action for eligible raw-enabled sessions.
+The operator gets one chronological result per selected format, not a set of
+files to stitch together. Show the number of segments processed, skipped
+intervals and reasons. A switch is not grounds to disable regeneration.
+Solution-only sessions still cannot regenerate. Do not relax the existing
+input, completion, receiver or mode eligibility checks.
+
+1. Retain a durable, redacted record of source generations, decisions and
+   boundaries, including the initial stream. Associate each with its exact
+   correction byte range and the corresponding rover observation interval.
+   Record the start of a probe separately from acceptance so earlier setup
+   frames from that same successful connection can be used. Keep the index
+   with the original input through recovery, packing, sharing and restore.
+   It must not depend on diagnostic logging, current profiles or a live cache.
+2. Verify boundaries against the original inputs before solving. Exclude
+   failed, cancelled and unconfirmed attempts, even if they contain valid
+   frames. A successful rollback starts a new segment even when returning to
+   the same station. Never combine intervals by mountpoint name or station
+   ID alone. Preserve the existing single-base path for legacy sessions with
+   no indication of switching. If a necessary boundary cannot be verified,
+   report the ambiguity and preserve previous results rather than guessing.
+3. Use a fresh solver for each accepted segment. Pair rover and base
+   observations by GNSS epoch within that segment. Derive the reference
+   position from that segment's verified base data and converted RINEX
+   header, never from discovery coordinates or another segment. Rover
+   navigation data may be reused where valid. Never carry base observations,
+   ambiguities, filter state or course history across a boundary. Run both
+   directions of a combined solution inside each segment, not across the
+   assembled track. Apply the same isolation to screened UM980 replay.
+4. Merge by full observation epoch, with a single owner at each boundary.
+   Preserve sub-second precision, time scales, quality and satellite counts.
+   Never interpolate, duplicate a boundary epoch, substitute a receiver fix
+   or fill an outage from another base. A verified span with insufficient
+   observations or no usable reference position is a reported gap. Start a
+   new GPX track segment at every source boundary, even for adjacent epochs.
+   Preserve screening thresholds, session-wide reference checks and the
+   per-candidate decisions. Do not concatenate headers or compare clock
+   strings without dates.
+5. Hold one maintenance lease and stage all requested outputs under the
+   app-wide format preference. Publish only after all segments have been
+   accounted for. Distinguish legitimate gaps from a failed job: corruption,
+   cancellation, processing or storage failure must not publish a partial
+   replacement. Preserve prior outputs on failure, including when there are
+   no solver results. Retain the existing successful empty-screening rule
+   for derived tracks only. Keep original artifacts, including rejected
+   input bytes and the boundary record, byte-exact and leave unselected
+   files untouched.
+
 ## Engineering proposals for review
 
 These are proposed defaults, not separately approved requirements:
@@ -285,15 +336,9 @@ These are proposed defaults, not separately approved requirements:
   original order on acceptance, honour normal protection/backoff and give
   rollback its own bounded attempt. Defer replacement if the previous worker
   is still live.
-- **Open operator decision: offline regeneration after changing bases.**
-  Always retain the original input and boundary index in raw-enabled exports.
-  Exclude rejected probes from processing. Proposed: process accepted spans
-  independently using each span's own base position, expose gaps, and preserve
-  existing outputs on failure. Alternative: export the spans but disable
-  in-app regeneration for mixed-base recordings with an explicit reason.
-  Missing or ambiguous boundaries must never be treated as one known base.
 - The builder chooses cache storage, coroutine/thread structure, geodesic
-  library, exact recompute cadence, Android test framework and CI sharding.
+  library, boundary record encoding, exact recompute cadence, Android test
+  framework and CI sharding.
   Keep all network, cache, location and ranking work off the capture path.
 
 ## Verification and approval boundary
@@ -303,11 +348,13 @@ verification matrix. Review at least WF-SETTINGS-OWNERSHIP-001,
 WF-SETTINGS-DEPENDENCY-001, WF-BUILTIN-SETTINGS-001, WF-TEMPBASE-002,
 WF-ROVER-NTRIP-001, WF-ROVER-RTKLIB-001, UI-PROFILE-003, UI-SETUP-002/009,
 ANDROID-CONFIG-001, ANDROID-CORRECTION-001..004, ANDROID-MOCK-001,
-ARCH-CORR-001, ARCH-TX-001, SESSION-RTCM-001, SESSION-RTKLIB-001,
+ARCH-CORR-001, ARCH-TX-001, SESSION-FILES-001, SESSION-META-001,
+SESSION-NMEA-001, SESSION-RTCM-001, SESSION-RTKLIB-001,
+SESSION-UM980-REPLAY-001, SESSION-ARCHIVE-004,
 SEC-NTRIP-TLS-001..003, SEC-SECRETS-001/002, SEC-IMPORT-002/003,
 PLAY-PERM-001, PLAY-DATA-001 and PLAY-DISCLOSURE-001. Specify the new
 temporary-reference exception, service acknowledgement, optional foreground
-location and visual checks explicitly. Update privacy, Play and operator
+location, visual checks and segmented replay explicitly. Update privacy, Play and operator
 documentation and obtain applicable digest-bound approvals separately.
 
 Track each SW section above separately. Use generated fixtures and fake
@@ -326,5 +373,13 @@ casters in hosted CI, not private recordings, accounts or public caster tests:
   reconnect. Verify byte-exact RX, correction provenance, M8T no-injection,
   UM980 routing, no-raw rules, no stale base state, averaging and mock
   continuity. Verify on hardware separately; record missing evidence honestly.
+- SW-REPLAY: compare a two-base session against independent single-segment
+  runs with different reference coordinates. Include A -> B -> A and a
+  failed switch followed by restoration of A. Check rejected bytes are
+  retained but never solved, exact epoch ownership across midnight, gaps,
+  GPX breaks, forward/combined and screened modes, and all format choices.
+  Exercise packed and restored sessions, interrupted handover, missing base
+  data, corrupt boundaries, cancellation or failure in the last segment,
+  legacy single-base replay and unchanged input and prior-output hashes.
 
 This draft does not certify Android visuals, field behaviour or release readiness.

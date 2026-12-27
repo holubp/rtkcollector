@@ -7,8 +7,10 @@ Last reviewed: 2026-12-27
 **Open.** [Switching design](specs/2026-12-27-ntrip-switching-design.md)
 and [accepted visual reference, revised A](specs/references/rc20-ntrip-switching.html).
 The operator chose the compact list with constellation labels, independent
-Save and details before switching. Track SW-UI, SW-POS, SW-CACHE, SW-SELECT
-and SW-LIVE separately. Android screenshot comparisons against the pinned
+Save and details before switching. The operator also chose independent
+RTKLIB regeneration per accepted base segment, assembled in time order
+without filling gaps. Track SW-UI, SW-POS, SW-CACHE, SW-SELECT, SW-LIVE and
+SW-REPLAY separately. Android screenshot comparisons against the pinned
 reference are required before release. The interactive preview is not Android
 evidence. Written design review, formal reconciliation, implementation, CI
 and field testing remain open. No new GGA transmission or automatic roaming.

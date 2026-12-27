@@ -94,9 +94,10 @@ internal object ProfileStoreMigrations {
     fun settingsSets(
         settingsSets: List<RecordingSettingsSet>,
         defaults: List<RecordingSettingsSet>,
+        enabledRtklibIds: Set<String> = setOf(ProfileStores.RTKLIB_ROVER_KINEMATIC_PROFILE_ID, ProfileStores.RTKLIB_TEMPORARY_BASE_STATIC_PROFILE_ID),
     ): List<RecordingSettingsSet> =
         settingsSets.map { settingsSet ->
-            settingsSet.copy(
+            val normalized = settingsSet.copy(
                 commandProfileRef = if (settingsSet.commandProfileRef.id == ProfileStores.OLD_UM980_COMMAND_PROFILE_ID) {
                     ProfileReference(ProfileStores.UM980_BINARY_MULTI_HZ_PROFILE_ID, "UM980 multi-Hz binary RTK+PPP")
                 } else {
@@ -110,8 +111,10 @@ internal object ProfileStoreMigrations {
                     settingsSet.recordingOutputProfileRef
                 },
             )
-                .repairRtklibWorkflow()
-                .restoreProtectedDefault(defaults)
+            val canonical = defaults.firstOrNull { it.id == normalized.id && it.isProtected }
+                ?.takeIf { normalized.recognizesProtectedDefault(it) }
+            val repaired = normalized.repairRtklibWorkflow(enabledRtklibIds)
+            if (canonical != null) repaired.restoreProtectedDefault(canonical) else repaired
         }.withMissingDefaults(defaults, RecordingSettingsSet::id)
 }
 
@@ -153,30 +156,34 @@ private fun legacyBuiltInCommandProfileIdByName(name: String): String? =
         else -> null
     }
 
-private fun RecordingSettingsSet.repairRtklibWorkflow(): RecordingSettingsSet {
-    val rtklibProfileId = rtklibProfileRef?.id.orEmpty()
-    if (workflowId != "plain-rover" ||
-        rtklibProfileId.isBlank() ||
-        rtklibProfileId == ProfileStores.RTKLIB_DISABLED_PROFILE_ID ||
-        ntripMountpointProfileRef == null
-    ) {
+private fun RecordingSettingsSet.repairRtklibWorkflow(enabledRtklibIds: Set<String>): RecordingSettingsSet {
+    val rtklibId = rtklibProfileRef?.id ?: return this
+    if (!receiverProfileId.equals(M8tDefaults.FAMILY, ignoreCase = true) || rtklibId !in enabledRtklibIds) {
         return this
     }
-    val repairedWorkflowId = if (receiverProfileId.startsWith("ublox-m8t", ignoreCase = true)) {
-        "rover-rtklib"
-    } else {
-        "rover-ntrip-rtklib"
-    }
-    return copy(
-        workflowId = repairedWorkflowId,
-        workflowApplicationPolicy = WorkflowApplicationPolicy.SET_SPECIFIC,
-    )
+    val workflowPolicy = optionPolicies.policyFor(ActiveSetupOptionKey.WORKFLOW)
+    val oldPlainChooser = id == M8tDefaults.RAW_RTKLIB_ID && workflowId == "plain-rover" &&
+        workflowApplicationPolicy == WorkflowApplicationPolicy.LET_USER_SELECT &&
+        workflowPolicy == SettingsSetOptionPolicy.CHOOSE_ONCE_REMEMBER
+    val partiallyRepaired = workflowId == "rover-rtklib" &&
+        workflowApplicationPolicy == WorkflowApplicationPolicy.SET_SPECIFIC &&
+        workflowPolicy in setOf(SettingsSetOptionPolicy.CHOOSE_ONCE_REMEMBER, SettingsSetOptionPolicy.ASK_EVERY_TIME)
+    if (!oldPlainChooser && !partiallyRepaired) return this
+    return copy(workflowId = "rover-rtklib").withWorkflowActivationMode(WorkflowActivationMode.SELECT_CHANGEABLE)
 }
 
-private fun RecordingSettingsSet.restoreProtectedDefault(
-    defaults: List<RecordingSettingsSet>,
-): RecordingSettingsSet {
-    val canonical = defaults.firstOrNull { it.id == id && it.isProtected } ?: return this
+private fun RecordingSettingsSet.recognizesProtectedDefault(canonical: RecordingSettingsSet): Boolean {
+    if (!isProtected || receiverProfileId != canonical.receiverProfileId) return false
+    val shape = copy(overrides = SettingsSetOverrides())
+    if (shape == canonical) return true
+    // Older protected rover defaults persisted both the last mountpoint and uploader together.
+    // A changed option policy, USB profile, or any other differing owner is not that shape.
+    return canonical.id == "um980-rover-ntrip" && ntripMountpointProfileRef != null &&
+        ntripCasterUploadProfileRef != null && baseCasterUploadEnabled &&
+        shape.copy(ntripMountpointProfileRef = null, ntripCasterUploadProfileRef = null, baseCasterUploadEnabled = false) == canonical
+}
+
+private fun RecordingSettingsSet.restoreProtectedDefault(canonical: RecordingSettingsSet): RecordingSettingsSet {
     val retainedOverrides = if (canonical.workflowId.isRoverWorkflow()) {
         overrides.copy(
             ntripCasterUploadProfileRef = null,

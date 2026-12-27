@@ -590,24 +590,66 @@ class ProfileStoresTest {
     }
 
     @Test
-    fun `migration repairs sanitized ublox rtklib settings set workflow`() {
-        val migrated = ProfileStoreMigrations.settingsSets(
-            settingsSets = listOf(
-                RecordingSettingsSet.builtInRoverNtrip().copy(
-                    id = "ublox-m8t-rover-rtklib",
-                    name = "u-blox M8T rover + RTKLIB",
-                    workflowId = "plain-rover",
-                    workflowApplicationPolicy = WorkflowApplicationPolicy.LET_USER_SELECT,
-                    receiverProfileId = "ublox-m8t",
-                    ntripMountpointProfileRef = ProfileReference("mount", "TUBO"),
-                    rtklibProfileRef = ProfileReference("rtklib-rover-kinematic", "RTKLIB rover kinematic RTK"),
-                ),
-            ),
-            defaults = emptyList(),
+    fun `migration restores the default workflow and start eligibility for legacy M8T RTKLIB sets`() {
+        val set = RecordingSettingsSet.builtInRoverNtrip().copy(
+            id = "ublox-m8t-rover-rtklib",
+            name = "u-blox M8T rover + RTKLIB",
+            workflowId = "plain-rover",
+            workflowApplicationPolicy = WorkflowApplicationPolicy.LET_USER_SELECT,
+            receiverProfileId = "ublox-m8t",
+            commandProfileRef = ProfileReference(ProfileStores.UBLOX_M8T_RAW_1HZ_PROFILE_ID, "u-blox M8T raw 1 Hz safe"),
+            ntripMountpointProfileRef = ProfileReference("mount", "TUBO"),
+            rtklibProfileRef = ProfileReference("rtklib-rover-kinematic", "RTKLIB rover kinematic RTK"),
+            optionPolicies = SettingsSetOptionPolicies.defaults()
+                .withPolicy(ActiveSetupOptionKey.WORKFLOW, SettingsSetOptionPolicy.CHOOSE_ONCE_REMEMBER)
+                .withPolicy(ActiveSetupOptionKey.NTRIP_MOUNTPOINT, SettingsSetOptionPolicy.ASK_EVERY_TIME),
         )
+        val partiallyMigrated = set.copy(
+            workflowId = "rover-rtklib",
+            workflowApplicationPolicy = WorkflowApplicationPolicy.SET_SPECIFIC,
+        )
+        val validUserSelection = partiallyMigrated.copy(workflowApplicationPolicy = WorkflowApplicationPolicy.LET_USER_SELECT)
+        assertEquals(validUserSelection, ProfileStoreMigrations.settingsSets(listOf(validUserSelection), emptyList()).single())
 
-        val set = migrated.single()
-        assertEquals("rover-rtklib", set.workflowId)
-        assertEquals(WorkflowApplicationPolicy.SET_SPECIFIC, set.workflowApplicationPolicy)
+        for (original in listOf(set, partiallyMigrated, set.copy(ntripMountpointProfileRef = null))) {
+            val migrated = ProfileStoreMigrations.settingsSets(listOf(original), emptyList()).single()
+            val selections = ActiveSetupSelections(settingsSetId = migrated.id)
+            assertEquals("rover-rtklib", migrated.workflowId)
+            assertEquals("rover-rtklib", migrated.workflowIdAfterSettingsSetActivation(selections, "plain-rover"))
+            assertNull(migrated.workflowActivationPolicyProblem())
+            assertEquals(original.ntripMountpointProfileRef, migrated.ntripMountpointProfileRef)
+            assertEquals(SettingsSetOptionPolicy.ASK_EVERY_TIME,
+                migrated.optionPolicies.policyFor(ActiveSetupOptionKey.NTRIP_MOUNTPOINT))
+            val chosen = selections.copy(transientChoices = mapOf(
+                ActiveSetupOptionKey.NTRIP_MOUNTPOINT to SelectionChoice.profile("mount"),
+            ))
+            assertTrue(ActiveSetupResolver.resolve(migrated, chosen).canStart)
+            assertEquals(migrated, ProfileStoreMigrations.settingsSets(listOf(migrated), emptyList()).single())
+        }
+        val customPlain = set.copy(id = "user-plain-m8t", isProtected = false)
+        assertEquals(customPlain, ProfileStoreMigrations.settingsSets(listOf(customPlain), emptyList()).single())
+        assertEquals(set, ProfileStoreMigrations.settingsSets(listOf(set), emptyList(), enabledRtklibIds = emptySet()).single())
+    }
+
+    @Test
+    fun `protected refresh preserves unrecognized same ID set content after reload`() {
+        val defaults = RecordingSettingsSet.builtInDefaults()
+        val base = defaults.single { it.id == M8tDefaults.RAW_RTKLIB_ID }
+        val source = ProfileReference("custom-source", "Custom source")
+        val usb = ProfileReference("bridge-baud", "My USB bridge")
+        val customized = base.copy(
+            ntripMountpointProfileRef = source,
+            usbBaudProfileRef = usb,
+            optionPolicies = base.optionPolicies
+                .withPolicy(ActiveSetupOptionKey.USB_BAUD, SettingsSetOptionPolicy.LOCKED)
+                .withPolicy(ActiveSetupOptionKey.NTRIP_MOUNTPOINT, SettingsSetOptionPolicy.ASK_EVERY_TIME),
+        ).withWorkflowActivationMode(WorkflowActivationMode.LET_USER_SELECT_EACH_RECORDING)
+        for (original in listOf(customized, customized.copy(isProtected = false))) {
+            val first = ProfileStoreMigrations.settingsSets(listOf(original), defaults)
+            assertEquals(original, first.single { it.id == original.id })
+            assertEquals(defaults.map { it.id }.toSet(), first.map { it.id }.toSet())
+            val serialized = first.map { RecordingSettingsSet.fromJson(it.toJson()) }
+            assertEquals(first, ProfileStoreMigrations.settingsSets(serialized, defaults))
+        }
     }
 }

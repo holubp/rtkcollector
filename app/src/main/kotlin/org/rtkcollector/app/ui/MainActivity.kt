@@ -4879,6 +4879,9 @@ private fun ProfileStores.profileEditorData(
 ): ProfileEditorData =
     when (target.kind) {
         ProfileKind.SETTINGS_SET -> settingsSets.first { it.id == target.id }.let { set ->
+            val visibleWorkflows = org.rtkcollector.app.profile.availableWorkflowIds(
+                selectedDeviceFilter(), WORKFLOW_MODE_OPTIONS.map { it.value },
+            )
             ProfileEditorData(
                 title = "Edit settings set",
                 fields = listOf(
@@ -4893,7 +4896,10 @@ private fun ProfileStores.profileEditorData(
                         key = "workflowId",
                         label = "Specific workflow",
                         value = set.workflowId,
-                        optionItems = WORKFLOW_MODE_OPTIONS,
+                        optionItems = WORKFLOW_MODE_OPTIONS.filter { it.value in visibleWorkflows || it.value == set.workflowId }
+                            .map { option ->
+                                if (option.value in visibleWorkflows) option else option.copy(label = "${option.label} (outside Device filter)")
+                            },
                     ),
                     EditableProfileField(
                         key = "commandProfileId",

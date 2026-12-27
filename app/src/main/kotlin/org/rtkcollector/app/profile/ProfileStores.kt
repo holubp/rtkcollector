@@ -446,7 +446,10 @@ class ProfileStores(context: Context) {
             key = "settingsSets",
             defaults = ::defaultSettingsSets,
             decode = RecordingSettingsSet::fromJson,
-            migrate = ProfileStoreMigrations::settingsSets,
+            migrate = { entries, defaults ->
+                val enabled = rtklibProfiles().filter(RtklibProfile::enabled).mapTo(linkedSetOf(), RtklibProfile::id)
+                ProfileStoreMigrations.settingsSets(entries, defaults, enabled)
+            },
             encode = RecordingSettingsSet::toJson,
         )
 

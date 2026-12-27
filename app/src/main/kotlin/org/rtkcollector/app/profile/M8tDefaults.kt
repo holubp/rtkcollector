@@ -71,6 +71,5 @@ internal object M8tDefaults {
     }
 
     fun clearsSourceOnActivation(set: RecordingSettingsSet): Boolean =
-        set.isProtected && set.workflowId == "rover-rtklib" && set.ntripMountpointProfileRef == null &&
-            sets().any { it.id == set.id && it.workflowId == set.workflowId }
+        set.workflowId == "rover-rtklib" && sets().any { it == set }
 }

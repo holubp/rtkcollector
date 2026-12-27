@@ -1046,6 +1046,27 @@ its settings-set editor and choose `Validate and apply migration repairs`.
 The app validates the applicable configuration before saving the repair. Merely
 changing a profile reference does not acknowledge an ambiguous legacy decision.
 Unrelated or inactive recovery information is retained for later review.
+
+For an older **u-blox M8T rover + RTKLIB** settings set, check the workflow
+in the settings-set editor if Start reports conflicting workflow policies.
+Choose **Select specific workflow, user can change** and set the workflow
+to **Rover: NTRIP → RTKLIB**. Save and re-apply the set, then select your NTRIP
+mountpoint on Home. Changing the workflow on Home alone does not repair
+the settings set's activation policy.
+
+The built-in M8T presets distinguish **Raw recording**, **Raw + RTKLIB**,
+**Raw + RTKLIB + Mock GPS**, **RTKLIB (no raw)**, and **RTKLIB + Mock GPS (no
+raw)**. Corrections go to RTKLIB on the phone, not to the M8T. Select a
+mountpoint on Home after activating or re-applying a built-in RTKLIB set.
+Returning to the screen or restarting the app does not by itself clear a
+remembered selection. Copy a preset to customize its choices.
+
+Use the native USB profile for a compatible u-blox device. With a USB
+serial bridge, select an explicit USB/baud profile compatible with your
+receiver. A solution-only session saves no raw input for postprocessing.
+Choose a raw preset if you want to regenerate a solution later. The saved
+solution files can still be shared or archived.
+
 Password export includes only credentials owned by committed profiles, never
 temporary staging or orphan entries. Treat a plaintext-password backup as secret.
 

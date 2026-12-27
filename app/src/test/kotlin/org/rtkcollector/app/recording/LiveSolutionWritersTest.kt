@@ -44,6 +44,24 @@ class LiveSolutionWritersTest {
     }
 
     @Test
+    fun `Stop supersedes a delayed wake even when the elapsed deadline already passed`() {
+        val scheduler = ManualOwnerScheduler()
+        var elapsed = 0L
+        var flushed = 0
+        val writers = LiveSolutionWriters(setOf(POS), nowMs = { elapsed }, schedulerFor = { scheduler },
+            append = { _, _ -> }, flush = { flushed++ }, close = { SessionWriterCloseReport() })
+        assertTrue(writers.offer(POS, "one record"))
+        scheduler.advanceTo(0)
+        assertEquals(0, flushed)
+
+        elapsed = 10_000
+        writers.beginFinish()
+        scheduler.advanceTo(0)
+        assertEquals(1, flushed)
+        assertEquals(emptySet(), writers.awaitFinish(0).pending)
+    }
+
+    @Test
     fun `a blocked POS owner does not stop NMEA or make Stop claim both are closed`() {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)

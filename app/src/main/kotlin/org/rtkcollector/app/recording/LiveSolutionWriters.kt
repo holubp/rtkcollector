@@ -87,6 +87,7 @@ internal class LiveSolutionWriters(
         private var serial = 0L
         private var scheduled: AutoCloseable? = null
         private var wakeAt: Long? = null
+        private var wakeImmediate = false
         // Only the file owner thread changes the dirty state.
         private var dirtyBytes = 0
         private var deadline = 0L
@@ -128,12 +129,16 @@ internal class LiveSolutionWriters(
         }
 
         private fun wakeLocked(at: Long): Boolean {
-            if (closing || busy || wakeAt?.let { it <= at } == true) return true
+            val now = nowMs()
+            val immediate = at <= now
+            // An elapsed deadline can pass while the scheduler's delayed wake is still pending.
+            if (closing || busy || wakeAt?.let { it <= at && (!immediate || wakeImmediate) } == true) return true
             val token = ++serial
             runCatching { scheduled?.close() }
             wakeAt = at
+            wakeImmediate = immediate
             try {
-                scheduled = scheduler.schedule((at - nowMs()).coerceAtLeast(0)) { runOwner(token) }
+                scheduled = scheduler.schedule((at - now).coerceAtLeast(0)) { runOwner(token) }
             } catch (failure: Exception) {
                 failLocked("schedule", failure)
                 // A failed executor cannot be allowed to transfer file ownership to the producer.
@@ -152,6 +157,7 @@ internal class LiveSolutionWriters(
                 if (token != serial || busy || closing) return
                 scheduled = null
                 wakeAt = null
+                wakeImmediate = false
                 busy = true
             }
             var operation = "append"

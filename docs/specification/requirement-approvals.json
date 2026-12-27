@@ -651,11 +651,19 @@
     },
     {
       "requirement_id": "PLAY-BUILD-002",
-      "requirement_digest": "sha256:505470befea28498162cc5e2b765379e13fec81baf61d15c53f39707f2909b41",
+      "requirement_digest": "sha256:2886a76a9f47611ec1aeeccd2967f97498da509c4c340893c5142a0183a3892a",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-09-23T14:02:05Z",
-      "decision_ref": "2026-09-23-specification-assurance-approval"
+      "approved_at": "2026-12-27T18:32:37Z",
+      "decision_ref": "2026-12-27-actions-only-qualification",
+      "previous_approval": {
+        "requirement_id": "PLAY-BUILD-002",
+        "requirement_digest": "sha256:505470befea28498162cc5e2b765379e13fec81baf61d15c53f39707f2909b41",
+        "state": "approved",
+        "approved_by": "human:holubp",
+        "approved_at": "2026-09-23T14:02:05Z",
+        "decision_ref": "2026-09-23-specification-assurance-approval"
+      }
     },
     {
       "requirement_id": "PLAY-LICENSE-001",

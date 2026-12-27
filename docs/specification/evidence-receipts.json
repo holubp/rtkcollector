@@ -1881,13 +1881,13 @@
       "kind": "test",
       "state": "not-run",
       "target": "tools/test_sign_sideload_apk.py",
-      "verified_at": "2026-12-26T11:07:08Z",
+      "verified_at": "2026-12-27T18:32:37Z",
       "verified_commit": "",
       "runner": "",
       "artifact_ref": "",
       "artifact_digest": "",
-      "reason": "Current scope has no trusted passing receipt enrolled. Local/CI results are recorded separately; device evidence remains pending.",
-      "supporting_digest": "sha256:c12fef1548ad4110ed2445f6ed115c6315313e61b56e41caaacd26bbc6a0a0f9"
+      "reason": "Rebound to the Actions-only qualification scope. No trusted passing receipt is enrolled; CI results and manual evidence are separate.",
+      "supporting_digest": "sha256:29f06007a2f619514892968a3aa43e5ee3102e6da1bb1a053c3256c2be7de6f5"
     },
     {
       "id": "EV-RELEASE-SIGN-001-MANUAL",
@@ -1897,13 +1897,13 @@
       "kind": "manual",
       "state": "not-run",
       "target": "manual:release-sign-001",
-      "verified_at": "2026-12-26T11:07:08Z",
+      "verified_at": "2026-12-27T18:32:37Z",
       "verified_commit": "",
       "runner": "",
       "artifact_ref": "",
       "artifact_digest": "",
-      "reason": "Current scope has no trusted passing receipt enrolled. Local/CI results are recorded separately; device evidence remains pending.",
-      "supporting_digest": "sha256:c12fef1548ad4110ed2445f6ed115c6315313e61b56e41caaacd26bbc6a0a0f9"
+      "reason": "Rebound to the Actions-only qualification scope. No trusted passing receipt is enrolled; CI results and manual evidence are separate.",
+      "supporting_digest": "sha256:29f06007a2f619514892968a3aa43e5ee3102e6da1bb1a053c3256c2be7de6f5"
     },
     {
       "id": "EV-RELEASE-SIGN-001-OWNER",
@@ -1913,13 +1913,13 @@
       "kind": "manual",
       "state": "not-run",
       "target": "docs/sideload-signing.md",
-      "verified_at": "2026-12-26T11:07:08Z",
+      "verified_at": "2026-12-27T18:32:37Z",
       "verified_commit": "",
       "runner": "",
       "artifact_ref": "",
       "artifact_digest": "",
-      "reason": "Current scope has no trusted passing receipt enrolled. Local/CI results are recorded separately; device evidence remains pending.",
-      "supporting_digest": "sha256:c12fef1548ad4110ed2445f6ed115c6315313e61b56e41caaacd26bbc6a0a0f9"
+      "reason": "Rebound to the Actions-only qualification scope. No trusted passing receipt is enrolled; CI results and manual evidence are separate.",
+      "supporting_digest": "sha256:29f06007a2f619514892968a3aa43e5ee3102e6da1bb1a053c3256c2be7de6f5"
     },
     {
       "id": "EV-PLAY-DISCLOSURE-001-REVIEW",
@@ -1929,13 +1929,13 @@
       "kind": "review",
       "state": "not-run",
       "target": "review:play-disclosure-001",
-      "verified_at": "2026-12-25T21:34:58Z",
+      "verified_at": "2026-12-27T18:32:37Z",
       "verified_commit": "",
       "runner": "",
       "artifact_ref": "",
       "artifact_digest": "",
-      "reason": "Current scoped obligation has not been executed or admitted as a trusted passing receipt.",
-      "supporting_digest": "sha256:0295afa965053681cbcfc27c260563fd1c78da87f461e0031a65fe87780b150b"
+      "reason": "Rebound to the Actions-only qualification scope. No trusted passing receipt is enrolled; CI results and manual evidence are separate.",
+      "supporting_digest": "sha256:20ada8758bd0d99a98ea5e8e4ae0fb30d2928b78a740d41182f1da266974c137"
     },
     {
       "id": "EV-PLAY-DISCLOSURE-001-MANUAL",
@@ -1945,13 +1945,13 @@
       "kind": "manual",
       "state": "not-run",
       "target": "manual:play-disclosure-001",
-      "verified_at": "2026-12-25T21:34:58Z",
+      "verified_at": "2026-12-27T18:32:37Z",
       "verified_commit": "",
       "runner": "",
       "artifact_ref": "",
       "artifact_digest": "",
-      "reason": "Current scoped obligation has not been executed or admitted as a trusted passing receipt.",
-      "supporting_digest": "sha256:0295afa965053681cbcfc27c260563fd1c78da87f461e0031a65fe87780b150b"
+      "reason": "Rebound to the Actions-only qualification scope. No trusted passing receipt is enrolled; CI results and manual evidence are separate.",
+      "supporting_digest": "sha256:20ada8758bd0d99a98ea5e8e4ae0fb30d2928b78a740d41182f1da266974c137"
     },
     {
       "id": "EV-PLAY-DATA-001-REVIEW",
@@ -2212,17 +2212,17 @@
     {
       "id": "EV-PLAY-BUILD-002-AUTO",
       "requirement_id": "PLAY-BUILD-002",
-      "requirement_digest": "sha256:505470befea28498162cc5e2b765379e13fec81baf61d15c53f39707f2909b41",
+      "requirement_digest": "sha256:2886a76a9f47611ec1aeeccd2967f97498da509c4c340893c5142a0183a3892a",
       "implementation_digest": "sha256:9b9650e046cda6bf65205bf9397b8841baff0f4a499691bacd126eb2ac725c76",
       "kind": "test",
       "state": "not-run",
       "target": "tools/test_check_android_test_compilation.py",
-      "verified_at": "2026-12-26T11:07:08Z",
+      "verified_at": "2026-12-27T18:32:37Z",
       "verified_commit": "",
       "runner": "",
       "artifact_ref": "",
       "artifact_digest": "",
-      "reason": "Current scope has no trusted passing receipt enrolled. Local/CI results are recorded separately; device evidence remains pending.",
+      "reason": "Rebound to the Actions-only qualification scope. No trusted passing receipt is enrolled; CI results and manual evidence are separate.",
       "supporting_digest": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
     },
     {
@@ -4441,13 +4441,13 @@
       "kind": "review",
       "state": "not-run",
       "target": "review:ui-docs-001",
-      "verified_at": "2026-12-26T10:06:39Z",
+      "verified_at": "2026-12-27T18:32:37Z",
       "verified_commit": "",
       "runner": "",
       "artifact_ref": "",
       "artifact_digest": "",
-      "reason": "Current scope has no trusted passing receipt enrolled. Local/CI results are recorded separately; device evidence remains pending.",
-      "supporting_digest": "sha256:b0d2ef65efec680c5c29998311468ba7dee93fc616c3c08d2fc851d4eae4306f"
+      "reason": "Rebound to the Actions-only qualification scope. No trusted passing receipt is enrolled; CI results and manual evidence are separate.",
+      "supporting_digest": "sha256:7143c1a71e7abab2c11cbd0284cf348e60188a74d4f2c824b1ad535408365b66"
     },
     {
       "id": "EV-UI-DASH-007-AUTO",

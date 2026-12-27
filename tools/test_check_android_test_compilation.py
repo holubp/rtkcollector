@@ -49,7 +49,7 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
 
     def test_release_qualifies_and_builds_the_same_sha_before_using_secrets(self) -> None:
         release = (Path(__file__).resolve().parents[1] / ".github/workflows/release-debug-apk.yml").read_text()
-        preflight, build = release.split("\n  build-and-attach:", 1)
+        preflight, build = release.split("\n  package:", 1)
         self.assertIn("git rev-parse HEAD", preflight)
         self.assertIn("uses: ./.github/workflows/android.yml", preflight)
         self.assertIn("source_sha: ${{ needs.select.outputs.sha }}", preflight)
@@ -98,6 +98,10 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
         self.assertLess(provision_step, assemble_step)
         self.assertIn("if: always()", workflow)
         self.assertIn("**/build/test-results/**/*.xml", workflow)
+        self.assertIn("**/build/reports/tests/**", workflow)
+        self.assertIn("if-no-files-found: error", workflow.split("name: android-test-reports", 1)[1].split("  native:", 1)[0])
+        self.assertIn(":app:validateGooglePlayReleaseBundle", workflow)
+        self.assertIn("app-googlePlay-release.aab", workflow)
         self.assertIn("third_party/rtklib-ex/snapshot.json", workflow)
         self.assertIn("tools/update_rtklib_ex.py", workflow)
         self.assertIn(":app:testGooglePlayDebugUnitTest", workflow)

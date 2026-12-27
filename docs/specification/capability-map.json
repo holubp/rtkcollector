@@ -3979,6 +3979,13 @@
     }
   ],
   "approval": {
+    "inventory_digest": "sha256:8d7cb7555d98d4c522d8a77bc79180faa4cb15fc971cfc0f6219ece8cbb5ab6f",
+    "state": "approved",
+    "approved_by": "human:holubp",
+    "approved_at": "2026-12-27T18:32:37Z",
+    "decision_ref": "2026-12-27-actions-only-qualification"
+  },
+  "rc19_approval": {
     "inventory_digest": "sha256:72b887b5f50e7eefcdc1b55383298e6e4cb75fc7e84c81450acdd4d6d45f03fe",
     "state": "approved",
     "approved_by": "human:holubp",

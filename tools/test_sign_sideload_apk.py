@@ -73,15 +73,17 @@ class SideloadSigningTest(unittest.TestCase):
                                    .split("run: |", 1)[1].split("\n\n", 1)[0])
         for tag, ref, expected in [
             ("v1.0-RC16", "refs/heads/main", "debug"),
-            ("v1.0-RC17", "refs/tags/v1.0-RC17", "release"),
-            ("v1.0-RC17", "refs/heads/main", None),
+            ("v1.0-RC17", "refs/tags/v1.0-RC17", None),
+            ("v1.0-RC17", "refs/heads/main", "release"),
             ("v1.0-RC17", "refs/tags/v1.0-RC16", None),
-            ("v1.0-RC18", "refs/tags/v1.0-RC18", "release"),
-            ("v1.0-RC18", "refs/heads/main", None),
+            ("v1.0-RC18", "refs/tags/v1.0-RC18", None),
+            ("v1.0-RC18", "refs/heads/main", "release"),
             ("v1.0-RC18", "refs/tags/v1.0-RC17", None),
-            ("v1.0-RC19", "refs/tags/v1.0-RC19", "release"),
-            ("v1.0-RC19", "refs/heads/main", None),
+            ("v1.0-RC19", "refs/tags/v1.0-RC19", None),
+            ("v1.0-RC19", "refs/heads/main", "release"),
             ("v1.0-RC19", "refs/tags/v1.0-RC18", None),
+            ("v1.0-RC20", "refs/heads/main", None),
+            ("v1.0-RC16", "refs/heads/dev/demo", None),
             ("v1.0", "refs/heads/main", "release"),
             ("v1.0", "refs/heads/other", None),
             ("v1.0-RC", "refs/heads/main", None),
@@ -101,15 +103,24 @@ class SideloadSigningTest(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, run.stderr)
                 result = dict(line.split("=", 1) for line in output.read_text().splitlines())
                 self.assertEqual(result["variant"], expected)
-                self.assertEqual(result["ref"], "a"*40 if expected == "release" else "refs/tags/"+tag)
+                self.assertEqual(result["ref"], "a"*40 if tag == "v1.0" else "refs/tags/"+tag)
         self.assertIn("sh gradlew :app:assembleSideloadRelease", workflow)
         self.assertIn("app-sideload-release-unsigned.apk", workflow)
-        signing = workflow.split("- name: Sign APK with stable", 1)[1].split("- name: Stage checksum", 1)[0]
-        self.assertIn('if [[ "${{ needs.select.outputs.variant }}" == release ]]; then', signing)
-        self.assertIn("INPUT=app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk", signing)
+        build, signing = workflow.split("\n  sign-and-stage:", 1)
+        self.assertNotIn("secrets.", build)
+        self.assertNotIn("contents: write", build)
+        self.assertIn('if [[ "${{ needs.select.outputs.variant }}" == release ]]; then', build)
+        self.assertIn("INPUT=app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk", build)
+        self.assertIn('test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"', build)
+        self.assertNotIn("sh gradlew", signing)
+        self.assertIn("needs: [select, qualify, package]", signing)
+        self.assertIn("environment: sideload-signing", signing)
+        self.assertLess(signing.index("sha256sum --check"), signing.index("secrets."))
+        self.assertIn("needs.package.outputs.digest", signing)
+        self.assertIn("FETCH_HEAD^{commit}", signing.split("- name: Attach APK", 1)[1])
         self.assertIn("manifest debuggable", workflow)
         self.assertIn("manifest version-code", workflow)
-        self.assertIn('if [[ "$RELEASE_TAG" == v1.0-RC19 ]]; then EXPECTED_VERSION_CODE=20; fi', workflow)
+        self.assertIn("v1.0-RC19|v1.0) EXPECTED_VERSION_CODE=20", workflow)
         self.assertIn("librtkcollector_rtklib.so", workflow)
         self.assertIn('archive --format=tar.gz --prefix=upstream/ "$REV" src license.txt', workflow)
         self.assertIn("if: needs.select.outputs.variant == 'debug'", workflow.split("- name: Attach APK", 1)[1])

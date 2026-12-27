@@ -1225,6 +1225,8 @@ Java_org_rtkcollector_core_rtklib_RtklibNativeBridgeKt_nativeRtklibPostprocess(
     jstring correction_rtcm3,
     jstring output_nmea,
     jstring output_pos,
+    jboolean write_nmea,
+    jboolean write_pos,
     jobject observer
 ) try {
     if (env->ExceptionCheck()) return nullptr;
@@ -1258,15 +1260,18 @@ Java_org_rtkcollector_core_rtklib_RtklibNativeBridgeKt_nativeRtklibPostprocess(
         error = std::string("Unsupported RTKLIB postprocess rover format: ") + rover_chars.c_str();
     } else if (solution_type_id < 0) {
         error = std::string("Unsupported RTKLIB postprocess solution type: ") + solution_type_chars.c_str();
-    } else if (screened && (rover_format_id != STRFMT_UNICORE || frequency_count != 3 ||
+    } else if ((!write_nmea && !write_pos) || (write_nmea && !*output_nmea_chars.c_str()) ||
+               (write_pos && !*output_pos_chars.c_str())) {
+        error = "RTKLIB postprocess requires a valid path for each selected output";
+    } else if (screened && (!write_pos || rover_format_id != STRFMT_UNICORE || frequency_count != 3 ||
                            std::strcmp(preset_chars.c_str(), "ROVER_KINEMATIC_RTK") != 0)) {
         error = "UM980 screened replay requires a three-frequency Unicore rover";
     } else {
         std::vector<std::string> inputs;
         std::vector<std::string> generated_files;
-        std::string output_pos_string(output_pos_chars.c_str());
-        std::string rover_prefix = postprocess_work_path(output_pos_string, ".rover");
-        std::string base_prefix = postprocess_work_path(output_pos_string, ".base");
+        const std::string work_output(write_pos ? output_pos_chars.c_str() : output_nmea_chars.c_str());
+        std::string rover_prefix = postprocess_work_path(work_output, ".rover");
+        std::string base_prefix = postprocess_work_path(work_output, ".base");
         RinexConversionOutput rover_rinex{};
         RinexConversionOutput base_rinex{};
 
@@ -1312,7 +1317,7 @@ Java_org_rtkcollector_core_rtklib_RtklibNativeBridgeKt_nativeRtklibPostprocess(
                 inputs.insert(inputs.end(), rover_rinex.navigation.begin(), rover_rinex.navigation.end());
                 inputs.insert(inputs.end(), base_rinex.navigation.begin(), base_rinex.navigation.end());
 
-                if (!run_postpos_output(
+                if (write_pos && !run_postpos_output(
                         inputs,
                         replay_preset,
                         frequency_count,
@@ -1321,7 +1326,7 @@ Java_org_rtkcollector_core_rtklib_RtklibNativeBridgeKt_nativeRtklibPostprocess(
                         output_pos_chars.c_str(),
                         &error)) {
                     if (error.empty()) error = "RTKLIB POS postprocess failed";
-                } else if (!run_postpos_output(
+                } else if (write_nmea && !run_postpos_output(
                         inputs,
                         replay_preset,
                         frequency_count,

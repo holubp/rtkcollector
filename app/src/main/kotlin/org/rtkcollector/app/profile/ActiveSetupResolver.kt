@@ -263,7 +263,7 @@ data class ActiveSetupProfileGraph(
                     .map(String::trim).filter { it.isNotEmpty() && !it.startsWith("#") }.toList(),
                 ntripEnabled = setup.option(ActiveSetupOptionKey.NTRIP_MOUNTPOINT).applicable,
                 ntripConfigured = caster != null && caster.host.isNotBlank() && source.mountpoint.isNotBlank(),
-                outputNmea = rtklib.outputNmea, outputPos = rtklib.outputPos,
+                outputNmea = true, outputPos = true, // The app-wide format always selects at least one.
             )
             validation.errors.forEach { problem(ActiveSetupOptionKey.RTKLIB, it) }
         }

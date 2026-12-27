@@ -291,6 +291,7 @@ import org.rtkcollector.core.correction.NtripSourcetableRequest
 import org.rtkcollector.core.correction.NtripTlsVerification
 import org.rtkcollector.core.correction.NtripTransportMode
 import org.rtkcollector.core.rtklib.RtklibNativeBridge
+import org.rtkcollector.core.rtklib.RtklibFileFormat
 import org.rtkcollector.core.rtklib.RtklibPostprocessMode
 import org.rtkcollector.app.share.cleanSettingsShares
 import org.rtkcollector.app.share.SETTINGS_SHARE_LIFETIME_MS
@@ -760,10 +761,15 @@ fun RtkCollectorApp(
             RtklibPostprocessMode.FORWARD_BACKWARD -> "forward/backward"
             RtklibPostprocessMode.UM980_SCREENED -> "UM980 3F + screened GPX"
         }
+        val format = runCatching { profileStore.rtklibFileFormat() }.getOrElse {
+            Toast.makeText(context, "RTKLIB output format is unavailable.", Toast.LENGTH_LONG).show()
+            return
+        }
         runSessionTask("Regenerate RTKLIB", DiagnosticCategory.RTKLIB) {
             val backend = RtklibNativeBridge()
             var tracks = 0
             var points = 0L
+            val published = linkedSetOf<String>()
             selected.forEachIndexed { index, entry ->
                 val title = "RTKLIB ${index + 1}/${selected.size}: $modeLabel"
                 // The postprocessor owns the session lease, including packed input verification.
@@ -771,6 +777,7 @@ fun RtkCollectorApp(
                     sessionDirectory = Paths.get(entry.location),
                     mode = mode,
                     backend = backend,
+                    format = format,
                     onProgress = { phase, percent ->
                         runOnMain(context) {
                             zipProgressText = "$title\n$phase" + (percent?.let { "  $it%" } ?: "")
@@ -785,6 +792,7 @@ fun RtkCollectorApp(
                     if (count > 0) tracks++
                     points += count
                 }
+                published += result.publishedFiles
             }
             if (mode == RtklibPostprocessMode.UM980_SCREENED) {
                 val summary = if (tracks == 0) {
@@ -793,6 +801,9 @@ fun RtkCollectorApp(
                     "Screened GPX in $tracks of ${selected.size} session ZIPs ($points points)."
                 }
                 runOnMain(context) { Toast.makeText(context, summary, Toast.LENGTH_LONG).show() }
+            } else if (published.isNotEmpty()) {
+                val summary = "Saved ${format.label} in ${selected.size} recording(s)."
+                runOnMain(context) { Toast.makeText(context, summary, Toast.LENGTH_SHORT).show() }
             }
         }
     }
@@ -3194,9 +3205,18 @@ fun RtkCollectorApp(
                 AppScreen.APP_DIAGNOSTICS -> {
                     @Suppress("UNUSED_VARIABLE")
                     val currentDiagnosticsRevision = diagnosticsRevision
+                    var fileFormat by remember(profileStore) {
+                        mutableStateOf(runCatching { profileStore.rtklibFileFormat() }.getOrDefault(RtklibFileFormat.BOTH))
+                    }
                     AppDiagnosticsScreen(
                         status = diagnosticsStatus,
                         lastError = diagnosticsError,
+                        rtklibFileFormat = fileFormat,
+                        onRtklibFileFormatChange = { format ->
+                            runCatching { profileStore.saveRtklibFileFormat(format) }
+                                .onSuccess { fileFormat = format; refreshProfileUi() }
+                                .onFailure { Toast.makeText(context, "Could not save RTKLIB output format.", Toast.LENGTH_LONG).show() }
+                        },
                         onLevelChange = { level ->
                             diagnosticsStatus = diagnosticsStatus.copy(level = level, runtimeLoggingEnabled = level != DiagnosticLevel.MINIMAL)
                             diagnosticsSettings.level = level
@@ -5228,8 +5248,6 @@ private fun ProfileStores.profileEditorData(
                             EditableProfileOption(RtklibProfile.PRESET_TEMPORARY_BASE_STATIC_RTK, "Temporary-base static RTK"),
                         ),
                     ),
-                    EditableProfileField("outputNmea", "Write RTKLIB NMEA", profile.outputNmea.toString(), boolean = true),
-                    EditableProfileField("outputPos", "Write RTKLIB POS", profile.outputPos.toString(), boolean = true),
                     EditableProfileField("maxRoverQueueBytes", "Rover input queue bytes", profile.maxRoverQueueBytes.toString()),
                     EditableProfileField("maxCorrectionQueueBytes", "Correction input queue bytes", profile.maxCorrectionQueueBytes.toString()),
                     EditableProfileField(
@@ -5622,8 +5640,6 @@ private fun ProfileStores.saveProfileEditorData(
                         name = values.required("name"),
                         enabled = values.optional("enabled").toBooleanStrictOrFalse(),
                         preset = values.required("preset"),
-                        outputNmea = values.optional("outputNmea").toBooleanStrictOrFalse(),
-                        outputPos = values.optional("outputPos").toBooleanStrictOrFalse(),
                         maxRoverQueueBytes = values.optional("maxRoverQueueBytes")?.toIntOrNull()
                             ?: RtklibProfile.DEFAULT_MAX_ROVER_QUEUE_BYTES,
                         maxCorrectionQueueBytes = values.optional("maxCorrectionQueueBytes")?.toIntOrNull()
@@ -6249,6 +6265,7 @@ private fun buildValidatedDashboardStartIntent(
             workflowName = workflowId.workflowName(),
             currentWorkflowId = selectedWorkflowId,
             passwordLookup = NtripSecretStore(context)::getPassword,
+            rtklibFileFormat = profileStore.rtklibFileFormat(),
         )
     } catch (error: IllegalArgumentException) {
         showCannotStart(
@@ -7009,10 +7026,7 @@ private fun ProfileStores.plannedDashboardState(
                     state = "Configured",
                     routePlan = "validated when recording starts",
                     snapshotId = "rtklib-ex-2.5.0",
-                    outputs = listOfNotNull(
-                        "NMEA".takeIf { rtklibProfile.outputNmea },
-                        "POS".takeIf { rtklibProfile.outputPos },
-                    ).ifEmpty { listOf("no output") }.joinToString(" / "),
+                    outputs = rtklibFileFormat().label,
                 )
             },
         profiles = ProfilesCardState(
@@ -7385,15 +7399,7 @@ private fun RtklibProfile.profileRow(isSelected: Boolean = false): ProfileListRo
         isProtected = isProtected,
         hasLocalOverrides = false,
         isSelected = isSelected,
-        summary = if (enabled) {
-            buildList {
-                add(preset)
-                if (outputNmea) add("NMEA")
-                if (outputPos) add("POS")
-            }.joinToString(" · ")
-        } else {
-            "disabled"
-        },
+        summary = if (enabled) preset else "disabled",
     )
 
 private fun SolutionPolicyProfile.profileRow(isSelected: Boolean = false): ProfileListRow =

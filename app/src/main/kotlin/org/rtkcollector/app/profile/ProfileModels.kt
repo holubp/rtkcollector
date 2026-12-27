@@ -616,7 +616,6 @@ data class RtklibProfile(
         require(serverCycleMillis > 0) { "RTKLIB server cycle must be positive." }
         require(serverBufferBytes > 0) { "RTKLIB server buffer size must be positive." }
         require(solutionBufferBytes > 0) { "RTKLIB solution buffer size must be positive." }
-        require(!enabled || outputNmea || outputPos) { "Enabled RTKLIB profile must write NMEA or POS output." }
     }
 
     fun copyProfile(id: String, name: String): RtklibProfile =

@@ -18,8 +18,8 @@ class RtklibNativeBridge(
             solutionType = request.mode.name,
             receiverRxRaw = request.receiverRxRaw.toString(),
             correctionRtcm3 = request.correctionRtcm3.toString(),
-            outputNmea = request.outputNmea.toString(),
-            outputPos = request.outputPos.toString(),
+            outputNmea = if (request.writeNmea) request.outputNmea.toString() else "",
+            outputPos = if (request.writePos) request.outputPos.toString() else "",
             progress = request.progress,
         )
         return if (error.isNullOrBlank()) {
@@ -195,6 +195,8 @@ class RtklibNativeBridge(
             correctionRtcm3,
             outputNmea,
             outputPos,
+            outputNmea.isNotEmpty(),
+            outputPos.isNotEmpty(),
             progress,
         )
         override fun stop(handle: Long) = nativeRtklibStop(handle)
@@ -244,6 +246,8 @@ private external fun nativeRtklibPostprocess(
     correctionRtcm3: String,
     outputNmea: String,
     outputPos: String,
+    writeNmea: Boolean,
+    writePos: Boolean,
     progress: RtklibProgressListener?,
 ): String?
 private external fun nativeRtklibStop(handle: Long)

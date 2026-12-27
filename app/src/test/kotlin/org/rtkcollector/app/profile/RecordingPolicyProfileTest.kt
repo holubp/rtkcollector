@@ -97,16 +97,14 @@ class RecordingPolicyProfileTest {
     }
 
     @Test
-    fun `enabled rtklib profile requires at least one output`() {
-        assertThrows(IllegalArgumentException::class.java) {
-            RtklibProfile(
-                id = "rtklib",
-                name = "RTKLIB",
-                enabled = true,
-                outputNmea = false,
-                outputPos = false,
-            ).validate()
-        }
+    fun `obsolete format flags do not invalidate an enabled RTKLIB profile`() {
+        RtklibProfile(
+            id = "rtklib",
+            name = "RTKLIB",
+            enabled = true,
+            outputNmea = false,
+            outputPos = false,
+        ).validate()
     }
 
     @Test

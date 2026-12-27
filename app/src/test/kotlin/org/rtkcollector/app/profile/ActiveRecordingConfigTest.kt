@@ -329,7 +329,7 @@ class ActiveRecordingConfigTest {
     }
 
     @Test
-    fun `enabled rtklib profile adds configured output artifacts`() {
+    fun `global RTKLIB output format wins over both legacy profile flags`() {
         val config = ActiveRecordingConfig.resolve(
             settingsSet = recordingSet().copy(
                 workflowId = "rover-ntrip-rtklib",
@@ -346,12 +346,13 @@ class ActiveRecordingConfigTest {
                 id = "rtklib-rover",
                 name = "RTKLIB rover",
                 enabled = true,
-                outputNmea = true,
-                outputPos = false,
+                outputNmea = false,
+                outputPos = true,
             ),
             workflowName = "Rover + RTKLIB",
             workflowUsesNtrip = true,
             passwordLookup = { null },
+            rtklibFileFormat = org.rtkcollector.core.rtklib.RtklibFileFormat.NMEA_ONLY,
         )
 
         assertTrue(config.rtklib.enabled)

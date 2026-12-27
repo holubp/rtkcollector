@@ -44,6 +44,7 @@ import androidx.compose.ui.platform.LocalContext
 import org.rtkcollector.app.ui.common.ProfileSingleLineTextField
 import org.rtkcollector.app.settings.StopConfirmationSettings
 import org.rtkcollector.app.recording.StopConfirmationTiming
+import org.rtkcollector.core.rtklib.RtklibFileFormat
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,6 +58,8 @@ fun AppDiagnosticsScreen(
     onSharePerformanceLogs: () -> Unit,
     onDeleteLogs: () -> Unit,
     onBack: () -> Unit,
+    rtklibFileFormat: RtklibFileFormat = RtklibFileFormat.BOTH,
+    onRtklibFileFormatChange: (RtklibFileFormat) -> Unit = {},
 ) {
     var confirmDelete by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -87,6 +90,11 @@ fun AppDiagnosticsScreen(
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            DiagnosticsCard("RTKLIB") {
+                LogChoice("RTKLIB output format", rtklibFileFormat.label, RtklibFileFormat.entries.map { it.label }) { index ->
+                    onRtklibFileFormatChange(RtklibFileFormat.entries[index])
+                }
+            }
             DiagnosticsCard("Recording Stop confirmation") {
                 ProfileSingleLineTextField(delayText, { delayText = it },
                     label = "Stop confirmation delay (seconds, 1-60)",

@@ -1,5 +1,6 @@
 package org.rtkcollector.app.profile
 
+import org.rtkcollector.core.rtklib.RtklibFileFormat
 import org.rtkcollector.core.correction.DEFAULT_NTRIP_USER_AGENT
 import org.rtkcollector.app.base.AcceptedBaseCoordinate
 import org.rtkcollector.core.correction.NtripEndpointSecurityPolicy
@@ -126,6 +127,7 @@ data class ActiveRecordingConfig(
             workflowName: String,
             passwordLookup: (String) -> String?,
             currentWorkflowId: String? = null,
+            rtklibFileFormat: RtklibFileFormat = RtklibFileFormat.BOTH,
         ): ActiveRecordingConfig {
             require(!settingsSet.overrides.hasChanges) {
                 "Settings set contains legacy overlays; migrate them to owning profiles before starting."
@@ -150,6 +152,7 @@ data class ActiveRecordingConfig(
                 workflowUsesNtrip = setup.option(ActiveSetupOptionKey.NTRIP_MOUNTPOINT).applicable,
                 hasAcceptedBaseCoordinate = profiles.baseCoordinate != null,
                 passwordLookup = passwordLookup,
+                rtklibFileFormat = rtklibFileFormat,
             )
         }
 
@@ -169,6 +172,7 @@ data class ActiveRecordingConfig(
             hasAcceptedBaseCoordinate: Boolean = false,
             passwordLookup: (String) -> String?,
             baseCoordinates: List<AcceptedBaseCoordinate> = emptyList(),
+            rtklibFileFormat: RtklibFileFormat = RtklibFileFormat.BOTH,
         ): ActiveRecordingConfig {
             val expectedNtrip = settingsSet.workflowId in setOf(WORKFLOW_ROVER_NTRIP, WORKFLOW_ROVER_RTKLIB,
                 WORKFLOW_ROVER_NTRIP_RTKLIB, WORKFLOW_BASE_CALIBRATION)
@@ -183,7 +187,7 @@ data class ActiveRecordingConfig(
                 ntripCasterUploadProfiles = listOfNotNull(ntripCasterUploadProfile), rtklibProfiles = listOfNotNull(rtklibProfile),
                 solutionPolicyProfiles = listOfNotNull(solutionPolicyProfile), recordingOutputProfiles = listOf(recordingPolicyProfile),
                 storageProfiles = listOf(storageProfile), baseCoordinates = baseCoordinates,
-            ), workflowName, passwordLookup, currentWorkflowId = settingsSet.workflowId)
+            ), workflowName, passwordLookup, currentWorkflowId = settingsSet.workflowId, rtklibFileFormat = rtklibFileFormat)
         }
 
         private fun fromResolvedProfiles(
@@ -201,6 +205,7 @@ data class ActiveRecordingConfig(
             workflowUsesNtrip: Boolean,
             hasAcceptedBaseCoordinate: Boolean,
             passwordLookup: (String) -> String?,
+            rtklibFileFormat: RtklibFileFormat,
         ): ActiveRecordingConfig {
             val profileBaud = usbBaudProfile.profileBaud
             val serialBaud = usbBaudProfile.serialBaud
@@ -263,8 +268,8 @@ data class ActiveRecordingConfig(
                 commands = resolvedInitCommands + baudSwitchCommands + resolvedModeCommands,
                 ntripEnabled = workflowUsesNtrip,
                 ntripConfigured = ntrip.isConfigured,
-                outputNmea = effectiveRtklibProfile?.outputNmea ?: false,
-                outputPos = effectiveRtklibProfile?.outputPos ?: false,
+                outputNmea = rtklibEnabled && rtklibFileFormat.nmea,
+                outputPos = rtklibEnabled && rtklibFileFormat.pos,
             )
             val rtklib = ActiveRtklibConfig(
                 enabled = rtklibEnabled,
@@ -274,8 +279,8 @@ data class ActiveRecordingConfig(
                 routePlan = rtklibValidation.routePlan,
                 validationSummary = rtklibValidation.validationSummary,
                 validationErrors = rtklibValidation.errors,
-                outputNmea = effectiveRtklibProfile?.outputNmea ?: false,
-                outputPos = effectiveRtklibProfile?.outputPos ?: false,
+                outputNmea = rtklibEnabled && rtklibFileFormat.nmea,
+                outputPos = rtklibEnabled && rtklibFileFormat.pos,
                 maxRoverQueueBytes = effectiveRtklibProfile?.maxRoverQueueBytes ?: RtklibProfile.DEFAULT_MAX_ROVER_QUEUE_BYTES,
                 maxCorrectionQueueBytes = effectiveRtklibProfile?.maxCorrectionQueueBytes
                     ?: RtklibProfile.DEFAULT_MAX_CORRECTION_QUEUE_BYTES,

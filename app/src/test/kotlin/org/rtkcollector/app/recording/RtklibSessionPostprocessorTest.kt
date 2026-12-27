@@ -9,12 +9,72 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.rtkcollector.app.testing.TestFiles
+import org.rtkcollector.core.rtklib.RtklibFileFormat
 import org.rtkcollector.core.rtklib.RtklibPostprocessBackend
 import org.rtkcollector.core.rtklib.RtklibPostprocessMode
 import org.rtkcollector.core.rtklib.RtklibPostprocessRequest
 import org.rtkcollector.core.rtklib.RtklibPostprocessResult
 
 class RtklibSessionPostprocessorTest {
+    @Test
+    fun `publish only owned formats for both rover families and both replay modes`() {
+        for (isUm980 in listOf(false, true)) {
+            for ((mode, suffix) in listOf(
+                RtklibPostprocessMode.FORWARD to "forward",
+                RtklibPostprocessMode.FORWARD_BACKWARD to "combined",
+            )) for (format in RtklibFileFormat.entries) {
+                val session = ubloxRtklibSession()
+                try {
+                    if (isUm980) {
+                        TestFiles.writeString(session.resolve("session.json"),
+                            """{"receiverDriverId":"um980-n4","rtklibRoutePlan":"rover=input_unicore(UNICORE_OBSVMB)"}""")
+                    }
+                    val nmea = TestFiles.writeString(session.resolve("rtklib-postprocessed-$suffix.nmea"), "old NMEA")
+                    val pos = TestFiles.writeString(session.resolve("rtklib-postprocessed-$suffix.pos"), "old POS")
+                    val backend = object : RtklibPostprocessBackend {
+                        override fun postprocess(request: RtklibPostprocessRequest): RtklibPostprocessResult {
+                            assertEquals(format.nmea, request.writeNmea)
+                            assertEquals(format.pos, request.writePos)
+                            if (request.writeNmea) TestFiles.writeString(request.outputNmea, "new NMEA")
+                            if (request.writePos) TestFiles.writeString(request.outputPos, "new POS")
+                            return RtklibPostprocessResult.success()
+                        }
+                    }
+                    val outcome = RtklibSessionPostprocessor.postprocessFilesystemSession(session, mode, backend, format)
+                    assertTrue(outcome.success, outcome.message)
+                    assertEquals(if (format.nmea) "new NMEA" else "old NMEA", TestFiles.readString(nmea))
+                    assertEquals(if (format.pos) "new POS" else "old POS", TestFiles.readString(pos))
+                    assertFalse(Files.list(session).use { paths ->
+                        paths.anyMatch { it.fileName.toString().let { name ->
+                            name.endsWith(".tmp") || name.endsWith(".bak") || name.startsWith(".rtklib-private-")
+                        } }
+                    })
+                } finally {
+                    session.toFile().deleteRecursively()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `cancel before publication preserves selected and unselected prior outputs`() {
+        val session = ubloxRtklibSession()
+        try {
+            val nmea = TestFiles.writeString(session.resolve("rtklib-postprocessed-forward.nmea"), "old NMEA")
+            val pos = TestFiles.writeString(session.resolve("rtklib-postprocessed-forward.pos"), "old POS")
+            val outcome = RtklibSessionPostprocessor.postprocessFilesystemSession(
+                session, RtklibPostprocessMode.FORWARD, CapturingPostprocessBackend(), RtklibFileFormat.NMEA_ONLY,
+            ) { phase, _ -> if (phase == "Saving outputs") Thread.currentThread().interrupt() }
+            assertFalse(outcome.success)
+            assertEquals("old NMEA", TestFiles.readString(nmea))
+            assertEquals("old POS", TestFiles.readString(pos))
+        } finally {
+            Thread.interrupted()
+            session.toFile().deleteRecursively()
+        }
+    }
+
+
     @Test
     fun `reports phases inside one replay without depending on the observer`() {
         val session = ubloxRtklibSession()

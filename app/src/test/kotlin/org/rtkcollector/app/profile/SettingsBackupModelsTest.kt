@@ -121,7 +121,7 @@ class SettingsBackupModelsTest {
             migrationRecovery = mapOf(
                 "settings" to LegacyMigrationRecovery(legacySet, setOf(MigrationReviewReason.CASTER_LINEAGE)),
             ),
-        )
+        ).copy(formatVersion = 2)
 
         val parsed = SettingsBackupFile.fromJson(backup.toJson())
 

@@ -192,6 +192,7 @@ private fun observation(frame: Rtcm3Frame): Observation? = runCatching {
     if (cells.isEmpty()) return null
     val highResolution = kind >= 6
     val hasRate = kind == 5 || kind == 7
+    // Field blocks match the pinned RTKLIB-EX decode_msm4 through decode_msm7 layouts.
     val rough = List(satellites) { bits.unsigned(8) }
     if (hasRate) bits.skip(4 * satellites)
     bits.skip(10 * satellites)

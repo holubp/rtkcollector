@@ -25,8 +25,11 @@ separate gates. No RC20 release is authorized by design approval.
 
 Development is on `codex/rc20-implementation`. The
 [solver-boundary native checks](https://github.com/holubp/rtkcollector/actions/runs/52166388985)
-passed at `58644bd` (37 tests). The full Kotlin and later task checkpoints
-must be checked separately. No hardware run or final safety review is claimed.
+passed at `58644bd` (37 tests), as did the Kotlin job including both JVM
+variants. Dashboard/Mock GPS, portable v3 settings and format-aware replay
+are under integration. The independent correction transport and probe
+fixtures have passed focused hosted checks; cache, owner and service wiring
+are not complete. No hardware run or final safety review is claimed.
 
 ## Manual NTRIP switching (RC20)
 

@@ -28,6 +28,7 @@ import org.rtkcollector.core.rtklib.RtklibPostprocessMode
 import org.rtkcollector.core.rtklib.RtklibPostprocessRequest
 import org.rtkcollector.core.rtklib.RtklibProgressListener
 import org.rtkcollector.core.rtklib.RtklibPostprocessResult
+import org.rtkcollector.core.rtklib.RtklibFileFormat
 import org.rtkcollector.core.rtklib.RtklibPreset
 import org.rtkcollector.core.session.SessionArtifactFile
 
@@ -43,9 +44,18 @@ object RtklibSessionPostprocessor {
         mode: RtklibPostprocessMode,
         backend: RtklibPostprocessBackend,
         onProgress: ((String, Int?) -> Unit)? = null,
+    ): RtklibPostprocessResult = postprocessFilesystemSession(sessionDirectory, mode, backend, RtklibFileFormat.BOTH, onProgress)
+
+    @Synchronized
+    fun postprocessFilesystemSession(
+        sessionDirectory: Path,
+        mode: RtklibPostprocessMode,
+        backend: RtklibPostprocessBackend,
+        format: RtklibFileFormat,
+        onProgress: ((String, Int?) -> Unit)? = null,
     ): RtklibPostprocessResult = try {
         ActiveRecordingSessionRegistry.withDestructiveOperation(sessionDirectory.toString(), "regenerate RTKLIB for") {
-            postprocessLocked(sessionDirectory, mode, backend, onProgress)
+            postprocessLocked(sessionDirectory, mode, backend, format, onProgress)
         }
     } catch (error: IllegalArgumentException) {
         RtklibPostprocessResult.failed(error.message ?: "Session is not available for replay.")
@@ -55,6 +65,7 @@ object RtklibSessionPostprocessor {
         sessionDirectory: Path,
         mode: RtklibPostprocessMode,
         backend: RtklibPostprocessBackend,
+        format: RtklibFileFormat,
         onProgress: ((String, Int?) -> Unit)?,
     ): RtklibPostprocessResult {
         fun report(phase: String, percent: Int? = null) {
@@ -91,6 +102,12 @@ object RtklibSessionPostprocessor {
             return RtklibPostprocessResult.failed("Screened replay requires a completed UM980 kinematic rover session.")
         }
         val outputs = linkedMapOf<Path, Path?>()
+        val scratch = mutableListOf<Path>()
+        fun scratchOutput(suffix: String): Path =
+            Files.createTempFile(sessionDirectory, ".rtklib-private-", suffix).also { scratch.add(it) }
+        fun requireNotCancelled() {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException("RTKLIB regeneration cancelled.")
+        }
         fun stage(target: Path): Path {
             val tmp = target.resolveSibling("${target.fileName}.tmp")
             Files.deleteIfExists(tmp)
@@ -98,8 +115,9 @@ object RtklibSessionPostprocessor {
             return tmp
         }
         try {
-            val temporaryNmea = stage(outputNmea)
-            val temporaryPos = stage(outputPos)
+            requireNotCancelled()
+            val temporaryNmea = if (format.nmea) stage(outputNmea) else scratchOutput(".nmea")
+            val temporaryPos = if (format.pos) stage(outputPos) else scratchOutput(".pos")
             val result = backend.postprocess(
                 RtklibPostprocessRequest(
                     preset = metadata.preset,
@@ -110,47 +128,53 @@ object RtklibSessionPostprocessor {
                     correctionRtcm3 = correctionRtcm3,
                     outputNmea = temporaryNmea,
                     outputPos = temporaryPos,
+                    writeNmea = format.nmea,
+                    writePos = format.pos || screened,
                     progress = if (onProgress == null) null else RtklibProgressListener { stage, value ->
                         stages.getOrNull(stage)?.let { report(it, value.takeIf { it in 0..100 }) }
                     },
                 ),
             )
+            requireNotCancelled()
             if (!result.success) return result
-            check(Files.isRegularFile(temporaryNmea) && Files.size(temporaryNmea) > 0) {
+            check(!format.nmea || (Files.isRegularFile(temporaryNmea) && Files.size(temporaryNmea) > 0)) {
                 "RTKLIB postprocess produced no NMEA output."
             }
-            check(Files.isRegularFile(temporaryPos) && Files.size(temporaryPos) > 0) {
+            check(!(format.pos || screened) || (Files.isRegularFile(temporaryPos) && Files.size(temporaryPos) > 0)) {
                 "RTKLIB postprocess produced no POS output."
             }
             if (!screened) {
                 report("Saving outputs")
+                requireNotCancelled()
                 return publishOutputs(outputs)
             }
 
             report("Screening positions")
             val pos = sessionDirectory.resolve(SessionArtifactFile.UM980_SCREENED_POS.fileName)
             val gpx = sessionDirectory.resolve(SessionArtifactFile.UM980_SCREENED_GPX.fileName)
+            val screenedPos = if (format.pos) stage(pos) else scratchOutput(".pos")
             val count = Um980TrackScreen.write(
                 temporaryPos,
                 sessionDirectory,
-                stage(pos),
+                screenedPos,
                 stage(gpx),
                 stage(sessionDirectory.resolve(SessionArtifactFile.UM980_SCREEN_DECISIONS.fileName)),
             )
             if (count == 0L) {
                 // A successful empty run must retire tracks from earlier runs.
-                for (target in listOf(pos, gpx)) {
+                for (target in if (format.pos) listOf(pos, gpx) else listOf(gpx)) {
                     Files.deleteIfExists(outputs.getValue(target)!!)
                     outputs[target] = null
                 }
             }
             report("Saving outputs")
+            requireNotCancelled()
             val published = publishOutputs(outputs)
             return if (published.success) published.copy(screenedPoints = count) else published
         } catch (error: Throwable) {
             return RtklibPostprocessResult.failed(error.message ?: "RTKLIB postprocess failed.")
         } finally {
-            outputs.values.filterNotNull().forEach { runCatching { Files.deleteIfExists(it) } }
+            (outputs.values.filterNotNull() + scratch).forEach { runCatching { Files.deleteIfExists(it) } }
         }
     }
 
@@ -191,7 +215,7 @@ object RtklibSessionPostprocessor {
             return RtklibPostprocessResult.failed((error.message ?: "RTKLIB output publication failed.") + recovery)
         }
         backups.values.forEach { runCatching { fileOperations.deleteIfExists(it) } }
-        return RtklibPostprocessResult.success()
+        return RtklibPostprocessResult.success().copy(publishedFiles = published.map { it.fileName.toString() })
     }
 
     private fun sessionMetadata(sessionDirectory: Path): Result<SessionRtklibMetadata> = runCatching {

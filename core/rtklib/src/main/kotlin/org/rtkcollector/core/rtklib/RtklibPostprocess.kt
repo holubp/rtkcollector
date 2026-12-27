@@ -24,12 +24,15 @@ data class RtklibPostprocessRequest(
     val outputNmea: Path,
     val outputPos: Path,
     val progress: RtklibProgressListener? = null,
+    val writeNmea: Boolean = true,
+    val writePos: Boolean = true,
 ) {
     init {
         require(roverFormat.isNotBlank()) { "RTKLIB postprocess rover format is required." }
         require(frequencyCount in 1..3) { "RTKLIB postprocess frequency count must be 1, 2 or 3." }
+        require(writeNmea || writePos) { "At least one RTKLIB output must be requested." }
         if (mode == RtklibPostprocessMode.UM980_SCREENED) {
-            require(preset == RtklibPreset.ROVER_KINEMATIC_RTK && frequencyCount == 3 &&
+            require(writePos && preset == RtklibPreset.ROVER_KINEMATIC_RTK && frequencyCount == 3 &&
                 roverFormat in setOf("UNICORE_OBSVMB", "UNICORE_OBSVMCMPB")) {
                 "Screened replay requires UM980 kinematic rover observations."
             }
@@ -41,6 +44,7 @@ data class RtklibPostprocessResult(
     val success: Boolean,
     val message: String? = null,
     val screenedPoints: Long? = null,
+    val publishedFiles: List<String> = emptyList(),
 ) {
     companion object {
         fun success(): RtklibPostprocessResult = RtklibPostprocessResult(success = true)

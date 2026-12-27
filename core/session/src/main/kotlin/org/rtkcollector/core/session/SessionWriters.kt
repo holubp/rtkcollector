@@ -345,6 +345,10 @@ fun exportSessionMetadata(metadata: SessionMetadata): String {
         appendJsonField("rtklibValidationSummary", metadata.rtklibValidationSummary)
         appendJsonField("rtklibOutputNmea", metadata.rtklibOutputNmea)
         appendJsonField("rtklibOutputPos", metadata.rtklibOutputPos)
+        if (metadata.rtklibEnabled) {
+            appendJsonField("rtklibSolutionTimeScale", "UTC")
+            if (metadata.rtklibOutputPos) appendJsonField("rtklibPosTimeScale", "GPST")
+        }
         appendJsonField("rtklibFrequencyCount", metadata.rtklibFrequencyCount)
         appendJsonField("rtklibServerCycleMillis", metadata.rtklibServerCycleMillis)
         appendJsonField("rtklibServerBufferBytes", metadata.rtklibServerBufferBytes)

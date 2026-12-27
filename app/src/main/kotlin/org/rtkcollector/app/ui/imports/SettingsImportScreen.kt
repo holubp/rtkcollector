@@ -105,6 +105,8 @@ private fun Summary(summary: SettingsImportSummary) {
         Text("Selected settings: ${summary.selectedSettingsSetId ?: "n/a"}")
         Text("Selected workflow: ${summary.selectedWorkflowId ?: "n/a"}")
         Text("Last mountpoint: ${summary.lastActiveNtripMountpointProfileId ?: "n/a"}")
+        Text("RTKLIB output format: ${summary.rtklibFileFormat?.label ?: "Keep current"}")
+        Text("Custom display orders: ${summary.orderedFamilyCount?.toString() ?: "Keep current"}")
     }
 }
 

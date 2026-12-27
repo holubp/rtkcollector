@@ -12,9 +12,24 @@ import kotlin.test.assertTrue
 
 class SettingsImportModelsTest {
     @Test
+    fun `restore leaves omitted families and unrepresented workflow slots alone`() {
+        val input = sampleBackup(false).copy(
+            includedProfileFamilies = SettingsBackupProfileFamily.entries.toSet() - SettingsBackupProfileFamily.RTKLIB,
+            selectedWorkflowId = "plain-rover",
+            displayOrders = mapOf(DisplayFamily.WORKFLOW to listOf("rover-ntrip", "plain-rover", "fixed-base")),
+        )
+        val prior = listOf("plain-rover", "fixed-base", "rover-ntrip", "rover-rtklib", "base-calibration", "rover-ntrip-rtklib")
+        val local = mapOf(DisplayFamily.WORKFLOW to prior, DisplayFamily.RTKLIB to listOf("local-solver"))
+        val withOrder = input.ordersAfterRestore(local, listOf("settings"))
+        assertEquals(listOf("rover-ntrip", "fixed-base", "plain-rover") + prior.drop(3), withOrder[DisplayFamily.WORKFLOW])
+        assertEquals(local[DisplayFamily.RTKLIB], withOrder[DisplayFamily.RTKLIB])
+        val omitted = input.copy(displayOrders = null).ordersAfterRestore(local, listOf("settings"))
+        assertEquals(local, omitted)
+    }
+
+    @Test
     fun `v3 preview accepts preferences and remaps only caster order references`() {
-        val source = sampleBackup(false).toJson()
-            .put("formatVersion", 3)
+        val source = sampleBackup(false).copy(formatVersion = 3).toJson()
             .put("rtklibFileFormat", "POS_ONLY")
             .put("displayOrders", JSONObject()
                 .put("NTRIP_CASTER", JSONArray(listOf("caster", "deleted")))
@@ -33,7 +48,7 @@ class SettingsImportModelsTest {
 
     @Test
     fun `v3 rejects malformed display orders before restore`() {
-        val source = sampleBackup(false).toJson().put("formatVersion", 3).put("rtklibFileFormat", "BOTH")
+        val source = sampleBackup(false).copy(formatVersion = 3).toJson().put("rtklibFileFormat", "BOTH")
         source.put("displayOrders", JSONObject())
         assertTrue(validateSettingsImportJson(source.toString()) is SettingsImportValidationResult.Valid)
         for (invalid in listOf(

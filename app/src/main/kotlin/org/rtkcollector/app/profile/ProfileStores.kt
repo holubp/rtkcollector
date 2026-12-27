@@ -3,6 +3,7 @@ package org.rtkcollector.app.profile
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import org.rtkcollector.core.rtklib.RtklibFileFormat
 import org.rtkcollector.receiver.ublox.UbloxM8tProfiles
 import org.rtkcollector.app.secrets.NtripSecretStore
 import org.rtkcollector.app.secrets.StoredNtripPassword
@@ -41,6 +42,21 @@ class ProfileStores(context: Context) {
     fun requireConfigurationRecovered() = synchronized(CONFIGURATION_LOCK) {
         if (journal.requireRecovered()) transientSelections.invalidate(preferences)
     }
+
+    fun rtklibFileFormat(): RtklibFileFormat = withRecoveredConfiguration {
+        preferences.getString(RTKLIB_FILE_FORMAT_KEY, null)?.let(RtklibFileFormat::valueOf) ?: RtklibFileFormat.BOTH
+    }
+
+    fun saveRtklibFileFormat(value: RtklibFileFormat) = withRecoveredConfiguration {
+        journal.publish(mapOf(RTKLIB_FILE_FORMAT_KEY to value.name)) {}
+    }
+
+    fun displayOrders(): Map<DisplayFamily, List<String>> = withRecoveredConfiguration {
+        readDisplayOrders()
+    }
+
+    private fun readDisplayOrders(): Map<DisplayFamily, List<String>> =
+        JSONObject(preferences.getString(DISPLAY_ORDERS_KEY, null) ?: "{}").readDisplayOrders()
 
     /** Call once while idle before normal startup reads or recording Start. */
     fun prepareIdleConfiguration(): ConfigurationReadiness = synchronized(CONFIGURATION_LOCK) {
@@ -636,7 +652,13 @@ class ProfileStores(context: Context) {
             exportedAtEpochMillis = exportedAtEpochMillis,
             activeSetupSelections = readActiveSelections(),
             migrationRecovery = readMigrationRecovery(),
-        ).withPasswordExport(options, passwordExport)
+            rtklibFileFormat = rtklibFileFormat(),
+        ).let { backup ->
+            backup.copy(displayOrders = readDisplayOrders().mapValues { (family, order) ->
+                val live = backup.representedIds(family).toSet()
+                order.filter(live::contains)
+            })
+        }.withPasswordExport(options, passwordExport)
     }
 
     private fun publishImportedSettings(
@@ -698,6 +720,9 @@ class ProfileStores(context: Context) {
 
         val changes = linkedMapOf<String, String?>().apply {
             putAll(values)
+            backup.rtklibFileFormat?.let { put(RTKLIB_FILE_FORMAT_KEY, it.name) }
+            put(DISPLAY_ORDERS_KEY, backup.ordersAfterRestore(readDisplayOrders(), settingsSets.map { it.id })
+                .displayOrdersJson().toString())
             put("activeSetupSelections", activeSelectionsJson(backup.activeSetupSelections))
             put("migrationRecovery", migrationRecoveryJson(backup.migrationRecovery))
             put("profileOwnershipMigrationVersion", "1")
@@ -837,6 +862,7 @@ class ProfileStores(context: Context) {
             storedSettingsSets(), preferences.getString("selectedSettingsSetId", null),
             preferences.getString("selectedWorkflowId", null), preferences.getString("lastActiveNtripMountpointProfileId", null),
             emptyMap(), SettingsSetExportOptions(), activeSetupSelections = readActiveSelections(), migrationRecovery = readMigrationRecovery(),
+            rtklibFileFormat = rtklibFileFormat(), displayOrders = readDisplayOrders(),
         )
         if (!retainOriginal) return backup
         val original = backup.toJson()

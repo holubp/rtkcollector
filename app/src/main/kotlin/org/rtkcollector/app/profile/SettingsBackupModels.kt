@@ -2,6 +2,7 @@ package org.rtkcollector.app.profile
 
 import org.json.JSONArray
 import org.json.JSONObject
+import org.rtkcollector.core.rtklib.RtklibFileFormat
 import org.rtkcollector.app.profile.ActiveSetupResolver.defaultOptionValues
 
 enum class SettingsBackupProfileFamily(val jsonKey: String) {
@@ -141,6 +142,8 @@ data class SettingsBackupFile(
     val includedProfileFamilies: Set<SettingsBackupProfileFamily> = SettingsBackupProfileFamily.entries.toSet(),
     /** Never serialized or printed. Publication must retain this in private encrypted storage first. */
     val privateRecoveryInput: PrivateRecoveryInput? = null,
+    val rtklibFileFormat: RtklibFileFormat? = null,
+    val displayOrders: Map<DisplayFamily, List<String>>? = null,
 ) {
     override fun toString(): String = "SettingsBackupFile(formatVersion=$formatVersion, contents=redacted)"
 
@@ -191,10 +194,14 @@ data class SettingsBackupFile(
                     },
                 )
             }
+            if (formatVersion >= 3) {
+                rtklibFileFormat?.let { json.put("rtklibFileFormat", it.name) }
+                displayOrders?.let { json.put("displayOrders", it.displayOrdersJson()) }
+            }
         }
 
     companion object {
-        const val CURRENT_FORMAT_VERSION = 2
+        const val CURRENT_FORMAT_VERSION = 3
 
         fun fromProfiles(
             commandProfiles: List<CommandProfile>,
@@ -215,6 +222,8 @@ data class SettingsBackupFile(
             exportedAtEpochMillis: Long = System.currentTimeMillis(),
             activeSetupSelections: Map<String, ActiveSetupSelections> = emptyMap(),
             migrationRecovery: Map<String, LegacyMigrationRecovery> = emptyMap(),
+            rtklibFileFormat: RtklibFileFormat = RtklibFileFormat.BOTH,
+            displayOrders: Map<DisplayFamily, List<String>> = emptyMap(),
         ): SettingsBackupFile =
             SettingsBackupFile(
                 formatVersion = CURRENT_FORMAT_VERSION,
@@ -235,6 +244,8 @@ data class SettingsBackupFile(
                 plaintextPasswordsBySecretId = emptyMap(),
                 activeSetupSelections = activeSetupSelections,
                 migrationRecovery = migrationRecovery,
+                rtklibFileFormat = rtklibFileFormat,
+                displayOrders = displayOrders,
             ).let { backup ->
                 backup.copy(
                     plaintextPasswordsBySecretId = if (options.includePlaintextPasswords) {
@@ -311,6 +322,12 @@ data class SettingsBackupFile(
                     // Presence is authoritative; metadata cannot turn an array into an omission.
                     json.has(family.jsonKey)
                 },
+                rtklibFileFormat = if (formatVersion >= 3 && json.has("rtklibFileFormat")) {
+                    RtklibFileFormat.valueOf(json.getString("rtklibFileFormat"))
+                } else null,
+                displayOrders = if (formatVersion >= 3 && json.has("displayOrders")) {
+                    json.getJSONObject("displayOrders").readDisplayOrders()
+                } else null,
             ).let { retainPrivateLegacyInput(it, json) }
         }
     }

@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.net.Uri
 import org.json.JSONException
 import org.json.JSONObject
+import org.rtkcollector.core.rtklib.RtklibFileFormat
 import java.util.UUID
 
 const val MAX_SETTINGS_IMPORT_BYTES: Int = 2 * 1024 * 1024
@@ -47,6 +48,8 @@ data class SettingsImportSummary(
     val containsPlaintextPasswords: Boolean,
     val safTreeUriReselectionCount: Int = 0,
     val omittedProfileFamilies: List<String> = emptyList(),
+    val rtklibFileFormat: RtklibFileFormat? = null,
+    val orderedFamilyCount: Int? = null,
 )
 
 data class SettingsBackupImportPlan(
@@ -241,6 +244,8 @@ fun validateSettingsImportJson(text: String): SettingsImportValidationResult {
             omittedProfileFamilies = SettingsBackupProfileFamily.entries
                 .filterNot(backup.includedProfileFamilies::contains)
                 .map(SettingsBackupProfileFamily::jsonKey),
+            rtklibFileFormat = backup.rtklibFileFormat,
+            orderedFamilyCount = backup.displayOrders?.size,
         ),
     )
 }
@@ -618,7 +623,7 @@ private fun remapImportedNtripGraph(
         )
     }
 
-    return backup.copy(
+    val remapped = backup.copy(
         ntripCasterProfiles = casterProfiles,
         ntripCasterUploadProfiles = uploadProfiles,
         ntripMountpointProfiles = mountpointProfiles,
@@ -629,6 +634,17 @@ private fun remapImportedNtripGraph(
             casterProfiles.any { it.secretId == secret } || uploadProfiles.any { it.secretId == secret }
         },
     )
+    return remapped.copy(displayOrders = backup.displayOrders?.mapNotNull { (family, ids) ->
+        if (family.profileFamily?.let { it !in backup.includedProfileFamilies } == true) return@mapNotNull null
+        val remap = when (family) {
+            DisplayFamily.NTRIP_CASTER -> casterIdMap
+            DisplayFamily.NTRIP_CASTER_UPLOAD -> uploadIdMap
+            else -> emptyMap()
+        }
+        val live = if (family == DisplayFamily.WORKFLOW) remapped.representedWorkflowIds()
+            else remapped.representedIds(family).toSet()
+        family to ids.map { remap[it] ?: it }.filter(live::contains)
+    }?.toMap())
 }
 
 private class FreshSettingsImportIds(

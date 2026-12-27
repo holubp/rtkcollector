@@ -4552,6 +4552,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val satelliteMonitor = satelliteMonitorBroadcastPayload()
         val setup = publication.setup
         val mockStatus = publication.mock
+        val discoveryRover = if (state.running && activeSessionMetadata?.mode == SessionMode.ROVER &&
+            setup?.sessionId == activeSetupSessionId && !usbRecoveryNeeded.get()) {
+            BestSolutionSelector.select(solutionCandidates.values, System.currentTimeMillis(), policy = screenSolutionPolicy)
+                ?.takeIf { it.isFresh && it.ageMillis >= 0L && it.fixClass != FixClass.NONE }
+        } else null
         val intent =
             Intent(ACTION_STATE).apply {
                 setPackage(packageName)
@@ -4560,6 +4565,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 putExtra(EXTRA_STATE_PUBLICATION_SEQUENCE, publication.sequence)
                 putExtra(EXTRA_STATE_SETUP_SESSION_ID, setup?.sessionId)
                 putExtra(EXTRA_STATE_SETUP_REVISION, setup?.revision ?: -1L)
+                discoveryRover?.let {
+                    putExtra(EXTRA_STATE_DISCOVERY_ROVER_LAT, it.latDeg)
+                    putExtra(EXTRA_STATE_DISCOVERY_ROVER_LON, it.lonDeg)
+                    putExtra(EXTRA_STATE_DISCOVERY_ROVER_RECEIPT, SystemClock.elapsedRealtime() - it.ageMillis)
+                }
                 putExtra(EXTRA_STATE_SETUP_REQUEST_ID, publication.receipt?.requestId)
                 putExtra(EXTRA_STATE_SETUP_ACCEPTED, publication.receipt?.accepted ?: false)
                 putExtra(EXTRA_STATE_SETUP_MESSAGE, publication.receipt?.message)
@@ -5763,6 +5773,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         const val EXTRA_STATE_SESSION_TOTAL_BYTES = "sessionTotalBytes"
         const val EXTRA_STATE_NTRIP = "ntripState"
         const val EXTRA_STATE_NTRIP_SWITCH_MESSAGE = "ntripSwitchMessage"
+        const val EXTRA_STATE_DISCOVERY_ROVER_LAT = "discoveryRoverLat"
+        const val EXTRA_STATE_DISCOVERY_ROVER_LON = "discoveryRoverLon"
+        const val EXTRA_STATE_DISCOVERY_ROVER_RECEIPT = "discoveryRoverReceiptElapsed"
         const val EXTRA_STATE_NTRIP_TRANSPORT_MODE = "ntripTransportMode"
         const val EXTRA_STATE_UPLOAD_TRANSPORT_MODE = "uploadTransportMode"
         const val EXTRA_STATE_NTRIP_URL = "ntripUrl"

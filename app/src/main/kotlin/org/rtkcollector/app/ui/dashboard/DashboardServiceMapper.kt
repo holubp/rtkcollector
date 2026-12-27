@@ -185,6 +185,11 @@ fun dashboardStateFromRecordingIntent(intent: Intent): DashboardState {
             errorSeverity = errorSeverity,
         ).copy(
             receiverBusy = receiverBusy,
+            discoveryRoverSession = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_SETUP_SESSION_ID),
+            discoveryRoverLat = finiteDoubleExtra(intent, RecordingForegroundService.EXTRA_STATE_DISCOVERY_ROVER_LAT),
+            discoveryRoverLon = finiteDoubleExtra(intent, RecordingForegroundService.EXTRA_STATE_DISCOVERY_ROVER_LON),
+            discoveryRoverReceiptMs = intent.getLongExtra(RecordingForegroundService.EXTRA_STATE_DISCOVERY_ROVER_RECEIPT, -1L)
+                .takeIf { it >= 0L },
             solutionOnlyStorage = solutionOnly,
             solutionSavingFailed = intent.getBooleanExtra(RecordingForegroundService.EXTRA_STATE_SOLUTION_SAVING_FAILED, false),
             failedSolutionFiles = intent.getStringArrayExtra(RecordingForegroundService.EXTRA_STATE_FAILED_SOLUTION_FILES)

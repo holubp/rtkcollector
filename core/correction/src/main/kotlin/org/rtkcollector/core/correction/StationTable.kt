@@ -16,6 +16,7 @@ data class StationRow(
     val service: StationService,
     val gga: StationGga,
     val isRtcm3: Boolean,
+    val rtcmVersion: String? = null,
 ) {
     val canRank: Boolean
         get() = service == StationService.PHYSICAL && gga == StationGga.NOT_REQUIRED &&
@@ -23,6 +24,7 @@ data class StationRow(
 }
 
 private val rtcm3Format = Regex("""RTCM\s*3(?:\.\d+)?(?:\s.*)?""", RegexOption.IGNORE_CASE)
+private val advertisedRtcmVersion = Regex("""^RTCM\s*(3(?:\.\d{1,2})?)(?:\s|$)""", RegexOption.IGNORE_CASE)
 private val labelledService = Regex("""^(VRS|NEAR)(?:$|[^A-Z]|RTCM)""")
 private val systemToken = Regex("[A-Z0-9]{1,12}")
 
@@ -62,6 +64,7 @@ internal fun parseStationRows(text: String): List<StationRow> {
                 else -> StationGga.UNKNOWN
             },
             isRtcm3 = rtcm3Format.matches(fields[3].trim()),
+            rtcmVersion = advertisedRtcmVersion.find(fields[3].trim())?.groupValues?.get(1),
         )
     }
     return stations.values.toList()

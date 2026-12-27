@@ -95,6 +95,7 @@ private fun StationRow.toCacheJson(ownerId: String): JSONObject {
         .put("lat", latitudeDeg ?: JSONObject.NULL).put("lon", longitudeDeg ?: JSONObject.NULL)
         .put("systems", JSONArray(systems.filter { it.matches(Regex("[A-Z0-9]{1,12}")) }.distinct().take(16)))
         .put("service", service.name).put("gga", gga.name).put("rtcm3", isRtcm3)
+        .put("rtcmVersion", rtcmVersion?.takeIf { it.matches(Regex("3(?:\\.\\d{1,2})?")) } ?: JSONObject.NULL)
 }
 
 private fun JSONObject.stationRow(ownerId: String): StationRow {
@@ -106,7 +107,8 @@ private fun JSONObject.stationRow(ownerId: String): StationRow {
     return StationRow(name, getString("locality").safeStationLabel(), getString("country").safeStationLabel(),
         lat.takeIf { lon != null }, lon.takeIf { lat != null },
         List(minOf(16, systems.length())) { systems.getString(it) }.filter { it.matches(Regex("[A-Z0-9]{1,12}")) },
-        StationService.valueOf(getString("service")), StationGga.valueOf(getString("gga")), getBoolean("rtcm3"))
+        StationService.valueOf(getString("service")), StationGga.valueOf(getString("gga")), getBoolean("rtcm3"),
+        optString("rtcmVersion").takeIf { it.matches(Regex("3(?:\\.\\d{1,2})?")) })
 }
 
 private fun String.safeStationLabel(): String =

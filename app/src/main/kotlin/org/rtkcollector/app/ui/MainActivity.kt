@@ -5984,10 +5984,10 @@ private const val WORKFLOW_BASE_CALIBRATION = "base-calibration"
 private const val WORKFLOW_FIXED_BASE = "fixed-base"
 
 private val WORKFLOW_MODE_OPTIONS = listOf(
-    EditableProfileOption(WORKFLOW_PLAIN_ROVER, "Plain rover"),
-    EditableProfileOption(WORKFLOW_ROVER_NTRIP, "Rover with NTRIP"),
-    EditableProfileOption(WORKFLOW_ROVER_RTKLIB, "Rover with RTKLIB"),
-    EditableProfileOption(WORKFLOW_ROVER_NTRIP_RTKLIB, "Rover with NTRIP + RTKLIB"),
+    EditableProfileOption(WORKFLOW_PLAIN_ROVER, WORKFLOW_PLAIN_ROVER.workflowName()),
+    EditableProfileOption(WORKFLOW_ROVER_NTRIP, WORKFLOW_ROVER_NTRIP.workflowName()),
+    EditableProfileOption(WORKFLOW_ROVER_RTKLIB, WORKFLOW_ROVER_RTKLIB.workflowName()),
+    EditableProfileOption(WORKFLOW_ROVER_NTRIP_RTKLIB, WORKFLOW_ROVER_NTRIP_RTKLIB.workflowName()),
     EditableProfileOption(WORKFLOW_BASE_CALIBRATION, "Temporary base"),
     EditableProfileOption(WORKFLOW_FIXED_BASE, "Fixed base"),
 )
@@ -7021,6 +7021,8 @@ private fun ProfileStores.plannedDashboardState(
         uploadTransport = casterUploadProfile?.transportMode.takeIf { casterUploadRequested },
         settingsSetResolved = selectedOriginal != null,
         workflowResolved = ready(ActiveSetupOptionKey.WORKFLOW) && workflowId != null,
+        workflowOutsideDeviceFilter = workflowId != null && workflowId !in
+            org.rtkcollector.app.profile.availableWorkflowIds(deviceFilter, WORKFLOW_MODE_OPTIONS.map { it.value }),
         mountpointConfigurationResolved = mountpointConfigurationResolved,
         initProfileResolved = selectedCommandProfile != null,
         uploadConfigurationResolved = uploadConfigurationResolved,
@@ -7203,13 +7205,9 @@ private fun String?.workflowLabel(): String =
 
 private fun String.workflowName(): String =
     when (this) {
-        WORKFLOW_PLAIN_ROVER -> "Plain rover recording"
-        WORKFLOW_ROVER_NTRIP -> "Rover + NTRIP to receiver"
-        WORKFLOW_ROVER_RTKLIB -> "Rover + RTKLIB"
-        WORKFLOW_ROVER_NTRIP_RTKLIB -> "Rover + NTRIP to receiver + RTKLIB"
         WORKFLOW_BASE_CALIBRATION -> "Temporary base"
         WORKFLOW_FIXED_BASE -> "Fixed base operation"
-        else -> replace('-', ' ').replaceFirstChar { it.titlecase() }
+        else -> org.rtkcollector.app.profile.roverWorkflowLabel(this)
     }
 
 private fun String.receiverRoleForSession(): String =
@@ -7491,14 +7489,19 @@ private fun dashboardSelectorRows(
     val selectedSettingsSet = settingsSets.firstOrNull { it.id == selectedSettingsSetId }
     return when (selector) {
         DashboardSelector.SETTINGS_SET -> filteredSettingsSetRows(settingsSets, selectedSettingsSetId, deviceFilter, profileStore)
-        DashboardSelector.WORKFLOW -> WORKFLOW_MODE_OPTIONS.map { option ->
-            ProfileListRow(
-                id = option.value,
-                name = option.label,
-                isProtected = false,
-                hasLocalOverrides = false,
-                isSelected = option.value == profileStore.activeProfileId(selectedSettingsSet, ActiveSetupOptionKey.WORKFLOW),
-            )
+        DashboardSelector.WORKFLOW -> {
+            val selected = profileStore.activeProfileId(selectedSettingsSet, ActiveSetupOptionKey.WORKFLOW)
+            val visible = org.rtkcollector.app.profile.availableWorkflowIds(deviceFilter, WORKFLOW_MODE_OPTIONS.map { it.value })
+            WORKFLOW_MODE_OPTIONS.filter { it.value in visible || it.value == selected }.map { option ->
+                ProfileListRow(
+                    id = option.value,
+                    name = option.label,
+                    isProtected = false,
+                    hasLocalOverrides = false,
+                    isSelected = option.value == selected,
+                    outsideFilter = option.value !in visible,
+                )
+            }
         }
         DashboardSelector.DEVICE -> ProfileDeviceFilter.entries.map { filter ->
             ProfileListRow(

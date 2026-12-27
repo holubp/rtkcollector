@@ -117,6 +117,7 @@ data class DashboardState(
             fixedMockGps: Boolean = false,
             settingsSetResolved: Boolean = true,
             workflowResolved: Boolean = true,
+            workflowOutsideDeviceFilter: Boolean = false,
             mountpointConfigurationResolved: Boolean = true,
             initProfileResolved: Boolean = true,
             uploadConfigurationResolved: Boolean = true,
@@ -158,6 +159,7 @@ data class DashboardState(
                     fixedMockGps = fixedMockGps,
                     settingsSetResolved = settingsSetResolved,
                     workflowResolved = workflowResolved,
+                    workflowOutsideDeviceFilter = workflowOutsideDeviceFilter,
                     mountpointConfigurationResolved = mountpointConfigurationResolved,
                     initProfileResolved = initProfileResolved,
                     uploadConfigurationResolved = uploadConfigurationResolved,
@@ -277,6 +279,7 @@ data class DashboardStatus(
     val fixedMockGps: Boolean = false,
     val settingsSetResolved: Boolean = true,
     val workflowResolved: Boolean = true,
+    val workflowOutsideDeviceFilter: Boolean = false,
     val mountpointConfigurationResolved: Boolean = true,
     val initProfileResolved: Boolean = true,
     val uploadConfigurationResolved: Boolean = true,
@@ -374,6 +377,7 @@ internal fun DashboardStatus.setupWarningReason(item: DashboardSetupItem): Strin
         }
         DashboardSetupItem.WORKFLOW -> when {
             !workflowResolved -> "Workflow is unavailable"
+            workflowOutsideDeviceFilter -> "Workflow is outside active Device filter"
             workflow.isMissingDashboardValue() -> "Workflow is missing"
             else -> null
         }

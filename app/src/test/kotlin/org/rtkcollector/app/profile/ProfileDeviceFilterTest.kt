@@ -7,6 +7,16 @@ import org.junit.jupiter.api.Test
 
 class ProfileDeviceFilterTest {
     @Test
+    fun `workflow display labels describe correction destination without changing IDs`() {
+        val workflows = listOf("rover-ntrip", "plain-rover", "rover-rtklib", "fixed-base", "rover-ntrip-rtklib")
+        assertEquals(workflows, availableWorkflowIds(ProfileDeviceFilter.ANY, workflows))
+        assertEquals(workflows, availableWorkflowIds(ProfileDeviceFilter.UM980, workflows))
+        assertEquals(listOf("plain-rover", "rover-rtklib"), availableWorkflowIds(ProfileDeviceFilter.UBLOX_M8T, workflows))
+        assertEquals("Rover: NTRIP \u2192 RTKLIB", roverWorkflowLabel("rover-rtklib"))
+        assertEquals("Rover: NTRIP \u2192 Receiver + RTKLIB", roverWorkflowLabel("rover-ntrip-rtklib"))
+    }
+
+    @Test
     fun `Any includes all settings sets and command profiles`() {
         assertTrue(ProfileDeviceFilter.ANY.matchesSettingsSet(settingsSet("um980-rover", "um980-n4")))
         assertTrue(ProfileDeviceFilter.ANY.matchesSettingsSet(settingsSet("m8t-rover", "ublox-m8t")))

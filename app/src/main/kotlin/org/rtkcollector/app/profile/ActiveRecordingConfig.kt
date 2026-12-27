@@ -56,6 +56,12 @@ data class ActiveRecordingConfig(
 
     fun validateForStart() {
         validateObservationStorage()
+        if (commandReceiverFamily.equals("ublox-m8t", ignoreCase = true) ||
+            receiverProfileId.equals("ublox-m8t", ignoreCase = true)) {
+            require(!ntrip.enabled || workflowId == WORKFLOW_ROVER_RTKLIB) {
+                "M8T cannot use NTRIP corrections in the receiver. Select phone RTKLIB instead."
+            }
+        }
         require(solutionPolicy.screenPolicy != SolutionSourcePolicy.RTKLIB_PREFERRED) {
             "RTKLIB preferred applies only to Mock GPS."
         }

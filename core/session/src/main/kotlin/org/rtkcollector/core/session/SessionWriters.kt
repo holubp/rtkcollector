@@ -417,6 +417,15 @@ fun exportSessionMetadata(metadata: SessionMetadata): String {
         appendJsonField("receiverBytesSaved", metadata.receiverBytesSaved)
         appendJsonField("correctionBytesReceived", metadata.correctionBytesReceived)
         appendJsonField("correctionBytesSaved", metadata.correctionBytesSaved)
+        appendJsonField("correctionIndexVersion", metadata.correctionIndexVersion)
+        metadata.correctionIntegrity?.let { integrity ->
+            appendJsonField("indexedReceiverBytes", integrity.rover.lengthBytes)
+            appendJsonField("indexedReceiverSha256", integrity.rover.sha256)
+            appendJsonField("indexedCorrectionBytes", integrity.correction.lengthBytes)
+            appendJsonField("indexedCorrectionSha256", integrity.correction.sha256)
+            appendJsonField("correctionIndexBytes", integrity.index.lengthBytes)
+            appendJsonField("correctionIndexSha256", integrity.index.sha256)
+        }
         metadata.ntrip?.let { appendNtripMetadata(it) }
         append("}")
     }

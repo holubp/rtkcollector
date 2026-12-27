@@ -119,8 +119,10 @@ jobs:
           ANALYZER="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
           test "$("$ANALYZER" manifest application-id "$APK")" = org.rtkcollector.app
           case "$RELEASE_TAG" in
-            v1.0-RC17|v1.0-RC18) EXPECTED_VERSION_CODE=19 ;;
-            v1.0-RC19|v1.0) EXPECTED_VERSION_CODE=20 ;;
+            v1.0-RC17) EXPECTED_VERSION_CODE=18 ;;
+            v1.0-RC18) EXPECTED_VERSION_CODE=19 ;;
+            v1.0-RC19) EXPECTED_VERSION_CODE=20 ;;
+            v1.0) EXPECTED_VERSION_CODE=20 ;;
             *) exit 1 ;;
           esac
           test "$("$ANALYZER" manifest version-code "$APK")" = "$EXPECTED_VERSION_CODE"

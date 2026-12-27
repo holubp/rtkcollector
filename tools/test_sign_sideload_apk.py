@@ -121,7 +121,9 @@ class SideloadSigningTest(unittest.TestCase):
         self.assertIn("sha256sum --check SHA256SUMS", signing)
         self.assertIn("manifest debuggable", workflow)
         self.assertIn("manifest version-code", workflow)
-        self.assertIn("v1.0-RC19|v1.0) EXPECTED_VERSION_CODE=20", workflow)
+        version_check = workflow.split("ANALYZER=", 1)[1].split('test "$("$ANALYZER" manifest version-code', 1)[0]
+        for release, code in (("v1.0-RC17", 18), ("v1.0-RC18", 19), ("v1.0-RC19", 20), ("v1.0", 20)):
+            self.assertIn(f"{release}) EXPECTED_VERSION_CODE={code} ;;", version_check)
         self.assertIn("librtkcollector_rtklib.so", workflow)
         self.assertIn('archive --format=tar.gz --prefix=upstream/ "$REV" src license.txt', workflow)
         self.assertNotIn("gh release upload", workflow)

@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing v1.0-RC17..19 source tag, or v1.0 to stage main
+        description: development for a dev branch, v1.0-RC17..19 for a tag, or v1.0 for main
         required: true
         type: string
       expected_sha:
-        description: Reviewed 40-character source commit (peeled tag or main)
+        description: Reviewed 40-character source commit (branch HEAD or peeled tag)
         required: true
         type: string
 
@@ -33,8 +33,20 @@ jobs:
         id: selection
         shell: bash
         run: |
-          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
+          test "$GITHUB_TRIGGERING_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
+          if [[ "$RELEASE_TAG" == development ]]; then
+            case "$GITHUB_REF" in
+              refs/heads/codex/*|refs/heads/dev/*|refs/heads/test/*) ;;
+              *) exit 1 ;;
+            esac
+          else
+            test "$GITHUB_REF" = refs/heads/main
+          fi
           case "$RELEASE_TAG" in
+            development)
+              echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+              echo "variant=release" >> "$GITHUB_OUTPUT" ;;
             v1.0)
               echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
               echo "variant=release" >> "$GITHUB_OUTPUT" ;;
@@ -88,7 +100,7 @@ jobs:
           QUALIFIED_SHA: ${{ needs.qualify.outputs.qualified_sha }}
         run: |
           test "$(git rev-parse HEAD)" = "$QUALIFIED_SHA"
-          if [[ "$RELEASE_TAG" == v1.0 ]]; then
+          if [[ "$RELEASE_TAG" == v1.0 || "$RELEASE_TAG" == development ]]; then
             test "$QUALIFIED_SHA" = "$GITHUB_SHA"
           else
             test "$QUALIFIED_SHA" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
@@ -119,6 +131,9 @@ jobs:
           ANALYZER="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
           test "$("$ANALYZER" manifest application-id "$APK")" = org.rtkcollector.app
           case "$RELEASE_TAG" in
+            development)
+              EXPECTED_VERSION_CODE=$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+)$/\1/p' app/build.gradle.kts)
+              [[ "$EXPECTED_VERSION_CODE" =~ ^[1-9][0-9]*$ ]] ;;
             v1.0-RC17) EXPECTED_VERSION_CODE=18 ;;
             v1.0-RC18) EXPECTED_VERSION_CODE=19 ;;
             v1.0-RC19) EXPECTED_VERSION_CODE=20 ;;
@@ -160,7 +175,6 @@ jobs:
   sign-and-stage:
     needs: [select, qualify, package]
     runs-on: ubuntu-latest
-    environment: sideload-signing
     env:
       RELEASE_TAG: ${{ inputs.tag }}
       SOURCE_SHA: ${{ needs.select.outputs.sha }}
@@ -204,7 +218,7 @@ jobs:
         run: |
           test "$QUALIFIED_SHA" = "$SOURCE_SHA"
           test "$(git -C .release-tooling rev-parse HEAD)" = "$GITHUB_SHA"
-          if [[ "$RELEASE_TAG" != v1.0 ]]; then
+          if [[ "$RELEASE_TAG" != v1.0 && "$RELEASE_TAG" != development ]]; then
             git -C .release-tooling fetch --no-tags origin "refs/tags/$RELEASE_TAG"
             test "$(git -C .release-tooling rev-parse 'FETCH_HEAD^{commit}')" = "$SOURCE_SHA"
           fi
@@ -246,6 +260,6 @@ jobs:
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: rtkcollector-${{ inputs.tag }}-sideload-${{ needs.select.outputs.variant }}
+          name: rtkcollector-${{ inputs.tag }}-sideload-${{ needs.select.outputs.variant }}-${{ needs.select.outputs.sha }}
           path: release-assets/
           if-no-files-found: error

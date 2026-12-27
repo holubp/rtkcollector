@@ -9,7 +9,7 @@ certificates and therefore could not update one another.
 ## Release Contract
 
 The GitHub sideload APK workflow stages only
-non-debuggable RC17, RC18, RC19 and 1.0 builds with the same dedicated persistent sideload
+non-debuggable development, RC17, RC18, RC19 and 1.0 builds with the same dedicated persistent sideload
 key. Signing a debug build does **not** turn it into a production/Play build.
 The workflow has no fallback to ephemeral debug signing.
 It verifies the resulting signature against a pinned public SHA-256 fingerprint
@@ -65,14 +65,13 @@ password for the store and private key. Back up the keystore and recovery
 information independently; verify the backup can be opened with `keytool`.
 Do not send keystores or passwords in chat.
 
-Use a [GitHub environment](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
-named `sideload-signing` with deployment restricted to the **branch** `main`
-and no tags. Set the following as environment secrets from your independent
-backup. Do not rely on an automatically created, unrestricted environment.
-Before publication confirm the environment settings and retire any equivalent
-repository secrets after verifying the backup and migration. Old tags retain
-their original workflow code; never dispatch those workflows. Environment
-isolation is not established while repository-wide copies remain accessible.
+Keep these as repository Actions secrets. This lets the owner stage approved
+test builds with the same installation identity without a second reviewer or
+a per-branch key. Only grant write access to people trusted with the signing
+material: [repository secrets are within the trust boundary of writers](https://docs.github.com/en/actions/reference/security/secure-use).
+Owner-only dispatch checks in the current workflow do not constrain other
+workflow revisions. Never dispatch an old tag's workflow or sign a branch
+whose code and workflow you have not reviewed.
 
 | Name | Value |
 | --- | --- |
@@ -89,6 +88,25 @@ secrets. Never print private values in shell tracing, logs or command arguments.
 The helper cleans up on ordinary exits, SIGINT and SIGTERM, and stops its signer
 process group. A forced SIGKILL or host failure cannot execute cleanup; release
 signing must therefore remain on ephemeral CI runners, never cached or uploaded.
+
+## Stage A Development APK
+
+Push a reviewed `codex/*`, `dev/*` or `test/*` branch, including one checked
+out in a linked worktree. Only the pushed commit is built. For example, from
+the worktree, as the repository owner:
+
+```sh
+gh workflow run release-debug-apk.yml --ref "$(git branch --show-current)" -f tag=development -f expected_sha="$(git rev-parse HEAD)"
+```
+
+This manual dispatch uses the workflow at the specified branch commit and
+rejects a branch that has moved to another SHA before selection. The complete
+read-only qualification must succeed before packaging and signing. Download
+the staged artifact identified by that SHA from the Actions run. Compare
+the recorded source commit, signing certificate and checksum before installing.
+No tag, GitHub release or Play submission is created. The APK uses the same
+application ID and key as normal sideload builds, not a separate sandbox.
+Back up field data first; a higher test version code may prevent downgrading.
 
 ## Verify A Release
 

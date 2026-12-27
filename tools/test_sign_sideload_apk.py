@@ -72,6 +72,13 @@ class SideloadSigningTest(unittest.TestCase):
         selector = textwrap.dedent(workflow.split("- name: Validate requested tag", 1)[1]
                                    .split("run: |", 1)[1].split("\n\n", 1)[0])
         for tag, ref, expected in [
+            ("development", "refs/heads/codex/fix", "release"),
+            ("development", "refs/heads/dev/feature", "release"),
+            ("development", "refs/heads/test/hardware", "release"),
+            ("development", "refs/tags/dev/test", None),
+            ("development", "refs/heads/main", None),
+            ("development", "refs/heads/other", None),
+            ("v1.0-RC19", "refs/heads/dev/hardware", None),
             ("v1.0-RC16", "refs/heads/main", None),
             ("v1.0-RC17", "refs/tags/v1.0-RC17", None),
             ("v1.0-RC17", "refs/heads/main", "release"),
@@ -95,7 +102,8 @@ class SideloadSigningTest(unittest.TestCase):
                 run = subprocess.run(
                     ["bash", "-eo", "pipefail", "-c", selector],
                     env=dict(os.environ, RELEASE_TAG=tag, GITHUB_REF=ref, GITHUB_SHA="a"*40,
-                             GITHUB_OUTPUT=str(output)), capture_output=True, text=True,
+                             GITHUB_REPOSITORY_OWNER="owner", GITHUB_ACTOR="owner",
+                             GITHUB_TRIGGERING_ACTOR="owner", GITHUB_OUTPUT=str(output)), capture_output=True, text=True,
                 )
                 if expected is None:
                     self.assertNotEqual(run.returncode, 0)
@@ -103,7 +111,16 @@ class SideloadSigningTest(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, run.stderr)
                 result = dict(line.split("=", 1) for line in output.read_text().splitlines())
                 self.assertEqual(result["variant"], expected)
-                self.assertEqual(result["ref"], "a"*40 if tag == "v1.0" else "refs/tags/"+tag)
+                self.assertEqual(result["ref"], "a"*40 if tag in {"v1.0", "development"} else "refs/tags/"+tag)
+        for actor, trigger in [("collaborator", "owner"), ("owner", "collaborator")]:
+            run = subprocess.run(
+                ["bash", "-eo", "pipefail", "-c", selector],
+                env=dict(os.environ, RELEASE_TAG="development", GITHUB_REF="refs/heads/dev/fix",
+                         GITHUB_SHA="a"*40, GITHUB_REPOSITORY_OWNER="owner", GITHUB_ACTOR=actor,
+                         GITHUB_TRIGGERING_ACTOR=trigger, GITHUB_OUTPUT=str(output)),
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(run.returncode, 0)
         self.assertIn("sh gradlew :app:assembleSideloadRelease", workflow)
         self.assertIn("app-sideload-release-unsigned.apk", workflow)
         build, signing = workflow.split("\n  sign-and-stage:", 1)
@@ -113,7 +130,7 @@ class SideloadSigningTest(unittest.TestCase):
         self.assertIn('test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"', build)
         self.assertNotIn("sh gradlew", signing)
         self.assertIn("needs: [select, qualify, package]", signing)
-        self.assertIn("environment: sideload-signing", signing)
+        self.assertNotIn("environment:", signing)
         self.assertLess(signing.index("sha256sum --check"), signing.index("secrets."))
         self.assertIn("needs.package.outputs.digest", signing)
         self.assertIn("FETCH_HEAD^{commit}", signing)

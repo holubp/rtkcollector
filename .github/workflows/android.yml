@@ -96,6 +96,12 @@ jobs:
       - name: Compile test sources and run the complete suite
         run: sh "$RUNNER_TEMP/scripts/pre_push_check.sh" android
 
+      - name: Diagnose failed Gradle dependency resolution
+        if: failure()
+        shell: bash
+        run: |
+          sh gradlew help --no-parallel --info
+
       - name: Verify both NTRIP distribution variants
         run: sh gradlew :app:testGooglePlayDebugUnitTest :app:testSideloadDebugUnitTest :app:compileGooglePlayDebugKotlin :app:compileSideloadDebugKotlin --no-parallel
 

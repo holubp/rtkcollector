@@ -4,7 +4,7 @@ Last reviewed: 2026-12-27
 
 ## RC20 integration (2026-12-27)
 
-**In progress (implementation).** Both designs at `2deb917` were approved for planning. The
+**In progress (verification and integration fixes).** Both designs at `2deb917` were approved for planning. The
 [22-task implementation plan](plans/2026-12-27-rc20.md) now incorporates
 the six blockers and three amendments from the independent plan review.
 The [review index](plans/2026-12-27-rc20.md#independent-plan-review-2026-12-27)
@@ -23,17 +23,22 @@ Capability-map approval, implementation, the final independent Astra xhigh safet
 review, GitHub Actions, native visual comparisons and hardware runs remain
 separate gates. No RC20 release is authorized by design approval.
 
-Development is on `codex/rc20-implementation`. The
-[solver-boundary native checks](https://github.com/holubp/rtkcollector/actions/runs/52166388985)
-passed at `58644bd` (37 tests), as did the Kotlin job including both JVM
-variants. Dashboard/Mock GPS, portable v3 settings and format-aware replay
-are under integration. The independent correction transport and probe
-fixtures have passed focused hosted checks; cache, owner and service wiring
-are not complete. No hardware run or final safety review is claimed.
+Development is on `codex/rc20-implementation`. The solver-boundary,
+dashboard/Mock GPS, v3 settings, replay-format, M8T presets, profile-order
+and compact header changes are present. The live handover and ranking
+checkpoints passed the hosted Kotlin and native jobs at
+[`0a7ed0b`](https://github.com/holubp/rtkcollector/actions/runs/52185505394)
+and [`20a6f66`](https://github.com/holubp/rtkcollector/actions/runs/52185992747).
+The pinned browser-reference lane passed at
+[`eedaf2d`](https://github.com/holubp/rtkcollector/actions/runs/52187647548);
+it is not a native visual comparison. Follow-up fixes and the service
+loopback/USB integration test are under hosted validation. This is not
+qualification of the integrated candidate. No hardware run or final safety
+review is claimed.
 
 ## Manual NTRIP switching (RC20)
 
-**Open.** [Switching design](specs/2026-12-27-ntrip-switching-design.md)
+**In progress.** [Switching design](specs/2026-12-27-ntrip-switching-design.md)
 and [accepted visual reference, revised A](specs/references/rc20-ntrip-switching.html).
 The operator chose the compact list with constellation labels, independent
 Save and details before switching. The operator also chose independent
@@ -46,7 +51,7 @@ No new GGA transmission or automatic roaming.
 
 ## M8T recording, Home status, list ordering and RC19 field follow-up (2026-12-27)
 
-**Open.** The [RC20 design](specs/2026-12-27-m8t-recording-and-profile-order-design.md)
+**Implemented, not field-tested.** The [RC20 design](specs/2026-12-27-m8t-recording-and-profile-order-design.md)
 covers M8T workflow selection, recording presets and solution outputs.
 [RC20-HOME](specs/2026-12-27-m8t-recording-and-profile-order-design.md#compact-home-status-rc20-home)
 uses [accepted header A](specs/references/rc20-home-status.html): keep the

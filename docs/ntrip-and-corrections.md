@@ -90,6 +90,15 @@ arriving while the active workflow expects corrections, the runtime treats this
 as a degraded correction-stream failure and reconnects. This must not stop raw
 receiver recording. Recovery is recorded only after correction bytes resume.
 
+Manual nearby-source discovery uses cached structured sourcetables keyed by
+the committed caster and credential revision. It sends no rover or phone
+position. A live switch closes the previous physical connection before
+probing a candidate, checks fresh complete observations before forwarding
+them, and tries the previous source once on rejection. Each physical dial
+gets a separate acquisition boundary. Retained raw correction bytes can
+include rejected probe bytes, but those bytes are never routed or admitted
+to segmented replay.
+
 Caster upload retry policies are separate and explicit and must enforce a minimum
 `10s` reconnect delay in fixed mode and adaptive initial delay.
 

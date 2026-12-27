@@ -790,16 +790,27 @@ main receiver fix unless the receiver's main solution itself reports PPP.
 
 ### Live NTRIP Changes During Recording
 
-For NTRIP-enabled workflows, the UI can request a live caster or mountpoint
-update without stopping raw receiver recording. The service cancels the old
-NTRIP client, records a redacted event, starts the new NTRIP client and
-continues writing `receiver-rx.raw`. `correction-input.raw` and
-the same-byte compatibility file `correction-input.rtcm3` remain append-only
-across the switch. `tx-to-receiver.raw` remains the separate app-to-receiver
-transmit log.
+Open **Settings > NTRIP switching**, or open **NTRIP switching** from the
+Home mountpoint picker. Choose **Current caster** or **All casters**, subject
+to any restrictions in your settings set. The list shows nearby physical
+stations when a fresh external rover fix is available. You can explicitly
+allow approximate phone position as a fallback; the app uses it only on
+this screen and does not send it to any caster. Without a position, you
+can still choose a saved mountpoint manually.
 
-The user can also disable NTRIP during recording. This stops correction feeding
-but leaves raw receiver capture active.
+Tap a row for station details. **Save** bookmarks the source without
+changing your recording or selection. **Select** changes the next
+recording, and **Switch now** requests a live change. Advertised
+constellations describe the station's stream, not satellites your receiver
+is currently using. Virtual or network services that require GGA are not
+available for this switch.
+
+During recording, USB capture continues while the service closes the old
+stream and checks the candidate. A failed check does not apply the new
+selection; the service tries to restore the previous source and reports
+whether it was restored. With retained corrections, the recording keeps
+the original correction input and a source-boundary index. RTKLIB replay
+uses only verified spans instead of treating all bytes as one base.
 
 ## Storage Profiles
 

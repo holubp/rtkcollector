@@ -64,6 +64,14 @@ A decision by `human:holubp` on these 34 entries covers only the proposed
 requirements. It does not approve the capability inventory, test results,
 implementation, merge or release. See [verification ownership](traceability.md#rc20-change-impact).
 
+A separate, later direction from `human:holubp` authorizes Codex to execute
+the 22-task plan at `ff77cda` and to bind the final capability-map digest only
+to changes strictly necessary to implement or verify those 34 approved
+requirements. This is advance authorization of scope, not human inspection
+of the final digest. The exact final digest still has to be bound after
+reviewing the actual mapping. No unrelated requirement change, waiver of
+verification, merge to main, tag, or release was authorized.
+
 | Requirement | Change | Subject | Requirement digest |
 | --- | --- | --- | --- |
 | [`ANDROID-ALARM-005`](https://github.com/holubp/rtkcollector/blob/52c5cc003eaf72f534d2a85c0a9f24d15097f58b/docs/specification/android-runtime.md#L124) | Revise | Alarm Isolation | `sha256:d43b422b4605c027b365738869b17fd6432b2973d5c56a78d6762271e460d9f4` |

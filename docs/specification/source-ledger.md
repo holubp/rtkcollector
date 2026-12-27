@@ -52,7 +52,7 @@ PR enforcement must be configured/verified before claiming it is active.
 
 ## RC20 Requirement Digests
 
-**Pending owner review.** Proposed decision: `2026-12-27-rc20-contracts`.
+**Approved by `human:holubp` at `f4f733a`.** Decision: `2026-12-27-rc20-contracts`.
 The [decision summary](conflict-review.md#rc20-contract-proposal) groups
 the proposed changes. Each ID links to the exact text used by the
 [hosted review context](https://github.com/holubp/rtkcollector/actions/runs/52162305865)

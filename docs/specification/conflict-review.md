@@ -2,9 +2,10 @@
 
 ## RC20 Contract Proposal
 
-**Pending human decision.** This branch proposes normative text for review.
-The approved reference remains `5b05d25`. A development push does not
-supersede it. The [traceability table](traceability.md#rc20-change-impact)
+**Requirement text approved.** The owner approved the 34 exact revisions
+at `f4f733a`. The green qualification baseline remains `5b05d25`; the
+decision does not approve the implementation, inventory, test results
+or promotion. The [traceability table](traceability.md#rc20-change-impact)
 links each change to its acceptance cases.
 
 | Decision | Proposed rule and limit |

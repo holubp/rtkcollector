@@ -35,8 +35,11 @@ Hard non-goals:
   metadata only after actual close outcomes. Optional logging/export failures
   must not interrupt authoritative capture.
 
-- The raw receiver capture path is authoritative and byte-exact.
-- Parser, UI, NTRIP, quality-monitor and future RTKLIB failures must not stop
+- Raw receiver capture is authoritative, byte-exact and on by default.
+  Only the explicit, validated M8T live phone-only RTKLIB recording policy
+  in ARCH-RAW-001 may omit RX and correction storage. Preserve byte counts,
+  receiver health, command TX audit and isolation in that mode.
+- Parser, UI, NTRIP, quality-monitor and RTKLIB failures must not stop
   or mutate raw recording while transport and storage still function.
 - Do not put timestamps, markers or app metadata into `receiver-rx.raw`.
 - Commands and correction bytes sent from the app to the receiver belong in
@@ -49,8 +52,8 @@ Hard non-goals:
   control and observe recording, but must not own the capture lifecycle.
 - Workflow changes must use validated `WorkflowSpec` models rather than
   unrelated ad-hoc UI modes.
-- In-phone RTKLIB real-time solution is version 2 work. Do not make it required
-  for V1 recording, NTRIP-to-receiver, temporary-base or fixed-base workflows.
+- In-phone RTKLIB is optional and is never required for plain recording,
+  NTRIP-to-receiver, temporary-base or fixed-base workflows.
 - RTKLIB-EX integration must be lazy and route-planned. Do not load native
   RTKLIB libraries or start RTKLIB workers unless the validated workflow
   explicitly enables RTKLIB. Direct supported routes are preferred, such as

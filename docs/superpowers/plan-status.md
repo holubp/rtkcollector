@@ -15,9 +15,11 @@ CI for the exact candidate. The owner approved the Actions-only contract
 and documentation inventory at `4d34dd3`. The [Actions baseline](https://github.com/holubp/rtkcollector/actions/runs/52156108702)
 passed at `5b05d25`. The owner authorized drafting the
 [RC20 proposal](../specification/conflict-review.md#rc20-contract-proposal)
-on `codex/rc20-contract-review`, not approval of its normative revisions.
+on `codex/rc20-contract-review`. The owner separately approved the
+[34 exact requirement digests](../specification/source-ledger.md#rc20-requirement-digests)
+at `f4f733a` (`2026-12-27-rc20-contracts`).
 See [T1 change impact](../specification/traceability.md#rc20-change-impact).
-Formal approvals, implementation, the final independent Astra xhigh safety
+Capability-map approval, implementation, the final independent Astra xhigh safety
 review, GitHub Actions, native visual comparisons and hardware runs remain
 separate gates. No RC20 release is authorized by design approval.
 

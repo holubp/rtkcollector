@@ -196,14 +196,27 @@ user-facing result MUST distinguish a failed secret write whose rollback was
 confirmed from a failed rollback whose persisted state is uncertain, without
 including secret values in either message.
 
+Version 3 settings MUST include the app-wide RTKLIB format and independent
+display-order lists in the same journalled profile transaction and preview.
+Accept v1/v2 omissions, retaining local format or defaulting to both and
+retaining surviving local order or canonical order. Distinguish omission
+from explicit empty. Reject malformed, duplicate or blank IDs before writes;
+remap collisions only within family, drop obsolete IDs, never create missing
+profiles. Partial transfers MUST scope orders to represented families and
+members and preserve uninvolved choices. Do not reorder profile arrays,
+transfer device-local mock or fallback choices, cache or phone position,
+or import during recording. Do not weaken secret isolation or rollback.
+
 Verification:
+- Automated: all display families and formats, legacy and partial input,
+  interrupted journal and failed secret transaction; verify prior state.
 - Automated: `SettingsImportModelsTest` validation tests and
   `SharedPreferencesTransactionsTest` commit-failure rollback tests.
 - Review: `ProfileStores.replaceImportedSettings` synchronous editor transaction.
 - Manual: interrupt or fail profile-store and Android Keystore operations and
   confirm distinct outcome messages.
 
-Provenance: AGENTS.md; SECURITY.md; PRIVACY.md; docs/ntrip-and-corrections.md; docs/play-publication.md
+Provenance: AGENTS.md; SECURITY.md; PRIVACY.md; docs/ntrip-and-corrections.md; docs/play-publication.md; docs/superpowers/plans/2026-12-27-rc20.md
 
 Evidence obligations: EV-SEC-IMPORT-003-AUTO, EV-SEC-IMPORT-003-REVIEW, EV-SEC-IMPORT-003-MANUAL
 
@@ -316,3 +329,26 @@ Verification:
 Provenance: AGENTS.md; SECURITY.md; PRIVACY.md; docs/ntrip-and-corrections.md; docs/play-publication.md
 
 Evidence obligations: EV-SEC-DIAGNOSTICS-001-AUTO, EV-SEC-DIAGNOSTICS-001-REVIEW
+
+### SEC-NTRIP-OWNER-001: One Credential Owner Per Physical Dial
+
+Status: Normative
+
+Every discovery, initial, retry, reconnect, candidate and restoration dial
+MUST revalidate the intended committed owner revision, including endpoint,
+account, protocol, transport, credential binding and credential revision,
+as one unit. Preflight before disruption. Reject stale or unreadable owners
+without pairing an old endpoint with a new secret. A connection edit alone
+MUST NOT redirect a running stream. Credentials MUST remain in the owning
+secret store or transient in-process use, never in cache, boundary journal,
+diagnostics, status or reusable selection. Preserve TLS and plaintext
+disclosures, authentication failure handling and retry limits.
+
+Verification:
+- Automated: rotate two synthetic owners at enqueue, dial, active refresh,
+  rollback, deletion and restore; inspect requests and redacted outputs.
+- Manual: compare stale owner and valid restoration with controlled accounts.
+
+Provenance: docs/superpowers/plans/2026-12-27-rc20.md
+
+Evidence obligations: EV-SEC-NTRIP-OWNER-001-AUTO, EV-SEC-NTRIP-OWNER-001-MANUAL

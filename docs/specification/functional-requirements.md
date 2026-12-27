@@ -6,20 +6,35 @@
 
 Status: Normative
 
-The app MUST record receiver-originated bytes into `receiver-rx.raw` without
-inserting timestamps, markers, parsed fields or app metadata.
+Raw storage is the default, including upgrades, imports and missing policy
+fields. Only an explicit recording-output choice on a validated u-blox M8T
+live phone-only RTKLIB rover route MAY omit both RX and correction storage.
+Before permission requests, USB or network use and again at service
+admission, require an enabled solver, M8T RAWX/SFRBX profile, command TX
+audit, no correction TX or upload and no contradictory or unknown policy.
+A legacy false flag alone never requests omission. In solution-only mode
+the service MUST NOT create, spool, mirror or subsequently delete either
+input. It MUST still count actual bytes and assign monotonic stream offsets
+before bounded advisory delivery; saved length is not receipt or USB health.
+Preserve separate command TX, monitoring, recovery, provenance and Stop.
+Never change storage policy mid-session. Raw append, durability and raw
+write failure obligations apply whenever raw storage is enabled.
+
+In raw mode the app MUST record receiver-originated bytes into
+`receiver-rx.raw` without inserting timestamps, markers, parsed fields or app metadata.
 
 Rationale:
 The raw receiver stream is the source of truth for replay, diagnostics and
 post-processing.
 
 Verification:
-- Automated: session writer byte-preservation test.
+- Automated: compare raw bytes and deadlines; verify no input creation or
+  disk staging on both storage backends, legacy imports and reconnect.
 - Manual: replay a known byte stream and compare output bytes.
 - Review: parser, UI, NTRIP and RTKLIB paths must not write into
   `receiver-rx.raw`.
 
-Provenance: AGENTS.md; docs/architecture.md; docs/session-format.md; docs/android-background-operation.md
+Provenance: AGENTS.md; docs/architecture.md; docs/session-format.md; docs/android-background-operation.md; docs/superpowers/plans/2026-12-27-rc20.md
 
 Evidence obligations: EV-ARCH-RAW-001-AUTO, EV-ARCH-RAW-001-REVIEW, EV-ARCH-RAW-001-MANUAL
 
@@ -64,7 +79,7 @@ Evidence obligations: EV-ARCH-RAW-003-AUTO, EV-ARCH-RAW-003-REVIEW, EV-ARCH-RAW-
 
 Status: Normative
 
-During recording, `receiver-rx.raw` MUST be flushed independently after at
+When raw storage is enabled, `receiver-rx.raw` MUST be flushed independently after at
 most 256 KiB of unflushed receiver data or two seconds with unflushed receiver
 data, whichever occurs first, so abrupt process termination cannot leave the
 entire session tail only in an application buffer. A raw flush failure is
@@ -78,7 +93,7 @@ Verification:
 - Manual: process-termination smoke test confirms loss is bounded by the
   documented flush policy.
 
-Provenance: AGENTS.md; docs/architecture.md; docs/session-format.md; docs/android-background-operation.md
+Provenance: AGENTS.md; docs/architecture.md; docs/session-format.md; docs/android-background-operation.md; docs/superpowers/plans/2026-12-27-rc20.md
 
 Evidence obligations: EV-ARCH-RAW-004-AUTO, EV-ARCH-RAW-004-MANUAL
 
@@ -103,14 +118,18 @@ Evidence obligations: EV-ARCH-TX-001-AUTO, EV-ARCH-TX-001-REVIEW
 
 Status: Normative
 
-NTRIP or other correction-source bytes received by the app SHOULD be recorded in
-`correction-input.raw` before or while they are forwarded to the receiver.
+When correction storage is enabled, NTRIP correction payload MUST be
+recorded once, byte-exact in `correction-input.raw` before routing,
+including rejected probes. Preserve an explicit custom omission and
+ARCH-RAW-001's exception; disclose unavailable replay, never silently
+enable input files. Other correction inputs SHOULD be retained separately
+where enabled. Only admitted bytes may reach any correction target.
 
 Verification:
 - Automated: NTRIP runtime/session writer tests.
 - Manual: rover + NTRIP session contains usable RTCM3 correction stream.
 
-Provenance: AGENTS.md; docs/architecture.md; docs/session-format.md; docs/android-background-operation.md
+Provenance: AGENTS.md; docs/architecture.md; docs/session-format.md; docs/android-background-operation.md; docs/superpowers/plans/2026-12-27-rc20.md
 
 Evidence obligations: EV-ARCH-CORR-001-AUTO, EV-ARCH-CORR-001-MANUAL
 
@@ -139,7 +158,7 @@ Status: Normative
 
 Intentional Stop and worker cancellation MUST NOT close a session's raw file
 through thread interruption. With functional storage, finalization MUST preserve
-all receiver bytes successfully accepted before producer quiescence and MUST
+all raw-mode receiver bytes successfully accepted before producer quiescence and MUST
 retain ownership until writer users have exited. Genuine storage failures MUST
 remain explicit. This does not guarantee survival of unflushed bytes after
 process kill, power loss or genuine storage failure.
@@ -150,7 +169,7 @@ Verification:
 - Review: capture, startup, correction and maintenance cancellation ownership.
 - Manual: app-private and SAF deliberate Stop preserve the receiver-data tail.
 
-Provenance: docs/superpowers/specs/2026-11-01-p30pro-recording-safety-design.md; docs/superpowers/plans/2026-11-01-p30pro-recording-safety.md
+Provenance: docs/superpowers/specs/2026-11-01-p30pro-recording-safety-design.md; docs/superpowers/plans/2026-11-01-p30pro-recording-safety.md; docs/superpowers/plans/2026-12-27-rc20.md
 
 Evidence obligations: EV-ARCH-WRITER-003-AUTO, EV-ARCH-WRITER-003-REVIEW, EV-ARCH-WRITER-003-MANUAL
 
@@ -158,9 +177,9 @@ Evidence obligations: EV-ARCH-WRITER-003-AUTO, EV-ARCH-WRITER-003-REVIEW, EV-ARC
 
 Status: Normative
 
-Before closing or releasing session writers, recording shutdown MUST stop or
+Before closing or releasing each writer, recording shutdown MUST stop or
 deactivate every capture, correction-callback, persistent receiver-command,
-advisory, RTKLIB and caster-upload worker that can access those writers. It MUST
+advisory, RTKLIB and caster-upload worker that can access that writer. It MUST
 wait for confirmed termination when callback deactivation alone cannot exclude
 future writer access. A timeout or failed termination confirmation MUST be
 reported as a finalisation failure and MUST NOT be treated as proof that the
@@ -177,6 +196,16 @@ service MUST use a bounded wait for that diagnostic tail and report incomplete
 evidence rather than claim successful finalisation. Failed diagnostic worker
 startup MUST NOT close events before producer shutdown/sealing. This diagnostic
 exception was approved by human:holubp on 2026-10-26 for tiered diagnostics.
+
+An isolated solution owner MUST have exclusive access to its own file.
+After producer quiescence signal all drains; an outstanding solution close
+MUST NOT delay healthy RX, TX or correction closure. Keep one per-session
+lease through every pending close including startup rollback, diagnostics
+and final metadata. Timeout is not success: report incomplete, deny reuse,
+maintenance, sharing and new Start while non-diagnostic closes are pending.
+No second close, late promotion of a timed-out session to complete, or
+mutation of another session is permitted.
+
 Worker interruption used to request shutdown MUST be handled
 as expected control flow and MUST NOT escape as an uncaught process-terminating
 exception.
@@ -186,7 +215,7 @@ Verification:
   `RtklibWorkerTest` and existing writer close tests.
 - Review: service stop ordering and worker ownership.
 
-Provenance: AGENTS.md; docs/architecture.md; docs/session-format.md; docs/android-background-operation.md
+Provenance: AGENTS.md; docs/architecture.md; docs/session-format.md; docs/android-background-operation.md; docs/superpowers/plans/2026-12-27-rc20.md
 
 Evidence obligations: EV-ARCH-WRITER-002-AUTO, EV-ARCH-WRITER-002-REVIEW
 
@@ -515,3 +544,25 @@ Verification:
 Provenance: approved base-station position monitoring and RTCM parsing work; docs/ntrip-and-corrections.md; existing parser and tests.
 
 Evidence obligations: EV-CORR-REFERENCE-001-AUTO
+
+### ARCH-WRITER-004: Bounded Independent Solution Writers
+
+Status: Normative
+
+Each live solution destination, including the receiver track, MUST have one
+serial owner and a nonblocking, complete-record queue of at most 256 KiB
+pending payload or any stricter existing limit. Report backlog, drops and
+failures independently. On healthy storage flush at 256 KiB or 2,000 ms
+from first dirty write, whichever comes first, even on silence. Serialize
+writes, timer flush and final drain. A slow destination MUST NOT block raw
+durability, USB, RTKLIB, mock, healthy writers or orderly closure of other
+files. This is not a power-loss guarantee or per-fix disk sync.
+
+Verification:
+- Automated: controlled time, quiet input, overflow, stalled POS and Stop.
+- Manual: interrupt private and SAF sessions, reopen and inspect complete
+  epochs, flush tails and acknowledged bytes independently of raw RX.
+
+Provenance: docs/superpowers/plans/2026-12-27-rc20.md
+
+Evidence obligations: EV-ARCH-WRITER-004-AUTO, EV-ARCH-WRITER-004-MANUAL

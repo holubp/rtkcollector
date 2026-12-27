@@ -1,4 +1,32 @@
-# RC10 Assurance Conflict Review
+# Assurance Conflict Review
+
+## RC20 Contract Proposal
+
+**Pending human decision.** This branch proposes normative text for review.
+The approved reference remains `5b05d25`. A development push does not
+supersede it. The [traceability table](traceability.md#rc20-change-impact)
+links each change to its acceptance cases.
+
+| Decision | Proposed rule and limit |
+| --- | --- |
+| Raw capture | Keep byte-exact RX by default. Only an explicit M8T phone-only RTKLIB output profile can omit both inputs. Never enable omission via migration. Count receipt independently of storage; preserve command TX. Disable regeneration when required inputs are absent. |
+| Recording failure | Loss of all viable solution-only outputs is a persistent failure, not a successful recording or a reason to interrupt live positioning. Raw write failure remains fatal. Bound each pending solution queue at 256 KiB and flush dirty output at 256 KiB or 2 s. A timed-out owner keeps its lease. |
+| Optional solver | Promote the two RTKLIB workflow and two session contracts. Keep unrelated workflows independent. Use one global file preference for all live and offline jobs. Preserve previous unselected results. RTKLIB preferred mock, displayed fix and saved receiver track have distinct source rules. Huawei API 29 omits extras by default as a precaution, not a proven reboot fix. |
+| Setup | Five M8T presets, explicit correction destination, portable v3 format and eleven display orders. No configuration array sorting or receiver changes. Preserve locks, user copies, remembered selection policy and valid same-ID edits. |
+| Nearby stations | Default All within locks. Rank physical RTCM3 stations locally. Opt-in foreground approximate phone position, non-mock and at most 30 s old, is for distance only. Refresh missing or 24-hour-old tables, at most 1 MiB per response. No automated roaming, new GGA, VRS/NEAR switching or upload changes. |
+| Selection | Permit a temporary whole-owner reference for discovery, not a new saved profile or partial override. Save and Select are independent. Distinguish the live service receipt from next Start. Keep ordinary typed profile edits and credential isolation intact. |
+| Live handover | Close before dialing. Each candidate and one restoration get a separate 20 s monotonic window including negotiation, 256 KiB maximum probe, age at most the lower of route limit and 15 s, future skew at most 1 s. Check current UTC and independently qualified rover time up to 5 s old. No routing of rejected bytes. |
+| Replay | Version 1 correction-segments.jsonl records every physical attempt, decision, byte range and RX ownership. Integrity-check original inputs and index, solve each accepted span independently; no stitching across gaps or destructive failed regeneration. |
+| UI | Replace literal Home status text with accessible icon A. Require revised nearby-stations layout A, native captures, both themes, equal visible row counts and 2 dp tolerances at the specified reference sizes. |
+
+These are proposed behavior and limit decisions. Internal class names, worker
+implementation, test harness and sharding may vary without weakening them.
+Keep existing project instructions in force until approval. Do not copy
+forward a human approval or semantic conclusion. The current capability map
+identifies existing integration points only; rebind it to actual code and
+obtain separate approval once the implementation paths exist.
+
+## RC10 History
 
 ## Resolved By Existing Owner Decisions
 

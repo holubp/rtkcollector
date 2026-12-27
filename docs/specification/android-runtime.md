@@ -125,7 +125,8 @@ Evidence obligations: EV-ANDROID-ALARM-004-REVIEW
 
 Status: Normative
 
-Alarm detection MUST consume bounded advisory evidence after raw append. Audio,
+Alarm detection MUST consume bounded advisory evidence after raw append or, for
+ARCH-RAW-001's explicit omission only, after receiver receipt accounting. Audio,
 notifications, provider/preferences IO and serialization MUST NOT run on capture,
 correction routing, receiver-command or finalization paths. Independent bounded
 effect lanes MUST isolate blocked/rejected/throwing platform calls. Alarms MUST
@@ -133,7 +134,7 @@ NOT stop/restart recording, mutate raw artifacts or retain session writers.
 
 Verification: blocked-effect, saturation, raw byte-exactness and shutdown tests.
 
-Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md
+Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/plans/2026-12-27-rc20.md
 
 Evidence obligations: EV-ANDROID-ALARM-005-REVIEW
 
@@ -715,7 +716,20 @@ An accepted enable remains selected if subsequent Android setup fails; that
 failure MUST be reported separately. Off MUST take effect without waiting for
 platform cleanup. Idle edits apply at the next Start.
 
+Live source selection MUST use the same service-owned handover from both
+pickers. The running snapshot determines eligibility. Validate session,
+revision, owner, credentials, locks and format before disrupting the source.
+Reject stale/concurrent requests; show pending separately. Only the service
+may accept after verified admission, even if the screen closes. Persist the receipt only against the
+originating set and expected selection revision. Reconcile lost receipts
+without redial. Newer edits, Re-apply and set changes win for next Start;
+show diverging live and next choices. Never change USB, init, writer,
+averaging or mock policy merely for a handover. Confirmed Stop supersedes
+every attempt; closing the UI does not.
+
 Verification:
+- Automated: concurrent edits, late receipts after restart, Stop at admission
+  and rollback, failed reorder, lost acknowledgement and stale owner.
 - Automated: snapshot immutability, permitted patch, session identity/revision,
   delayed patch after restart, acknowledgement/failure, unrelated pending edit
   and capture-independence tests.
@@ -724,7 +738,7 @@ Verification:
 - Manual: profile edit/Re-apply during recording and live source/mock update,
   failure and retry.
 
-Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md
+Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/plans/2026-12-27-rc20.md
 
 Evidence obligations: EV-ANDROID-CONFIG-001-AUTO, EV-ANDROID-CONFIG-001-REVIEW, EV-ANDROID-CONFIG-001-MANUAL
 
@@ -793,18 +807,28 @@ and available from the selected best solution. At minimum this includes
 latitude, longitude, ellipsoidal altitude, timestamp, elapsed realtime,
 horizontal accuracy, API-gated vertical accuracy and API-gated MSL altitude.
 RtkCollector MUST NOT invent unavailable speed, bearing or accuracy values.
-Satellite counts MAY be attached as best-effort extras under common aliases,
-but RtkCollector MUST NOT claim that these extras are equivalent to Android
-`GnssStatus`. Failure to apply an optional mock-location field MUST NOT stop
+Unless omitted, satellite counts MAY be attached as best-effort extras under
+common aliases. RtkCollector MUST NOT equate them to Android `GnssStatus`. Failure to apply an optional mock-location field MUST NOT stop
 receiver recording.
 
+Mock GPS settings MUST offer Omit satellite extras. Without an explicit
+device-local override, omit on Huawei API 29 only. Persist either choice
+locally, display that it applies at next mock start and when omitted pass no
+extras bundle, even empty. Standard fields, in-app satellites, authorization
+and freshness are unchanged. Platform stalls MUST NOT delay USB or RTKLIB.
+
 Verification:
+- Automated: inspect actual Location bundles and standard fields with both
+  defaults and both overrides, upgrade, restart and a blocked provider.
+- Manual: P30 Pro, 5 Hz M8T, live RTCM3, RTKLIB and mock, omitted extras,
+  at least 30 minutes including locked screen; record restarts, cadence,
+  continuity and tails separately, without inferring reboot causality.
 - Automated: mock-location mapper tests.
 - Review: Android sink uses API guards for version-specific setters.
 - Manual: compare mock altitude, vertical accuracy and MSL altitude behaviour
   on a device where consumer apps expose these fields.
 
-Provenance: AGENTS.md; docs/android-background-operation.md; docs/architecture.md; docs/superpowers/specs/2026-06-17-recording-safe-telemetry-isolation-design.md
+Provenance: AGENTS.md; docs/android-background-operation.md; docs/architecture.md; docs/superpowers/specs/2026-06-17-recording-safe-telemetry-isolation-design.md; docs/superpowers/plans/2026-12-27-rc20.md
 
 Evidence obligations: EV-ANDROID-MOCK-004-AUTO, EV-ANDROID-MOCK-004-REVIEW, EV-ANDROID-MOCK-004-MANUAL
 
@@ -816,7 +840,8 @@ When mock-location publishing is enabled, the runtime state SHOULD expose the
 latest mock publish result and, after at least two successful publishes, the
 monotonic interval between the last two successful mock-provider updates. This
 monitoring MUST remain advisory and MUST NOT run on or block the raw receiver
-capture path. Mock output defaults to Off; when enabled its default is `1 Hz`.
+capture path. Mock output defaults to Off except in explicitly selected mock-enabled
+presets; when enabled its default is `1 Hz`.
 The supported rates are `1 Hz`, `2 Hz`, `5 Hz` and `10 Hz`; unsupported live
 choices MUST be rejected. Report the current outcome, measured successful-call
 rate and interval, and source age separately from the accepted setting. Hide
@@ -882,7 +907,7 @@ Verification:
   card during recording and the top dashboard chip shows Off or the selected
   rate.
 
-Provenance: AGENTS.md; docs/android-background-operation.md; docs/architecture.md; docs/superpowers/specs/2026-06-17-recording-safe-telemetry-isolation-design.md
+Provenance: AGENTS.md; docs/android-background-operation.md; docs/architecture.md; docs/superpowers/specs/2026-06-17-recording-safe-telemetry-isolation-design.md; docs/superpowers/plans/2026-12-27-rc20.md
 
 Evidence obligations: EV-ANDROID-MOCK-003-AUTO, EV-ANDROID-MOCK-003-MANUAL
 
@@ -902,3 +927,136 @@ Verification:
 Provenance: AGENTS.md Android Implementation Rules; docs/architecture.md; RC10 source-coverage reconciliation of existing recording behavior.
 
 Evidence obligations: EV-ANDROID-STATE-002-AUTO
+
+### ANDROID-CORRECTION-005: Verified Manual Handover
+
+Status: Normative
+
+Ranked and ordinary live selection MUST keep one service-owned physical
+connection at most. Retire the old intake before replacement. Fence RTCM
+assembly, queued RX, pending and in-flight TX, solver, callbacks, station,
+age and baseline by connection generation, including retry and rollback.
+Defer rather than mix inputs when an owner has not retired. Never reset
+receiver firmware. Start a fresh base and ambiguity context. Keep the
+previous selection but not a green Connected claim during interruption.
+
+A candidate or restoration gets one socket and one monotonic 20 s window
+including negotiation; expire at 20,000 ms even in silence. Fail closed on
+probe overflow above 256 KiB. Require a complete CRC-valid usable RTCM3
+observation for this station, route and dial, not a header or metadata.
+Validate body, cells, epoch, rollover and time scale. Re-evaluate the
+current clocks, generation, owner and station before releasing any frames.
+Reject stale, duplicate
+and replayed proof. Check UTC at decision and independently a same-session,
+same-USB-generation rover epoch with original monotonic age 0..5,000 ms if
+available. Require observation age from -1,000 ms to the smaller of 15 s
+and the configured route limit against each reference. No position fix,
+phone fallback or frozen pre-handshake time is proof.
+
+Revalidate admission with Stop and the deadline. Commit the boundary before
+the success receipt or dispatch. A failed journal write MUST discard
+pending data and prevent a success receipt. Route only admitted complete setup and
+observation frames in order, then the remaining same-socket suffix once.
+On post-disruption failure retire the candidate, try the previous owner
+once with identical proof and show a redacted reason. Report Restored only
+on proof. Otherwise remain disconnected on the previous choice; bounded
+ordinary recovery may target only that choice. No authentication loop,
+automatic alternate station, protocol retry within a probe or downgrade.
+
+Verification:
+- Automated: fragmented, invalid, stale and mixed frames, clock boundaries,
+  silent and slow handshakes, rollback, hung closure, Stop and delayed TX.
+- Manual: controlled switch and failed rollback with both receiver families.
+
+Provenance: docs/superpowers/plans/2026-12-27-rc20.md
+
+Evidence obligations: EV-ANDROID-CORRECTION-005-AUTO, EV-ANDROID-CORRECTION-005-MANUAL
+
+### ANDROID-DISCOVERY-001: Local Position For Station Ranking
+
+Status: Normative
+
+While visible, ranking MUST prefer a fresh valid external-rover solution
+including eligible RTKLIB, independent of mock. Never start USB, a solver
+or recording to browse. Only with device-local opt-in (default off) and no
+rover may a visible discovery or selection screen request foreground coarse
+location. Reject mocked fixes and elapsed ages outside 0..30 s. Suspend
+immediately on rover return, opt-out, background or exit. Identify source,
+approximation and age. Phone location MUST NOT be sent or used in GGA,
+recordings, mock, station metadata, averaging, logging, backup or storage.
+
+Use one snapshot and local geodesic km per pass. Rank on unrounded distance,
+then caster identity and exact mountpoint. Prefer valid known coordinates
+for the same station. Never invent zero, retarget a gesture or change open
+sheet identity. With no fix show Position unavailable and allow ordinary
+manual selection. Add known km to ordinary Home and Menu lists without
+reordering them.
+
+Verification:
+- Automated: ties, expiry, fallback denial, own mock rejection, lifecycle,
+  unchanged network requests, no coordinates in logs, backups or metadata.
+- Manual: grant approximate only, revoke and navigate away.
+
+Provenance: docs/superpowers/plans/2026-12-27-rc20.md
+
+Evidence obligations: EV-ANDROID-DISCOVERY-001-AUTO, EV-ANDROID-DISCOVERY-001-MANUAL
+
+### ANDROID-DISCOVERY-002: Revision-Bound Station Cache
+
+Status: Normative
+
+Discovery MUST reuse the selected download protocol, authenticated owner
+and transport, never an uploader, stream probe or automatic downgrade.
+Cache sanitized structured rows from complete responses atomically, in
+private non-backed-up storage separate from settings, per caster ID and
+revision. Never hash passwords into cache keys. Show cached rows first.
+Refresh missing and at least 24-hour-old tables sequentially in scope or
+manually on demand. Bound reads to 1 MiB,
+require successful complete responses and retain prior good data on failure
+or cancellation. Show per-caster progress, failures and completed results;
+Cancel stops discovery only. Reject late results and invalidate incompatible
+entries on edit, rotation, deletion or restore.
+
+Parse STR identity, place, country, advertised systems, format, valid
+coordinates and network/NMEA flags defensively. Include known saved physical
+stations, keep typed sources accessible, never merge accounts or profile
+policies by name. Rank only eligible physical RTCM3 sources. VRS/NEAR are
+unranked and unavailable; GGA-required is unavailable, not proof of VRS.
+No new GGA or automatic selection. Unknown is not zero.
+
+Verification:
+- Automated: incomplete HTTP/chunked tables, duplicates, malformed fields,
+  cancellation, age boundary, mixed success and stale credential revisions.
+- Manual: compare both scopes and legacy lists with controlled casters.
+
+Provenance: docs/superpowers/plans/2026-12-27-rc20.md
+
+Evidence obligations: EV-ANDROID-DISCOVERY-002-AUTO, EV-ANDROID-DISCOVERY-002-MANUAL
+
+### ANDROID-RECORDING-001: Solution-Only Recording Failure
+
+Status: Normative
+
+Viability requires a usable writer and a producer still able to recover.
+Report lost outputs individually. Temporary signal loss, pressure and
+initial acquisition MUST NOT imply permanent loss. If every solution-only
+output permanently fails, latch "Recording failed: no positions are being
+saved" on Home and the ongoing notification. Trigger one interruption
+episode under existing alarm settings. Acknowledge silences that episode;
+a fresh fix, reconnect or UI restart neither clears nor repeats it.
+
+Detach failed outputs. Service, USB, recovery, NTRIP, viable solver,
+monitoring and authorized mock MUST continue until confirmed Stop, without
+raw fallback or an unbounded queue. Keep session protection and preserve
+partial files as incomplete even if metadata fails. This exception does
+not override startup rejection, unrelated fatal faults or raw-mode storage
+failure.
+
+Verification:
+- Automated: kill producer with open writer, lose only POS, then all paths;
+  acknowledge, recreate UI, cancel Stop, reconnect, confirm Stop and reopen.
+- Manual: verify ongoing notification and continued positioning after loss.
+
+Provenance: docs/superpowers/plans/2026-12-27-rc20.md
+
+Evidence obligations: EV-ANDROID-RECORDING-001-AUTO, EV-ANDROID-RECORDING-001-MANUAL

@@ -23,34 +23,34 @@ Evidence obligations: EV-WF-ROVER-001-AUTO, EV-WF-ROVER-001-MANUAL
 Status: Normative
 
 Rover + NTRIP MUST run Android as the NTRIP client, receive RTCM correction
-bytes, record correction input, transmit correction bytes unchanged toward the
-receiver and keep receiver-internal solution separate from future in-phone
-solutions.
+bytes, record them under ARCH-CORR-001, transmit admitted correction bytes
+unchanged to the receiver and keep its internal solution separate from
+in-phone solutions.
 
 Verification:
 - Automated: NTRIP client/request/routing tests.
 - Manual: EUREF/CORS mountpoint session reaches receiver RTK float/fix.
 
-Provenance: AGENTS.md; docs/workflows.md; docs/user-workflows.md; docs/superpowers/specs/2026-06-06-rtkcollector-workflow-design.md
+Provenance: AGENTS.md; docs/workflows.md; docs/user-workflows.md; docs/superpowers/specs/2026-06-06-rtkcollector-workflow-design.md; docs/superpowers/plans/2026-12-27-rc20.md
 
 Evidence obligations: EV-WF-ROVER-NTRIP-001-AUTO, EV-WF-ROVER-NTRIP-001-MANUAL
 
 ### WF-ROVER-RTKLIB-001: Rover With NTRIP To RTKLIB
 
-Status: Experimental
+Status: Normative
 
 Rover + RTKLIB MUST run Android as the NTRIP client when the selected RTKLIB
 profile requires live RTCM3 corrections. The correction target MAY be RTKLIB
-only. In that case the app MUST record the correction input and feed the RTKLIB
-worker, but MUST NOT treat the workflow as NTRIP-to-receiver or transmit RTCM
-bytes to a receiver that is only providing raw rover observations.
+only. Record corrections when enabled and feed admitted corrections to
+RTKLIB. A phone-only route MUST NOT transmit RTCM
+bytes to the receiver.
 
 Verification:
 - Automated: workflow classification and active recording configuration tests.
 - Manual: u-blox M8T RAWX/SFRBX recording with an EUREF/CORS mountpoint starts
   RTKLIB without sending RTCM corrections to receiver TX.
 
-Provenance: AGENTS.md; docs/workflows.md; docs/user-workflows.md; docs/superpowers/specs/2026-06-06-rtkcollector-workflow-design.md
+Provenance: AGENTS.md; docs/workflows.md; docs/user-workflows.md; docs/superpowers/specs/2026-06-06-rtkcollector-workflow-design.md; docs/superpowers/plans/2026-12-27-rc20.md
 
 Evidence obligations: EV-WF-ROVER-RTKLIB-001-AUTO, EV-WF-ROVER-RTKLIB-001-MANUAL
 
@@ -202,12 +202,19 @@ init/shutdown profile selectors and device-console init-profile selection.
 The selected active profile MAY remain visible outside the filter so users can
 understand the current state. `Any` MUST preserve broad power-user behaviour.
 
+For workflows the M8T filter MUST offer only Plain rover and Rover: NTRIP → RTKLIB.
+UM980 and Any retain full workflow choices. Show and flag an incompatible
+current choice on Home and in Menu, without switching or bypassing Start
+validation. Use these and Rover: NTRIP → Receiver and Rover: NTRIP →
+Receiver + RTKLIB consistently for the existing four rover IDs. No upload
+or receiver-side RTK is implied by phone-only RTKLIB.
+
 Verification:
 - Automated: profile device filter and profile-list row tests.
 - Review: Home and Menu Device selector changes visible profile choices without
   deleting current selections.
 
-Provenance: AGENTS.md; docs/workflows.md; docs/user-workflows.md; docs/superpowers/specs/2026-06-20-active-setup-rtklib-and-profile-compatibility-design.md
+Provenance: AGENTS.md; docs/workflows.md; docs/user-workflows.md; docs/superpowers/specs/2026-06-20-active-setup-rtklib-and-profile-compatibility-design.md; docs/superpowers/plans/2026-12-27-rc20.md
 
 Evidence obligations: EV-WF-PROFILE-FILTER-001-AUTO, EV-WF-PROFILE-FILTER-001-REVIEW
 
@@ -246,12 +253,37 @@ the built-in to create an editable named settings set with a predefined
 mountpoint. User-created copies MUST NOT be reset to built-in defaults during
 migration.
 
+Provide five protected copyable M8T presets: Raw recording (plain rover);
+Raw + RTKLIB; Raw + RTKLIB + Mock GPS; RTKLIB (no raw); RTKLIB + Mock GPS
+(no raw). The latter four MUST activate rover-rtklib, single-frequency
+kinematic phone-only corrections. Use M8T USB 1 Hz RAWX, SFRBX and NAV-PVT,
+not an implicit 5 Hz or UM980 baud change. Require compatible serial settings.
+The first three retain raw RX; the two raw RTKLIB presets also retain
+corrections. The RTKLIB presets use RTKLIB on screen. Only the two Mock
+GPS presets enable mock by default (RTKLIB preferred, 1 Hz). No preset
+selects a source uploader. Require explicit selection
+of a mountpoint on fresh activation or Re-apply of RTKLIB presets; no fixed
+station, passwords or borrowed last choice. Editor return and restart are
+not fresh activation; respect per-set and ask-every-time rules.
+
+Migration MUST be idempotent and preserve valid user choices, copies, locks,
+IDs, caster ownership and credentials. Repair plain-rover defaults only on
+the known ublox-m8t-rover-rtklib ID with M8T identity, enabled RTKLIB and
+known legacy defaults. Repair the M8T rover-rtklib SET_SPECIFIC plus chooser
+conflict with enabled RTKLIB to specific changeable activation. Never infer
+intent from a name or dormant reference, convert legacy raw to no-raw or
+overwrite user-select or leave-current intent. Identify ambiguous conflicts
+before Start. Refreshing built-ins MUST preserve operator choices even on
+same-ID user-owned sets; protected built-in content remains authoritative.
+
 Verification:
+- Automated: activate all five through Start, run migration twice, include
+  partial and edited same-ID sets, locks, permissions and fresh activation.
 - Automated: built-in settings-set and profile-store migration tests.
 - Manual: selecting `UM980 rover + NTRIP` shows Mountpoint unresolved and Upload
   as `Off` until the user explicitly chooses a mountpoint.
 
-Provenance: AGENTS.md; docs/workflows.md; docs/user-workflows.md; docs/superpowers/specs/2026-06-20-active-setup-rtklib-and-profile-compatibility-design.md
+Provenance: AGENTS.md; docs/workflows.md; docs/user-workflows.md; docs/superpowers/specs/2026-06-20-active-setup-rtklib-and-profile-compatibility-design.md; docs/superpowers/plans/2026-12-27-rc20.md
 
 Evidence obligations: EV-WF-BUILTIN-SETTINGS-001-AUTO, EV-WF-BUILTIN-SETTINGS-001-MANUAL
 
@@ -293,7 +325,8 @@ Evidence obligations: EV-WF-SETTINGS-OWNERSHIP-001-AUTO, EV-WF-SETTINGS-OWNERSHI
 Status: Normative
 
 The effective correction caster MUST be derived from the selected mountpoint
-profile's caster reference. A settings set MAY constrain selectable
+profile's caster reference or a validated temporary reference to that same
+kind of whole caster owner. A settings set MAY constrain selectable
 mountpoints to one caster identity; that constraint MUST filter choices and
 MUST NOT override a mountpoint's caster. A fixed mountpoint already fixes its
 caster, and contradictory independent fixed constraints MUST be rejected.
@@ -308,7 +341,20 @@ fixed upload cannot be partially changed. An upload profile's `enabledByDefault`
 is a creation suggestion, not runtime authority. `Off`, no profile chosen,
 disabled and not applicable MUST remain distinct states.
 
+Discovery MUST support a per-set temporary source (caster ID and revision,
+exact mountpoint and complete validated policy), not a profile overlay,
+cache dependency or implicit Save. Persist an opaque choice ID and caster
+reference, not the owner's credentials, endpoint or cached row. Persist until replaced or Re-apply,
+subject to fixed constraints, fresh activation and ask-every-time expiry.
+Revalidate changed or missing owners, never substitute credentials. Only
+eligible download routes may select. A fixed caster restricts both scopes;
+a fixed mountpoint cannot be bypassed. Idle Select sets next Start without
+a stream. Save creates or reuses a complete matching profile independently,
+resolving ambiguity explicitly; it never activates or reconnects.
+
 Verification:
+- Automated: identity collisions, restart, locks, save twice, activation,
+  failed Start and Re-apply from both pickers, inapplicable upload routes.
 - Automated: source/caster identity, same-host distinct-account, duplicate
   mountpoint-name, fixed/unlocked, contradictory restriction and inactive
   dependency tests.
@@ -317,7 +363,7 @@ Verification:
 - Manual: filtered source selection, mismatch repair and inactive optional
   profile start.
 
-Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md
+Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/plans/2026-12-27-rc20.md
 
 Evidence obligations: EV-WF-SETTINGS-DEPENDENCY-001-AUTO, EV-WF-SETTINGS-DEPENDENCY-001-REVIEW, EV-WF-SETTINGS-DEPENDENCY-001-MANUAL
 
@@ -351,20 +397,39 @@ mock-location source selection. Automatic best-solution selection MAY be the
 default, but users MUST be able to select device-only, RTKLIB-only or disabled
 solution output policies where the relevant engine exists.
 
+RTKLIB MUST convert GPST to UTC once at the native solution boundary with
+leap seconds for display, alarms, status, GGA, UTC exports and mock. Retain
+GPST observation identity and native GPST POS; label scales. Do not shift
+existing UTC or widen freshness. Convert symmetric ECEF covariance (XX,
+YY, ZZ, XY, YZ, ZX) to local ENU at this fix exactly once. Use H =
+sqrt(EE + NN), V = sqrt(UU) in metres. Clear invalid or absent estimates;
+keep receiver and POS component meanings. The dashboard MUST take source,
+time, coordinates, fix and accuracy atomically from one eligible epoch or
+clear them. Independent engine and satellite status are not a fix.
+
+RTKLIB preferred mock MUST choose attributable fresh RTKLIB first, then
+a fresh receiver solution, automatically returning to RTKLIB. With neither,
+publish nothing. Neither receiver fix nor mock health is a prerequisite for
+RTKLIB. Show actual mock source separately. Fallback MUST NOT change saved
+tracks, main-engine display or fix-loss arming. Reconnect invalidates old
+proof; delayed mock calls cannot delay either producer.
+
 Verification:
+- Automated: interleave distinct epochs, missing fields, two leap offsets,
+  midnight and reconnect. At (0,0), diagonal ECEF (4,9,16) gives H=5,V=2;
+  check off-diagonal rotation independently and reject invalid covariance.
 - Automated: best-solution selector and recording tick-policy tests.
 - Review: session metadata records screen and mock-location source policy.
 
-Provenance: AGENTS.md; docs/workflows.md; docs/user-workflows.md; docs/superpowers/specs/2026-06-06-rtkcollector-workflow-design.md
+Provenance: AGENTS.md; docs/workflows.md; docs/user-workflows.md; docs/superpowers/specs/2026-06-06-rtkcollector-workflow-design.md; docs/superpowers/plans/2026-12-27-rc20.md
 
 Evidence obligations: EV-WF-SOLUTION-001-AUTO, EV-WF-SOLUTION-001-REVIEW
 
-### WF-RTKLIB-001: In-Phone RTKLIB Is Future Work
+### WF-RTKLIB-001: In-Phone RTKLIB Is An Optional Engine
 
-Status: Future
+Status: Normative
 
-In-phone RTKLIB real-time solution is not required for V1. When implemented, it
-MUST remain a separate solution engine from receiver-internal solution and MUST
+Only validated RTKLIB workflows require real-time RTKLIB. It MUST remain a separate solution engine from receiver-internal solution and MUST
 NOT become part of the raw capture path.
 
 RTKLIB-EX integration MUST use the library API through an in-process native
@@ -380,7 +445,7 @@ model MUST declare which formats can be consumed directly. Direct RTKLIB-EX
 routes SHOULD be used before converter routes when the direct route preserves
 the receiver data. Converter routes are allowed only when named explicitly.
 
-Initial V2 route expectations:
+Route expectations:
 
 - u-blox RAWX/SFRBX SHOULD route directly to RTKLIB-EX `input_ubx` when the
   selected profile emits those messages.
@@ -407,10 +472,10 @@ validated workflow/profile, no RTKLIB native library may be loaded, no RTKLIB
 worker may be started and no RTKLIB memory buffers may be allocated.
 
 Verification:
-- Review: no V1 feature requires RTKLIB to record, feed NTRIP or prepare a base.
+- Review: non-RTKLIB workflows remain independent of native startup.
 - Automated: RTKLIB input route tests cover direct u-blox, direct Unicore,
   named converter/shim Unicore compact observations and RTCM3 corrections.
 
-Provenance: AGENTS.md; docs/workflows.md; docs/user-workflows.md; docs/superpowers/specs/2026-06-06-rtkcollector-workflow-design.md
+Provenance: AGENTS.md; docs/workflows.md; docs/user-workflows.md; docs/superpowers/specs/2026-06-06-rtkcollector-workflow-design.md; docs/superpowers/plans/2026-12-27-rc20.md
 
 Evidence obligations: EV-WF-RTKLIB-001-AUTO, EV-WF-RTKLIB-001-REVIEW

@@ -25,16 +25,26 @@ password, silently select a mountpoint or enable source upload.
 
 Status: Normative
 
-Idle Home MUST show DEV DISCN rather than READY when no matching USB receiver
-is present. It MUST refresh on USB attach, detach, setup change and app resume,
+Home MUST replace the state text between Mock GPS and Menu with a non-action
+icon, tooltip and accessible name. In priority order: Recording (red ring
+and dot), Starting (blue arc), Ready (matching USB present, green circled
+check), USB receiver disconnected (amber separated plug). Use reference A
+light/dark pairs, 22 dp glyph, 32 dp fixed square and 8 dp corners. Preserve
+logo and full RtkCollector title. Neither state nor subtitle may shift
+controls. When narrow, ellipsize only the subtitle, use an accessible Menu
+icon, shorten Mock GPS to Mock retaining rate/Off, pending and lock, then
+wrap controls to a second line. Never overlap text or hit targets.
+Refresh presence on USB attach, detach, setup change and app resume,
 without opening USB or prompting for permission. STARTING and RECORDING MUST
 take priority; unplugging MUST NOT imply that the service stopped.
 
 Verification:
 - Automated: matching, missing and busy badge state tests.
-- Manual: unplug, reconnect and resume with the selected receiver.
+- Automated: native header captures at 320/360/412 dp, both themes, compact
+  and rail, 100-150% fonts, long subtitle and all states vs Home A.
+- Manual: P30 Pro title and controls; unplug, reconnect and resume.
 
-Provenance: Operator request and approved design docs/superpowers/specs/2026-12-26-receiver-firmware-design.md
+Provenance: Operator request and approved design docs/superpowers/specs/2026-12-26-receiver-firmware-design.md; docs/superpowers/plans/2026-12-27-rc20.md; docs/superpowers/specs/references/rc20-home-status.html (A), sha256:1be34543c87cc55b4e8fda79733e21cef097b980fcef098e24f1c035bba47f2b
 
 Evidence obligations: EV-UI-DEVICE-001-AUTO, EV-UI-DEVICE-001-MANUAL
 
@@ -457,8 +467,9 @@ Start MUST NOT silently reapply the set's activation default. Changing or
 copying an editable settings set remains the way to change a fixed value.
 The Home `Mountpoint` selector represents the `NTRIP_MOUNTPOINT` policy only:
 a fixed caster alone MUST NOT lock it. When the caster is fixed, the selector
-MUST allow only mountpoint profiles belonging to that caster and MUST NOT
-change the caster through mountpoint selection.
+MUST allow only saved or temporary sources belonging to that caster and
+MUST NOT change the caster through mountpoint selection. A fixed mountpoint
+MUST prevent changes from both ordinary and ranked selectors.
 The active set's lock state MUST remain authoritative through a recording;
 switching, deleting or re-applying that set MUST NOT silently unlock live
 NTRIP or mock-location controls. A fixed base coordinate MUST have a stored
@@ -467,11 +478,12 @@ to the accepted coordinate when it replaces the base command.
 
 Verification:
 - Automated: active setup resolver, effective-settings and dashboard selector
-  tests, including stale overrides and workflow selection before Start.
+  tests, including stale overrides, workflow selection before Start and locked
+  source selection from saved and temporary rows.
 - Manual: activate settings set, inspect fixed Home controls in compact and
   rail layouts, override changeable selectors and restart app.
 
-Provenance: AGENTS.md; docs/user-workflows.md; docs/superpowers/specs/2026-06-08-compose-dashboard-ui-design.md; docs/superpowers/specs/2026-06-10-app-wide-ui-tidy-design.md
+Provenance: AGENTS.md; docs/user-workflows.md; docs/superpowers/specs/2026-06-08-compose-dashboard-ui-design.md; docs/superpowers/specs/2026-06-10-app-wide-ui-tidy-design.md; docs/superpowers/plans/2026-12-27-rc20.md
 
 Evidence obligations: EV-UI-SETUP-002-AUTO, EV-UI-SETUP-002-MANUAL
 
@@ -718,7 +730,9 @@ edit MUST refresh affected idle preflight/Home state without requiring set
 reactivation; an already-running session MUST retain its validated snapshot
 except for separately specified live updates.
 
-Convenience edits that originate outside an owning profile editor, including
+Explicit discovery selection MAY use the complete temporary source in
+WF-SETTINGS-DEPENDENCY-001 without creating a saved profile. Otherwise
+convenience edits that originate outside an owning profile editor, including
 typed mountpoints and mock-output controls, MUST create or reuse a complete
 matching derived user profile and select it explicitly. They MUST NOT silently
 mutate a referenced profile, create repeated profiles from refresh callbacks,
@@ -731,7 +745,7 @@ Verification:
   owner fields through references.
 - Manual: shared-profile edit, typed mountpoint and mock-output workflows.
 
-Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md
+Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/plans/2026-12-27-rc20.md
 
 Evidence obligations: EV-UI-PROFILE-003-AUTO, EV-UI-PROFILE-003-REVIEW, EV-UI-PROFILE-003-MANUAL
 
@@ -845,3 +859,75 @@ Verification:
 Provenance: existing DashboardErrorVisibility implementation and tests; docs/android-background-operation.md; RC10 source-coverage reconciliation.
 
 Evidence obligations: EV-UI-DASH-007-AUTO
+
+### UI-ORDER-001: Independent Profile And Workflow Display Order
+
+Status: Normative
+
+Menu and corresponding Home pickers MUST offer Reorder (top-right up/down
+icon) even during recording, without enabling a locked selector. Persist
+separate stable-ID orders for settings sets, commands, correction casters,
+saved mountpoints, uploads, USB/baud, recording outputs, RTKLIB, solution
+policies, storage and workflows. Share each across views including console,
+editors and base handoff. Exclude Device, history, temporary sources and
+distance-ranked discovery. Never reorder source arrays, backups or defaults.
+
+In a draft replace row actions with right drag handles; retain names, lock
+and current markers. Support handle-only drag after either stable
+case-insensitive A-Z or Z-A display-name sort, edge scroll and accessible
+keyboard moves. Only visible eligible slots may move.
+Sort on names without status or distances. Neither sorting nor dragging
+may select a row. All eleven orders are independent; use workflow IDs for
+workflows. In every filtered view, reject Save if the filter, order, list
+or eligible IDs changed. Ordinary telemetry is not a list change. Pin Off first and
+pin other placeholders and excluded rows. Built-ins can move, not change.
+Cancel, dismiss and Back discard. Save MUST atomically reject stale or
+invalid permutations and preserve the last good order on failure. Preserve
+survivors by ID; append new IDs in canonical order. Never activate, issue a
+service update, change revisions, locks, modified markers, pending receipts,
+active setup, next Start, fallback, permission target or recording.
+
+Verification:
+- Automated: all families, filtered slots, stable ties then drag, restart,
+  export/import, pending switch and failed Save while recording.
+- Manual: touch, keyboard and accessibility in Home and Menu.
+
+Provenance: docs/superpowers/plans/2026-12-27-rc20.md
+
+Evidence obligations: EV-UI-ORDER-001-AUTO, EV-UI-ORDER-001-MANUAL
+
+### UI-SWITCH-001: Nearby Station Selection
+
+Status: Normative
+
+Menu > NTRIP switching MUST follow revised A (#screen0) in the reference
+below, natively in both themes. Show Back, REC/Idle, refresh, actual source
+and state strip, joined Current caster / All casters (default All within
+locks), position and cache age, Allow using device position as fallback,
+progress bar with caster, ordinal, count, Cancel and failures. With no
+resolved caster offer All without guessing. Keep rows usable during refresh.
+
+Use compact separated rows, right-aligned km, locality, advertised GPS,
+GAL, GLO, BDS then extras and RTCM version. Highlight the connected row
+with an accent, check and state text. A separate Save/Saved bookmark
+never selects or deletes. A row opens details with identity, distance
+and difference when known, format, systems, Save, Cancel and Select (idle)
+or Switch now (recording). Current offers Close. Dismissal does nothing.
+Distinguish temporary, connected, pending, Previous, Restoring and
+Disconnected without color alone. Separate Virtual & network services.
+Preserve plaintext tags and eligibility. No automatic roaming.
+
+At 100% font use A's geometry, palette and typography with the 395 dp
+breakpoint. Require equal fully visible row counts and row heights and
+horizontal anchors within 2 dp at matched bounds. Keep independent accessible
+48 dp targets and wrap enlarged text instead of clipping.
+
+Verification:
+- Automated: paired native and reference captures at 360x720 and 412x820
+  usable dp, frozen seven-row fixture, both themes, progress, save, sheet,
+  no position, failure and restoration. Verify regression rejects 3 dp drift.
+- Manual: compare typography, landscape, large text and screen-reader actions.
+
+Provenance: docs/superpowers/plans/2026-12-27-rc20.md; docs/superpowers/specs/references/rc20-ntrip-switching.html (#screen0), sha256:ced49dab6dbaf4312eb4055cc5d985fcf699d7a6703471a3624a95e1588dab5c
+
+Evidence obligations: EV-UI-SWITCH-001-AUTO, EV-UI-SWITCH-001-MANUAL

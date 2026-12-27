@@ -4,7 +4,7 @@ Last reviewed: 2026-12-27
 
 ## RC20 integration (2026-12-27)
 
-**Open.** Both designs at `2deb917` were approved for planning. The
+**In progress (contracts only).** Both designs at `2deb917` were approved for planning. The
 [22-task implementation plan](plans/2026-12-27-rc20.md) now incorporates
 the six blockers and three amendments from the independent plan review.
 The [review index](plans/2026-12-27-rc20.md#independent-plan-review-2026-12-27)
@@ -12,9 +12,11 @@ maps each to its tasks and required regression cases. Inline execution was
 requested. The owner directed GitHub Actions-only qualification. Dedicated
 development pushes can run red; integration and release require successful
 CI for the exact candidate. The owner approved the Actions-only contract
-and documentation inventory at `4d34dd3`. [Hosted feedback](https://github.com/holubp/rtkcollector/actions/runs/52152667348)
-confirmed independent Kotlin and native execution with assurance still
-blocking. T1 formal reconciliation of the features remains open.
+and documentation inventory at `4d34dd3`. The [Actions baseline](https://github.com/holubp/rtkcollector/actions/runs/52156108702)
+passed at `5b05d25`. The owner authorized drafting the
+[RC20 proposal](../specification/conflict-review.md#rc20-contract-proposal)
+on `codex/rc20-contract-review`, not approval of its normative revisions.
+See [T1 change impact](../specification/traceability.md#rc20-change-impact).
 Formal approvals, implementation, the final independent Astra xhigh safety
 review, GitHub Actions, native visual comparisons and hardware runs remain
 separate gates. No RC20 release is authorized by design approval.

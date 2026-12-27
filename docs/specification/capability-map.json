@@ -1243,6 +1243,8 @@
       "name": "Responsive startup, cancellation-safe writers and failure identity",
       "status": "active",
       "requirement_ids": [
+        "ARCH-WRITER-004",
+        "ANDROID-RECORDING-001",
         "ANDROID-SERVICE-003",
         "ARCH-WRITER-003",
         "ANDROID-DIAGNOSTICS-005",
@@ -1250,11 +1252,38 @@
       ],
       "implementation_mappings": [
         {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/RecordingSessionFinalization.kt",
+          "requirement_ids": [
+            "ARCH-WRITER-004",
+            "ANDROID-RECORDING-001"
+          ]
+        },
+        {
+          "pattern": "core/rtklib/src/main/kotlin/org/rtkcollector/core/rtklib/RtklibOutputWriters.kt",
+          "requirement_ids": [
+            "ARCH-WRITER-004"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/alarms/RecordingAlarmController.kt",
+          "requirement_ids": [
+            "ANDROID-RECORDING-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/dashboard/HomeDashboard.kt",
+          "requirement_ids": [
+            "ANDROID-RECORDING-001"
+          ]
+        },
+        {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/RecordingForegroundService.kt",
           "requirement_ids": [
             "ANDROID-SERVICE-003",
             "ARCH-WRITER-003",
-            "ANDROID-DIAGNOSTICS-005"
+            "ANDROID-DIAGNOSTICS-005",
+            "ARCH-WRITER-004",
+            "ANDROID-RECORDING-001"
           ]
         },
         {
@@ -1273,7 +1302,8 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/RecordingServiceState.kt",
           "requirement_ids": [
-            "ARCH-WRITER-003"
+            "ARCH-WRITER-003",
+            "ANDROID-RECORDING-001"
           ]
         },
         {
@@ -1308,7 +1338,8 @@
           "requirement_ids": [
             "ANDROID-SERVICE-003",
             "ARCH-WRITER-003",
-            "ANDROID-DIAGNOSTICS-005"
+            "ANDROID-DIAGNOSTICS-005",
+            "ARCH-WRITER-004"
           ]
         },
         {
@@ -1346,7 +1377,8 @@
           "pattern": "core/session/src/main/kotlin/org/rtkcollector/core/session/SessionWriters.kt",
           "requirement_ids": [
             "ARCH-WRITER-003",
-            "ANDROID-DIAGNOSTICS-005"
+            "ANDROID-DIAGNOSTICS-005",
+            "ARCH-WRITER-004"
           ]
         },
         {
@@ -1880,6 +1912,8 @@
       "name": "NTRIP correction intake and caster source upload",
       "status": "active",
       "requirement_ids": [
+        "ANDROID-CORRECTION-005",
+        "ANDROID-DISCOVERY-002",
         "ANDROID-CORRECTION-001",
         "ANDROID-CORRECTION-002",
         "ANDROID-CORRECTION-003",
@@ -1906,6 +1940,30 @@
         "UI-UPLOAD-002"
       ],
       "implementation_mappings": [
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/RecordingSetupBridge.kt",
+          "requirement_ids": [
+            "ANDROID-CORRECTION-005"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/NtripUpdatePolicy.kt",
+          "requirement_ids": [
+            "ANDROID-CORRECTION-005"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/ProfileStores.kt",
+          "requirement_ids": [
+            "ANDROID-DISCOVERY-002"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/profiles/ProfileScreens.kt",
+          "requirement_ids": [
+            "ANDROID-DISCOVERY-002"
+          ]
+        },
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/ActiveRecordingConfig.kt",
           "requirement_ids": [
@@ -1938,7 +1996,8 @@
             "CORR-UPLOAD-005",
             "CORR-UPLOAD-006",
             "CORR-UPLOAD-007",
-            "CORR-UPLOAD-010"
+            "CORR-UPLOAD-010",
+            "ANDROID-CORRECTION-005"
           ]
         },
         {
@@ -2025,20 +2084,24 @@
         {
           "pattern": "core/correction/src/main/kotlin/org/rtkcollector/core/correction/NtripClient.kt",
           "requirement_ids": [
-            "ANDROID-CORRECTION-001"
+            "ANDROID-CORRECTION-001",
+            "ANDROID-CORRECTION-005",
+            "ANDROID-DISCOVERY-002"
           ]
         },
         {
           "pattern": "core/correction/src/main/kotlin/org/rtkcollector/core/correction/NtripRuntimeController.kt",
           "requirement_ids": [
             "ANDROID-CORRECTION-003",
-            "ANDROID-CORRECTION-004"
+            "ANDROID-CORRECTION-004",
+            "ANDROID-CORRECTION-005"
           ]
         },
         {
           "pattern": "core/correction/src/main/kotlin/org/rtkcollector/core/correction/Rtcm3Extractor.kt",
           "requirement_ids": [
-            "CORR-UPLOAD-001"
+            "CORR-UPLOAD-001",
+            "ANDROID-CORRECTION-005"
           ]
         },
         {
@@ -2073,6 +2136,8 @@
       "name": "Validated workflows, settings sets and receiver profiles",
       "status": "active",
       "requirement_ids": [
+        "WF-ROVER-RTKLIB-001",
+        "WF-RTKLIB-001",
         "WF-BUILTIN-SETTINGS-001",
         "WF-FIXEDBASE-001",
         "WF-FIXEDBASE-002",
@@ -2090,6 +2155,48 @@
         "WF-UPLOAD-UI-001"
       ],
       "implementation_mappings": [
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/RtklibStartValidation.kt",
+          "requirement_ids": [
+            "WF-ROVER-RTKLIB-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/RecordingForegroundService.kt",
+          "requirement_ids": [
+            "WF-ROVER-RTKLIB-001"
+          ]
+        },
+        {
+          "pattern": "core/workflow/src/main/kotlin/org/rtkcollector/core/workflow/RtklibInputRouter.kt",
+          "requirement_ids": [
+            "WF-RTKLIB-001"
+          ]
+        },
+        {
+          "pattern": "core/rtklib/src/main/kotlin/org/rtkcollector/core/rtklib/RtklibWorker.kt",
+          "requirement_ids": [
+            "WF-RTKLIB-001"
+          ]
+        },
+        {
+          "pattern": "core/rtklib/src/main/kotlin/org/rtkcollector/core/rtklib/RtklibEngine.kt",
+          "requirement_ids": [
+            "WF-RTKLIB-001"
+          ]
+        },
+        {
+          "pattern": "core/rtklib/src/main/kotlin/org/rtkcollector/core/rtklib/RtklibNativeBridge.kt",
+          "requirement_ids": [
+            "WF-RTKLIB-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/cpp/rtklib_bridge.cpp",
+          "requirement_ids": [
+            "WF-RTKLIB-001"
+          ]
+        },
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/base/AcceptedBaseCoordinate.kt",
           "requirement_ids": [
@@ -2150,7 +2257,8 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/ActiveRecordingConfig.kt",
           "requirement_ids": [
-            "WF-SETTINGS-OWNERSHIP-001"
+            "WF-SETTINGS-OWNERSHIP-001",
+            "WF-ROVER-RTKLIB-001"
           ]
         },
         {
@@ -2352,7 +2460,8 @@
         {
           "pattern": "core/workflow/src/main/kotlin/org/rtkcollector/core/workflow/WorkflowValidator.kt",
           "requirement_ids": [
-            "WF-SETTINGS-DEPENDENCY-001"
+            "WF-SETTINGS-DEPENDENCY-001",
+            "WF-ROVER-RTKLIB-001"
           ]
         },
         {
@@ -2957,6 +3066,10 @@
       "name": "Session artifacts, archives and sharing",
       "status": "active",
       "requirement_ids": [
+        "SESSION-RTKLIB-001",
+        "SESSION-UM980-REPLAY-001",
+        "SESSION-SEGMENTS-001",
+        "SESSION-SEGMENTS-002",
         "SESSION-ARCHIVE-001",
         "SESSION-ARCHIVE-002",
         "SESSION-ARCHIVE-003",
@@ -2970,6 +3083,45 @@
       ],
       "implementation_mappings": [
         {
+          "pattern": "core/rtklib/src/main/kotlin/org/rtkcollector/core/rtklib/RtklibOutputWriters.kt",
+          "requirement_ids": [
+            "SESSION-RTKLIB-001"
+          ]
+        },
+        {
+          "pattern": "core/rtklib/src/main/kotlin/org/rtkcollector/core/rtklib/RtklibPostprocess.kt",
+          "requirement_ids": [
+            "SESSION-RTKLIB-001",
+            "SESSION-SEGMENTS-002"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/diagnostics/AppDiagnosticsScreen.kt",
+          "requirement_ids": [
+            "SESSION-RTKLIB-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/cpp/rtklib_bridge.cpp",
+          "requirement_ids": [
+            "SESSION-RTKLIB-001",
+            "SESSION-UM980-REPLAY-001",
+            "SESSION-SEGMENTS-002"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/RecordingForegroundService.kt",
+          "requirement_ids": [
+            "SESSION-SEGMENTS-001"
+          ]
+        },
+        {
+          "pattern": "core/correction/src/main/kotlin/org/rtkcollector/core/correction/NtripRuntimeController.kt",
+          "requirement_ids": [
+            "SESSION-SEGMENTS-001"
+          ]
+        },
+        {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/CompactSessionExports.kt",
           "requirement_ids": [
             "SESSION-FILES-001",
@@ -2977,7 +3129,10 @@
             "SESSION-ARCHIVE-002",
             "SESSION-ARCHIVE-003",
             "SESSION-ARCHIVE-004",
-            "SESSION-RTCM-001"
+            "SESSION-RTCM-001",
+            "SESSION-UM980-REPLAY-001",
+            "SESSION-SEGMENTS-001",
+            "SESSION-SEGMENTS-002"
           ]
         },
         {
@@ -2992,7 +3147,8 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/Um980ExportReplay.kt",
           "requirement_ids": [
-            "SESSION-FILES-001"
+            "SESSION-FILES-001",
+            "SESSION-UM980-REPLAY-001"
           ]
         },
         {
@@ -3005,13 +3161,18 @@
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/RecordingSessionWriters.kt",
           "requirement_ids": [
             "SESSION-FILES-001",
-            "SESSION-META-001"
+            "SESSION-META-001",
+            "SESSION-RTKLIB-001",
+            "SESSION-SEGMENTS-001"
           ]
         },
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/RtklibSessionPostprocessor.kt",
           "requirement_ids": [
-            "SESSION-ARCHIVE-004"
+            "SESSION-ARCHIVE-004",
+            "SESSION-RTKLIB-001",
+            "SESSION-UM980-REPLAY-001",
+            "SESSION-SEGMENTS-002"
           ]
         },
         {
@@ -3124,7 +3285,8 @@
           "requirement_ids": [
             "SESSION-FILES-001",
             "SESSION-META-001",
-            "SESSION-RTCM-001"
+            "SESSION-RTCM-001",
+            "SESSION-SEGMENTS-001"
           ]
         },
         {
@@ -3165,6 +3327,7 @@
       "name": "Secrets, validated imports and redacted diagnostics",
       "status": "active",
       "requirement_ids": [
+        "SEC-NTRIP-OWNER-001",
         "ANDROID-DIAGNOSTICS-001",
         "ANDROID-DIAGNOSTICS-002",
         "ANDROID-DIAGNOSTICS-003",
@@ -3186,6 +3349,18 @@
         "SEC-SETTINGS-001"
       ],
       "implementation_mappings": [
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/RecordingSetupBridge.kt",
+          "requirement_ids": [
+            "SEC-NTRIP-OWNER-001"
+          ]
+        },
+        {
+          "pattern": "core/correction/src/main/kotlin/org/rtkcollector/core/correction/NtripRuntimeController.kt",
+          "requirement_ids": [
+            "SEC-NTRIP-OWNER-001"
+          ]
+        },
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/diagnostics/DiagnosticPolicy.kt",
           "requirement_ids": [
@@ -3313,7 +3488,8 @@
             "SEC-IMPORT-004",
             "SEC-IMPORT-005",
             "SEC-NTRIP-TLS-001",
-            "SEC-SETTINGS-001"
+            "SEC-SETTINGS-001",
+            "SEC-NTRIP-OWNER-001"
           ]
         },
         {
@@ -3376,7 +3552,8 @@
             "SEC-IMPORT-003",
             "SEC-IMPORT-004",
             "SEC-SECRETS-001",
-            "SEC-SECRETS-002"
+            "SEC-SECRETS-002",
+            "SEC-NTRIP-OWNER-001"
           ]
         },
         {
@@ -3434,7 +3611,8 @@
           "pattern": "core/correction/src/main/kotlin/org/rtkcollector/core/correction/NtripClient.kt",
           "requirement_ids": [
             "SEC-NTRIP-TLS-001",
-            "SEC-NTRIP-TLS-003"
+            "SEC-NTRIP-TLS-003",
+            "SEC-NTRIP-OWNER-001"
           ]
         },
         {
@@ -3458,6 +3636,9 @@
       "name": "Dashboard, editors and operator controls",
       "status": "active",
       "requirement_ids": [
+        "UI-ORDER-001",
+        "UI-SWITCH-001",
+        "ANDROID-DISCOVERY-001",
         "UI-BASE-001",
         "UI-CONSOLE-001",
         "UI-DASH-001",
@@ -3495,6 +3676,37 @@
         "UI-DEVICE-001"
       ],
       "implementation_mappings": [
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/ProfileStores.kt",
+          "requirement_ids": [
+            "UI-ORDER-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/SettingsBackupModels.kt",
+          "requirement_ids": [
+            "UI-ORDER-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/SettingsImportModels.kt",
+          "requirement_ids": [
+            "UI-ORDER-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/NtripProfileResolution.kt",
+          "requirement_ids": [
+            "UI-SWITCH-001",
+            "ANDROID-DISCOVERY-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/AndroidManifest.xml",
+          "requirement_ids": [
+            "ANDROID-DISCOVERY-001"
+          ]
+        },
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/permissions/BatteryOptimisationSettings.kt",
           "requirement_ids": [
@@ -3610,7 +3822,8 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/dashboard/NtripSecurityDisclosure.kt",
           "requirement_ids": [
-            "UI-NTRIP-001"
+            "UI-NTRIP-001",
+            "UI-SWITCH-001"
           ]
         },
         {
@@ -3639,7 +3852,10 @@
             "UI-SETUP-007",
             "UI-SETUP-008",
             "UI-STORAGE-001",
-            "UI-DEVICE-001"
+            "UI-DEVICE-001",
+            "UI-ORDER-001",
+            "UI-SWITCH-001",
+            "ANDROID-DISCOVERY-001"
           ]
         },
         {
@@ -3659,7 +3875,9 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/profiles/ProfileScreens.kt",
           "requirement_ids": [
-            "UI-PROFILE-003"
+            "UI-PROFILE-003",
+            "UI-ORDER-001",
+            "ANDROID-DISCOVERY-001"
           ]
         },
         {
@@ -3699,7 +3917,9 @@
           "requirement_ids": [
             "UI-SETUP-001",
             "UI-SETUP-007",
-            "UI-SETUP-009"
+            "UI-SETUP-009",
+            "UI-ORDER-001",
+            "UI-SWITCH-001"
           ]
         },
         {
@@ -3886,10 +4106,7 @@
       "name": "Informative, experimental and future workflow contracts",
       "status": "planned",
       "requirement_ids": [
-        "ANDROID-MOCK-002",
-        "SESSION-RTKLIB-001",
-        "WF-ROVER-RTKLIB-001",
-        "WF-RTKLIB-001"
+        "ANDROID-MOCK-002"
       ],
       "implementation_mappings": [],
       "supporting_mappings": []

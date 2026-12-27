@@ -5201,6 +5201,15 @@ private fun ProfileStores.profileEditorData(
                 title = "Edit recording outputs",
                 fields = listOf(
                     EditableProfileField("name", "Name", profile.name),
+                    EditableProfileField(
+                        key = "observationStorage",
+                        label = "Observation storage",
+                        value = profile.observationStorage.name,
+                        optionItems = listOf(
+                            EditableProfileOption("RAW", "Raw observations and selected solutions"),
+                            EditableProfileOption("SOLUTION_ONLY", "M8T phone RTKLIB: solutions only (cannot regenerate)"),
+                        ),
+                    ),
                     EditableProfileField("recordTxToReceiver", "Record app TX to receiver", profile.recordTxToReceiver.toString(), boolean = true),
                     EditableProfileField("recordNtripCorrectionInput", "Record NTRIP correction input", profile.recordNtripCorrectionInput.toString(), boolean = true),
                     EditableProfileField("exportNmea", "Export derived NMEA", profile.exportNmea.toString(), boolean = true),
@@ -5610,17 +5619,22 @@ private fun ProfileStores.saveProfileEditorData(
             recordingPolicyProfiles().map { profile ->
                 if (profile.id == target.id) {
                     require(!profile.isProtected) { "Protected recording profiles cannot be edited." }
+                    val storage = values.optional("observationStorage")
+                        ?.let(org.rtkcollector.core.session.ObservationStorage::valueOf) ?: profile.observationStorage
+                    val raw = storage == org.rtkcollector.core.session.ObservationStorage.RAW
                     profile.copy(
                         name = values.required("name"),
-                        recordTxToReceiver = values.optional("recordTxToReceiver").toBooleanStrictOrFalse(),
-                        recordNtripCorrectionInput = values.optional("recordNtripCorrectionInput").toBooleanStrictOrFalse(),
+                        observationStorage = storage,
+                        recordReceiverRx = raw,
+                        recordTxToReceiver = !raw || values.optional("recordTxToReceiver").toBooleanStrictOrFalse(),
+                        recordNtripCorrectionInput = raw && values.optional("recordNtripCorrectionInput").toBooleanStrictOrFalse(),
                         exportNmea = values.optional("exportNmea").toBooleanStrictOrFalse(),
                         pppNmeaGgaQuality = values.optional("pppNmeaGgaQuality")?.toIntOrNull()
                             ?: RecordingPolicyProfile.DEFAULT_PPP_NMEA_GGA_QUALITY,
                         exportJsonSolution = values.optional("exportJsonSolution").toBooleanStrictOrFalse(),
                         exportStorage = values.optional("exportStorage")?.let(ExportStorage::valueOf) ?: profile.exportStorage,
                         exportGpx = values.optional("exportGpx").toBooleanStrictOrFalse(),
-                        recordRemoteBaseRaw = values.optional("recordRemoteBaseRaw").toBooleanStrictOrFalse(),
+                        recordRemoteBaseRaw = raw && values.optional("recordRemoteBaseRaw").toBooleanStrictOrFalse(),
                         enableMockLocation = values.optional("enableMockLocation").toBooleanStrictOrFalse(),
                         mockLocationRateHz = values.optional("mockLocationRateHz")?.toIntOrNull()
                             ?: RecordingPolicyProfile.DEFAULT_MOCK_LOCATION_RATE_HZ,
@@ -6275,6 +6289,16 @@ private fun buildValidatedDashboardStartIntent(
         )
         return null
     }
+    try {
+        activeConfig.validateForStart()
+    } catch (error: IllegalArgumentException) {
+        showCannotStart(
+            context = context,
+            detail = error.message ?: error.javaClass.simpleName,
+            attributes = resolvedProfiles.startPreflightAttributes(workflowId = workflowId, activeConfig = activeConfig),
+        )
+        return null
+    }
     val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
     val usbDevice = usbManager.selectUsbDevice(resolvedProfiles.usbProfile)
     if (usbDevice == null) {
@@ -6301,16 +6325,6 @@ private fun buildValidatedDashboardStartIntent(
             return null
         }
         UsbStartAccessAction.VERIFY_AND_START -> Unit
-    }
-    try {
-        activeConfig.validateForStart()
-    } catch (error: IllegalArgumentException) {
-        showCannotStart(
-            context = context,
-            detail = error.message ?: error.javaClass.simpleName,
-            attributes = resolvedProfiles.startPreflightAttributes(workflowId = workflowId, activeConfig = activeConfig),
-        )
-        return null
     }
     val setupToken = runCatching {
         RecordingSetupBridge.stageStart(RunningSetupSnapshot(

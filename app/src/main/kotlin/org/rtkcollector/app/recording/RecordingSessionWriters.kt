@@ -481,7 +481,9 @@ internal class SafRecordingSessionWriters(
                     ?: error("Unable to open SAF file for append: ${artifact.fileName}") }
                 catch (failure: Throwable) { throw SessionWriterOpenException(artifact.fileName, "open", failure) }
                 // Never retain an accepted RX tail or re-send a partial write on close.
-                val stream = if (artifact == SessionArtifactFile.RECEIVER_RX_RAW) output else BufferedOutputStream(output)
+                val unbuffered = artifact == SessionArtifactFile.RECEIVER_RX_RAW ||
+                    artifact == SessionArtifactFile.TX_TO_RECEIVER_RAW && SessionArtifactFile.RECEIVER_RX_RAW !in filePlan
+                val stream = if (unbuffered) output else BufferedOutputStream(output)
                 openedStreams += OpenedSafStream(artifact, stream)
                 return stream
             }

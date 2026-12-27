@@ -1,5 +1,7 @@
 package org.rtkcollector.core.session
 
+enum class ObservationStorage { RAW, SOLUTION_ONLY }
+
 data class SessionMetadata(
     val appVersion: String,
     val androidDeviceModel: String,
@@ -64,6 +66,11 @@ data class SessionMetadata(
     val diagnosticWriteFailures: Long? = null,
     val exportStorage: String? = null,
     val pppNmeaGgaQuality: Int? = null,
+    val observationStorage: ObservationStorage = ObservationStorage.RAW,
+    val receiverBytesReceived: Long? = null,
+    val receiverBytesSaved: Long? = null,
+    val correctionBytesReceived: Long? = null,
+    val correctionBytesSaved: Long? = null,
 )
 
 data class ReceiverIdentificationMetadata(

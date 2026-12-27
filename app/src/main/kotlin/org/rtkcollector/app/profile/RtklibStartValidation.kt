@@ -1,6 +1,7 @@
 package org.rtkcollector.app.profile
 
 import org.rtkcollector.core.rtklib.RtklibSnapshot
+import org.rtkcollector.receiver.ublox.UbloxScriptCompiler
 
 internal data class RtklibStartValidation(
     val routePlan: String?,
@@ -12,6 +13,25 @@ internal data class RtklibStartValidation(
 }
 
 internal object RtklibStartValidator {
+    fun configuresM8tObservations(commands: List<String>): Boolean =
+        configuresOutputs(commands, 0x0215, 0x0213)
+
+    fun configuresM8tNavigation(commands: List<String>): Boolean = configuresOutputs(commands, 0x0107)
+
+    private fun configuresOutputs(commands: List<String>, vararg required: Int): Boolean {
+        val enabled = mutableMapOf<Int, Boolean>()
+        val compiled = runCatching { UbloxScriptCompiler.compile(commands.joinToString("\n")) }.getOrNull()
+            ?: return false
+        for (command in compiled) {
+            val payload = command.payload
+            if (command.label == "UBX CFG-MSG") {
+                val message = ((payload[6].toInt() and 0xFF) shl 8) or (payload[7].toInt() and 0xFF)
+                enabled[message] = (9..11).any { payload[it].toInt() != 0 }
+            }
+        }
+        return required.all { enabled[it] == true }
+    }
+
     fun validateReceiverFrequency(receiverFamily: String, frequencyCount: Int) {
         require(frequencyCount in 1..3) { "RTKLIB frequency count must be 1, 2 or 3." }
         val family = receiverFamily.trim().lowercase()

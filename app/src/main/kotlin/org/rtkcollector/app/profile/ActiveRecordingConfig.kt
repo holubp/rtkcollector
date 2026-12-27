@@ -12,6 +12,7 @@ import org.rtkcollector.core.correction.normalizeSourceUploadMountpoint
 import org.rtkcollector.core.rtklib.RtklibSnapshot
 import org.rtkcollector.core.solution.SolutionSourcePolicy
 import org.rtkcollector.core.workflow.SessionArtifact
+import org.rtkcollector.core.session.ObservationStorage
 import org.rtkcollector.receiver.unicore.Um980OutputFrequencyValidator
 
 data class ActiveRecordingConfig(
@@ -54,6 +55,7 @@ data class ActiveRecordingConfig(
     }
 
     fun validateForStart() {
+        validateObservationStorage()
         require(solutionPolicy.screenPolicy != SolutionSourcePolicy.RTKLIB_PREFERRED) {
             "RTKLIB preferred applies only to Mock GPS."
         }
@@ -116,6 +118,27 @@ data class ActiveRecordingConfig(
             workflowId == WORKFLOW_FIXED_BASE
         ) {
             validateWorkflowModeCommandsForStart(workflowId, initCommands + baudSwitchCommands + modeCommands)
+        }
+    }
+
+    internal fun validateObservationStorage() {
+        if (recording.observationStorage == ObservationStorage.RAW) return
+        val commands = initCommands + baudSwitchCommands + modeCommands
+        require(workflowId == WORKFLOW_ROVER_RTKLIB &&
+            commandReceiverFamily.equals("ublox-m8t", ignoreCase = true) &&
+            receiverProfileId.equals("ublox-m8t", ignoreCase = true) &&
+            rtklib.enabled && rtklib.validationErrors.isEmpty() && (rtklib.outputNmea || rtklib.outputPos) &&
+            rtklib.routePlan?.startsWith("rover=input_ubx(UBX_RXM_RAWX_SFRBX);") == true && ntrip.enabled &&
+            !casterUpload.enabled && recording.recordTxToReceiver && !recording.recordNtripCorrectionInput &&
+            !recording.recordRemoteBaseRaw &&
+            SessionArtifact.RECEIVER_RX_RAW !in recording.expectedSessionArtifacts &&
+            SessionArtifact.CORRECTION_INPUT_RAW !in recording.expectedSessionArtifacts &&
+            SessionArtifact.CORRECTION_INPUT_RTCM3 !in recording.expectedSessionArtifacts &&
+            RtklibStartValidator.configuresM8tObservations(commands)) {
+            "Solution-only recording requires the M8T phone RTKLIB rover with RAWX/SFRBX, command TX audit and no correction TX or caster upload."
+        }
+        require(!recording.exportNmea || RtklibStartValidator.configuresM8tNavigation(commands)) {
+            "Solution-only receiver NMEA requires UBX NAV-PVT output."
         }
     }
 
@@ -304,6 +327,12 @@ data class ActiveRecordingConfig(
                     recordingPolicyProfile.recordRemoteBaseRaw,
                 enableMockLocation = recordingPolicyProfile.enableMockLocation,
                 mockLocationRateHz = recordingPolicyProfile.mockLocationRateHz,
+                observationStorage = recordingPolicyProfile.observationStorage,
+                expectedSessionArtifacts = buildSessionArtifacts(
+                    recordingPolicyProfile.recordTxToReceiver,
+                    workflowUsesNtrip && recordingPolicyProfile.recordNtripCorrectionInput,
+                    recordingPolicyProfile.observationStorage,
+                ),
             )
 
             val solutionPolicy = ActiveSolutionPolicyConfig(
@@ -472,6 +501,7 @@ data class ActiveRecordingOutputConfig(
         recordNtripCorrectionInput,
     ),
     val exportStorage: ExportStorage = ExportStorage.FULL,
+    val observationStorage: ObservationStorage = ObservationStorage.RAW,
 )
 
 data class ActiveStorageConfig(
@@ -494,12 +524,13 @@ private fun readOwnerPassword(secretId: String, lookup: (String) -> String?): St
 private fun buildSessionArtifacts(
     recordTxToReceiver: Boolean,
     recordNtripCorrectionInput: Boolean,
+    observationStorage: ObservationStorage = ObservationStorage.RAW,
 ): Set<SessionArtifact> {
     val artifacts = mutableSetOf(
-        SessionArtifact.RECEIVER_RX_RAW,
         SessionArtifact.EVENTS_JSONL,
         SessionArtifact.QUALITY_LIVE_JSONL,
     )
+    if (observationStorage == ObservationStorage.RAW) artifacts += SessionArtifact.RECEIVER_RX_RAW
 
     if (recordTxToReceiver) {
         artifacts += SessionArtifact.TX_TO_RECEIVER_RAW

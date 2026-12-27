@@ -57,6 +57,8 @@ import org.rtkcollector.app.receiver.um980VersionProbeBytes
 import org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry
 import org.rtkcollector.app.sessions.SessionWriterLease
 import org.rtkcollector.core.session.SessionArtifactFile
+import org.rtkcollector.core.session.ObservationStorage
+import org.rtkcollector.core.session.SessionFilePlan
 import org.rtkcollector.app.ui.usb.UsbStartAccessDecision
 import org.rtkcollector.app.usb.AndroidUsbSerialTransport
 import org.rtkcollector.app.usb.UsbSerialOpenOptions
@@ -165,6 +167,7 @@ import org.rtkcollector.receiver.ublox.UbloxScriptCompiler
 import org.rtkcollector.receiver.ublox.UbloxStreamParser
 import org.rtkcollector.receiver.ublox.UbloxTelemetry
 import org.rtkcollector.core.solution.BestSolutionSelector
+import org.rtkcollector.core.solution.FixClass
 import org.rtkcollector.core.solution.CoordinateAverageAddResult
 import org.rtkcollector.core.solution.CoordinateAverageSummary
 import org.rtkcollector.core.solution.SolutionCandidate
@@ -895,6 +898,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun authorizedStartIntent(incoming: Intent, snapshot: RunningSetupSnapshot): Intent {
         val config = snapshot.config
+        config.validateObservationStorage()
         val usb = incoming.usbDevice() ?: throw IllegalArgumentException("No USB device supplied.")
         val baseId = snapshot.profileIds[ActiveSetupOptionKey.BASE_COORDINATE]
         val basePosition = if (config.workflowId == "fixed-base") {
@@ -1122,6 +1126,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             errorSeverity = RecordingErrorSeverity.NONE,
             lastError = null,
             receiverRxBytes = 0,
+            receiverBytesReceived = 0,
+            observationStorage = snapshot.config.recording.observationStorage,
             txToReceiverBytes = 0,
             correctionInputBytes = 0,
             nmeaBytes = 0,
@@ -1221,6 +1227,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun initializeRecording(intent: Intent, snapshot: RunningSetupSnapshot, lease: RecordingStartupLease) {
         requireStartup(lease)
+        val observationStorage = snapshot.config.recording.observationStorage
+        val savesObservations = observationStorage == ObservationStorage.RAW
         val mock = mockSession?.takeIf { it.initial.sessionId == snapshot.sessionId }
         val firstRead = ReceiverAdvisoryRead(mock?.newReadStamp(), physicalReadGenerations.incrementAndGet())
         val firstReadRevision = usbReadFence.beforeRead()
@@ -1298,7 +1306,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
             requireStartup(lease)
             startupStage(lease, "storage-open")
-            val openedSession = openSessionWriters(intent) { location ->
+            val openedSession = openSessionWriters(intent, observationStorage) { location ->
                 if (!startupOwner.publish(lease) {
                     ActiveRecordingSessionRegistry.activate(location)
                     activeSessionLocation = location
@@ -1394,6 +1402,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 baseCasterUploadFinalStatus = intent.getStringExtra(EXTRA_BASE_CASTER_UPLOAD_FINAL_STATUS),
                 validationSummary = "Validated settings set ${snapshot.settingsSetId}; start revision ${snapshot.revision}",
                 expectedArtifacts = intent.getStringArrayListExtra(EXTRA_EXPECTED_ARTIFACTS).orEmpty(),
+                observationStorage = observationStorage,
             )
             check(startupOwner.retainForCleanup(lease) { activeSessionMetadata = metadata })
             if (!startupOwner.isCurrent(lease) || !running.get() || alarmDestroyed) return
@@ -1419,7 +1428,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 }
             val recorder = SessionRawRecorder(
                 writers = sessionWriters,
-                recordCorrectionInput = intent.getBooleanExtra(EXTRA_RECORD_NTRIP_CORRECTION_INPUT, true),
+                savesObservations = savesObservations,
+                recordCorrectionInput = savesObservations && intent.getBooleanExtra(EXTRA_RECORD_NTRIP_CORRECTION_INPUT, true),
                 initialFlushElapsedRealtimeMillis = SystemClock.elapsedRealtime(),
             )
             activeRecorder = recorder
@@ -1442,7 +1452,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         onAllClosed = outputLease::close,
                     )
                     sessionWriters.claimSolutionStreams(selected)
-                    solutionRecordingHealth = SolutionRecordingHealth(solutionOnly = false)
+                    solutionRecordingHealth = SolutionRecordingHealth(solutionOnly = !savesObservations)
                     liveSolutionWriters = solutions
                 } catch (failure: Throwable) {
                     outputLease.close()
@@ -1488,6 +1498,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     exportJsonSolution = intent.getBooleanExtra(EXTRA_EXPORT_JSON_SOLUTION, true),
                     casterUploadController = uploadController,
                     mockRead = mockRead,
+                    savesObservations = savesObservations,
                 )
             lateinit var asyncAdvisoryFanout: AsyncAdvisoryFanout
             if (!startupOwner.publish(lease) {
@@ -1515,6 +1526,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 advisoryReadStamp = firstRead::readTag,
                 rxAdmission = recorder.admission,
                 physicalReadGeneration = firstRead.physicalGeneration,
+                recordObservations = savesObservations,
                 admittedAdvisoryFanout = { bytes, admission, tag, received ->
                     asyncAdvisoryFanout.accept(bytes, tag, firstRead.origin(), received,
                         continuityOrigin = firstRead, admission = admission)
@@ -1596,7 +1608,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     intent.optionalDoubleExtra(EXTRA_NTRIP_BASE_LAT),
                     intent.optionalDoubleExtra(EXTRA_NTRIP_BASE_LON),
                 ),
-                rawRecordingActive = true,
+                rawRecordingActive = savesObservations,
                 correctionsActive = false,
                 um980Mode = configuredMode?.let { "Commanded $it" } ?: "n/a",
             ) }) return
@@ -1734,12 +1746,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     state = state.copy(
                     running = true,
                     receiverRxBytes = recorder.receiverRxBytes,
+                    receiverBytesReceived = recorder.admission.observedEnd(),
                     txToReceiverBytes = recorder.txToReceiverBytes,
                     correctionInputBytes = recorder.correctionInputBytes,
                     nmeaBytes = recorder.nmeaBytes,
                     sessionTotalBytes = writers?.totalBytesWritten ?: state.sessionTotalBytes,
-                    ntripTransferred = bytesDisplay(recorder.correctionInputBytes),
-                    rawRecordingActive = if (bytesRead > 0) true else state.rawRecordingActive,
+                    ntripTransferred = bytesDisplay(recorder.correctionBytesReceived),
+                    rawRecordingActive = recorder.savesObservations && (bytesRead > 0 || state.rawRecordingActive),
                 ).let { updated ->
                     if (bytesRead > 0 && !alarmProtocolLost.get()) updated.clearRecoverableUsbError() else updated
                 }
@@ -1942,6 +1955,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                             advisoryReadStamp = readStamp::readTag,
                             rxAdmission = recorder.admission,
                             physicalReadGeneration = readStamp.physicalGeneration,
+                            recordObservations = recorder.savesObservations,
                             admittedAdvisoryFanout = { bytes, admission, tag, received ->
                                 fanout.accept(bytes, tag, readStamp.origin(), received,
                                     continuityOrigin = readStamp, admission = admission)
@@ -2073,7 +2087,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         correctionInputBytes = recorder.correctionInputBytes,
                         nmeaBytes = recorder.nmeaBytes,
                         sessionTotalBytes = writers?.totalBytesWritten ?: state.sessionTotalBytes,
-                        ntripTransferred = bytesDisplay(recorder.correctionInputBytes),
+                        ntripTransferred = bytesDisplay(recorder.correctionBytesReceived),
                         ntripRates = ntripRatesDisplay(),
                         txToReceiverBytes = recorder.txToReceiverBytes,
                         correctionsActive = txResult.isSuccess,
@@ -2106,7 +2120,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         rtklibWorker?.offerCorrectionBytes(
             bytes = bytes,
             timestampMillis = System.currentTimeMillis(),
-            sessionOffsetBytes = recorder.correctionInputBytes,
+            sessionOffsetBytes = recorder.correctionBytesReceived,
         )
         val frames = rtcmExtractor.accept(bytes)
         if (frames.isNotEmpty()) {
@@ -2513,7 +2527,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             if (alarmProtocolLost.getAndSet(false)) recoverAlarm(RecordingAlarmEvidence.PROTOCOL)
             events = recordingHealthMonitor.recordValidReceiverProtocolFrame(read.receivedMillis, activeReceiverFamily)
             if (events.isNotEmpty() && !alarmReceiverLost.get()) {
-                state = state.copy(rawRecordingActive = true).clearRecoverableUsbError()
+                state = state.copy(rawRecordingActive = activeRecorder?.savesObservations == true).clearRecoverableUsbError()
             }
         }
         handleRecordingHealthEvents(events)
@@ -2530,7 +2544,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             snapshot.state == NtripRuntimeState.TLS_ERROR || snapshot.state == NtripRuntimeState.NETWORK_ERROR
         state = state.copy(
             ntripState = snapshot.state.name,
-            ntripTransferred = bytesDisplay(activeRecorder?.correctionInputBytes ?: state.correctionInputBytes),
+            ntripTransferred = bytesDisplay(activeRecorder?.correctionBytesReceived ?: 0L),
             lastError = snapshot.message ?: state.lastError,
             errorCategory = if (ntripProblem) RecordingErrorCategory.NTRIP else state.errorCategory,
             errorSeverity = if (ntripProblem) RecordingErrorSeverity.DEGRADED else state.errorSeverity,
@@ -3591,6 +3605,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     stopContributingReasons = stopContext.contributors.joinToString(",") { it.name },
                     diagnosticDroppedRecords = essential?.droppedRecords,
                     diagnosticWriteFailures = essential?.writeFailures,
+                    receiverBytesReceived = activeRecorder?.admission?.observedEnd(),
+                    receiverBytesSaved = activeRecorder?.receiverRxBytes,
+                    correctionBytesReceived = activeRecorder?.correctionBytesReceived,
+                    correctionBytesSaved = activeRecorder?.correctionInputBytes,
                     baseCasterUploadFinalStatus = casterUploadSnapshot?.state)?.let { metadata ->
                     writers?.writeSessionJson(sessionJsonWithSetupProvenance(metadata))
                     activeSessionMetadata = metadata
@@ -3916,9 +3934,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         activeRecorder?.flushRawNow(SystemClock.elapsedRealtime())
     }
 
-    private fun openSessionWriters(intent: Intent, onSessionCreated: (String) -> Unit = {}): OpenedRecordingSession =
+    private fun openSessionWriters(intent: Intent, storage: ObservationStorage, onSessionCreated: (String) -> Unit = {}): OpenedRecordingSession =
         try {
-            openSessionWritersUnchecked(intent, onSessionCreated)
+            openSessionWritersUnchecked(intent, storage, onSessionCreated)
         } catch (error: ReceiverOperationCancelledException) {
             throw error
         } catch (error: RawRecordingStorageException) {
@@ -3929,9 +3947,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 operation = (error as? SessionWriterOpenException)?.operation ?: "open")
         }
 
-    private fun openSessionWritersUnchecked(intent: Intent, onSessionCreated: (String) -> Unit): OpenedRecordingSession {
+    private fun openSessionWritersUnchecked(intent: Intent, storage: ObservationStorage, onSessionCreated: (String) -> Unit): OpenedRecordingSession {
         val sessionName = createSessionName()
         val solutionFiles = sessionSolutionFiles(intent)
+        val filePlan = if (storage == ObservationStorage.RAW) SessionFilePlan.raw(solutionFiles)
+            else SessionFilePlan.solutionOnly(solutionFiles)
         return if (intent.getStringExtra(EXTRA_STORAGE_KIND) == "SAF_TREE") {
             val treeUriText = intent.getStringExtra(EXTRA_STORAGE_TREE_URI)
                 ?.takeIf { it.isNotBlank() }
@@ -3944,7 +3964,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 treeUri = Uri.parse(treeUriText),
                 sessionName = sessionName,
                 onSessionCreated = { onSessionCreated(it.toString()) },
-                solutionFiles = solutionFiles,
+                filePlan = filePlan,
             )
             OpenedRecordingSession(
                 displayPath = safWriters.sessionUri.toString(),
@@ -3955,7 +3975,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             onSessionCreated(directory.toString())
             OpenedRecordingSession(
                 displayPath = directory.toString(),
-                writers = PathRecordingSessionWriters.open(directory, solutionFiles),
+                writers = PathRecordingSessionWriters.open(directory, filePlan = filePlan),
             )
         }
     }
@@ -4177,7 +4197,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val outputs = liveSolutionWriters?.health().orEmpty()
         updateSolutionSavingHealth(outputs, rtklib?.state)
         rtklib?.let { snapshot ->
-            if (running.get()) {
+            if (running.get() && state.observationStorage == ObservationStorage.RAW) {
                 if (snapshot.state == org.rtkcollector.core.rtklib.RtklibEngineState.FAILED)
                     raiseAlarm(RecordingAlarmEvidence.RTKLIB, "RTKLIB processing interrupted; receiver recording continues.")
                 else if (snapshot.state == org.rtkcollector.core.rtklib.RtklibEngineState.RUNNING) recoverAlarm(RecordingAlarmEvidence.RTKLIB)
@@ -4320,6 +4340,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 putExtra(EXTRA_STATE_STORAGE_LABEL, state.storageLabel)
                 putExtra(EXTRA_STATE_SESSION_PATH, state.sessionPath)
                 putExtra(EXTRA_STATE_RX_BYTES, state.receiverRxBytes)
+                putExtra(EXTRA_STATE_RECEIVER_BYTES_RECEIVED, state.receiverBytesReceived)
+                putExtra(EXTRA_STATE_OBSERVATION_STORAGE, state.observationStorage.name)
                 putExtra(EXTRA_STATE_TX_BYTES, state.txToReceiverBytes)
                 putExtra(EXTRA_STATE_CORRECTION_BYTES, state.correctionInputBytes)
                 putExtra(EXTRA_STATE_NMEA_BYTES, state.nmeaBytes)
@@ -4550,6 +4572,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         exportJsonSolution: Boolean,
         mockRead: MockAdvisoryRead,
         ubloxFrequencyTracker: UbloxMessageFrequencyTracker,
+        requireValidPositionForExport: Boolean,
     ) {
         var observedFrame = false
         ubloxStreamParser.accept(bytes).forEach { record ->
@@ -4567,7 +4590,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                             if (exportJsonSolution) {
                                 solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_JSONL, telemetry.toJson())
                             }
-                            if (exportNmea) {
+                            val usableGga = !requireValidPositionForExport || (
+                                telemetry.utcTime != null &&
+                                    RecordingAlarmEvidence.validPosition(telemetry.latDeg, telemetry.lonDeg,
+                                        telemetry.fixClass != null && telemetry.fixClass != FixClass.NONE)
+                                )
+                            if (exportNmea && usableGga) {
                                 UbloxNmeaExporter.exportGga(telemetry)?.let { sentence ->
                                     solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_NMEA, sentence)
                                 }
@@ -4779,6 +4807,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         exportJsonSolution: Boolean,
         casterUploadController: NtripCasterUploadController?,
         mockRead: MockAdvisoryRead,
+        savesObservations: Boolean,
     ): AdvisoryFanout {
         var ggaParser = NmeaGgaParser()
         var gsaParser = NmeaGsaParser()
@@ -5032,6 +5061,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                             exportJsonSolution = exportJsonSolution,
                             mockRead = mockRead,
                             ubloxFrequencyTracker = ubloxFrequencyTracker,
+                            requireValidPositionForExport = !savesObservations,
                         )
                     }
                 },
@@ -5048,7 +5078,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                             },
                         )
                         if (frame.crcValid != true) return@forEach
-                        sessionWriters.appendExtractedRtcm(frame.bytes)
+                        if (savesObservations) sessionWriters.appendExtractedRtcm(frame.bytes)
                         solutions.offer(SessionArtifactFile.QUALITY_LIVE_JSONL,
                             """{"type":"rtcm3-frame","payloadLength":${frame.payloadLength},"messageType":${frame.messageType ?: "null"},"crcValid":${frame.crcValid ?: "null"},"baseCasterUploadOffered":${baseUploadOffered ?: "null"}}""",
                         )
@@ -5204,6 +5234,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private class SessionRawRecorder(
         private val writers: RecordingSessionWriters,
+        val savesObservations: Boolean,
         private val recordCorrectionInput: Boolean,
         initialFlushElapsedRealtimeMillis: Long,
         private val rawFlushPolicy: RawRecordingFlushPolicy = RawRecordingFlushPolicy(),
@@ -5216,6 +5247,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         var txToReceiverBytes: Long = 0
             private set
         var correctionInputBytes: Long = 0
+            private set
+        @Volatile var correctionBytesReceived: Long = 0
             private set
         private val savedNmeaBytes = java.util.concurrent.atomic.AtomicLong()
         val nmeaBytes: Long get() = savedNmeaBytes.get()
@@ -5237,6 +5270,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
 
         override fun appendCorrectionInputBytes(bytes: ByteArray) {
+            correctionBytesReceived += bytes.size
             if (recordCorrectionInput) {
                 writers.appendCorrectionInput(bytes)
                 correctionInputBytes += bytes.size
@@ -5460,6 +5494,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         const val EXTRA_STATE_RX_BYTES = "receiverRxBytes"
         const val EXTRA_STATE_TX_BYTES = "txToReceiverBytes"
         const val EXTRA_STATE_CORRECTION_BYTES = "correctionInputBytes"
+        const val EXTRA_STATE_RECEIVER_BYTES_RECEIVED = "receiverBytesReceived"
+        const val EXTRA_STATE_OBSERVATION_STORAGE = "observationStorage"
         const val EXTRA_STATE_NMEA_BYTES = "nmeaBytes"
         const val EXTRA_STATE_SESSION_TOTAL_BYTES = "sessionTotalBytes"
         const val EXTRA_STATE_NTRIP = "ntripState"

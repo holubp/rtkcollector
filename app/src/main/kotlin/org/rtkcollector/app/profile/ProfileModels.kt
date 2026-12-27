@@ -534,11 +534,20 @@ data class RecordingPolicyProfile(
     val mockLocationRateHz: Int = DEFAULT_MOCK_LOCATION_RATE_HZ,
     val isProtected: Boolean = false,
     val exportStorage: ExportStorage = ExportStorage.FULL,
+    val observationStorage: org.rtkcollector.core.session.ObservationStorage =
+        org.rtkcollector.core.session.ObservationStorage.RAW,
 ) {
     fun validate() {
         require(id.isNotBlank()) { "Recording policy id must not be blank." }
         require(name.isNotBlank()) { "Recording policy name must not be blank." }
-        require(recordReceiverRx) { "Device receiver RX recording is required." }
+        when (observationStorage) {
+            org.rtkcollector.core.session.ObservationStorage.RAW ->
+                require(recordReceiverRx) { "Raw recording must keep receiver RX storage." }
+            org.rtkcollector.core.session.ObservationStorage.SOLUTION_ONLY ->
+                require(!recordReceiverRx && !recordNtripCorrectionInput && !recordRemoteBaseRaw && recordTxToReceiver) {
+                    "Solution-only recording omits raw inputs and requires the command TX audit."
+                }
+        }
         require(pppNmeaGgaQuality in ALLOWED_PPP_NMEA_GGA_QUALITIES) {
             "PPP NMEA GGA quality must be one of ${ALLOWED_PPP_NMEA_GGA_QUALITIES.joinToString()}."
         }
@@ -555,6 +564,7 @@ data class RecordingPolicyProfile(
         .put("name", name)
         .put("isProtected", isProtected)
         .put("recordReceiverRx", recordReceiverRx)
+        .put("observationStorage", observationStorage.name)
         .put("recordTxToReceiver", recordTxToReceiver)
         .put("recordNtripCorrectionInput", recordNtripCorrectionInput)
         .put("exportNmea", exportNmea)
@@ -576,7 +586,7 @@ data class RecordingPolicyProfile(
             id = json.getString("id"),
             name = json.getString("name"),
             isProtected = json.optProtectedFlag(),
-            recordReceiverRx = json.optBoolean("recordReceiverRx", true),
+            recordReceiverRx = if (!json.has("observationStorage")) true else json.optBoolean("recordReceiverRx", true),
             recordTxToReceiver = json.optBoolean("recordTxToReceiver", true),
             recordNtripCorrectionInput = json.optBoolean("recordNtripCorrectionInput", true),
             exportNmea = json.optBoolean("exportNmea", true),
@@ -587,6 +597,8 @@ data class RecordingPolicyProfile(
             recordRemoteBaseRaw = json.optBoolean("recordRemoteBaseRaw", false),
             enableMockLocation = json.optBoolean("enableMockLocation", false),
             mockLocationRateHz = json.optInt("mockLocationRateHz", DEFAULT_MOCK_LOCATION_RATE_HZ),
+            observationStorage = if (!json.has("observationStorage")) org.rtkcollector.core.session.ObservationStorage.RAW
+                else org.rtkcollector.core.session.ObservationStorage.valueOf(json.getString("observationStorage")),
         ).also(RecordingPolicyProfile::validate)
     }
 }

@@ -75,6 +75,7 @@ data class RecordingServiceState(
     val settingsStorageProfileLabel: String = "n/a",
     val sessionPath: String? = null,
     val receiverRxBytes: Long = 0,
+    val receiverBytesReceived: Long = 0,
     val txToReceiverBytes: Long = 0,
     val correctionInputBytes: Long = 0,
     val nmeaBytes: Long = 0,
@@ -161,6 +162,8 @@ data class RecordingServiceState(
     val errorCategory: RecordingErrorCategory = RecordingErrorCategory.NONE,
     val errorSeverity: RecordingErrorSeverity = RecordingErrorSeverity.NONE,
     val rawRecordingActive: Boolean = false,
+    val observationStorage: org.rtkcollector.core.session.ObservationStorage =
+        org.rtkcollector.core.session.ObservationStorage.RAW,
     val correctionsActive: Boolean = false,
     val um980Frequency: String = "Frequency BESTNAV/GGA/PPPNAV/ADRNAV/RTKSTATUS/OBSVM -/-/-/-/-/- Hz",
     val um980Mode: String = "n/a",
@@ -265,12 +268,16 @@ internal fun RecordingServiceState.withSelectedSolution(
         baseCandidateMslAltitudeM = candidate.mslAltitudeM,
     )
 
-internal fun recordingNotificationText(state: RecordingServiceState): String =
-    if (state.running && state.solutionSavingFailed) NO_POSITIONS_SAVING_MESSAGE else recordingNotificationText(
+internal fun recordingNotificationText(state: RecordingServiceState): String = when {
+    state.running && state.solutionSavingFailed -> NO_POSITIONS_SAVING_MESSAGE
+    state.running && state.observationStorage == org.rtkcollector.core.session.ObservationStorage.SOLUTION_ONLY ->
+        "Recording positions only · RX ${recordingNotificationBytes(state.receiverBytesReceived)}"
+    else -> recordingNotificationText(
         running = state.running,
         receiverRxBytes = state.receiverRxBytes,
         correctionInputBytes = state.correctionInputBytes,
     )
+}
 
 internal fun recordingNotificationText(
     running: Boolean,

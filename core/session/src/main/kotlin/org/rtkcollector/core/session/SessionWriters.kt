@@ -175,14 +175,16 @@ class SessionWriters private constructor(
             filePlan: SessionFilePlan = SessionFilePlan.raw(solutionFiles),
         ): SessionWriters {
             requireNewSessionDirectory(sessionDirectory)
-            return openAppendForRecovery(sessionDirectory, filePlan = filePlan) { path -> path.appendStream() }
+            return openAppendForRecovery(sessionDirectory, filePlan)
         }
 
         fun openAppendForRecovery(
             sessionDirectory: Path,
             filePlan: SessionFilePlan = SessionFilePlan.raw(),
         ): SessionWriters {
-            return openAppendForRecovery(sessionDirectory, filePlan) { path -> path.appendStream() }
+            return openAppendForRecovery(sessionDirectory, filePlan) { path ->
+                path.appendStream(unbufferedTx = SessionArtifactFile.RECEIVER_RX_RAW !in filePlan)
+            }
         }
 
         internal fun openAppendForRecovery(
@@ -410,15 +412,22 @@ fun exportSessionMetadata(metadata: SessionMetadata): String {
         appendJsonField("baseCasterUploadFinalStatus", metadata.baseCasterUploadFinalStatus)
         appendJsonField("validationSummary", metadata.validationSummary)
         appendJsonArrayField("expectedArtifacts", metadata.expectedArtifacts)
+        appendJsonField("observationStorage", metadata.observationStorage.name)
+        appendJsonField("receiverBytesReceived", metadata.receiverBytesReceived)
+        appendJsonField("receiverBytesSaved", metadata.receiverBytesSaved)
+        appendJsonField("correctionBytesReceived", metadata.correctionBytesReceived)
+        appendJsonField("correctionBytesSaved", metadata.correctionBytesSaved)
         metadata.ntrip?.let { appendNtripMetadata(it) }
         append("}")
     }
 }
 
-private fun Path.appendStream(): OutputStream {
+private fun Path.appendStream(unbufferedTx: Boolean): OutputStream {
     // Android 10 Files streams close their underlying channel on thread interruption.
     val stream = FileOutputStream(toFile(), true)
-    return if (fileName.toString() == SessionArtifactFile.RECEIVER_RX_RAW.fileName) stream
+    val name = fileName.toString()
+    return if (name == SessionArtifactFile.RECEIVER_RX_RAW.fileName ||
+        unbufferedTx && name == SessionArtifactFile.TX_TO_RECEIVER_RAW.fileName) stream
         else BufferedOutputStream(stream)
 }
 

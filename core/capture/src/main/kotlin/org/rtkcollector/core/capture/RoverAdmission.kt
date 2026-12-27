@@ -14,6 +14,8 @@ class RoverAdmission {
     private data class State(val observedEnd: Long, val correctionGeneration: Long?)
     private val current = AtomicReference(State(0L, null))
 
+    fun observedEnd(): Long = current.get().observedEnd
+
     fun admit(count: Int, usbGeneration: Long): RxAdmission {
         require(count > 0) { "Cannot admit an empty receiver read" }
         while (true) {

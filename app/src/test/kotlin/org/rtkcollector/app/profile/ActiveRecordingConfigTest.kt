@@ -9,8 +9,52 @@ import org.rtkcollector.core.solution.SolutionSourcePolicy
 import org.rtkcollector.core.correction.NtripTransportMode
 import org.rtkcollector.core.correction.NtripTlsVerification
 import org.rtkcollector.core.workflow.SessionArtifact
+import org.rtkcollector.core.session.ObservationStorage
+import org.rtkcollector.receiver.ublox.UbloxM8tProfiles
 
 class ActiveRecordingConfigTest {
+    @Test
+    fun `solution-only is restricted to explicit phone RTKLIB and configured M8T observations`() {
+        val raw = configWithRtklibFrequency("ublox-m8t", 1)
+        val output = raw.recording.copy(
+            observationStorage = ObservationStorage.SOLUTION_ONLY,
+            recordNtripCorrectionInput = false,
+            expectedSessionArtifacts = setOf(SessionArtifact.TX_TO_RECEIVER_RAW, SessionArtifact.EVENTS_JSONL),
+        )
+        val solutionOnly = raw.copy(modeCommands = UbloxM8tProfiles.raw1HzSafe.lines(), recording = output)
+        solutionOnly.validateForStart()
+        assertFalse("RECEIVER_RX_RAW" in solutionOnly.expectedSessionArtifactNames)
+        assertTrue("RECEIVER_RX_RAW" in raw.expectedSessionArtifactNames)
+        assertThrows(IllegalArgumentException::class.java) { solutionOnly.copy(workflowId = "rover-ntrip-rtklib").validateForStart() }
+        assertThrows(IllegalArgumentException::class.java) {
+            solutionOnly.copy(commandReceiverFamily = "ublox-m8p").validateForStart()
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            solutionOnly.copy(recording = output.copy(recordTxToReceiver = false)).validateForStart()
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            solutionOnly.copy(modeCommands = solutionOnly.modeCommands + "!UBX CFG-MSG 2 19 0 0 0 0 0 0").validateForStart()
+        }
+    }
+
+    @Test
+    fun `legacy false flags keep raw and explicit unknown or contradictory settings fail closed`() {
+        val json = """{"id":"out","name":"Output","recordReceiverRx":false}"""
+        val legacy = RecordingPolicyProfile.fromJson(org.json.JSONObject(json))
+        assertEquals(ObservationStorage.RAW, legacy.observationStorage)
+        assertTrue(legacy.recordReceiverRx)
+        val disabled = legacy.copy(observationStorage = ObservationStorage.SOLUTION_ONLY,
+            recordReceiverRx = false, recordNtripCorrectionInput = false)
+        disabled.validate()
+        assertEquals(disabled, RecordingPolicyProfile.fromJson(disabled.toJson()))
+        assertThrows(IllegalArgumentException::class.java) {
+            RecordingPolicyProfile.fromJson(legacy.toJson().put("observationStorage", "UNKNOWN"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            disabled.copy(recordReceiverRx = true).validate()
+        }
+    }
+
     @Test
     fun `M8 receiver variants reject generic multi-frequency RTKLIB profiles before IO`() {
         for (family in listOf("ublox-m8t", "ublox-m8p", "ublox-m8p0", "ublox-m8p2")) {

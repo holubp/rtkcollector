@@ -7,6 +7,36 @@ import kotlin.test.assertTrue
 
 class SettingsBackupModelsTest {
     @Test
+    fun `format three round trips the global file preference and every independent display order`() {
+        val backup = SettingsBackupFile.fromProfiles(
+            commandProfiles = emptyList(), usbBaudProfiles = emptyList(), ntripCasterProfiles = emptyList(),
+            ntripCasterUploadProfiles = emptyList(), ntripMountpointProfiles = emptyList(),
+            recordingPolicyProfiles = emptyList(), storageProfiles = emptyList(), settingsSets = emptyList(),
+            selectedSettingsSetId = null, selectedWorkflowId = null, lastActiveNtripMountpointProfileId = null,
+            passwordsBySecretId = emptyMap(), options = SettingsSetExportOptions(),
+        )
+        val orders = org.json.JSONObject()
+        val families = listOf(
+            "SETTINGS_SET", "COMMANDS", "NTRIP_CASTER", "NTRIP_MOUNTPOINT", "NTRIP_CASTER_UPLOAD",
+            "USB_BAUD", "RECORDING_OUTPUTS", "RTKLIB", "SOLUTION_POLICY", "STORAGE", "WORKFLOW",
+        )
+        families.forEachIndexed { index, family ->
+            orders.put(family, org.json.JSONArray(listOf("second-$index", "first-$index")))
+        }
+        val third = backup.toJson().put("formatVersion", 3)
+            .put("rtklibFileFormat", "POS_ONLY").put("displayOrders", orders)
+        val roundTrip = SettingsBackupFile.fromJson(third).toJson()
+
+        assertEquals("POS_ONLY", roundTrip.getString("rtklibFileFormat"))
+        val restored = roundTrip.getJSONObject("displayOrders")
+        assertEquals(families.toSet(), restored.keys().asSequence().toSet())
+        families.forEachIndexed { index, family ->
+            val order = restored.getJSONArray(family)
+            assertEquals(listOf("second-$index", "first-$index"), (0 until order.length()).map(order::getString))
+        }
+    }
+
+    @Test
     fun `historical omission survives serialization without inventing a present empty family`() {
         val backup = SettingsBackupFile.fromProfiles(
             commandProfiles = emptyList(), usbBaudProfiles = emptyList(), ntripCasterProfiles = emptyList(),

@@ -114,7 +114,7 @@ class RecordingServiceStateTest {
     }
 
     @Test
-    fun `best solution tick with sparse candidate preserves richer live telemetry fields`() {
+    fun `best solution tick with sparse candidate does not borrow telemetry from an older fix`() {
         val previous = RecordingServiceState(
             latDeg = 50.0,
             lonDeg = 14.0,
@@ -158,11 +158,11 @@ class RecordingServiceStateTest {
         assertEquals("NMEA-GGA", updated.bestSolutionSource)
         assertEquals("DGPS", updated.bestSolutionFix)
         assertEquals("50.1, 14.1", updated.latLon)
-        assertEquals("0.012 m", updated.horizontalAccuracy)
-        assertEquals("0.030 m", updated.verticalAccuracy)
+        assertEquals("n/a", updated.horizontalAccuracy)
+        assertEquals("n/a", updated.verticalAccuracy)
         assertEquals(16, updated.satellitesUsed)
-        assertEquals(19, updated.satellitesInView)
-        assertEquals("16 / 19", updated.satellites)
+        assertNull(updated.satellitesInView)
+        assertEquals("16", updated.satellites)
     }
 
     @Test
@@ -206,7 +206,7 @@ class RecordingServiceStateTest {
             },
         )
 
-        assertEquals("250.000 m", updated.altitude)
+        assertEquals("n/a", updated.altitude)
         assertEquals(50.1, updated.baseCandidateLatDeg)
         assertEquals(14.1, updated.baseCandidateLonDeg)
         assertEquals(301.0, updated.baseCandidateEllipsoidalHeightM)
@@ -214,7 +214,7 @@ class RecordingServiceStateTest {
     }
 
     @Test
-    fun `best solution tick without candidate preserves live telemetry fields`() {
+    fun `best solution tick without candidate clears the stale position and accuracy`() {
         val previous = RecordingServiceState(
             latDeg = 50.0,
             lonDeg = 14.0,
@@ -261,20 +261,20 @@ class RecordingServiceStateTest {
         assertEquals("n/a", updated.bestSolutionSource)
         assertEquals("n/a", updated.bestSolutionFix)
         assertNull(updated.bestSolutionAgeMs)
-        assertEquals(50.0, updated.latDeg)
-        assertEquals(14.0, updated.lonDeg)
-        assertEquals("50.000000000, 14.000000000", updated.latLon)
-        assertEquals("300.000 m", updated.ellipsoidalHeight)
-        assertEquals("250.000 m", updated.altitude)
+        assertNull(updated.latDeg)
+        assertNull(updated.lonDeg)
+        assertEquals("n/a", updated.latLon)
+        assertEquals("n/a", updated.ellipsoidalHeight)
+        assertEquals("n/a", updated.altitude)
         assertNull(updated.baseCandidateLatDeg)
         assertNull(updated.baseCandidateLonDeg)
         assertNull(updated.baseCandidateEllipsoidalHeightM)
         assertNull(updated.baseCandidateMslAltitudeM)
-        assertEquals("0.012 m", updated.horizontalAccuracy)
-        assertEquals("0.030 m", updated.verticalAccuracy)
-        assertEquals(4, updated.satellitesUsed)
-        assertEquals(19, updated.satellitesInView)
-        assertEquals("4 / 19", updated.satellites)
+        assertEquals("n/a", updated.horizontalAccuracy)
+        assertEquals("n/a", updated.verticalAccuracy)
+        assertNull(updated.satellitesUsed)
+        assertNull(updated.satellitesInView)
+        assertEquals("n/a", updated.satellites)
     }
 
     @Test

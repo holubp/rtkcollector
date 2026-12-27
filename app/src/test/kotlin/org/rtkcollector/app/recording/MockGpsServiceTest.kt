@@ -844,7 +844,11 @@ class MockGpsServiceTest {
     }
 
     @Test fun rtklibOnlyAndAutoPublishWithoutDeviceFixAcrossReconnect() {
-        for (policy in listOf(SolutionSourcePolicy.RTKLIB_ONLY, SolutionSourcePolicy.AUTO_BEST)) {
+        for (policy in listOf(
+            SolutionSourcePolicy.RTKLIB_ONLY,
+            SolutionSourcePolicy.AUTO_BEST,
+            SolutionSourcePolicy.valueOf("RTKLIB_PREFERRED"),
+        )) {
             val playback = Playback()
             Fixture(playback = playback, policy = policy).use { f ->
                 val gate = Barrier()

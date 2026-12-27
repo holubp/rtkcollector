@@ -84,6 +84,24 @@ class MockFixFeedTest {
         assertEquals("B", feed.select(101)?.sourceId)
     }
 
+    @Test fun rtkPreferredUsesEligibleSolverThenFallsBackAndReturns() {
+        val feed = MockFixFeed(SolutionSourcePolicy.valueOf("RTKLIB_PREFERRED"))
+        val generation = feed.generation()
+        val device = candidate("receiver", fix = FixClass.RTK_FIXED)
+        val solver = candidate("solver", engine = SolutionEngine.RTKLIB_REALTIME)
+        feed.offer(device, generation, 0, 1)
+        feed.offer(solver.copy(horizontalAccuracyM = null), generation, 0, 1)
+        assertEquals("receiver", feed.select(0)?.sourceId)
+        feed.offer(solver, generation, 1, 2)
+        val published = checkNotNull(feed.select(1))
+        assertEquals("solver", published.sourceId)
+        feed.published(published)
+        feed.offer(device, generation, 2, 2)
+        assertEquals("receiver", feed.select(2)?.sourceId)
+        feed.offer(solver, generation, 3, 3)
+        assertEquals("solver", feed.select(3)?.sourceId)
+    }
+
     @Test fun autoRanksOnlyCompleteCandidatesWithoutChangingTheirFields() {
         val feed = MockFixFeed(SolutionSourcePolicy.AUTO_BEST)
         val generation = feed.generation()

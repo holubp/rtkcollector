@@ -203,7 +203,7 @@ private fun StationListRow(row: StationView, active: Boolean, compact: Boolean, 
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).fillMaxHeight().clickable(role = Role.Button) { onAction(SwitchingAction.Details(row)) }
             .padding(start = if (compact) 11.dp else 15.dp, end = if (compact) 9.dp else 13.dp,
-                top = 8.dp, bottom = if (compact) 8.dp else 9.dp)) {
+                top = 6.dp, bottom = if (compact) 6.dp else 8.dp)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 20.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 val size = if (compact) 14 else 15
@@ -211,8 +211,12 @@ private fun StationListRow(row: StationView, active: Boolean, compact: Boolean, 
                     fontSize = size.sp, lineHeight = (size + 3).sp, fontWeight = FontWeight.SemiBold)
                 row.km?.let { Distance(it, if (active) colors.good else colors.action, if (compact) 15 else 16) }
             }
-            Text((if (active) "✓ Active · " else "") + stationLocality(row), Modifier.padding(top = 1.dp),
-                color = if (active) colors.good else colors.secondary, fontSize = 12.sp, lineHeight = 16.sp)
+            Row(Modifier.padding(top = 1.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (active) StationGlyph("check", colors.good, Modifier.size(12.dp))
+                Text((if (active) "Active · " else "") + stationLocality(row),
+                    color = if (active) colors.good else colors.secondary, fontSize = 12.sp, lineHeight = 16.sp)
+            }
             val systems = stationSystemsLabel(row)
             val version = row.candidate.advertised?.rtcmVersion
             if (systems.isNotEmpty() || version != null || row.plaintext) {

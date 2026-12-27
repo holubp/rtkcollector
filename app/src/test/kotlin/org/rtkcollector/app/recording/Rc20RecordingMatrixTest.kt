@@ -23,6 +23,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
 import org.rtkcollector.app.profile.NtripCasterProfile
+import org.rtkcollector.app.profile.ActiveNtripConfig
 import org.rtkcollector.app.profile.NtripMountpointProfile
 import org.rtkcollector.app.profile.ProfileStores
 import org.rtkcollector.core.correction.JavaNtripSocketConnector
@@ -70,10 +71,10 @@ class Rc20RecordingMatrixTest {
                 val base = RecordingSetupBridgeTest.snapshot()
                 val casterA = caster("caster", a.port)
                 val casterB = caster("candidate", b.port)
+                val old = NtripMountpointProfile("old-source", "Old", casterA.id, "OLD")
                 val next = NtripMountpointProfile("test-source-b", "Candidate", casterB.id, "NEXT")
                 val snapshot = base.copy(sessionId = UUID.randomUUID().toString(),
-                    config = base.config.copy(ntrip = base.config.ntrip.copy(
-                        host = "127.0.0.1", port = a.port, transportMode = NtripTransportMode.PLAINTEXT),
+                    config = base.config.copy(ntrip = ActiveNtripConfig.fromProfiles(casterA, old) { null },
                         initCommands = emptyList(), baudSwitchCommands = emptyList(), modeCommands = emptyList(),
                         shutdownCommands = emptyList()))
                 val expectedRx = ByteArrayOutputStream()
@@ -88,7 +89,10 @@ class Rc20RecordingMatrixTest {
                     store.saveNtripCasterProfiles(store.ntripCasterProfiles().filterNot {
                         it.id == casterA.id || it.id == casterB.id
                     } + listOf(casterA, casterB))
-                    helpers.startWithUsb(service, snapshot, requireNotNull(store.bindCorrectionDial(snapshot.config.ntrip)))
+                    val revisionA = requireNotNull(store.casterRevision(casterA.id)) { "Missing source A caster revision" }
+                    val ownerA = requireNotNull(store.resolveForDial(revisionA)) { "Cannot resolve source A caster" }
+                    check(ownerA.matches(snapshot.config.ntrip)) { "Source A caster does not match the test start config" }
+                    helpers.startWithUsb(service, snapshot, ownerA)
                     await { state().lifecycle == RecordingLifecycleState.RECORDING && state().correctionsActive &&
                         state().correctionInputBytes == fresh.size.toLong() }
                     receiveOnUsb(0x11)
@@ -134,7 +138,7 @@ class Rc20RecordingMatrixTest {
     }
 
     private fun caster(id: String, port: Int) = NtripCasterProfile(id, id, host = "127.0.0.1", port = port,
-        transportMode = NtripTransportMode.PLAINTEXT)
+        protocolPolicy = "NTRIP_V1_ONLY", transportMode = NtripTransportMode.PLAINTEXT)
 
     private fun await(condition: () -> Boolean) {
         val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)

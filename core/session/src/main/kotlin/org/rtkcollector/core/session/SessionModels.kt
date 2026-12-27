@@ -71,6 +71,8 @@ data class SessionMetadata(
     val receiverBytesSaved: Long? = null,
     val correctionBytesReceived: Long? = null,
     val correctionBytesSaved: Long? = null,
+    val correctionIndexVersion: Int? = null,
+    val correctionIntegrity: CorrectionInputIntegrity? = null,
 )
 
 data class ReceiverIdentificationMetadata(

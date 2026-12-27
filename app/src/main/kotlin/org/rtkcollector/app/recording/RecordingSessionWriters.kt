@@ -18,6 +18,9 @@ import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicLong
+import org.rtkcollector.core.session.SessionSolutionOwnership
+import org.rtkcollector.core.session.UnselectedSolutionStream
+import org.rtkcollector.core.session.independentlyOwnedSolutionFiles
 
 internal interface RecordingSessionWriters : Closeable {
     val totalBytesWritten: Long
@@ -40,9 +43,25 @@ internal interface RecordingSessionWriters : Closeable {
     fun flush()
     fun finish(): SessionWriterCloseReport = SessionWriterCloseReport()
     fun flushRaw()
+    fun claimSolutionStreams(files: Set<SessionArtifactFile>)
+    fun flushSolution(file: SessionArtifactFile)
+    fun closeSolution(file: SessionArtifactFile): SessionWriterCloseReport
     fun closeAll(): SessionWriterCloseReport
     fun closeNonEventStreams(): SessionWriterCloseReport = closeAll()
     fun closeEventStream(): SessionWriterCloseReport = SessionWriterCloseReport()
+}
+
+internal fun RecordingSessionWriters.appendOwnedSolution(file: SessionArtifactFile, line: String) {
+    when (file) {
+        SessionArtifactFile.RECEIVER_SOLUTION_NMEA -> appendReceiverSolutionNmea(line)
+        SessionArtifactFile.RTKLIB_SOLUTION_NMEA -> appendRtklibSolutionNmea(line)
+        SessionArtifactFile.RTKLIB_SOLUTION_POS -> appendRtklibSolutionPos(line)
+        SessionArtifactFile.RECEIVER_SOLUTION_JSONL -> appendReceiverSolutionJson(line.removeSuffix("\n"))
+        SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL -> appendReceiverPppSolutionJson(line.removeSuffix("\n"))
+        SessionArtifactFile.RTKLIB_STATUS_JSONL -> appendRtklibStatusJson(line.removeSuffix("\n"))
+        SessionArtifactFile.QUALITY_LIVE_JSONL -> appendQualityLiveJson(line.removeSuffix("\n"))
+        else -> error("Not a solution sidecar: ${file.fileName}")
+    }
 }
 
 internal class PathRecordingSessionWriters private constructor(
@@ -133,6 +152,9 @@ internal class PathRecordingSessionWriters private constructor(
     }
     override fun flush() = delegate.flush()
     override fun flushRaw() = delegate.flushReceiverRx()
+    override fun claimSolutionStreams(files: Set<SessionArtifactFile>) = delegate.claimSolutionStreams(files)
+    override fun flushSolution(file: SessionArtifactFile) = delegate.flushSolution(file)
+    override fun closeSolution(file: SessionArtifactFile) = delegate.closeSolution(file)
     override fun closeAll(): SessionWriterCloseReport = delegate.closeAll()
     override fun closeNonEventStreams(): SessionWriterCloseReport = delegate.closeNonEventStreams()
     override fun closeEventStream(): SessionWriterCloseReport = delegate.closeEventStream()
@@ -162,12 +184,14 @@ internal class PathRecordingSessionWriters private constructor(
     }
 
     companion object {
-        fun open(sessionDirectory: Path): PathRecordingSessionWriters =
-            PathRecordingSessionWriters(SessionWriters.open(sessionDirectory))
+        fun open(
+            sessionDirectory: Path,
+            solutionFiles: Set<SessionArtifactFile> = independentlyOwnedSolutionFiles,
+        ): PathRecordingSessionWriters = PathRecordingSessionWriters(SessionWriters.openNew(sessionDirectory, solutionFiles))
     }
 }
 
-internal class SafRecordingSessionWriters private constructor(
+internal class SafRecordingSessionWriters(
     private val resolver: ContentResolver,
     val sessionUri: Uri,
     private val files: MutableMap<String, Uri>,
@@ -189,6 +213,26 @@ internal class SafRecordingSessionWriters private constructor(
     private val totalBytes = AtomicLong(0)
     private var finalCloseReport: SessionWriterCloseReport? = null
     private var eventCloseReport: SessionWriterCloseReport? = null
+    private val solutionStreams = mapOf(
+        SessionArtifactFile.RECEIVER_SOLUTION_NMEA to receiverSolutionNmea,
+        SessionArtifactFile.RECEIVER_SOLUTION_JSONL to receiverSolution,
+        SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL to receiverPppSolution,
+        SessionArtifactFile.RTKLIB_SOLUTION_NMEA to rtklibSolutionNmea,
+        SessionArtifactFile.RTKLIB_SOLUTION_POS to rtklibSolutionPos,
+        SessionArtifactFile.RTKLIB_STATUS_JSONL to rtklibStatus,
+        SessionArtifactFile.QUALITY_LIVE_JSONL to qualityLive,
+    )
+    private val solutionOwnership = SessionSolutionOwnership(solutionStreams)
+
+    @Synchronized
+    override fun claimSolutionStreams(files: Set<SessionArtifactFile>) {
+        check(finalCloseReport == null)
+        solutionOwnership.claim(files)
+    }
+
+    override fun flushSolution(file: SessionArtifactFile) = solutionOwnership.flush(file)
+    override fun closeSolution(file: SessionArtifactFile) = solutionOwnership.close(file)
+
 
     override val totalBytesWritten: Long
         get() = totalBytes.get()
@@ -281,13 +325,9 @@ internal class SafRecordingSessionWriters private constructor(
         correctionInputRtcm3.flushBestEffort()
         baseCasterUploadRtcm3.flush()
         events.flush()
-        synchronized(qualityLive) { qualityLive.flush() }
-        receiverSolutionNmea.flush()
-        receiverSolution.flush()
-        receiverPppSolution.flush()
-        rtklibSolutionNmea.flush()
-        rtklibSolutionPos.flush()
-        rtklibStatus.flush()
+        solutionStreams.forEach { (artifact, stream) ->
+            if (!solutionOwnership.owns(artifact)) synchronized(stream) { stream.flush() }
+        }
         extractedRtcm.flush()
     }
 
@@ -346,55 +386,11 @@ internal class SafRecordingSessionWriters private constructor(
             severity = SessionWriterIssueSeverity.DEGRADED,
             issues = issues,
         )
-        closeStream(
-            stream = qualityLive,
-            artifact = SessionArtifactFile.QUALITY_LIVE_JSONL,
-            category = SessionWriterIssueCategory.LINE_SIDECAR,
-            severity = SessionWriterIssueSeverity.DEGRADED,
-            issues = issues,
-        )
-        closeStream(
-            stream = receiverSolutionNmea,
-            artifact = SessionArtifactFile.RECEIVER_SOLUTION_NMEA,
-            category = SessionWriterIssueCategory.LINE_SIDECAR,
-            severity = SessionWriterIssueSeverity.DEGRADED,
-            issues = issues,
-        )
-        closeStream(
-            stream = receiverSolution,
-            artifact = SessionArtifactFile.RECEIVER_SOLUTION_JSONL,
-            category = SessionWriterIssueCategory.LINE_SIDECAR,
-            severity = SessionWriterIssueSeverity.DEGRADED,
-            issues = issues,
-        )
-        closeStream(
-            stream = receiverPppSolution,
-            artifact = SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL,
-            category = SessionWriterIssueCategory.LINE_SIDECAR,
-            severity = SessionWriterIssueSeverity.DEGRADED,
-            issues = issues,
-        )
-        closeStream(
-            stream = rtklibSolutionNmea,
-            artifact = SessionArtifactFile.RTKLIB_SOLUTION_NMEA,
-            category = SessionWriterIssueCategory.LINE_SIDECAR,
-            severity = SessionWriterIssueSeverity.DEGRADED,
-            issues = issues,
-        )
-        closeStream(
-            stream = rtklibSolutionPos,
-            artifact = SessionArtifactFile.RTKLIB_SOLUTION_POS,
-            category = SessionWriterIssueCategory.LINE_SIDECAR,
-            severity = SessionWriterIssueSeverity.DEGRADED,
-            issues = issues,
-        )
-        closeStream(
-            stream = rtklibStatus,
-            artifact = SessionArtifactFile.RTKLIB_STATUS_JSONL,
-            category = SessionWriterIssueCategory.LINE_SIDECAR,
-            severity = SessionWriterIssueSeverity.DEGRADED,
-            issues = issues,
-        )
+        solutionStreams.forEach { (artifact, stream) ->
+            if (!solutionOwnership.owns(artifact)) closeStream(
+                stream, artifact, SessionWriterIssueCategory.LINE_SIDECAR, SessionWriterIssueSeverity.DEGRADED, issues,
+            )
+        }
         return SessionWriterCloseReport(issues).also { finalCloseReport = it }
     }
 
@@ -453,6 +449,7 @@ internal class SafRecordingSessionWriters private constructor(
             treeUri: Uri,
             sessionName: String,
             onSessionCreated: (Uri) -> Unit = {},
+            solutionFiles: Set<SessionArtifactFile> = independentlyOwnedSolutionFiles,
         ): SafRecordingSessionWriters {
             val rootDocumentUri = DocumentsContract.buildDocumentUriUsingTree(
                 treeUri,
@@ -485,6 +482,9 @@ internal class SafRecordingSessionWriters private constructor(
                 return stream
             }
 
+            fun appendSolution(artifact: SessionArtifactFile): OutputStream =
+                if (artifact in solutionFiles) appendStream(artifact) else UnselectedSolutionStream
+
             fun tryAppendStream(artifact: SessionArtifactFile): OutputStream? =
                 runCatching { appendStream(artifact) }.getOrNull()
 
@@ -499,13 +499,13 @@ internal class SafRecordingSessionWriters private constructor(
                     correctionInputRtcm3 = tryAppendStream(SessionArtifactFile.CORRECTION_INPUT_RTCM3),
                     baseCasterUploadRtcm3 = appendStream(SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3),
                     events = appendStream(SessionArtifactFile.EVENTS_JSONL),
-                    qualityLive = appendStream(SessionArtifactFile.QUALITY_LIVE_JSONL),
-                    receiverSolutionNmea = appendStream(SessionArtifactFile.RECEIVER_SOLUTION_NMEA),
-                    receiverSolution = appendStream(SessionArtifactFile.RECEIVER_SOLUTION_JSONL),
-                    receiverPppSolution = appendStream(SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL),
-                    rtklibSolutionNmea = appendStream(SessionArtifactFile.RTKLIB_SOLUTION_NMEA),
-                    rtklibSolutionPos = appendStream(SessionArtifactFile.RTKLIB_SOLUTION_POS),
-                    rtklibStatus = appendStream(SessionArtifactFile.RTKLIB_STATUS_JSONL),
+                    qualityLive = appendSolution(SessionArtifactFile.QUALITY_LIVE_JSONL),
+                    receiverSolutionNmea = appendSolution(SessionArtifactFile.RECEIVER_SOLUTION_NMEA),
+                    receiverSolution = appendSolution(SessionArtifactFile.RECEIVER_SOLUTION_JSONL),
+                    receiverPppSolution = appendSolution(SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL),
+                    rtklibSolutionNmea = appendSolution(SessionArtifactFile.RTKLIB_SOLUTION_NMEA),
+                    rtklibSolutionPos = appendSolution(SessionArtifactFile.RTKLIB_SOLUTION_POS),
+                    rtklibStatus = appendSolution(SessionArtifactFile.RTKLIB_STATUS_JSONL),
                     extractedRtcm = appendStream(SessionArtifactFile.RTCM_EXTRACTED_RTCM3),
                 )
             } catch (failure: Throwable) {

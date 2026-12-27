@@ -61,6 +61,25 @@ class SessionWriters private constructor(
 
     fun flushEvents() { synchronized(events) { events.flush() } }
 
+    private val solutionOwnership = SessionSolutionOwnership(mapOf(
+        SessionArtifactFile.RECEIVER_SOLUTION_NMEA to receiverSolutionNmea,
+        SessionArtifactFile.RECEIVER_SOLUTION_JSONL to receiverSolution,
+        SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL to receiverPppSolution,
+        SessionArtifactFile.RTKLIB_SOLUTION_NMEA to rtklibSolutionNmea,
+        SessionArtifactFile.RTKLIB_SOLUTION_POS to rtklibSolutionPos,
+        SessionArtifactFile.RTKLIB_STATUS_JSONL to rtklibStatus,
+        SessionArtifactFile.QUALITY_LIVE_JSONL to qualityLive,
+    ))
+
+    @Synchronized
+    fun claimSolutionStreams(files: Set<SessionArtifactFile>) {
+        check(finalCloseReport == null)
+        solutionOwnership.claim(files)
+    }
+
+    fun flushSolution(file: SessionArtifactFile) = solutionOwnership.flush(file)
+    fun closeSolution(file: SessionArtifactFile): SessionWriterCloseReport = solutionOwnership.close(file)
+
     fun appendQualityLiveJson(json: String) {
         synchronized(qualityLive) { qualityLive.writeJsonLine(json) }
     }
@@ -109,13 +128,8 @@ class SessionWriters private constructor(
         correctionInputRtcm3.flushBestEffort()
         baseCasterUploadRtcm3.flush()
         events.flush()
-        synchronized(qualityLive) { qualityLive.flush() }
-        receiverSolutionNmea.flush()
-        receiverSolution.flush()
-        receiverPppSolution.flush()
-        rtklibSolutionNmea.flush()
-        rtklibSolutionPos.flush()
-        rtklibStatus.flush()
+        writerTargets().filter { it.artifact in independentlyOwnedSolutionFiles && !solutionOwnership.owns(it.artifact) }
+            .forEach { target -> synchronized(target.stream) { target.stream.flush() } }
         extractedRtcm.flush()
     }
 
@@ -132,7 +146,9 @@ class SessionWriters private constructor(
     fun closeNonEventStreams(): SessionWriterCloseReport {
         finalCloseReport?.let { return it }
         val issues = mutableListOf<SessionWriterIssue>()
-        writerTargets().filter { it.artifact != SessionArtifactFile.EVENTS_JSONL }.forEach { target ->
+        writerTargets().filter {
+            it.artifact != SessionArtifactFile.EVENTS_JSONL && !solutionOwnership.owns(it.artifact)
+        }.forEach { target ->
             finaliseStream(target, issues)
         }
         return SessionWriterCloseReport(issues).also { finalCloseReport = it }
@@ -153,9 +169,12 @@ class SessionWriters private constructor(
     }
 
     companion object {
-        fun openNew(sessionDirectory: Path): SessionWriters {
+        fun openNew(
+            sessionDirectory: Path,
+            solutionFiles: Set<SessionArtifactFile> = independentlyOwnedSolutionFiles,
+        ): SessionWriters {
             requireNewSessionDirectory(sessionDirectory)
-            return openAppendForRecovery(sessionDirectory)
+            return openAppendForRecovery(sessionDirectory, solutionFiles) { path -> path.appendStream() }
         }
 
         fun openAppendForRecovery(sessionDirectory: Path): SessionWriters {
@@ -164,6 +183,7 @@ class SessionWriters private constructor(
 
         internal fun openAppendForRecovery(
             sessionDirectory: Path,
+            solutionFiles: Set<SessionArtifactFile> = independentlyOwnedSolutionFiles,
             streamFactory: (Path) -> OutputStream,
         ): SessionWriters {
             Files.createDirectories(sessionDirectory)
@@ -176,6 +196,8 @@ class SessionWriters private constructor(
                 }
             fun openOptional(artifact: SessionArtifactFile): OutputStream? =
                 runCatching { openRequired(artifact) }.getOrNull()
+            fun openSolution(artifact: SessionArtifactFile): OutputStream =
+                if (artifact in solutionFiles) openRequired(artifact) else UnselectedSolutionStream
 
             return try {
                 SessionWriters(
@@ -186,13 +208,13 @@ class SessionWriters private constructor(
                     correctionInputRtcm3 = openOptional(SessionArtifactFile.CORRECTION_INPUT_RTCM3),
                     baseCasterUploadRtcm3 = openRequired(SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3),
                     events = openRequired(SessionArtifactFile.EVENTS_JSONL),
-                    qualityLive = openRequired(SessionArtifactFile.QUALITY_LIVE_JSONL),
-                    receiverSolutionNmea = openRequired(SessionArtifactFile.RECEIVER_SOLUTION_NMEA),
-                    receiverSolution = openRequired(SessionArtifactFile.RECEIVER_SOLUTION_JSONL),
-                    receiverPppSolution = openRequired(SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL),
-                    rtklibSolutionNmea = openRequired(SessionArtifactFile.RTKLIB_SOLUTION_NMEA),
-                    rtklibSolutionPos = openRequired(SessionArtifactFile.RTKLIB_SOLUTION_POS),
-                    rtklibStatus = openRequired(SessionArtifactFile.RTKLIB_STATUS_JSONL),
+                    qualityLive = openSolution(SessionArtifactFile.QUALITY_LIVE_JSONL),
+                    receiverSolutionNmea = openSolution(SessionArtifactFile.RECEIVER_SOLUTION_NMEA),
+                    receiverSolution = openSolution(SessionArtifactFile.RECEIVER_SOLUTION_JSONL),
+                    receiverPppSolution = openSolution(SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL),
+                    rtklibSolutionNmea = openSolution(SessionArtifactFile.RTKLIB_SOLUTION_NMEA),
+                    rtklibSolutionPos = openSolution(SessionArtifactFile.RTKLIB_SOLUTION_POS),
+                    rtklibStatus = openSolution(SessionArtifactFile.RTKLIB_STATUS_JSONL),
                     extractedRtcm = openRequired(SessionArtifactFile.RTCM_EXTRACTED_RTCM3),
                 )
             } catch (failure: Throwable) {
@@ -263,6 +285,19 @@ private data class SessionWriterTarget(
     val category: SessionWriterIssueCategory,
     val severity: SessionWriterIssueSeverity,
 )
+
+val independentlyOwnedSolutionFiles: Set<SessionArtifactFile> = setOf(
+    SessionArtifactFile.QUALITY_LIVE_JSONL, SessionArtifactFile.RECEIVER_SOLUTION_NMEA,
+    SessionArtifactFile.RECEIVER_SOLUTION_JSONL, SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL,
+    SessionArtifactFile.RTKLIB_SOLUTION_NMEA, SessionArtifactFile.RTKLIB_SOLUTION_POS,
+    SessionArtifactFile.RTKLIB_STATUS_JSONL,
+)
+
+/** An unselected destination never opens storage and must not accept a record. */
+object UnselectedSolutionStream : OutputStream() {
+    override fun write(value: Int): Unit = error("Solution file was not selected.")
+    override fun write(bytes: ByteArray, offset: Int, length: Int): Unit = error("Solution file was not selected.")
+}
 
 private data class OpenedSessionWriterTarget(
     val artifact: SessionArtifactFile,

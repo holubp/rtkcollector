@@ -62,3 +62,38 @@ data class SessionWriterCloseReport(
         issues.firstOrNull { it.severity == SessionWriterIssueSeverity.FATAL }?.message
             ?: issues.firstOrNull()?.message
 }
+
+/** File-level ownership, independent of the raw and event close locks. */
+class SessionSolutionOwnership(private val streams: Map<SessionArtifactFile, java.io.OutputStream>) {
+    @Volatile private var claimed: Set<SessionArtifactFile>? = null
+    private val reports = java.util.concurrent.ConcurrentHashMap<SessionArtifactFile, SessionWriterCloseReport>()
+
+    @Synchronized
+    fun claim(files: Set<SessionArtifactFile>) {
+        check(claimed == null) { "Solution files already have owners." }
+        require(streams.keys.containsAll(files)) { "Only solution sidecars can be claimed." }
+        claimed = files.toSet()
+    }
+
+    fun owns(file: SessionArtifactFile): Boolean = claimed?.contains(file) == true
+
+    fun flush(file: SessionArtifactFile) {
+        check(owns(file) && !reports.containsKey(file)) { "Solution file is not open for its owner." }
+        streams.getValue(file).flush()
+    }
+
+    fun close(file: SessionArtifactFile): SessionWriterCloseReport {
+        check(owns(file)) { "Solution file has no independent owner." }
+        val stream = streams.getValue(file)
+        return synchronized(stream) {
+            reports[file]?.let { return@synchronized it }
+            val issues = runCatching { stream.close() }.exceptionOrNull()?.let { failure ->
+                listOf(SessionWriterIssue.fromFailure(
+                    file.fileName, SessionWriterIssueCategory.LINE_SIDECAR,
+                    SessionWriterIssueSeverity.DEGRADED, "close", failure,
+                ))
+            }.orEmpty()
+            SessionWriterCloseReport(issues).also { reports[file] = it }
+        }
+    }
+}

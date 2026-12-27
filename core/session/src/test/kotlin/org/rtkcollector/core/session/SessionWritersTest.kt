@@ -116,6 +116,39 @@ class SessionWritersTest {
         assertTrue(writers.closeAll().issues.isEmpty())
     }
 
+    @Test fun `raw and TX close without flushing or closing an owned POS stream`() {
+        val writes = mutableMapOf<String, CloseProbe>()
+        val writers = SessionWriters.openAppendForRecovery(tempDir) { path ->
+            CloseProbe().also { writes[path.fileName.toString()] = it }
+        }
+        val pos = SessionArtifactFile.RTKLIB_SOLUTION_POS
+        writers.claimSolutionStreams(setOf(pos))
+        writers.appendReceiverRx(byteArrayOf(3, 5))
+        writers.appendTxToReceiver(byteArrayOf(8))
+        writers.appendRtklibSolutionPos("a position\n")
+        val sink = writes.getValue(pos.fileName)
+
+        assertTrue(writers.closeNonEventStreams().issues.isEmpty())
+        assertEquals(1, writes.getValue("receiver-rx.raw").closes)
+        assertEquals(1, writes.getValue("tx-to-receiver.raw").closes)
+        assertEquals(0, sink.flushes)
+        assertEquals(0, sink.closes)
+        writers.flushSolution(pos)
+        assertTrue(writers.closeSolution(pos).issues.isEmpty())
+        assertTrue(writers.closeSolution(pos).issues.isEmpty())
+        assertTrue(writers.closeAll().issues.isEmpty())
+        assertEquals(1, sink.flushes)
+        assertEquals(1, sink.closes)
+        assertArrayEquals(byteArrayOf(3, 5), writes.getValue("receiver-rx.raw").toByteArray())
+    }
+
+    private class CloseProbe : java.io.ByteArrayOutputStream() {
+        var flushes = 0
+        var closes = 0
+        override fun flush() { flushes++ }
+        override fun close() { closes++ }
+    }
+
     @Test
     fun `essential event flush is independent of raw flush`() {
         // Inject buffering so the test detects any cross-stream flush even with direct RX writes.

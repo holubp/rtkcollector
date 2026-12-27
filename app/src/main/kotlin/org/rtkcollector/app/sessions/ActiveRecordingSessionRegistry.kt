@@ -4,6 +4,35 @@ import java.nio.file.Paths
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** One registry lease, released only after metadata and every captured child owner finish. */
+internal class SessionWriterLease(private val registryLease: Closeable) : Closeable {
+    private val lock = Any()
+    private var references = 1
+    private var rootReleased = false
+
+    fun retain(): Closeable {
+        synchronized(lock) {
+            check(!rootReleased) { "Session writer ownership is sealed." }
+            references++
+        }
+        val released = AtomicBoolean()
+        return Closeable { if (released.compareAndSet(false, true)) release() }
+    }
+
+    override fun close() {
+        synchronized(lock) {
+            if (rootReleased) return
+            rootReleased = true
+        }
+        release()
+    }
+
+    private fun release() {
+        val last = synchronized(lock) { --references == 0 }
+        if (last) registryLease.close()
+    }
+}
+
 internal class ActiveSessionRegistry {
     private val lock = Any()
     private var activeLocation: String? = null

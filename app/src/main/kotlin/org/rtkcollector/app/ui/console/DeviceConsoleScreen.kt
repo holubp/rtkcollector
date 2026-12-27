@@ -54,6 +54,11 @@ import org.rtkcollector.app.profile.UsbBaudProfile
 
 private data class DeviceConsoleOption(val id: String, val label: String)
 
+private fun List<DeviceConsoleOption>.orderedForDisplay(order: List<String>): List<DeviceConsoleOption> {
+    val byId = associateBy { it.id }
+    return org.rtkcollector.app.profile.reconcileDisplayOrder(order, map { it.id }).map(byId::getValue)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DeviceConsoleScreen(
@@ -61,6 +66,8 @@ fun DeviceConsoleScreen(
     deviceFilterLabel: String,
     usbProfiles: List<UsbBaudProfile>,
     commandProfiles: List<CommandProfile>,
+    usbDisplayOrder: List<String> = emptyList(),
+    commandDisplayOrder: List<String> = emptyList(),
     defaultUsbId: String?,
     defaultCommandId: String?,
     inputText: String,
@@ -138,7 +145,7 @@ fun DeviceConsoleScreen(
                     ConsoleDropdown(
                         label = "USB/baud",
                         value = usb?.name ?: "Select",
-                        options = usbProfiles.map { DeviceConsoleOption(it.id, it.name) },
+                        options = usbProfiles.map { DeviceConsoleOption(it.id, it.name) }.orderedForDisplay(usbDisplayOrder),
                         onSelect = { usbId = it },
                         enabled = idle,
                         modifier = Modifier.weight(1f),
@@ -163,7 +170,7 @@ fun DeviceConsoleScreen(
                     ConsoleDropdown(
                         label = "Init profile ($deviceFilterLabel)",
                         value = command?.name ?: "Select",
-                        options = commandProfiles.map { DeviceConsoleOption(it.id, it.name) },
+                        options = commandProfiles.map { DeviceConsoleOption(it.id, it.name) }.orderedForDisplay(commandDisplayOrder),
                         onSelect = { commandId = it },
                         enabled = !busy,
                         modifier = Modifier.weight(1f),

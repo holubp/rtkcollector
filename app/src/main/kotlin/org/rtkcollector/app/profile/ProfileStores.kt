@@ -939,7 +939,7 @@ class ProfileStores(context: Context) {
             storedSettingsSets(), preferences.getString("selectedSettingsSetId", null),
             preferences.getString("selectedWorkflowId", null), preferences.getString("lastActiveNtripMountpointProfileId", null),
             emptyMap(), SettingsSetExportOptions(), activeSetupSelections = readActiveSelections(), migrationRecovery = readMigrationRecovery(),
-            rtklibFileFormat = rtklibFileFormat(), displayOrders = runCatching { readDisplayOrders() }.getOrNull(),
+            rtklibFileFormat = rtklibFileFormat(), displayOrders = runCatching { readDisplayOrders() }.getOrDefault(emptyMap()),
         )
         if (!retainOriginal) return backup
         val original = backup.toJson()

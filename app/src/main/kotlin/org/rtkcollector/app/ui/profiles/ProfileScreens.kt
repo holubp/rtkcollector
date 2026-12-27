@@ -70,7 +70,7 @@ private val ReceiverFamilyOptions = listOf(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsSetListScreen(
+internal fun SettingsSetListScreen(
     title: String,
     state: SettingsSetListState,
     onSelect: (String) -> Unit,
@@ -81,6 +81,7 @@ fun SettingsSetListScreen(
     onAdd: () -> Unit,
     onBack: () -> Unit,
     showManagementActions: Boolean = true,
+    reorder: ProfileReorderBinding? = null,
 ) {
     ProfileListScreen(
         title = title,
@@ -94,12 +95,13 @@ fun SettingsSetListScreen(
         onBack = onBack,
         supportsSelection = true,
         showManagementActions = showManagementActions,
+        reorder = reorder,
     )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ProfileListScreen(
+internal fun ProfileListScreen(
     title: String,
     rows: List<ProfileListRow>,
     onSelect: (String) -> Unit,
@@ -111,7 +113,9 @@ fun ProfileListScreen(
     onBack: () -> Unit,
     supportsSelection: Boolean,
     showManagementActions: Boolean = true,
+    reorder: ProfileReorderBinding? = null,
 ) {
+    var orderDraft by remember { mutableStateOf<org.rtkcollector.app.profile.OrderDraft?>(null) }
     var renameTarget by remember { mutableStateOf<ProfileListRow?>(null) }
     var renameText by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<ProfileListRow?>(null) }
@@ -153,6 +157,9 @@ fun ProfileListScreen(
             TopAppBar(
                 title = { Text(title) },
                 actions = {
+                    if (reorder != null) {
+                        ReorderButton(enabled = rows.count { !it.outsideFilter } > 1, onClick = { orderDraft = reorder.open() })
+                    }
                     if (showManagementActions) {
                         TextButton(onClick = onAdd) {
                             Text("Add")
@@ -192,7 +199,7 @@ fun ProfileListScreen(
                 .padding(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(rows, key = { it.id }) { row ->
+            items(rows.inPresentationOrder(reorder?.order.orEmpty()), key = { it.id }) { row ->
                 ProfileListItem(
                     row = row,
                     supportsSelection = supportsSelection,
@@ -208,6 +215,14 @@ fun ProfileListScreen(
                 )
             }
         }
+    }
+    val draft = orderDraft
+    if (reorder != null && draft != null) {
+        ReorderControls(draft, rows,
+            onSave = { ids -> reorder.save(draft, ids).also { if (it) orderDraft = null } },
+            onReload = { orderDraft = reorder.open() },
+            onCancel = { orderDraft = null },
+        )
     }
 }
 
@@ -455,14 +470,25 @@ private fun BuiltInLabel() {
 }
 
 @Composable
-fun ProfileSelectorDialog(
+internal fun ProfileSelectorDialog(
     title: String,
     rows: List<ProfileListRow>,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
     subtitle: String = "",
     emptyText: String = "No selectable profiles.",
+    reorder: ProfileReorderBinding? = null,
 ) {
+    var orderDraft by remember { mutableStateOf<org.rtkcollector.app.profile.OrderDraft?>(null) }
+    val draft = orderDraft
+    if (reorder != null && draft != null) {
+        ReorderControls(draft, rows,
+            onSave = { ids -> reorder.save(draft, ids).also { if (it) orderDraft = null } },
+            onReload = { orderDraft = reorder.open() },
+            onCancel = { orderDraft = null },
+        )
+        return
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = {
@@ -470,7 +496,13 @@ fun ProfileSelectorDialog(
                 Text("Close")
             }
         },
-        title = { Text(title) },
+        title = {
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text(title, modifier = Modifier.weight(1f))
+                if (reorder != null) ReorderButton(enabled = rows.count { !it.outsideFilter && it.id != "__rtkcollector_upload_off__" } > 1,
+                    onClick = { orderDraft = reorder.open() })
+            }
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (subtitle.isNotBlank()) {
@@ -487,7 +519,7 @@ fun ProfileSelectorDialog(
                         modifier = Modifier.heightIn(max = 420.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(rows, key = { it.id }) { row ->
+                        items(rows.inPresentationOrder(reorder?.order.orEmpty()), key = { it.id }) { row ->
                             ProfileSelectorRow(row = row, onSelect = onSelect)
                         }
                     }

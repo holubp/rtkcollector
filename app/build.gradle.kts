@@ -134,6 +134,9 @@ dependencies {
     implementation(project(":receiver:ublox-m8"))
     implementation(project(":core:solution"))
     debugImplementation("androidx.compose.ui:ui-tooling")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+    testImplementation(platform("androidx.compose:compose-bom:2026.05.00"))
+    testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation(kotlin("test-junit5"))
     testImplementation("org.junit.jupiter:junit-jupiter-api:5.14.1")
     testImplementation("junit:junit:4.13.2")
@@ -215,6 +218,7 @@ tasks.register<org.gradle.api.tasks.testing.Test>("termuxTestDebugUnitTest") {
         excludeTestsMatching("org.rtkcollector.app.recording.RecordingAlarmServiceTest")
         excludeTestsMatching("org.rtkcollector.app.recording.MockGpsServiceTest")
         excludeTestsMatching("org.rtkcollector.app.recording.SafSolutionWriterIsolationTest")
+        excludeTestsMatching("org.rtkcollector.app.ui.profiles.ReorderControlsTest")
     }
 }
 

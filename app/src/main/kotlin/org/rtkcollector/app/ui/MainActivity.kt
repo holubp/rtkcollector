@@ -264,6 +264,11 @@ import org.rtkcollector.app.ui.profiles.ProfileEditorScreen
 import org.rtkcollector.app.ui.profiles.ProfileListScreen
 import org.rtkcollector.app.ui.profiles.ProfileListRow
 import org.rtkcollector.app.ui.profiles.ProfileSelectorDialog
+import org.rtkcollector.app.ui.profiles.ProfileReorderBinding
+import org.rtkcollector.app.ui.profiles.inPresentationOrder
+import org.rtkcollector.app.profile.DisplayFamily
+import org.rtkcollector.app.profile.OrderViewScope
+import org.rtkcollector.app.profile.reconcileDisplayOrder
 import org.rtkcollector.app.ui.profiles.RefreshNtripCasterMountpointsLabel
 import org.rtkcollector.app.ui.profiles.SuspectInvalidMountpointWarning
 import org.rtkcollector.app.ui.profiles.ntripSecurityEditorFields
@@ -602,6 +607,13 @@ fun RtkCollectorApp(
     var pendingRtklibPostprocessEntries by remember { mutableStateOf<List<SessionBrowserEntry>>(emptyList()) }
     var sessionTaskErrorDetail by remember { mutableStateOf<String?>(null) }
     var profileRevision by remember { mutableStateOf(0) }
+    var presentationRevision by remember { mutableStateOf(0) }
+    val displayOrders = remember(presentationRevision, profileRevision) { profileStore.displayOrders() }
+    fun profileReorder(family: DisplayFamily, scope: OrderViewScope = OrderViewScope.FULL): ProfileReorderBinding =
+        ProfileReorderBinding(displayOrders[family].orEmpty(),
+            open = { profileStore.displayOrderDraft(family, scope) },
+            save = { draft, ids -> profileStore.saveDisplayOrder(draft, ids).also { if (it) presentationRevision++ } },
+        )
     var consoleInput by rememberSaveable { mutableStateOf("") }
     var baseCoordinateEditorId by rememberSaveable { mutableStateOf<String?>(null) }
     @Suppress("UNUSED_VARIABLE")
@@ -2322,6 +2334,7 @@ fun RtkCollectorApp(
                     },
                 )
                 AppScreen.SETTINGS_SETS -> SettingsSetListScreen(
+                    reorder = profileReorder(DisplayFamily.SETTINGS_SET, OrderViewScope.DEVICE),
                     title = "Settings sets",
                     state = SettingsSetListState(
                         rows = filteredSettingsSetRows(settingsSets, selectedSettingsSetId, selectedDeviceFilter, profileStore),
@@ -2366,6 +2379,7 @@ fun RtkCollectorApp(
                     onBack = { screen = AppScreen.SETTINGS },
                 )
                 AppScreen.NTRIP_CASTER -> ProfileListScreen(
+                    reorder = profileReorder(DisplayFamily.NTRIP_CASTER),
                     title = "NTRIP casters",
                     rows = profileStore.ntripCasterProfiles().map { it.profileRow() },
                     onSelect = {},
@@ -2401,6 +2415,7 @@ fun RtkCollectorApp(
                     supportsSelection = false,
                 )
                 AppScreen.NTRIP_CASTER_UPLOAD -> ProfileListScreen(
+                    reorder = profileReorder(DisplayFamily.NTRIP_CASTER_UPLOAD),
                     title = "NTRIP caster upload",
                     rows = profileStore.ntripCasterUploadProfiles().map {
                         it.profileRow(
@@ -2449,6 +2464,7 @@ fun RtkCollectorApp(
                         ?.isOptionLocked(ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD) != true,
                 )
                 AppScreen.NTRIP_MOUNTPOINT_PROFILES -> ProfileListScreen(
+                    reorder = profileReorder(DisplayFamily.NTRIP_MOUNTPOINT),
                     title = "NTRIP mountpoints",
                     rows = profileStore.ntripMountpointProfiles().map {
                         it.profileRow(profileStore.ntripCasterProfiles())
@@ -2488,6 +2504,7 @@ fun RtkCollectorApp(
                     supportsSelection = false,
                 )
                 AppScreen.COMMANDS -> ProfileListScreen(
+                    reorder = profileReorder(DisplayFamily.COMMANDS, OrderViewScope.DEVICE),
                     title = "Init/shutdown profiles",
                     rows = filteredCommandProfileRows(
                         profiles = profileStore.commandProfiles(),
@@ -2531,6 +2548,7 @@ fun RtkCollectorApp(
                     supportsSelection = false,
                 )
                 AppScreen.RECORDING_OUTPUTS -> ProfileListScreen(
+                    reorder = profileReorder(DisplayFamily.RECORDING_OUTPUTS),
                     title = "Recording outputs",
                     rows = profileStore.recordingPolicyProfiles().map { it.profileRow() },
                     onSelect = {},
@@ -2566,6 +2584,7 @@ fun RtkCollectorApp(
                     supportsSelection = false,
                 )
                 AppScreen.RTKLIB_PROFILES -> ProfileListScreen(
+                    reorder = profileReorder(DisplayFamily.RTKLIB),
                     title = "RTKLIB profiles",
                     rows = profileStore.rtklibProfiles().map { it.profileRow() },
                     onSelect = {},
@@ -2599,6 +2618,7 @@ fun RtkCollectorApp(
                     supportsSelection = false,
                 )
                 AppScreen.SOLUTION_POLICIES -> ProfileListScreen(
+                    reorder = profileReorder(DisplayFamily.SOLUTION_POLICY),
                     title = "Solution and mock policy",
                     rows = profileStore.solutionPolicyProfiles().map { it.profileRow() },
                     onSelect = {},
@@ -2632,6 +2652,7 @@ fun RtkCollectorApp(
                     supportsSelection = false,
                 )
                 AppScreen.STORAGE -> ProfileListScreen(
+                    reorder = profileReorder(DisplayFamily.STORAGE),
                     title = "Storage location profiles",
                     rows = profileStore.storageProfiles().map { it.profileRow() },
                     onSelect = {},
@@ -2667,6 +2688,7 @@ fun RtkCollectorApp(
                     supportsSelection = false,
                 )
                 AppScreen.USB_BAUD -> ProfileListScreen(
+                    reorder = profileReorder(DisplayFamily.USB_BAUD),
                     title = "USB and baud profiles",
                     rows = profileStore.usbBaudProfiles().map { it.profileRow() },
                     onSelect = {},
@@ -2811,6 +2833,7 @@ fun RtkCollectorApp(
                     }
                 }
                 AppScreen.SETTINGS_SET_SELECTOR -> ProfileListScreen(
+                    reorder = profileReorder(DisplayFamily.SETTINGS_SET, OrderViewScope.DEVICE),
                     title = "Select workflow/settings",
                     rows = filteredSettingsSetRows(settingsSets, selectedSettingsSetId, selectedDeviceFilter, profileStore),
                     onSelect = { id ->
@@ -2832,6 +2855,7 @@ fun RtkCollectorApp(
                     showManagementActions = false,
                 )
                 AppScreen.MOUNTPOINT_SELECTOR -> ProfileListScreen(
+                    reorder = profileReorder(DisplayFamily.NTRIP_MOUNTPOINT, OrderViewScope.ACTIVE_MOUNTPOINTS),
                     title = "Select NTRIP mountpoint",
                     rows = settingsSets.firstOrNull { set -> set.id == selectedSettingsSetId }
                         ?.selectableNtripMountpoints(profileStore.ntripMountpointProfiles())
@@ -2863,6 +2887,7 @@ fun RtkCollectorApp(
                     showManagementActions = false,
                 )
                 AppScreen.COMMAND_SELECTOR -> ProfileListScreen(
+                    reorder = profileReorder(DisplayFamily.COMMANDS, OrderViewScope.DEVICE),
                     title = "Select init/shutdown profile",
                     rows = filteredCommandProfileRows(
                         profiles = profileStore.commandProfiles(),
@@ -2894,6 +2919,7 @@ fun RtkCollectorApp(
                     showManagementActions = false,
                 )
                 AppScreen.STORAGE_SELECTOR -> ProfileListScreen(
+                    reorder = profileReorder(DisplayFamily.STORAGE),
                     title = "Select storage profile",
                     rows = profileStore.storageProfiles().map {
                         it.profileRow(isSelected = it.id == profileStore.activeProfileId(
@@ -3309,6 +3335,8 @@ fun RtkCollectorApp(
                         deviceFilterLabel = selectedDeviceFilter.displayName,
                         usbProfiles = profiles.usbBaudProfiles,
                         commandProfiles = commands,
+                        usbDisplayOrder = displayOrders[DisplayFamily.USB_BAUD].orEmpty(),
+                        commandDisplayOrder = displayOrders[DisplayFamily.COMMANDS].orEmpty(),
                         defaultUsbId = setup?.resolvedProfiles?.usbBaud?.id,
                         defaultCommandId = defaultCommand?.id,
                         inputText = consoleInput,
@@ -3559,8 +3587,11 @@ fun RtkCollectorApp(
                 val set = settingsSets.firstOrNull { it.id == selectedSettingsSetId }
                 val graph = profileStore.ownershipProfileGraph(baseCoordinateStore.coordinates())
                 val setup = set?.let { profileStore.resolvedActiveSetup(it, selectedWorkflowId, graph) }
+                val selected = setup?.option(key)?.effectiveValueId
                 val refs = when (key) {
-                    ActiveSetupOptionKey.RECEIVER_COMMAND -> graph.commandProfiles.map { it.id }
+                    ActiveSetupOptionKey.RECEIVER_COMMAND -> graph.commandProfiles.filter {
+                        selectedDeviceFilter.matchesCommandProfile(it) || it.id == selected
+                    }.map { it.id }
                     ActiveSetupOptionKey.USB_BAUD -> graph.usbBaudProfiles.map { it.id }
                     ActiveSetupOptionKey.NTRIP_MOUNTPOINT -> set?.selectableNtripMountpoints(graph.ntripMountpointProfiles).orEmpty().map { it.id }
                     ActiveSetupOptionKey.RTKLIB -> graph.rtklibProfiles.map { it.id }
@@ -3570,13 +3601,25 @@ fun RtkCollectorApp(
                     ActiveSetupOptionKey.BASE_COORDINATE -> graph.baseCoordinates.map { it.id }
                     else -> emptyList()
                 }.mapNotNull { graph.referenceFor(key, it) }
-                val selected = setup?.option(key)?.effectiveValueId
                 ProfileSelectorDialog(
+                    reorder = key.displayFamily()?.let { family ->
+                        val scope = when (family) {
+                            DisplayFamily.COMMANDS, DisplayFamily.WORKFLOW -> OrderViewScope.DEVICE
+                            DisplayFamily.NTRIP_MOUNTPOINT -> OrderViewScope.ACTIVE_MOUNTPOINTS
+                            else -> OrderViewScope.FULL
+                        }
+                        profileReorder(family, scope)
+                    },
                     title = setup?.option(key)?.label ?: "Select profile",
                     rows = buildList {
                         if (setup?.option(key)?.required == false) add(ProfileListRow("__none__", "None", false, false,
                             isSelected = selected == null && setup.option(key).selectedChoice?.kind == org.rtkcollector.app.profile.SelectionChoiceKind.NONE))
-                        refs.forEach { ref -> add(ProfileListRow(ref.id, ref.name, false, false, isSelected = selected == ref.id)) }
+                        refs.forEach { ref ->
+                            val outside = key == ActiveSetupOptionKey.RECEIVER_COMMAND &&
+                                graph.commandProfiles.firstOrNull { it.id == ref.id }
+                                    ?.let { !selectedDeviceFilter.matchesCommandProfile(it) } == true
+                            add(ProfileListRow(ref.id, ref.name, false, false, isSelected = selected == ref.id, outsideFilter = outside))
+                        }
                     },
                     onSelect = { id ->
                         runCatching { chooseActiveOption(key, id.takeUnless { it == "__none__" }) }
@@ -3680,6 +3723,15 @@ fun RtkCollectorApp(
                 val filteredProfileSelector = selector == DashboardSelector.SETTINGS_SET || selector == DashboardSelector.INIT_PROFILES
                 ProfileSelectorDialog(
                     title = selector.title,
+                    reorder = when (selector) {
+                        DashboardSelector.SETTINGS_SET -> profileReorder(DisplayFamily.SETTINGS_SET, OrderViewScope.DEVICE)
+                        DashboardSelector.WORKFLOW -> profileReorder(DisplayFamily.WORKFLOW, OrderViewScope.DEVICE)
+                        DashboardSelector.MOUNTPOINT -> profileReorder(DisplayFamily.NTRIP_MOUNTPOINT, OrderViewScope.ACTIVE_MOUNTPOINTS)
+                        DashboardSelector.INIT_PROFILES -> profileReorder(DisplayFamily.COMMANDS, OrderViewScope.DEVICE)
+                        DashboardSelector.UPLOAD -> profileReorder(DisplayFamily.NTRIP_CASTER_UPLOAD)
+                        DashboardSelector.STORAGE -> profileReorder(DisplayFamily.STORAGE)
+                        DashboardSelector.DEVICE -> null
+                    },
                     rows = dashboardSelectorRows(
                         selector = selector,
                         profileStore = profileStore,
@@ -3792,7 +3844,7 @@ fun RtkCollectorApp(
                             title = "Select fixed-base settings set",
                             rows = baseSettingsSetCandidates.map { candidate ->
                                 candidate.profileRow(isSelected = candidate.settingsSet.id == pendingFixedBaseSettingsSetId)
-                            },
+                            }.inPresentationOrder(displayOrders[DisplayFamily.SETTINGS_SET].orEmpty()),
                             onSelect = { id ->
                                 pendingFixedBaseSettingsSetId = id
                                 pendingFixedBaseCommandAction = baseSettingsSetCandidates.firstOrNull {
@@ -4876,8 +4928,9 @@ private fun ProfileStores.profileEditorData(
     hasPassword: (String) -> Boolean,
     usbDeviceChoices: List<UsbDeviceChoice> = emptyList(),
     baseCoordinates: List<AcceptedBaseCoordinate> = emptyList(),
-): ProfileEditorData =
-    when (target.kind) {
+): ProfileEditorData {
+    val presentation = displayOrders()
+    return when (target.kind) {
         ProfileKind.SETTINGS_SET -> settingsSets.first { it.id == target.id }.let { set ->
             val visibleWorkflows = org.rtkcollector.app.profile.availableWorkflowIds(
                 selectedDeviceFilter(), WORKFLOW_MODE_OPTIONS.map { it.value },
@@ -4896,7 +4949,8 @@ private fun ProfileStores.profileEditorData(
                         key = "workflowId",
                         label = "Specific workflow",
                         value = set.workflowId,
-                        optionItems = WORKFLOW_MODE_OPTIONS.filter { it.value in visibleWorkflows || it.value == set.workflowId }
+                        optionItems = WORKFLOW_MODE_OPTIONS.orderedOptions(presentation[DisplayFamily.WORKFLOW].orEmpty())
+                            .filter { it.value in visibleWorkflows || it.value == set.workflowId }
                             .map { option ->
                                 if (option.value in visibleWorkflows) option else option.copy(label = "${option.label} (outside Device filter)")
                             },
@@ -4905,25 +4959,25 @@ private fun ProfileStores.profileEditorData(
                         key = "commandProfileId",
                         label = "Command profile",
                         value = set.commandProfileRef.id,
-                        optionItems = commandProfiles().profileOptions(CommandProfile::id, CommandProfile::name),
+                        optionItems = commandProfiles().profileOptions(CommandProfile::id, CommandProfile::name, presentation[DisplayFamily.COMMANDS].orEmpty()),
                     ),
                     EditableProfileField(
                         key = "usbBaudProfileId",
                         label = "USB/baud profile",
                         value = set.usbBaudProfileRef.id,
-                        optionItems = usbBaudProfiles().profileOptions(UsbBaudProfile::id, UsbBaudProfile::name),
+                        optionItems = usbBaudProfiles().profileOptions(UsbBaudProfile::id, UsbBaudProfile::name, presentation[DisplayFamily.USB_BAUD].orEmpty()),
                     ),
                     EditableProfileField(
                         key = "ntripCasterRestrictionId",
                         label = "Restrict correction sources to caster (optional)",
                         value = set.correctionCasterRestrictionRef()?.id.orEmpty(),
-                        optionItems = nullableProfileOptions(ntripCasterProfiles().profileOptions(NtripCasterProfile::id, NtripCasterProfile::name)),
+                        optionItems = nullableProfileOptions(ntripCasterProfiles().profileOptions(NtripCasterProfile::id, NtripCasterProfile::name, presentation[DisplayFamily.NTRIP_CASTER].orEmpty())),
                     ),
                     EditableProfileField(
                         key = "ntripMountpointProfileId",
                         label = "NTRIP mountpoint profile",
                         value = set.ntripMountpointProfileRef?.id.orEmpty(),
-                        optionItems = nullableProfileOptions(ntripMountpointProfiles().profileOptions(NtripMountpointProfile::id, NtripMountpointProfile::name)),
+                        optionItems = nullableProfileOptions(ntripMountpointProfiles().profileOptions(NtripMountpointProfile::id, NtripMountpointProfile::name, presentation[DisplayFamily.NTRIP_MOUNTPOINT].orEmpty())),
                     ),
                     EditableProfileField(
                         key = "baseCasterUploadEnabled",
@@ -4935,31 +4989,31 @@ private fun ProfileStores.profileEditorData(
                         key = "ntripCasterUploadProfileId",
                         label = "NTRIP caster upload profile",
                         value = set.ntripCasterUploadProfileRef?.id.orEmpty(),
-                        optionItems = nullableProfileOptions(ntripCasterUploadProfiles().profileOptions(NtripCasterUploadProfile::id, NtripCasterUploadProfile::name)),
+                        optionItems = nullableProfileOptions(ntripCasterUploadProfiles().profileOptions(NtripCasterUploadProfile::id, NtripCasterUploadProfile::name, presentation[DisplayFamily.NTRIP_CASTER_UPLOAD].orEmpty())),
                     ),
                     EditableProfileField(
                         key = "rtklibProfileId",
                         label = "RTKLIB profile",
                         value = set.rtklibProfileRef?.id.orEmpty(),
-                        optionItems = nullableProfileOptions(rtklibProfiles().profileOptions(RtklibProfile::id, RtklibProfile::name)),
+                        optionItems = nullableProfileOptions(rtklibProfiles().profileOptions(RtklibProfile::id, RtklibProfile::name, presentation[DisplayFamily.RTKLIB].orEmpty())),
                     ),
                     EditableProfileField(
                         key = "solutionPolicyProfileId",
                         label = "Solution and mock policy",
                         value = set.solutionPolicyProfileRef?.id.orEmpty(),
-                        optionItems = nullableProfileOptions(solutionPolicyProfiles().profileOptions(SolutionPolicyProfile::id, SolutionPolicyProfile::name)),
+                        optionItems = nullableProfileOptions(solutionPolicyProfiles().profileOptions(SolutionPolicyProfile::id, SolutionPolicyProfile::name, presentation[DisplayFamily.SOLUTION_POLICY].orEmpty())),
                     ),
                     EditableProfileField(
                         key = "recordingOutputProfileId",
                         label = "Recording output profile",
                         value = set.recordingOutputProfileRef.id,
-                        optionItems = recordingPolicyProfiles().profileOptions(RecordingPolicyProfile::id, RecordingPolicyProfile::name),
+                        optionItems = recordingPolicyProfiles().profileOptions(RecordingPolicyProfile::id, RecordingPolicyProfile::name, presentation[DisplayFamily.RECORDING_OUTPUTS].orEmpty()),
                     ),
                     EditableProfileField(
                         key = "storageProfileId",
                         label = "Storage location profile",
                         value = set.storageProfileRef.id,
-                        optionItems = storageProfiles().profileOptions(StorageProfile::id, StorageProfile::name),
+                        optionItems = storageProfiles().profileOptions(StorageProfile::id, StorageProfile::name, presentation[DisplayFamily.STORAGE].orEmpty()),
                     ),
                     EditableProfileField(
                         key = "baseCoordinateId",
@@ -5130,7 +5184,7 @@ private fun ProfileStores.profileEditorData(
                         key = "casterProfileId",
                         label = "Caster profile",
                         value = profile.casterProfileId,
-                        optionItems = ntripCasterProfiles().profileOptions(NtripCasterProfile::id, NtripCasterProfile::name),
+                        optionItems = ntripCasterProfiles().profileOptions(NtripCasterProfile::id, NtripCasterProfile::name, presentation[DisplayFamily.NTRIP_CASTER].orEmpty()),
                     ),
                     EditableProfileField(
                         key = "mountpoint",
@@ -5328,6 +5382,7 @@ private fun ProfileStores.profileEditorData(
             ).asProtectedProfileView(profile.isProtected)
         }
     }
+}
 
 private fun ProfileEditorData.asProtectedProfileView(isProtected: Boolean): ProfileEditorData =
     if (!isProtected) {
@@ -6105,6 +6160,20 @@ private enum class DashboardSelector(val title: String) {
     INIT_PROFILES("Select init/shutdown profile"),
     UPLOAD("Select NTRIP upload"),
     STORAGE("Select storage profile"),
+}
+
+private fun ActiveSetupOptionKey.displayFamily(): DisplayFamily? = when (this) {
+    ActiveSetupOptionKey.WORKFLOW -> DisplayFamily.WORKFLOW
+    ActiveSetupOptionKey.RECEIVER_COMMAND -> DisplayFamily.COMMANDS
+    ActiveSetupOptionKey.USB_BAUD -> DisplayFamily.USB_BAUD
+    ActiveSetupOptionKey.NTRIP_CASTER -> DisplayFamily.NTRIP_CASTER
+    ActiveSetupOptionKey.NTRIP_MOUNTPOINT -> DisplayFamily.NTRIP_MOUNTPOINT
+    ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD -> DisplayFamily.NTRIP_CASTER_UPLOAD
+    ActiveSetupOptionKey.RTKLIB -> DisplayFamily.RTKLIB
+    ActiveSetupOptionKey.SOLUTION_POLICY -> DisplayFamily.SOLUTION_POLICY
+    ActiveSetupOptionKey.RECORDING_OUTPUT -> DisplayFamily.RECORDING_OUTPUTS
+    ActiveSetupOptionKey.STORAGE -> DisplayFamily.STORAGE
+    ActiveSetupOptionKey.BASE_COORDINATE -> null
 }
 
 private fun DashboardSelector.lockedOptionKeys(): List<ActiveSetupOptionKey> = when (this) {
@@ -7542,8 +7611,16 @@ private fun dashboardSelectorRows(
     }
 }
 
-private fun <T> List<T>.profileOptions(idOf: (T) -> String, nameOf: (T) -> String): List<EditableProfileOption> =
-    map { EditableProfileOption(idOf(it), nameOf(it)) }
+private fun <T> List<T>.profileOptions(
+    idOf: (T) -> String,
+    nameOf: (T) -> String,
+    order: List<String> = emptyList(),
+): List<EditableProfileOption> = map { EditableProfileOption(idOf(it), nameOf(it)) }.orderedOptions(order)
+
+private fun List<EditableProfileOption>.orderedOptions(order: List<String>): List<EditableProfileOption> {
+    val byId = associateBy { it.value }
+    return reconcileDisplayOrder(order, map { it.value }).map(byId::getValue)
+}
 
 private fun nullableProfileOptions(options: List<EditableProfileOption>): List<EditableProfileOption> =
     listOf(EditableProfileOption("", "None")) + options

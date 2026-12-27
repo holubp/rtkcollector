@@ -2,6 +2,17 @@
 
 Last reviewed: 2026-12-27
 
+## Manual NTRIP switching (RC20)
+
+**Open.** [Switching design](specs/2026-12-27-ntrip-switching-design.md)
+and [accepted visual reference, revised A](specs/references/rc20-ntrip-switching.html).
+The operator chose the compact list with constellation labels, independent
+Save and details before switching. Track SW-UI, SW-POS, SW-CACHE, SW-SELECT
+and SW-LIVE separately. Android screenshot comparisons against the pinned
+reference are required before release. The interactive preview is not Android
+evidence. Written design review, formal reconciliation, implementation, CI
+and field testing remain open. No new GGA transmission or automatic roaming.
+
 ## M8T recording and RC19 field follow-up (2026-12-27)
 
 **Open.** The [RC20 design](specs/2026-12-27-m8t-recording-and-profile-order-design.md)

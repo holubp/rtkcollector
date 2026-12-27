@@ -61,6 +61,7 @@ import org.rtkcollector.app.sessions.SessionWriterLease
 import org.rtkcollector.core.session.SessionArtifactFile
 import org.rtkcollector.core.session.ObservationStorage
 import org.rtkcollector.core.session.SessionFilePlan
+import org.rtkcollector.core.session.CorrectionInputIntegrity
 import org.rtkcollector.app.ui.usb.UsbStartAccessDecision
 import org.rtkcollector.app.usb.AndroidUsbSerialTransport
 import org.rtkcollector.app.usb.UsbSerialOpenOptions
@@ -99,6 +100,8 @@ import org.rtkcollector.core.correction.NtripRuntimeSnapshot
 import org.rtkcollector.core.correction.NtripRuntimeState
 import org.rtkcollector.core.correction.Rtcm3Extractor
 import org.rtkcollector.core.correction.RoverEpoch
+import org.rtkcollector.core.correction.NtripConnectionState
+import org.rtkcollector.core.correction.CorrectionProbe
 import org.rtkcollector.core.correction.Rtcm3Frame
 import org.rtkcollector.core.correction.Rtcm3MsmParser
 import org.rtkcollector.core.correction.Rtcm3ReferenceStation
@@ -385,6 +388,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     @Volatile private var activeCasterUploadSecurityPolicy: org.rtkcollector.core.correction.NtripEndpointSecurityPolicy? = null
     private var casterUploadController: NtripCasterUploadController? = null
     @Volatile private var rtklibWorker: RtklibWorker? = null
+    @Volatile private var correctionSolverGeneration: Long? = null
+    @Volatile private var correctionSolverStart: ((Long) -> Boolean)? = null
+    private val correctionCommitLock = Any()
     private var rtklibBackendFactory: () -> RtklibBackendFactory = { RtklibNativeBridge() }
     private var activeWorkflowUsesNtrip: Boolean = false
     private var activeNtripSendToReceiver: Boolean = true
@@ -1312,7 +1318,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
             requireStartup(lease)
             startupStage(lease, "storage-open")
-            val openedSession = openSessionWriters(intent, observationStorage) { location ->
+            val indexedCorrections = savesObservations && snapshot.config.ntrip.enabled &&
+                snapshot.config.recording.recordNtripCorrectionInput
+            val openedSession = openSessionWriters(intent, observationStorage, indexedCorrections) { location ->
                 if (!startupOwner.publish(lease) {
                     ActiveRecordingSessionRegistry.activate(location)
                     activeSessionLocation = location
@@ -1407,8 +1415,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 baseCasterUploadSecretRef = intent.getStringExtra(EXTRA_BASE_CASTER_UPLOAD_SECRET_REF),
                 baseCasterUploadFinalStatus = intent.getStringExtra(EXTRA_BASE_CASTER_UPLOAD_FINAL_STATUS),
                 validationSummary = "Validated settings set ${snapshot.settingsSetId}; start revision ${snapshot.revision}",
-                expectedArtifacts = intent.getStringArrayListExtra(EXTRA_EXPECTED_ARTIFACTS).orEmpty(),
+                expectedArtifacts = intent.getStringArrayListExtra(EXTRA_EXPECTED_ARTIFACTS).orEmpty() +
+                    listOfNotNull(SessionArtifactFile.CORRECTION_SEGMENTS_JSONL.fileName.takeIf { indexedCorrections }),
                 observationStorage = observationStorage,
+                correctionIndexVersion = 1.takeIf { indexedCorrections },
             )
             check(startupOwner.retainForCleanup(lease) { activeSessionMetadata = metadata })
             if (!startupOwner.isCurrent(lease) || !running.get() || alarmDestroyed) return
@@ -1438,6 +1448,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 recordCorrectionInput = savesObservations && intent.getBooleanExtra(EXTRA_RECORD_NTRIP_CORRECTION_INPUT, true),
                 initialFlushElapsedRealtimeMillis = SystemClock.elapsedRealtime(),
             )
+            if (snapshot.config.ntrip.enabled) recorder.enableCorrectionIngress()
             activeRecorder = recorder
             lateinit var solutions: LiveSolutionWriters
             if (!startupOwner.retainForCleanup(lease) {
@@ -2033,6 +2044,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         recorder: SessionRawRecorder,
         sendCorrectionsToReceiver: Boolean,
         startupLease: RecordingStartupLease? = null,
+        firstProof: LiveCorrectionAttempt? = null,
     ) {
         val configAccepted = synchronized(ntripOperationLock) {
             if (!running.get() || (startupLease != null && !startupOwner.isCurrent(startupLease))) {
@@ -2043,7 +2055,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
         }
         if (!configAccepted) return
-        val ntripRtcmExtractor = Rtcm3Extractor(validateCrc = true)
+        val ingress = checkNotNull(recorder.correctionIngress) { "Correction intake was not prepared." }
         lateinit var controller: NtripRuntimeController
         val statusDelivery = LatestNtripStatusDelivery<NtripRuntimeSnapshot>(
             schedule = { alarmMain.post(it); Unit },
@@ -2059,56 +2071,54 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         )
         controller = NtripRuntimeController(
             clientFactory = { runtimeConfig ->
+                var extractor = Rtcm3Extractor(validateCrc = true)
+                val current = { running.get() && ntripController === controller }
+                val dial = CorrectionHandoverDial(
+                    sourceRef = runtimeConfig.sourceRef ?: java.util.UUID.randomUUID().toString(),
+                    ingress = ingress,
+                    elapsed = SystemClock::elapsedRealtime,
+                    utc = System::currentTimeMillis,
+                    roverEpoch = ::correctionRoverClock,
+                    mayDial = runtimeConfig.authorizeDial,
+                    sessionCurrent = current,
+                    probeRequired = { firstProof?.needsProof() == true },
+                    maxCorrectionAgeMs = NTRIP_SWITCH_MAX_CORRECTION_AGE_MILLIS,
+                    commit = { generation, proof ->
+                        synchronized(correctionCommitLock) {
+                            if (!current() || !startCorrectionSolver(generation)) false
+                            else if (proof != null) firstProof?.accept(generation, proof) == true
+                            else true
+                        }
+                    },
+                    retire = { generation ->
+                        extractor = Rtcm3Extractor(validateCrc = true)
+                        retireCorrectionGeneration(generation)
+                    },
+                    deliver = { generation, bytes ->
+                        if (current() && ingress.acceptedGeneration() == generation) {
+                            routeCorrectionBytes(generation, bytes, recorder, extractor, sendCorrectionsToReceiver)
+                        }
+                    },
+                    onState = { _, status ->
+                        if (status.state == NtripConnectionState.STREAMING) {
+                            statusDelivery.offer(NtripRuntimeSnapshot(NtripRuntimeState.STREAMING, true, true))
+                        }
+                    },
+                )
                 DefaultNtripRuntimeClient(
                     NtripClient(
                         request = runtimeConfig.request,
                         reconnectPolicy = NtripReconnectPolicy(maxAttempts = Int.MAX_VALUE, delayMillis = 5_000),
                         authorizeDial = runtimeConfig.authorizeDial,
+                        dialLifecycle = dial,
                     ),
+                    lifecycleHandlesPayload = true,
+                    initialProofAccepted = firstProof?.let { { it.accepted() } },
                 )
             },
-            emit = statusDelivery::offer,
-            onRtcmBytes = corrections@{ bytes ->
-                if (running.get()) {
-                    val healthEvents = recordingHealthMonitor.recordCorrectionBytes(
-                        byteCount = bytes.size,
-                        nowMillis = SystemClock.elapsedRealtime(),
-                    )
-                    processNtripCorrectionBytes(bytes, recorder, ntripRtcmExtractor)
-                    val txResult = if (sendCorrectionsToReceiver) {
-                        runCatching {
-                            val expected = runtime ?: error("USB runtime is not available.")
-                            receiverTx.run({ running.get() && !usbRecoveryNeeded.get() && runtime === expected }) {
-                                expected.sendToReceiver(bytes)
-                            }
-                        }
-                    } else {
-                        Result.success(Unit)
-                    }
-                    if (!running.get()) return@corrections
-                    ntripRateWindowCorrectionBytes += bytes.size
-                    if (sendCorrectionsToReceiver && txResult.isSuccess) {
-                        ntripRateWindowTxBytes += bytes.size
-                    }
-                    val updatedState = state.copy(
-                        correctionInputBytes = recorder.correctionInputBytes,
-                        nmeaBytes = recorder.nmeaBytes,
-                        sessionTotalBytes = writers?.totalBytesWritten ?: state.sessionTotalBytes,
-                        ntripTransferred = bytesDisplay(recorder.correctionBytesReceived),
-                        ntripRates = ntripRatesDisplay(),
-                        txToReceiverBytes = recorder.txToReceiverBytes,
-                        correctionsActive = txResult.isSuccess,
-                        lastError = if (usbRecoveryNeeded.get()) state.lastError else txResult.exceptionOrNull()?.message ?: state.lastError,
-                        errorCategory = if (txResult.isFailure) RecordingErrorCategory.USB else state.errorCategory,
-                        errorSeverity = if (txResult.isFailure) RecordingErrorSeverity.DEGRADED else state.errorSeverity,
-                    )
-                    state = updatedState
-                    if (txResult.isSuccess) recoverAlarm(RecordingAlarmEvidence.CORRECTIONS)
-                    else raiseAlarm(RecordingAlarmEvidence.CORRECTIONS, "Correction delivery interrupted; receiver recording continues.")
-                    handleRecordingHealthEvents(healthEvents)
-                    if (txResult.isFailure) broadcastState() else broadcastRoutineState()
-                    updateForegroundNotification()
-                }
+            emit = { snapshot ->
+                firstProof?.observe(snapshot)
+                statusDelivery.offer(snapshot)
             },
         )
         synchronized(ntripOperationLock) {
@@ -2118,13 +2128,63 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
     }
 
+    private fun routeCorrectionBytes(
+        generation: Long,
+        bytes: ByteArray,
+        recorder: SessionRawRecorder,
+        rtcmExtractor: Rtcm3Extractor,
+        sendCorrectionsToReceiver: Boolean,
+    ) {
+        val current = { running.get() && recorder.correctionIngress?.acceptedGeneration() == generation }
+        if (current()) {
+            val healthEvents = recordingHealthMonitor.recordCorrectionBytes(
+                byteCount = bytes.size,
+                nowMillis = SystemClock.elapsedRealtime(),
+            )
+            processNtripCorrectionBytes(bytes, recorder, rtcmExtractor, generation)
+            val txResult = if (sendCorrectionsToReceiver) {
+                runCatching {
+                    val expected = runtime ?: error("USB runtime is not available.")
+                    receiverTx.run({ current() && !usbRecoveryNeeded.get() && runtime === expected }) {
+                        expected.sendToReceiver(bytes)
+                    }
+                }
+            } else {
+                Result.success(Unit)
+            }
+            if (!current()) return
+            ntripRateWindowCorrectionBytes += bytes.size
+            if (sendCorrectionsToReceiver && txResult.isSuccess) {
+                ntripRateWindowTxBytes += bytes.size
+            }
+            val updatedState = state.copy(
+                correctionInputBytes = recorder.correctionInputBytes,
+                nmeaBytes = recorder.nmeaBytes,
+                sessionTotalBytes = writers?.totalBytesWritten ?: state.sessionTotalBytes,
+                ntripTransferred = bytesDisplay(recorder.correctionBytesReceived),
+                ntripRates = ntripRatesDisplay(),
+                txToReceiverBytes = recorder.txToReceiverBytes,
+                correctionsActive = txResult.isSuccess,
+                lastError = if (usbRecoveryNeeded.get()) state.lastError else txResult.exceptionOrNull()?.message ?: state.lastError,
+                errorCategory = if (txResult.isFailure) RecordingErrorCategory.USB else state.errorCategory,
+                errorSeverity = if (txResult.isFailure) RecordingErrorSeverity.DEGRADED else state.errorSeverity,
+            )
+            state = updatedState
+            if (txResult.isSuccess) recoverAlarm(RecordingAlarmEvidence.CORRECTIONS)
+            else raiseAlarm(RecordingAlarmEvidence.CORRECTIONS, "Correction delivery interrupted; receiver recording continues.")
+            handleRecordingHealthEvents(healthEvents)
+            if (txResult.isFailure) broadcastState() else broadcastRoutineState()
+            updateForegroundNotification()
+        }
+    }
+
     private fun processNtripCorrectionBytes(
         bytes: ByteArray,
         recorder: SessionRawRecorder,
         rtcmExtractor: Rtcm3Extractor,
+        generation: Long,
     ) {
-        recorder.appendCorrectionInputBytes(bytes)
-        rtklibWorker?.offerCorrectionBytes(
+        rtklibWorker?.takeIf { correctionSolverGeneration == generation }?.offerCorrectionBytes(
             bytes = bytes,
             timestampMillis = System.currentTimeMillis(),
             sessionOffsetBytes = recorder.correctionBytesReceived,
@@ -2149,6 +2209,22 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             } else {
                 state.copy(rtcmFrames = state.rtcmFrames + 1)
             }
+        }
+    }
+
+    private fun retireCorrectionGeneration(generation: Long) {
+        // This runs after the dial's last payload callback and before its worker can redial.
+        val solver = synchronized(correctionCommitLock) {
+            rtklibWorker.takeIf { correctionSolverGeneration == generation }?.also { correctionSolverGeneration = null }
+        }
+        solutionCandidates.remove("RTKLIB")
+        satelliteMonitorController.clearCorrectionSource()
+        state = state.copy(correctionsActive = false, ntripStationId = "", ntripBaseLatLon = "n/a",
+            ntripBaseLatDeg = null, ntripBaseLonDeg = null, baseline = "n/a",
+            correctionInputRtcmAtMillis = null, correctionLastUpdatedAtMillis = null)
+        if (solver != null) {
+            check(tryStopRtklib(solver, RTKLIB_SHUTDOWN_WAIT_MILLIS)) { "Previous RTKLIB correction generation is still stopping." }
+            synchronized(correctionCommitLock) { if (rtklibWorker === solver) rtklibWorker = null }
         }
     }
 
@@ -2629,25 +2705,41 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 RtklibConfig.DEFAULT_SOLUTION_BUFFER_BYTES,
             ),
         )
-        val worker = RtklibWorker(
-            backendFactory = rtklibBackendFactory(),
-            outputWriters = RtklibOutputWriters.fromCallbacks(
-                appendNmeaLine = if (outputNmea) ({ solutions.offer(SessionArtifactFile.RTKLIB_SOLUTION_NMEA, it) }) else null,
-                appendPosLine = if (outputPos) ({ solutions.offer(SessionArtifactFile.RTKLIB_SOLUTION_POS, it) }) else null,
-            ),
-            statusSink = { snapshot -> appendRtklibStatus(solutions, snapshot) },
-        )
-        // Publish ownership before admission: Stop must also fence a still-initializing backend.
-        rtklibWorker = worker
-        val admission = worker.startAsync(config)
-        val snapshot = worker.snapshot()
-        state = state.copy(
-            rtklibState = snapshot.state.name,
-            rtklibRoutePlan = routePlanText,
-            rtklibSnapshotId = intent.getStringExtra(EXTRA_RTKLIB_SNAPSHOT_ID) ?: "n/a",
-            rtklibLastError = snapshot.lastError ?: admission.message,
-        )
+        val snapshotId = intent.getStringExtra(EXTRA_RTKLIB_SNAPSHOT_ID) ?: "n/a"
+        fun launch(generation: Long?): Boolean {
+            if (!running.get() || rtklibWorker != null) return false
+            fun ownsSolver() = running.get() && (generation == null || correctionSolverGeneration == generation)
+            val worker = RtklibWorker(
+                backendFactory = rtklibBackendFactory(),
+                outputWriters = RtklibOutputWriters.fromCallbacks(
+                    appendNmeaLine = if (outputNmea) ({ if (ownsSolver()) solutions.offer(SessionArtifactFile.RTKLIB_SOLUTION_NMEA, it) }) else null,
+                    appendPosLine = if (outputPos) ({ if (ownsSolver()) solutions.offer(SessionArtifactFile.RTKLIB_SOLUTION_POS, it) }) else null,
+                ),
+                statusSink = { snapshot -> if (ownsSolver()) appendRtklibStatus(solutions, snapshot) },
+            )
+            correctionSolverGeneration = generation
+            rtklibWorker = worker
+            val admission = worker.startAsync(config)
+            val snapshot = worker.snapshot()
+            state = state.copy(rtklibState = snapshot.state.name, rtklibRoutePlan = routePlanText,
+                rtklibSnapshotId = snapshotId, rtklibLastError = snapshot.lastError ?: admission.message)
+            // A solver rejection is advisory; the accepted correction can still reach a receiver.
+            return true
+        }
+        if (intent.getBooleanExtra(EXTRA_NTRIP_ENABLED, false)) {
+            correctionSolverStart = { launch(it) }
+            state = state.copy(rtklibState = "Waiting for corrections", rtklibRoutePlan = routePlanText,
+                rtklibSnapshotId = snapshotId)
+        } else {
+            launch(null)
+        }
     }
+
+    private fun startCorrectionSolver(generation: Long): Boolean =
+        correctionSolverStart?.invoke(generation) ?: true
+
+    private fun receivingRtklib(): RtklibWorker? =
+        rtklibWorker.takeIf { activeRecorder?.correctionIngress == null || correctionSolverGeneration != null }
 
     private fun rtklibPresetFrom(value: String?): RtklibPreset =
         runCatching { RtklibPreset.valueOf(value.orEmpty()) }
@@ -2718,7 +2810,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val stores = ProfileStores(applicationContext)
         val authorization = { stores.ifCurrentCaster(owner.key) { true } == true }
         require(authorization()) { "The correction caster changed. Select the source again." }
-        return NtripRuntimeConfig(bound, ggaLines, authorization)
+        return NtripRuntimeConfig(bound, ggaLines, authorization, java.util.UUID.randomUUID().toString())
     }
 
     private fun casterUploadRuntimeConfig(intent: Intent): NtripCasterUploadRuntimeConfig? {
@@ -2793,86 +2885,180 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     private fun updateNtrip(intent: Intent) {
-        if (!running.get() || activeRecorder == null) {
+        val recorder = activeRecorder
+        if (!running.get() || recorder?.correctionIngress == null || !activeWorkflowUsesNtrip) {
             rejectUnstagedSetupUpdate()
             return
         }
-        val previousRevision = RecordingSetupBridge.current()?.revision
-        var validatedConfig: NtripRuntimeConfig? = null
-        val receipt = RecordingSetupBridge.acceptSource(intent.getStringExtra(EXTRA_SETUP_TOKEN)) { candidate ->
-            require(candidate.sessionId == activeSetupSessionId) { "The update belongs to another recording." }
-            val policy = NtripUpdatePolicy.validateUpdate(
-                activeRecordingRunning = running.get(), activeWorkflowUsesNtrip = activeWorkflowUsesNtrip,
-            )
-            require(policy.allowed) { policy.message ?: "This recording cannot change correction source." }
-            val request = correctionNtripRequestFromIntent(authorizedNtripUpdateIntent(candidate), false)
-            validatedConfig = NtripRuntimeConfig(request = request, ggaLines = emptyList())
-        }
-        if (receipt == null || !receipt.accepted) {
-            lastSetupReceipt = receipt
-            rejectUnstagedSetupUpdate(receipt?.message)
-            return
-        }
-        if (!shouldApplySetupReceipt(previousRevision, receipt)) {
-            lastSetupReceipt = receipt
-            broadcastState()
-            return
-        }
-        val snapshot = RecordingSetupBridge.serviceSnapshot(receipt.sessionId) ?: run {
-            rejectUnstagedSetupUpdate()
-            return
-        }
-        val config = requireNotNull(validatedConfig)
-        val configAccepted = synchronized(ntripOperationLock) {
-            if (!running.get()) {
-                false
-            } else {
-                activeNtripRuntimeConfig = config
-                true
+        when (val prepared = RecordingSetupBridge.prepareSource(intent.getStringExtra(EXTRA_SETUP_TOKEN))) {
+            null -> rejectUnstagedSetupUpdate()
+            SourcePreparation.InProgress -> broadcastState()
+            is SourcePreparation.Terminal -> {
+                lastSetupReceipt = prepared.receipt
+                broadcastState()
+            }
+            is SourcePreparation.Prepared -> {
+                val pending = prepared.pending
+                lateinit var coordinator: Thread
+                coordinator = Thread({
+                    try {
+                        switchCorrectionSource(pending, recorder)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        if (running.get()) rejectCorrectionSwitch(pending, "Correction source change was cancelled.")
+                    } catch (_: Exception) {
+                        if (running.get()) rejectCorrectionSwitch(pending, "Correction source change could not be completed.")
+                    } finally {
+                        synchronized(ntripReconnectThreadLock) {
+                            if (ntripReconnectThread === coordinator) {
+                                ntripReconnectThread = null
+                                ntripReconnectRequested.set(false)
+                            }
+                        }
+                    }
+                }, "rtkcollector-ntrip-handover").apply { isDaemon = true }
+                val started = synchronized(ntripReconnectThreadLock) {
+                    if (!running.get() || ntripReconnectThread != null || !ntripReconnectRequested.compareAndSet(false, true)) {
+                        false
+                    } else {
+                        ntripReconnectThread = coordinator
+                        try {
+                            coordinator.start()
+                            true
+                        } catch (_: RuntimeException) {
+                            ntripReconnectThread = null
+                            ntripReconnectRequested.set(false)
+                            false
+                        }
+                    }
+                }
+                if (!started) rejectCorrectionSwitch(pending, "Corrections are busy; retry the source change.")
             }
         }
-        if (!configAccepted) return
-        lastSetupReceipt = receipt
-        latestAcceptedSetupState = RecordingSetupBridge.current()
-        state = state.copy(ntripState = NtripRuntimeState.RECONNECT_WAIT.name, correctionsActive = false)
-        broadcastState()
-        coordinateAveragingController.onNtripSourceChanged(
-            casterLabel = config.request.host,
-            mountpointLabel = config.request.mountpoint,
-        )
-        val recorder = activeRecorder ?: return
-        val updatedUrl = ntripDisplayUrl(config)
-        val mountpointChanged = updatedUrl != state.ntripUrl
-        if (mountpointChanged) {
-            state = state.copy(
-                ntripUrl = updatedUrl,
-                ntripStationId = "",
-                ntripBaseLatLon = "n/a",
-                ntripBaseLatDeg = null,
-                ntripBaseLonDeg = null,
-                baseline = "n/a",
-            )
+    }
+
+    private fun switchCorrectionSource(pending: PendingSource, recorder: SessionRawRecorder) {
+        val sessionId = pending.request.sessionId
+        fun current() = running.get() && !stopping.get() && activeSetupSessionId == sessionId && activeRecorder === recorder
+        val owner = pending.dial
+        val candidate = runCatching {
+            require(current() && owner != null)
+            val requested = correctionNtripRequestFromIntent(authorizedNtripUpdateIntent(pending.candidate), false)
+            boundNtripConfig(owner, requested, emptyList())
+        }.getOrNull()
+        if (candidate == null) {
+            if (current()) rejectCorrectionSwitch(pending, "The committed correction caster changed or is unavailable.")
+            return
+        }
+        val previous = activeNtripRuntimeConfig
+        fun retire(): Boolean {
+            val old = ntripController ?: return true
+            if (!old.stop(NTRIP_RECONNECT_SHUTDOWN_WAIT_MILLIS)) return false
+            synchronized(ntripOperationLock) { if (ntripController === old) ntripController = null }
+            return recorder.correctionIngress?.readyForConnection() == true && rtklibWorker == null
+        }
+        fun displayPhase(phase: String, message: String?) {
+            if (!current()) return
+            state = state.copy(ntripState = phase, correctionsActive = false, ntripSwitchMessage = message)
             broadcastState()
         }
-        sessionDiagnostics?.record("ntrip-config-updated", "NTRIP correction configuration updated.", fields = mapOf(
-            "host" to config.request.host, "mountpoint" to config.request.mountpoint,
-            "casterProfileId" to snapshot.profileIds[ActiveSetupOptionKey.NTRIP_CASTER],
-            "sourceProfileId" to snapshot.profileIds[ActiveSetupOptionKey.NTRIP_MOUNTPOINT],
-            "configurationRevision" to snapshot.revision, "usernamePresent" to (config.request.credentials != null),
-        ))
-        if (ntripController == null) {
-            startNtripController(
-                config = config,
-                recorder = recorder,
-                sendCorrectionsToReceiver = activeNtripSendToReceiver,
-            )
-        } else {
-            state = state.copy(
-                ntripState = NtripRuntimeState.RECONNECT_WAIT.name,
-                correctionsActive = false,
-            )
-            broadcastState()
-            requestNtripReconnect(config)
+        if (!current() || !candidate.authorizeDial()) {
+            if (current()) rejectCorrectionSwitch(pending, "The committed correction caster changed before switching.")
+            return
+        }
+        displayPhase("PREVIOUS", "Previous: ${previous?.request?.mountpoint ?: "not connected"}")
+        if (!retire()) {
+            rejectCorrectionSwitch(pending, "Previous correction connection is still stopping; no replacement was opened.")
+            return
+        }
+        if (!current()) return
+        displayPhase("SWITCHING", "Checking ${candidate.request.mountpoint}")
+        var published: SetupBridgeReceipt? = null
+        val attempt = LiveCorrectionAttempt { generation, _ ->
+            if (!current()) false
+            else {
+                val receipt = RecordingSetupBridge.commitSource(pending, generation)
+                if (receipt?.accepted != true) false
+                else {
+                    published = receipt
+                    latestAcceptedSetupState = RecordingSetupBridge.current()
+                    state = state.copy(ntripUrl = ntripDisplayUrl(candidate), ntripSwitchMessage = null)
+                    true
+                }
+            }
+        }
+        startNtripController(candidate, recorder, activeNtripSendToReceiver, firstProof = attempt)
+        if (attempt.await(CorrectionProbe.TIMEOUT_MS) || attempt.cancelAndCheckAccepted()) {
+            val receipt = checkNotNull(published)
+            if (current()) {
+                coordinateAveragingController.onNtripSourceChanged(candidate.request.host, candidate.request.mountpoint)
+                persistAcceptedCorrectionChoice(pending, receipt)
+                lastSetupReceipt = receipt
+                recordSessionEvent("ntrip-config-updated", "Correction source accepted after stream proof.")
+                broadcastState()
+            }
+            return
+        }
+        if (!current()) return
+        if (!retire()) {
+            rejectCorrectionSwitch(pending, "The rejected connection did not close; no restoration socket was opened.")
+            return
+        }
+        if (previous != null && previous.authorizeDial() && current()) {
+            displayPhase("RESTORING", "Restoring ${previous.request.mountpoint}")
+            val restoration = LiveCorrectionAttempt { _, _ ->
+                if (!current()) false else {
+                    state = state.copy(ntripSwitchMessage = "Restored ${previous.request.mountpoint}")
+                    true
+                }
+            }
+            startNtripController(previous, recorder, activeNtripSendToReceiver, firstProof = restoration)
+            if (restoration.await(CorrectionProbe.TIMEOUT_MS) || restoration.cancelAndCheckAccepted()) {
+                rejectCorrectionSwitch(pending, "New source did not prove usable; previous source restored.")
+                return
+            }
+            if (!current()) return
+            if (!retire()) {
+                rejectCorrectionSwitch(pending, "Previous source could not be restored; its connection is still closing.")
+                return
+            }
+        }
+        if (!current()) return
+        synchronized(ntripOperationLock) { activeNtripRuntimeConfig = previous }
+        displayPhase("DISCONNECTED", "Previous source could not be restored.")
+        rejectCorrectionSwitch(pending, "New source was not accepted and previous source is disconnected.")
+        if (previous != null && previous.authorizeDial() && current()) {
+            // Recover only the last accepted source, with the ordinary runtime retry policy.
+            if (Thread.currentThread().isInterrupted) return
+            Thread.sleep(5_000)
+            if (current()) startNtripController(previous, recorder, activeNtripSendToReceiver)
+        }
+    }
+
+    private fun rejectCorrectionSwitch(pending: PendingSource, reason: String) {
+        if (!running.get() || activeSetupSessionId != pending.request.sessionId) return
+        lastSetupReceipt = RecordingSetupBridge.rejectSource(pending, reason) ?: return
+        state = state.copy(ntripSwitchMessage = reason)
+        broadcastState()
+    }
+
+    private fun persistAcceptedCorrectionChoice(pending: PendingSource, receipt: SetupBridgeReceipt) {
+        runCatching {
+            val store = ProfileStores(applicationContext)
+            val settingsId = pending.candidate.settingsSetId
+            val key = ActiveSetupOptionKey.NTRIP_MOUNTPOINT
+            val revision = requireNotNull(pending.dial).key
+            val consumed = requireNotNull(store.ifCurrentCaster(revision) {
+                if (pending.selection.profileId != null) {
+                    require(store.ntripMountpointProfiles().singleOrNull { it.id == pending.source.id } == pending.source)
+                }
+                val set = store.settingsSets().single { it.id == settingsId }
+                val choices = store.activeSelections(set).choose(set, key, pending.selection)
+                store.savePublishedLiveSelections(choices, key, receipt.selectionRevision)
+            })
+            RecordingSetupBridge.consumePublishedSelections(receipt, consumed)
+        }.onFailure {
+            recordSessionEvent("ntrip-next-selection-not-updated", "The current source changed; the next recording keeps its existing choice.")
         }
     }
 
@@ -3226,7 +3412,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             runCatching { broadcastState() }
             return
         }
-        val wasRunning = running.getAndSet(false)
+        val wasRunning = synchronized(correctionCommitLock) { running.getAndSet(false) }
         synchronized(coordinateAveragingController) {
             coordinateAveragingController.endSession()
             updateCoordinateAverageState(null)
@@ -3586,6 +3772,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
         }
         val closed = closeRecordingSessionWriters(writers, essential, solutions = liveSolutionWriters)
+        val indexRequired = activeSessionMetadata?.correctionIndexVersion != null
+        val correctionIntegrity = if (indexRequired && closed.outcome == "FINALIZED") {
+            runCatching { activeRecorder?.finishCorrectionIntegrity() }.getOrNull()
+        } else null
         var storage = ExportStorage.FULL
         val finalization = if (retainedStorageFailureReport.issues.isEmpty()) closed else closed.copy(
             outcome = "CLOSE_FAILED", closeReport = SessionWriterCloseReport(closed.closeReport.issues + retainedStorageFailureReport.issues))
@@ -3620,7 +3810,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     message = { closeReport.userMessage ?: "Session writer close failed." },
                 )
             }
-            val outcome = if (finalization.outcome == "FINALIZED" && state.solutionSavingFailed)
+            val outcome = if (finalization.outcome == "FINALIZED" &&
+                (state.solutionSavingFailed || (indexRequired && correctionIntegrity == null)))
                 "EVIDENCE_INCOMPLETE" else finalization.outcome
             if (outcome == "EVIDENCE_INCOMPLETE") {
                 recordRuntimeDiagnostic(DiagnosticCategory.SERVICE, "DEGRADED", {
@@ -3643,6 +3834,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     receiverBytesSaved = activeRecorder?.receiverRxBytes,
                     correctionBytesReceived = activeRecorder?.correctionBytesReceived,
                     correctionBytesSaved = activeRecorder?.correctionInputBytes,
+                    correctionIntegrity = correctionIntegrity,
                     baseCasterUploadFinalStatus = casterUploadSnapshot?.state)?.let { metadata ->
                     writers?.writeSessionJson(sessionJsonWithSetupProvenance(metadata))
                     activeSessionMetadata = metadata
@@ -3695,6 +3887,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         ntripReconnectRequested.set(false)
         casterUploadController = null
         rtklibWorker = null
+        correctionSolverGeneration = null
+        correctionSolverStart = null
         activeWorkflowUsesNtrip = false
         activeSatelliteTelemetry = SatelliteTelemetryCapability.NONE
         activeSatelliteTelemetryObserved = false
@@ -3968,9 +4162,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         activeRecorder?.flushRawNow(SystemClock.elapsedRealtime())
     }
 
-    private fun openSessionWriters(intent: Intent, storage: ObservationStorage, onSessionCreated: (String) -> Unit = {}): OpenedRecordingSession =
+    private fun openSessionWriters(intent: Intent, storage: ObservationStorage, indexedCorrections: Boolean,
+        onSessionCreated: (String) -> Unit = {}): OpenedRecordingSession =
         try {
-            openSessionWritersUnchecked(intent, storage, onSessionCreated)
+            openSessionWritersUnchecked(intent, storage, indexedCorrections, onSessionCreated)
         } catch (error: ReceiverOperationCancelledException) {
             throw error
         } catch (error: RawRecordingStorageException) {
@@ -3981,10 +4176,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 operation = (error as? SessionWriterOpenException)?.operation ?: "open")
         }
 
-    private fun openSessionWritersUnchecked(intent: Intent, storage: ObservationStorage, onSessionCreated: (String) -> Unit): OpenedRecordingSession {
+    private fun openSessionWritersUnchecked(intent: Intent, storage: ObservationStorage, indexedCorrections: Boolean,
+        onSessionCreated: (String) -> Unit): OpenedRecordingSession {
         val sessionName = createSessionName()
         val solutionFiles = sessionSolutionFiles(intent, storage == ObservationStorage.RAW)
-        val filePlan = if (storage == ObservationStorage.RAW) SessionFilePlan.raw(solutionFiles)
+        val filePlan = if (storage == ObservationStorage.RAW) SessionFilePlan.raw(solutionFiles, indexedCorrections)
             else SessionFilePlan.solutionOnly(solutionFiles)
         return if (intent.getStringExtra(EXTRA_STORAGE_KIND) == "SAF_TREE") {
             val treeUriText = intent.getStringExtra(EXTRA_STORAGE_TREE_URI)
@@ -4227,7 +4423,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
             state = state.withCasterUploadSnapshot(snapshot)
         }
-        val rtklib = rtklibWorker?.snapshot()
+        val rtklib = receivingRtklib()?.snapshot()
         val outputs = liveSolutionWriters?.health().orEmpty()
         updateSolutionSavingHealth(outputs, rtklib?.state)
         rtklib?.let { snapshot ->
@@ -4387,8 +4583,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 putExtra(EXTRA_STATE_SETTINGS_RECORDING_OUTPUT_PROFILE_LABEL, state.settingsRecordingOutputProfileLabel)
                 putExtra(EXTRA_STATE_SETTINGS_STORAGE_PROFILE_LABEL, state.settingsStorageProfileLabel)
                 putExtra(EXTRA_STATE_NTRIP, state.ntripState)
+                putExtra(EXTRA_STATE_NTRIP_SWITCH_MESSAGE, state.ntripSwitchMessage)
                 putExtra(EXTRA_STATE_NTRIP_TRANSPORT_MODE,
-                    activeNtripRuntimeConfig?.request?.policy?.transport?.name)
+                    activeSetupSessionId?.let(RecordingSetupBridge::serviceDial)?.endpoint?.transport?.name)
                 putExtra(EXTRA_STATE_UPLOAD_TRANSPORT_MODE,
                     activeCasterUploadSecurityPolicy?.transport?.name)
                 putExtra(EXTRA_STATE_NTRIP_URL, state.ntripUrl)
@@ -4873,7 +5070,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             },
             consumers = listOf(
                 AdvisoryConsumer("rtklib-rover-input") { bytes ->
-                    rtklibWorker?.offerRoverBytes(
+                    val admission = mockRead.context.admission
+                    val ingress = activeRecorder?.correctionIngress
+                    val worker = receivingRtklib()
+                    val generation = correctionSolverGeneration
+                    if (ingress != null && (admission == null || admission.correctionGeneration != generation ||
+                            !ingress.permits(admission))) return@AdvisoryConsumer
+                    worker?.offerRoverBytes(
                         bytes = bytes,
                         timestampMillis = System.currentTimeMillis(),
                         sessionOffsetBytes = mockRead.context.admission?.rxEnd,
@@ -5281,6 +5484,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         private val rawFlushPolicy: RawRecordingFlushPolicy = RawRecordingFlushPolicy(),
     ) : RawRecorder {
         val admission = RoverAdmission()
+        @Volatile var correctionIngress: IndexedCorrectionIngress? = null
+            private set
         private var unflushedReceiverRxBytes: Long = 0
         private var lastRawFlushElapsedRealtimeMillis: Long = initialFlushElapsedRealtimeMillis
         var receiverRxBytes: Long = 0
@@ -5316,6 +5521,22 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 writers.appendCorrectionInput(bytes)
                 correctionInputBytes += bytes.size
             }
+        }
+
+        fun enableCorrectionIngress() {
+            check(correctionIngress == null)
+            correctionIngress = IndexedCorrectionIngress(admission, recordCorrectionInput, { bytes ->
+                writers.appendCorrectionInput(bytes)
+                correctionInputBytes += bytes.size
+            }, writers::appendCorrectionBoundary, observeCorrection = { correctionBytesReceived += it })
+        }
+
+        fun finishCorrectionIntegrity(): CorrectionInputIntegrity? {
+            val ingress = correctionIngress ?: return null
+            val fingerprint = writers.retainedRoverFingerprint().takeIf {
+                it.lengthBytes == receiverRxBytes && it.lengthBytes == admission.observedEnd()
+            } ?: return null
+            return ingress.finish(fingerprint)
         }
 
         override fun close() {
@@ -5363,6 +5584,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         private const val CASTER_UPLOAD_SHUTDOWN_WAIT_MILLIS = 1_000L
         private const val CASTER_UPLOAD_SHUTDOWN_RETRY_MILLIS = 1_000L
         private const val NTRIP_SHUTDOWN_WAIT_MILLIS = 1_000L
+        private const val NTRIP_SWITCH_MAX_CORRECTION_AGE_MILLIS = 15_000L
         private const val NTRIP_SHUTDOWN_RETRY_MILLIS = 1_000L
         private const val NTRIP_REPLACEMENT_WAIT_MILLIS = 1_000L
         private const val NTRIP_REPLACEMENT_RETRY_MILLIS = 500L
@@ -5540,6 +5762,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         const val EXTRA_STATE_NMEA_BYTES = "nmeaBytes"
         const val EXTRA_STATE_SESSION_TOTAL_BYTES = "sessionTotalBytes"
         const val EXTRA_STATE_NTRIP = "ntripState"
+        const val EXTRA_STATE_NTRIP_SWITCH_MESSAGE = "ntripSwitchMessage"
         const val EXTRA_STATE_NTRIP_TRANSPORT_MODE = "ntripTransportMode"
         const val EXTRA_STATE_UPLOAD_TRANSPORT_MODE = "uploadTransportMode"
         const val EXTRA_STATE_NTRIP_URL = "ntripUrl"

@@ -83,17 +83,20 @@ class RunningSetupConfiguration {
         request: SetupPatchRequest,
         source: NtripMountpointProfile,
         caster: NtripCasterProfile,
+        temporary: Boolean = false,
         passwordLookup: (String) -> String?,
     ): SetupPatchResult = applyPatch(request, ActiveSetupOptionKey.NTRIP_MOUNTPOINT) { snapshot ->
         require(snapshot.config.ntrip.enabled) { "This recording workflow does not use correction download." }
         require(snapshot.casterRestrictionId == null || snapshot.casterRestrictionId == caster.id) {
             "Selected source does not satisfy this recording's caster restriction."
         }
-        val correction = ActiveNtripConfig.fromProfiles(caster, source, passwordLookup)
+        val correction = ActiveNtripConfig.fromProfiles(caster, source, passwordLookup).let {
+            if (temporary) it.copy(sourceProfileId = null, temporaryChoiceId = source.id) else it
+        }
         snapshot.copy(
             config = snapshot.config.copy(ntrip = correction),
             profileIds = snapshot.profileIds + mapOf(
-                ActiveSetupOptionKey.NTRIP_MOUNTPOINT to source.id,
+                ActiveSetupOptionKey.NTRIP_MOUNTPOINT to correction.sourceProfileId,
                 ActiveSetupOptionKey.NTRIP_CASTER to caster.id,
             ),
         )

@@ -794,7 +794,8 @@ class RecordingAlarmServiceTest {
             val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
             val service = controller.get()
             val directory = java.nio.file.Files.createTempDirectory("in-flight-writer")
-            val delegate = PathRecordingSessionWriters.open(directory)
+            val delegate = PathRecordingSessionWriters.open(directory, filePlan =
+                org.rtkcollector.core.session.SessionFilePlan.raw(indexedCorrections = phase == "correction-append"))
             val entered = CountDownLatch(1); val release = CountDownLatch(1)
             val inWriter = java.util.concurrent.atomic.AtomicBoolean()
             val first = java.util.concurrent.atomic.AtomicBoolean(true)
@@ -835,8 +836,9 @@ class RecordingAlarmServiceTest {
                 seedMetadata(service, "in-flight-test")
                 (field("running").get(service) as java.util.concurrent.atomic.AtomicBoolean).set(true)
                 if (phase == "correction-append") {
-                    val process = RecordingForegroundService::class.java.declaredMethods.single {
-                        it.name == "processNtripCorrectionBytes" }.apply { isAccessible = true }
+                    recorder.enableCorrectionIngress()
+                    val ingress = requireNotNull(recorder.correctionIngress)
+                    val generation = ingress.begin("test-source")
                     intake = org.rtkcollector.core.correction.NtripRuntimeController(
                         clientFactory = { object : org.rtkcollector.core.correction.NtripRuntimeClient {
                             override fun run(ggaLines: Iterable<String>,
@@ -847,7 +849,8 @@ class RecordingAlarmServiceTest {
                             }
                             override fun cancel() = Unit
                         } }, emit = {}, onRtcmBytes = {
-                            process.invoke(service, it, recorder, org.rtkcollector.core.correction.Rtcm3Extractor())
+                            try { ingress.payload(generation, it) }
+                            finally { ingress.end(generation, cancelled = true) }
                         })
                     field("ntripController").set(service, intake)
                     intake.start(org.rtkcollector.core.correction.NtripRuntimeConfig(

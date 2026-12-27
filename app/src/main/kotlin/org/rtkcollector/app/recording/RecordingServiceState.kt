@@ -81,6 +81,7 @@ data class RecordingServiceState(
     val nmeaBytes: Long = 0,
     val sessionTotalBytes: Long = 0,
     val ntripState: String = "Not configured",
+    val ntripSwitchMessage: String? = null,
     val ntripUrl: String = "n/a",
     val ntripTransferred: String = "0 B",
     val ntripRates: String = "n/a",

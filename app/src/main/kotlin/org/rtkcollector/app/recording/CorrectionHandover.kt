@@ -1,13 +1,58 @@
 package org.rtkcollector.app.recording
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.rtkcollector.core.correction.CorrectionDialLifecycle
 import org.rtkcollector.core.correction.CorrectionProbe
 import org.rtkcollector.core.correction.CorrectionStatus
 import org.rtkcollector.core.correction.NtripConnectionState
+import org.rtkcollector.core.correction.NtripRuntimeSnapshot
+import org.rtkcollector.core.correction.NtripRuntimeState
 import org.rtkcollector.core.correction.ProbeResult
 import org.rtkcollector.core.correction.RoverEpoch
 import org.rtkcollector.core.session.FrameRange
 import org.rtkcollector.core.session.SegmentDecision
+
+/** Bridges a tentative socket worker and the service coordinator waiting for one answer. */
+internal class LiveCorrectionAttempt(
+    private val publishProof: (Long, ProbeResult.Verified) -> Boolean,
+) {
+    private val completed = CountDownLatch(1)
+    @Volatile private var succeeded = false
+    @Volatile private var finished = false
+
+    fun needsProof() = !succeeded
+    fun accepted() = succeeded
+
+    @Synchronized
+    fun accept(generation: Long, proof: ProbeResult.Verified): Boolean {
+        if (finished) return false
+        succeeded = publishProof(generation, proof)
+        finished = true
+        completed.countDown()
+        return succeeded
+    }
+
+    fun observe(snapshot: NtripRuntimeSnapshot) {
+        if (snapshot.state in setOf(NtripRuntimeState.STOPPED, NtripRuntimeState.AUTH_ERROR,
+                NtripRuntimeState.TLS_ERROR, NtripRuntimeState.NETWORK_ERROR)) cancel()
+    }
+
+    @Synchronized
+    fun cancel() {
+        finished = true
+        completed.countDown()
+    }
+
+    @Synchronized
+    fun cancelAndCheckAccepted(): Boolean {
+        cancel()
+        return succeeded
+    }
+
+    fun await(timeoutMs: Long): Boolean =
+        completed.await(timeoutMs, TimeUnit.MILLISECONDS) && succeeded
+}
 
 /** One synchronous socket worker. The session owns the ingress across replacement workers. */
 internal class CorrectionHandoverDial(

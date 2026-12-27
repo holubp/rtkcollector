@@ -111,6 +111,9 @@ internal class IndexedCorrectionIngress(
     @Synchronized
     fun correctionOffset(): Long = correctionEnd
 
+    @Synchronized
+    fun readyForConnection(): Boolean = dial == null && !poisoned && !sealed
+
     private var indexInvalid = false
 
     @Synchronized

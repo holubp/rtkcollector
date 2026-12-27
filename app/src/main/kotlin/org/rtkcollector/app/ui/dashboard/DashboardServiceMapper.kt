@@ -107,7 +107,7 @@ fun dashboardStateFromRecordingIntent(intent: Intent): DashboardState {
         url = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_NTRIP_URL) ?: "n/a",
         status = displayCorrectionNtripStatus(
             intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_NTRIP),
-        ),
+        ).let { status -> intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_NTRIP_SWITCH_MESSAGE) ?: status },
         lastUpdated = displayCorrectionLastUpdatedAt(
             positiveLongExtra(intent, RecordingForegroundService.EXTRA_STATE_CORRECTION_LAST_UPDATED_AT),
         ),

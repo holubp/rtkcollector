@@ -49,6 +49,14 @@ internal class SatelliteMonitorController(
     fun clear() {
         batches.clear()
     }
+
+    @Synchronized
+    fun clearCorrectionSource() {
+        batches.removeAll {
+            it.source == SatelliteMonitorSource.BASE ||
+                (it.engine == SatelliteMonitorEngine.RTKLIB && it.source == SatelliteMonitorSource.SOLUTION)
+        }
+    }
 }
 
 internal data class SatelliteMonitorBroadcastPayload(

@@ -1554,7 +1554,8 @@ fun RtkCollectorApp(
             pendingSetupSelection = pending.copy(failure = "Recording state changed; discard this update and review the current setting.")
             return
         }
-        if (pending.canPublishSelection()) {
+        // A correction generation receipt means the service already handled the compare-and-save.
+        if (receipt.correctionGeneration == null && pending.canPublishSelection()) {
             runCatching {
                 val consumed = profileStore.savePublishedLiveSelections(
                     pending.selections, pending.option, receipt.selectionRevision)
@@ -1563,7 +1564,7 @@ fun RtkCollectorApp(
                 Toast.makeText(context,
                     "Recording changed; newer next-start choices were retained.", Toast.LENGTH_LONG).show()
             }
-        } else {
+        } else if (receipt.correctionGeneration == null) {
             Toast.makeText(context,
                 "Recording change accepted; newer next-start choices were retained.", Toast.LENGTH_LONG).show()
         }

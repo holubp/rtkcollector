@@ -10,6 +10,9 @@ import org.rtkcollector.app.profile.RecordingPolicyProfile
 import org.rtkcollector.app.profile.StartSelectionLease
 import org.rtkcollector.app.profile.ActiveSetupSelections
 import org.rtkcollector.app.profile.CasterDialSnapshot
+import org.rtkcollector.app.profile.CorrectionChoice
+import org.rtkcollector.app.profile.SelectionChoice
+import org.rtkcollector.app.profile.StationKey
 
 /** Secret-free service state suitable for UI reconciliation after broadcasts or resume. */
 data class SetupBridgeState(
@@ -41,6 +44,8 @@ internal class PendingSource(
     val request: SetupPatchRequest,
     val candidate: RunningSetupSnapshot,
     val dial: CasterDialSnapshot?,
+    val source: NtripMountpointProfile,
+    val selection: SelectionChoice,
 )
 
 internal sealed interface SourcePreparation {
@@ -86,7 +91,8 @@ open class RecordingSetupAuthority {
         class Start(val snapshot: RunningSetupSnapshot, val basePosition: AcceptedBaseCoordinate?,
             val selectionLease: StartSelectionLease?, val dial: CasterDialSnapshot?) : Pending
         class Source(val request: SetupPatchRequest, val source: NtripMountpointProfile,
-            val caster: NtripCasterProfile, val password: String?, val dial: CasterDialSnapshot?) : Pending
+            val caster: NtripCasterProfile, val password: String?, val dial: CasterDialSnapshot?,
+            val temporary: Boolean) : Pending
         class Mock(val request: SetupPatchRequest, val output: RecordingPolicyProfile) : Pending
     }
 
@@ -179,6 +185,7 @@ open class RecordingSetupAuthority {
         caster: NtripCasterProfile,
         boundPassword: String?,
         dial: CasterDialSnapshot? = null,
+        temporary: Boolean = false,
     ): String {
         require(running.snapshot()?.settingsSetId == originSettingsSetId) {
             "The update belongs to another settings set or no recording is active."
@@ -188,7 +195,7 @@ open class RecordingSetupAuthority {
         }
         return stage(Pending.Source(request, source, caster.copy(
             sourcetableMountpoints = caster.sourcetableMountpoints.toList(),
-        ), boundPassword, dial))
+        ), boundPassword, dial, temporary))
     }
 
     @Synchronized
@@ -268,7 +275,7 @@ open class RecordingSetupAuthority {
         }
         val current = running.snapshot() ?: return reject("No recording configuration is active.")
         val result = RunningSetupConfiguration().apply { begin(current) }.updateSource(
-            request, source.source, source.caster,
+            request, source.source, source.caster, source.temporary,
         ) { secretId -> source.password.takeIf { secretId == source.caster.secretId } }
         if (result is SetupPatchResult.Rejected) return SourcePreparation.Terminal(record(request, result))
         val snapshot = (result as SetupPatchResult.Accepted).snapshot
@@ -280,7 +287,10 @@ open class RecordingSetupAuthority {
         } catch (_: IllegalArgumentException) {
             return reject("Selected correction endpoint cannot be used.")
         }
-        val prepared = PendingSource(request, snapshot, source.dial)
+        val selected = if (source.temporary) SelectionChoice.temporary(CorrectionChoice(
+            StationKey.of(source.source), null, source.source,
+        )) else SelectionChoice.profile(source.source.id)
+        val prepared = PendingSource(request, snapshot, source.dial, source.source, selected)
         preparedSource = source to prepared
         return SourcePreparation.Prepared(prepared)
     }
@@ -291,7 +301,7 @@ open class RecordingSetupAuthority {
         val (staged, reserved) = preparedSource ?: return null
         if (reserved !== pending) return null
         preparedSource = null
-        val result = running.updateSource(staged.request, staged.source, staged.caster) { secretId ->
+        val result = running.updateSource(staged.request, staged.source, staged.caster, staged.temporary) { secretId ->
             staged.password.takeIf { secretId == staged.caster.secretId }
         }
         if (result is SetupPatchResult.Accepted) activeDial = pending.dial
@@ -305,31 +315,6 @@ open class RecordingSetupAuthority {
         return record(pending.request, SetupPatchResult.Rejected(pending.request.requestId, reason))
     }
 
-    @Synchronized
-    fun acceptSource(
-        token: String?,
-        validateCandidate: (RunningSetupSnapshot) -> Unit = {},
-    ): SetupBridgeReceipt? {
-        val pending = staged.remove(token ?: return null) as? Pending.Source ?: return null
-        val current = running.snapshot()
-            ?: return record(pending.request, SetupPatchResult.Rejected(
-                pending.request.requestId, "No recording configuration is active."))
-        receipts[pending.request.requestId]?.takeIf { it.sessionId == pending.request.sessionId }?.let { return it }
-        val candidate = RunningSetupConfiguration().apply { begin(current) }.updateSource(
-            pending.request, pending.source, pending.caster,
-        ) { secretId -> pending.password.takeIf { secretId == pending.caster.secretId } }
-        if (candidate is SetupPatchResult.Rejected) return record(pending.request, candidate)
-        try {
-            validateCandidate((candidate as SetupPatchResult.Accepted).snapshot)
-        } catch (failure: IllegalArgumentException) {
-            return record(pending.request, SetupPatchResult.Rejected(
-                pending.request.requestId, failure.message ?: "Selected endpoint cannot be used."))
-        }
-        val result = running.updateSource(pending.request, pending.source, pending.caster) { secretId ->
-            pending.password.takeIf { secretId == pending.caster.secretId }
-        }
-        return record(pending.request, result)
-    }
 
     @Synchronized
     fun acceptMock(

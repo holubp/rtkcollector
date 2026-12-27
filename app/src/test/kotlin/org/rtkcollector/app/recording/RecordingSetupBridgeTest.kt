@@ -25,6 +25,15 @@ import org.rtkcollector.app.profile.ActiveSelectionsMemory
 import org.rtkcollector.app.profile.SelectionChoice
 import org.rtkcollector.app.profile.SettingsSetOptionPolicy
 
+private fun RecordingSetupAuthority.acceptSource(
+    token: String?,
+    validateCandidate: (RunningSetupSnapshot) -> Unit = {},
+): SetupBridgeReceipt? = when (val result = prepareSource(token, validateCandidate)) {
+    null, SourcePreparation.InProgress -> null
+    is SourcePreparation.Terminal -> result.receipt
+    is SourcePreparation.Prepared -> commitSource(result.pending, 1)
+}
+
 class RecordingSetupBridgeTest {
     @Test fun `plain receiver startup fixture keeps derived outputs consistent with owner`() {
         val plain = snapshot(ntripEnabled = false)

@@ -60,6 +60,7 @@ fun SettingsHub(
     dashboardLayoutLabel: String,
     onDashboardLayout: () -> Unit,
     onNtripCaster: () -> Unit,
+    onNtripSwitching: () -> Unit = {},
     onNtripCasterUpload: () -> Unit,
     onNtripMountpoint: () -> Unit,
     onUsbBaud: () -> Unit,
@@ -179,6 +180,8 @@ fun SettingsHub(
                 }
 
                 SettingsSection("Corrections") {
+                    SettingsRow("⇄", "NTRIP switching", onNtripSwitching)
+                    SettingsDivider()
                     SettingsRow("N", "NTRIP casters", onNtripCaster)
                     SettingsDivider()
                     SettingsRow("M", "NTRIP mountpoints", onNtripMountpoint)

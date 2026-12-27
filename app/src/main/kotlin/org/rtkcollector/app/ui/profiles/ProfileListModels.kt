@@ -24,6 +24,7 @@ data class ProfileListRow(
     val summary: String = "",
     val warningText: String? = null,
     val outsideFilter: Boolean = false,
+    val distanceLabel: String? = null,
 ) {
     val displayName: String = if (hasLocalOverrides) "$name +" else name
     val tone: ProfileRowTone

@@ -263,6 +263,8 @@ private fun ProfileListItem(
                         BuiltInLabel()
                     }
                 }
+                row.distanceLabel?.let { Text(it, Modifier.padding(end = 8.dp),
+                    color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium) }
                 if (supportsSelection && row.isSelected) {
                     ActiveLabel()
                 }
@@ -478,6 +480,7 @@ internal fun ProfileSelectorDialog(
     subtitle: String = "",
     emptyText: String = "No selectable profiles.",
     reorder: ProfileReorderBinding? = null,
+    onNearbyStations: (() -> Unit)? = null,
 ) {
     var orderDraft by remember { mutableStateOf<org.rtkcollector.app.profile.OrderDraft?>(null) }
     val draft = orderDraft
@@ -491,6 +494,7 @@ internal fun ProfileSelectorDialog(
     }
     AlertDialog(
         onDismissRequest = onDismiss,
+        dismissButton = { onNearbyStations?.let { TextButton(onClick = it) { Text("NTRIP switching") } } },
         confirmButton = {
             TextButton(onClick = onDismiss) {
                 Text("Close")
@@ -550,6 +554,8 @@ private fun ProfileSelectorRow(row: ProfileListRow, onSelect: (String) -> Unit) 
                 color = if (row.hasWarning && !row.isSelected) WarningOrange else foreground,
                 modifier = Modifier.weight(1f),
             )
+            row.distanceLabel?.let { Text(it, Modifier.padding(end = 8.dp),
+                color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium) }
             if (row.isSelected) {
                 ActiveLabel()
             }

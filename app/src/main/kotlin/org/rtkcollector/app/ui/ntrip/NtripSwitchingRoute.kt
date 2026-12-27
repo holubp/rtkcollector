@@ -1,0 +1,241 @@
+package org.rtkcollector.app.ui.ntrip
+
+import android.Manifest
+import android.content.ContextWrapper
+import android.os.SystemClock
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.rtkcollector.app.profile.CachedStations
+import org.rtkcollector.app.profile.CasterRevision
+import org.rtkcollector.app.profile.CorrectionChoice
+import org.rtkcollector.app.profile.NtripCasterProfile
+import org.rtkcollector.app.profile.NtripMountpointProfile
+import org.rtkcollector.app.profile.ProfileStores
+import org.rtkcollector.app.profile.StationKey
+import org.rtkcollector.core.correction.NtripTransportMode
+
+internal data class DiscoveryInputs(
+    val casters: List<NtripCasterProfile> = emptyList(),
+    val revision: Map<String, CasterRevision> = emptyMap(),
+    val saved: List<NtripMountpointProfile> = emptyList(),
+)
+
+@Composable
+internal fun NtripSwitchingRoute(
+    store: ProfileStores,
+    profileRevision: Int,
+    current: StationKey?,
+    restrictedCasterId: String?,
+    recording: Boolean,
+    connected: Boolean,
+    selectionLocked: Boolean,
+    switching: Boolean,
+    activeSession: String?,
+    rover: RoverDiscoveryPosition?,
+    liveMessage: String?,
+    onBack: () -> Unit,
+    onOpenSaved: () -> Unit,
+    onSelected: (CorrectionChoice, CasterRevision) -> Unit,
+    onSaved: () -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycle = remember(context) {
+        generateSequence(context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<LifecycleOwner>().firstOrNull()?.lifecycle
+    }
+    val phone = remember(context) { DiscoveryPosition(AndroidPhonePositionSource(context.applicationContext)) }
+    var visible by remember(lifecycle) { mutableStateOf(lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) == true) }
+    var fallback by rememberSaveable { mutableStateOf(false) }
+    var scope by rememberSaveable { mutableStateOf(SwitchingScope.ALL) }
+    var permission by remember { mutableStateOf(canReadCoarsePhonePosition(context)) }
+    var askedForPermission by remember { mutableStateOf(false) }
+    val requestPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permission = it }
+    DisposableEffect(lifecycle, phone) {
+        val observer = LifecycleEventObserver { _, _ ->
+            visible = lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) == true
+            if (!visible) phone.close() else permission = canReadCoarsePhonePosition(context)
+        }
+        lifecycle?.addObserver(observer)
+        onDispose {
+            lifecycle?.removeObserver(observer)
+            phone.close()
+        }
+    }
+    var input by remember(store) { mutableStateOf(DiscoveryInputs()) }
+    var tables by remember(store) { mutableStateOf<Map<CasterRevision, CachedStations>>(emptyMap()) }
+    var refresh by remember { mutableStateOf<SwitchingRefresh?>(null) }
+    var problems by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var position by remember { mutableStateOf<PositionSample?>(null) }
+    var ranked by remember { mutableStateOf<List<RankedStation>>(emptyList()) }
+    var trigger by remember { mutableIntStateOf(0) }
+    var cancelledRefresh by remember { mutableStateOf(false) }
+    var usedRefreshTrigger by remember { mutableIntStateOf(0) }
+    var details by remember { mutableStateOf<StationView?>(null) }
+    var detailSavedId by remember { mutableStateOf<String?>(null) }
+    var networkExpanded by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    val work = rememberCoroutineScope()
+
+    LaunchedEffect(store, profileRevision) {
+        input = withContext(Dispatchers.IO) {
+            runCatching {
+                val casters = store.ntripCasterProfiles()
+                DiscoveryInputs(casters, casters.mapNotNull { it.id.let(store::casterRevision) }
+                    .associateBy(CasterRevision::casterId), store.ntripMountpointProfiles())
+            }.getOrDefault(DiscoveryInputs())
+        }
+    }
+    val singleCaster = restrictedCasterId ?: current?.casterId ?: input.casters.singleOrNull()?.id
+    val filteredCasters = remember(input, singleCaster, restrictedCasterId, scope) {
+        if (restrictedCasterId != null || scope == SwitchingScope.CURRENT)
+            input.casters.filter { it.id == singleCaster } else input.casters
+    }
+    val keys = filteredCasters.mapNotNull { input.revision[it.id] }
+    val latestRover by rememberUpdatedState(rover)
+    val latestSession by rememberUpdatedState(activeSession)
+    LaunchedEffect(visible, fallback, permission, rover, activeSession) {
+        val now = SystemClock.elapsedRealtime()
+        val fresh = rover?.let { it.sessionId == activeSession && now - it.receivedMs in 0..5_000L } == true
+        if (visible && fallback && !permission && !askedForPermission && !fresh) {
+            askedForPermission = true
+            requestPermission.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+    }
+    LaunchedEffect(visible, fallback, permission) {
+        do {
+            position = phone.current(latestRover, latestSession, SystemClock.elapsedRealtime(), visible, fallback, permission)
+            if (!visible) break
+            delay(1_000L)
+        } while (true)
+    }
+    var refreshLease by remember { mutableStateOf<AutoCloseable?>(null) }
+    DisposableEffect(store, keys, trigger, visible, cancelledRefresh) {
+        var alive = true
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        val force = trigger != usedRefreshTrigger
+        val lease = if (visible && !cancelledRefresh && keys.isNotEmpty()) StationRefresh(store.stationCache(),
+            { store.resolveForDial(it) }, { store.ifCurrentCaster(it) { true } == true }).start(keys, force) { event ->
+            handler.post {
+                if (!alive) return@post
+                when (event) {
+                    is RefreshProgress.Cached -> {
+                        tables = tables + event.tables.associateBy(CachedStations::key)
+                        refresh = if (event.total > 0) SwitchingRefresh("Reading station lists", 0, event.total) else null
+                        problems = emptyMap()
+                    }
+                    is RefreshProgress.Fetching -> refresh = SwitchingRefresh(event.caster, event.ordinal, event.total)
+                    is RefreshProgress.Result -> {
+                        event.table?.let { tables = tables + (it.key to it) }
+                        event.problem?.let {
+                            val name = filteredCasters.firstOrNull { caster -> caster.id == event.key.casterId }?.name
+                            problems = problems + (event.key.casterId to listOfNotNull(name, it).joinToString(": "))
+                        }
+                    }
+                    RefreshProgress.Finished -> refresh = null
+                }
+            }
+        } else null
+        if (lease != null) usedRefreshTrigger = trigger
+        refreshLease = lease
+        onDispose {
+            alive = false
+            lease?.close()
+            refresh = null
+        }
+    }
+    val visibleTables = keys.mapNotNull { tables[it] }
+    val candidates = remember(filteredCasters, visibleTables, input.saved) { stationCandidates(filteredCasters, visibleTables, input.saved) }
+    LaunchedEffect(position, candidates) {
+        val snapshot = position
+        ranked = if (snapshot == null) emptyList() else withContext(Dispatchers.Default) { rankStations(snapshot, candidates) }
+    }
+    fun view(candidate: StationCandidate, km: Double?): StationView? = input.revision[candidate.key.casterId]?.let { revision ->
+        StationView(candidate, revision, km,
+            filteredCasters.firstOrNull { it.id == candidate.key.casterId }?.transportMode == NtripTransportMode.PLAINTEXT)
+    }
+    val visibleKeys = keys.toSet()
+    val latestCandidates = candidates.associateBy(StationCandidate::key)
+    val now = System.currentTimeMillis()
+    val ageMinutes = visibleTables.minOfOrNull { it.fetchedAtMillis }?.let { (now - it).coerceAtLeast(0L) / 60_000L }
+    val ui = SwitchingState(recording, current, connected,
+        scope = if (restrictedCasterId != null) SwitchingScope.CURRENT else scope,
+        scopeLocked = restrictedCasterId != null, selectionLocked = selectionLocked, switching = switching,
+        position = position, fallback = fallback,
+        cacheLabel = when {
+            ageMinutes == null -> ""
+            ageMinutes == 0L -> "Just updated"
+            ageMinutes < 60 -> "Cache · up to ${ageMinutes}m"
+            else -> "Cache · up to ${ageMinutes / 60}h"
+        },
+        progress = refresh, problems = problems.values.toList(),
+        ranked = ranked.mapNotNull { result -> latestCandidates[result.candidate.key]?.let { view(it, result.km) } },
+        unsupported = candidates.filterNot(StationCandidate::canChoose).mapNotNull { view(it, null) },
+        networkExpanded = networkExpanded, details = details, detailSavedId = detailSavedId, message = liveMessage ?: notice)
+
+    fun resolve(row: StationView, savedId: String? = null): CorrectionChoice {
+        require(row.revision in visibleKeys && input.revision[row.key.casterId] == row.revision) {
+            "The caster changed. Refresh and select again."
+        }
+        val candidate = requireNotNull(latestCandidates[row.key]?.takeIf(StationCandidate::canChoose)) {
+            "The station is no longer available."
+        }
+        require(candidate == row.candidate) { "Station details changed. Open them again." }
+        val chosen = savedId?.let { id ->
+            requireNotNull(candidate.compatibleSaved.singleOrNull { it.id == id }) { "Saved source settings changed." }
+        }
+        val coordinates = candidate.coordinates
+        return chosen?.let(CorrectionChoice::saved) ?:
+            CorrectionChoice.temporary(row.key, coordinates?.latDeg, coordinates?.lonDeg)
+    }
+    NtripSwitchingScreen(ui) { action ->
+        when (action) {
+            SwitchingAction.Back -> onBack()
+            SwitchingAction.OpenSaved -> onOpenSaved()
+            SwitchingAction.Refresh -> { cancelledRefresh = false; trigger++ }
+            SwitchingAction.CancelRefresh -> { cancelledRefresh = true; refreshLease?.close(); refresh = null }
+            SwitchingAction.ToggleNetwork -> networkExpanded = !networkExpanded
+            SwitchingAction.Dismiss -> details = null
+            is SwitchingAction.Scope -> { if (!ui.scopeLocked) { scope = action.value; details = null; cancelledRefresh = false } }
+            is SwitchingAction.Fallback -> {
+                fallback = action.enabled
+                if (!fallback) { phone.close(); askedForPermission = false }
+            }
+            is SwitchingAction.Details -> {
+                details = action.row
+                detailSavedId = action.row.candidate.compatibleSaved.singleOrNull()?.id
+            }
+            is SwitchingAction.SavedIdentity -> detailSavedId = action.id
+            is SwitchingAction.Save -> {
+                runCatching { resolve(action.row) }.onSuccess { choice ->
+                    details = null
+                    work.launch {
+                        val saved = withContext(Dispatchers.IO) {
+                            runCatching { store.ifCurrentCaster(action.row.revision) { store.saveStation(choice) } != null }
+                                .getOrDefault(false)
+                        }
+                        notice = if (saved) "Saved ${choice.key.mountpoint}" else "Station not saved. Check existing profiles."
+                        if (saved) onSaved()
+                    }
+                }.onFailure { notice = it.message }
+            }
+            is SwitchingAction.Confirm -> {
+                if (ui.validateSelection(action.row, action.savedId)) {
+                    runCatching { resolve(action.row, action.savedId) }.onSuccess { choice ->
+                        details = null
+                        onSelected(choice, action.row.revision)
+                    }.onFailure { notice = it.message }
+                }
+            }
+        }
+    }
+}

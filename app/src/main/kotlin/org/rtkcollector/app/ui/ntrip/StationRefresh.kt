@@ -79,7 +79,10 @@ internal class StationRefresh(
         }, "rtkcollector-station-refresh").apply { isDaemon = true; start() }
         return AutoCloseable {
             stopped.set(true)
-            active.get()?.cancel()
+            active.get()?.let { client ->
+                // Closing a socket is not UI work; the stopped flag fences all publication immediately.
+                Thread(client::cancel, "rtkcollector-station-refresh-cancel").apply { isDaemon = true; start() }
+            }
         }
     }
 }

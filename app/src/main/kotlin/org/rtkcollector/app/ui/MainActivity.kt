@@ -20,6 +20,13 @@ import android.os.Looper
 import android.os.PowerManager
 import android.widget.Toast
 import org.rtkcollector.app.ui.common.StopRecordingConfirmation
+import org.rtkcollector.app.ui.ntrip.NtripSwitchingRoute
+import org.rtkcollector.app.ui.ntrip.RoverDiscoveryPosition
+import org.rtkcollector.app.ui.ntrip.stationCoordinates
+import org.rtkcollector.app.ui.ntrip.wgs84Distance
+import org.rtkcollector.app.profile.StationKey
+import org.rtkcollector.app.profile.CorrectionChoice
+import org.rtkcollector.app.profile.CasterRevision
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
@@ -429,6 +436,7 @@ fun RtkCollectorApp(
     onExternalIntentConsumed: () -> Unit = {},
 ) {
     var screen by rememberSaveable(stateSaver = AppScreenSaver) { mutableStateOf(AppScreen.HOME) }
+    var switchingFromHome by rememberSaveable { mutableStateOf(false) }
     var alarmUiState by remember { mutableStateOf(AlarmUiState()) }
     fun applyAlarmIntent(intent: Intent) {
         alarmUiState = alarmUiState.accept(AlarmUiState(
@@ -640,6 +648,29 @@ fun RtkCollectorApp(
         usbDeviceChoices.filter { it.serialCandidate }.matchingReceivers(receiverSetup?.usbBaud)
     }
     val latestState = rememberUpdatedState(state)
+    var pickerDistances by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val showingMountpoints = dashboardSelector == DashboardSelector.MOUNTPOINT ||
+        screen == AppScreen.NTRIP_MOUNTPOINT_PROFILES || screen == AppScreen.MOUNTPOINT_SELECTOR
+    LaunchedEffect(showingMountpoints, profileRevision) {
+        pickerDistances = emptyMap()
+        if (showingMountpoints) {
+            val saved = withContext(Dispatchers.IO) { runCatching { profileStore.ntripMountpointProfiles() }.getOrDefault(emptyList()) }
+            while (true) {
+                val latest = latestState.value
+                val now = android.os.SystemClock.elapsedRealtime()
+                val rover = stationCoordinates(latest.discoveryRoverLat, latest.discoveryRoverLon)
+                    ?.takeIf { latest.isRecording && latest.discoveryRoverReceiptMs?.let { now - it in 0..5_000L } == true }
+                pickerDistances = if (rover == null) emptyMap() else withContext(Dispatchers.Default) {
+                    saved.mapNotNull { source ->
+                        stationCoordinates(source.baseLatDeg, source.baseLonDeg)?.let { base ->
+                            source.id to String.format(java.util.Locale.ROOT, "%.1f km", wgs84Distance(rover, base) / 1000)
+                        }
+                    }.toMap()
+                }
+                delay(1_000L)
+            }
+        }
+    }
     var startInProgress by rememberSaveable { mutableStateOf(false) }
     var startingLocks by remember { mutableStateOf<DashboardStatus?>(null) }
     var pendingStartAfterNotificationPermission by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -924,7 +955,9 @@ fun RtkCollectorApp(
         Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         return true
     }
-    fun selectNtripMountpoint(profile: NtripMountpointProfile) {
+    fun applyCorrectionChoice(
+        profile: NtripMountpointProfile, temporary: Boolean = false, requiredRevision: CasterRevision? = null,
+    ) {
         if (rejectFixedOption(ActiveSetupOptionKey.NTRIP_MOUNTPOINT)) return
         runCatching {
             val selectedSet = requireNotNull(settingsSets.firstOrNull { it.id == selectedSettingsSetId }) {
@@ -933,20 +966,26 @@ fun RtkCollectorApp(
             val caster = requireNotNull(profileStore.ntripCasterProfiles().singleOrNull { it.id == profile.casterProfileId }) {
                 "Selected source's caster profile is missing."
             }
+            require(requiredRevision == null || profileStore.casterRevision(caster.id) == requiredRevision) {
+                "The correction caster changed. Refresh and select again."
+            }
+            val choice = if (temporary) SelectionChoice.temporary(CorrectionChoice(StationKey.of(profile), null, profile))
+                else SelectionChoice.profile(profile.id)
             val choices = profileStore.activeSelections(selectedSet)
-                .choose(selectedSet, ActiveSetupOptionKey.NTRIP_MOUNTPOINT, SelectionChoice.profile(profile.id))
+                .choose(selectedSet, ActiveSetupOptionKey.NTRIP_MOUNTPOINT, choice)
             if (state.isRecording) {
                 require(pendingSetupSelection == null) { "Wait for the pending change or discard it before selecting another source." }
                 val running = requireNotNull(RecordingSetupBridge.current()) { "Recording configuration is unavailable; refresh and retry." }
                 require(running.settingsSetId == selectedSet.id) { "The recording belongs to another settings set." }
                 val request = SetupPatchRequest(java.util.UUID.randomUUID().toString(), running.sessionId,
                     running.revision, profileStore.selectionRevision(selectedSet.id))
-                val casterRevision = requireNotNull(profileStore.casterRevision(caster.id)) {
+                val casterRevision = requireNotNull(requiredRevision ?: profileStore.casterRevision(caster.id)) {
                     "The selected correction caster is no longer available."
                 }
                 val expectedOwner = LivePatchOwner(profile.id, profile.toJson().toString(), caster.id, caster.toJson().toString())
                 val currentOwner = {
-                    val currentSource = profileStore.ntripMountpointProfiles().singleOrNull { it.id == profile.id }
+                    val currentSource = if (temporary) profile
+                        else profileStore.ntripMountpointProfiles().singleOrNull { it.id == profile.id }
                     val currentCaster = profileStore.ntripCasterProfiles().singleOrNull { it.id == caster.id }
                     if (currentSource == null || currentCaster == null) null else LivePatchOwner(
                         currentSource.id, currentSource.toJson().toString(),
@@ -959,7 +998,8 @@ fun RtkCollectorApp(
                     val dial = requireNotNull(profileStore.resolveForDial(casterRevision)) {
                         "The selected correction caster changed. Select the source again."
                     }
-                    val token = RecordingSetupBridge.stageSourceUpdate(attempt, selectedSet.id, profile, caster, password, dial)
+                    val token = RecordingSetupBridge.stageSourceUpdate(attempt, selectedSet.id, profile, caster, password, dial,
+                        temporary = temporary)
                     Intent(context, RecordingForegroundService::class.java)
                         .setAction(RecordingForegroundService.ACTION_UPDATE_NTRIP)
                         .putExtra(RecordingForegroundService.EXTRA_SETUP_TOKEN, token)
@@ -984,8 +1024,12 @@ fun RtkCollectorApp(
                 )
                 context.startService(intent)
             } else {
-                profileStore.saveActiveSelections(choices)
-                profileStore.saveLastActiveNtripMountpointProfileId(profile.id)
+                if (requiredRevision == null) profileStore.saveActiveSelections(choices) else {
+                    requireNotNull(profileStore.ifCurrentCaster(requiredRevision) {
+                        profileStore.saveActiveSelections(choices)
+                    }) { "The correction caster changed. Refresh and select again." }
+                }
+                if (!temporary) profileStore.saveLastActiveNtripMountpointProfileId(profile.id)
                 refreshProfileUi()
             }
         }.onSuccess {
@@ -996,6 +1040,7 @@ fun RtkCollectorApp(
             Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         }
     }
+    fun selectNtripMountpoint(profile: NtripMountpointProfile) = applyCorrectionChoice(profile)
     fun reapplySelectedSettingsSet() {
         val set = settingsSets.firstOrNull { it.id == selectedSettingsSetId } ?: return
         profileStore.resetActiveSelections(set, selectedWorkflowId)
@@ -1538,6 +1583,8 @@ fun RtkCollectorApp(
     BackHandler(enabled = screen != AppScreen.HOME) {
         screen = if (screen == AppScreen.SESSIONS) {
             sessionBrowserEntryPoint.returnScreen()
+        } else if (screen == AppScreen.NTRIP_SWITCHING && switchingFromHome) {
+            AppScreen.HOME
         } else {
             screen.backScreen(profileEditorTarget)
         }
@@ -2284,6 +2331,7 @@ fun RtkCollectorApp(
                         dashboardLayoutLabel = "${dashboardLayout.displayName}; ${dashboardDistanceUnits.displayName}; ${satelliteMonitorCardTheme.displayName}",
                         onDashboardLayout = { showDashboardLayoutDialog = true },
                         onNtripCaster = { screen = AppScreen.NTRIP_CASTER },
+                        onNtripSwitching = { switchingFromHome = false; screen = AppScreen.NTRIP_SWITCHING },
                         onNtripCasterUpload = { screen = AppScreen.NTRIP_CASTER_UPLOAD },
                         onNtripMountpoint = { screen = AppScreen.NTRIP_MOUNTPOINT_PROFILES },
                         onUsbBaud = { screen = AppScreen.USB_BAUD },
@@ -2314,6 +2362,40 @@ fun RtkCollectorApp(
                         onAlarms = { screen = AppScreen.ALARMS },
                         onBack = { screen = AppScreen.HOME },
                     )
+                AppScreen.NTRIP_SWITCHING -> {
+                    val selectedSet = settingsSets.firstOrNull { it.id == selectedSettingsSetId }
+                    val setup = remember(profileRevision, selectedSettingsSetId, selectedWorkflowId) {
+                        selectedSet?.let { profileStore.resolvedActiveSetup(it, selectedWorkflowId) }
+                    }
+                    val live = if (state.isRecording) RecordingSetupBridge.current() else null
+                    val currentCaster = live?.profileIds?.get(ActiveSetupOptionKey.NTRIP_CASTER)
+                        ?: setup?.resolvedProfiles?.caster?.id
+                    val mountpoint = if (state.isRecording) state.status.mountpoint
+                        else setup?.resolvedProfiles?.source?.mountpoint
+                    val current = if (currentCaster != null && !mountpoint.isNullOrBlank() && mountpoint != "n/a") {
+                        runCatching { StationKey(currentCaster, mountpoint.trim().removePrefix("/")) }.getOrNull()
+                    } else null
+                    val rover = stationCoordinates(state.discoveryRoverLat, state.discoveryRoverLon)?.let { coords ->
+                        val id = state.discoveryRoverSession
+                        val receipt = state.discoveryRoverReceiptMs
+                        if (id != null && receipt != null) RoverDiscoveryPosition(id, coords, receipt) else null
+                    }
+                    NtripSwitchingRoute(
+                        store = profileStore, profileRevision = profileRevision, current = current,
+                        restrictedCasterId = live?.casterRestrictionId ?: selectedSet?.correctionCasterRestrictionRef()?.id,
+                        recording = state.isRecording, connected = state.ntrip.status == "Connected" ||
+                            state.ntrip.status.startsWith("Restored "),
+                        selectionLocked = selectedSet == null || startInProgress ||
+                            ActiveSetupOptionKey.NTRIP_MOUNTPOINT in live?.lockedOptions.orEmpty() ||
+                            selectedSet.isOptionLocked(ActiveSetupOptionKey.NTRIP_MOUNTPOINT),
+                        switching = pendingSetupSelection?.let { it.option == ActiveSetupOptionKey.NTRIP_MOUNTPOINT && it.failure == null } == true,
+                        activeSession = live?.sessionId, rover = rover, liveMessage = null,
+                        onBack = { screen = if (switchingFromHome) AppScreen.HOME else AppScreen.SETTINGS },
+                        onOpenSaved = { screen = AppScreen.MOUNTPOINT_SELECTOR },
+                        onSelected = { choice, revision -> applyCorrectionChoice(choice.source, choice.savedId == null, revision) },
+                        onSaved = { refreshProfileUi() },
+                    )
+                }
                 AppScreen.NTRIP_MOUNTPOINT -> NtripMountpointScreen(
                     initialState = NtripMountpointEditorState(
                         mountpointText = profileStore.selectedMountpointLabel(selectedSettingsSetId).takeUnless { it == "n/a" }.orEmpty(),
@@ -2481,7 +2563,7 @@ fun RtkCollectorApp(
                     reorder = profileReorder(DisplayFamily.NTRIP_MOUNTPOINT),
                     title = "NTRIP mountpoints",
                     rows = profileStore.ntripMountpointProfiles().map {
-                        it.profileRow(profileStore.ntripCasterProfiles())
+                        it.profileRow(profileStore.ntripCasterProfiles()).copy(distanceLabel = pickerDistances[it.id])
                     },
                     onSelect = {},
                     onEdit = { id ->
@@ -2878,7 +2960,7 @@ fun RtkCollectorApp(
                             casters = profileStore.ntripCasterProfiles(),
                             isSelected = it.id == profileStore.activeProfileId(
                                 settingsSets.firstOrNull { set -> set.id == selectedSettingsSetId }, ActiveSetupOptionKey.NTRIP_MOUNTPOINT),
-                        )
+                        ).copy(distanceLabel = pickerDistances[it.id])
                     },
                     onSelect = { id ->
                         if (startInProgress || rejectFixedOption(ActiveSetupOptionKey.NTRIP_MOUNTPOINT)) {
@@ -3752,7 +3834,10 @@ fun RtkCollectorApp(
                         settingsSets = settingsSets,
                         selectedSettingsSetId = selectedSettingsSetId,
                         deviceFilter = selectedDeviceFilter,
-                    ),
+                    ).let { rows ->
+                        if (selector == DashboardSelector.MOUNTPOINT) rows.map { it.copy(distanceLabel = pickerDistances[it.id]) }
+                        else rows
+                    },
                     onSelect = { id ->
                         if (startInProgress) {
                             Toast.makeText(context, "Wait for recording to start before changing setup.", Toast.LENGTH_LONG).show()
@@ -3797,6 +3882,11 @@ fun RtkCollectorApp(
                         }
                     },
                     onDismiss = { dashboardSelector = null },
+                    onNearbyStations = if (selector == DashboardSelector.MOUNTPOINT) ({
+                        dashboardSelector = null
+                        switchingFromHome = true
+                        screen = AppScreen.NTRIP_SWITCHING
+                    }) else null,
                     subtitle = if (filteredProfileSelector) {
                         "Device filter: ${selectedDeviceFilter.displayName}"
                     } else {
@@ -5989,6 +6079,7 @@ internal enum class AppScreen {
     CASTER_UPLOAD_MONITOR,
     SETTINGS,
     NTRIP_CASTER,
+    NTRIP_SWITCHING,
     NTRIP_CASTER_UPLOAD,
     NTRIP_MOUNTPOINT,
     NTRIP_MOUNTPOINT_PROFILES,

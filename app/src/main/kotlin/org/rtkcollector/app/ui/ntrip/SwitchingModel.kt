@@ -1,0 +1,94 @@
+package org.rtkcollector.app.ui.ntrip
+
+import org.rtkcollector.app.profile.CachedStations
+import org.rtkcollector.app.profile.CasterRevision
+import org.rtkcollector.app.profile.NtripCasterProfile
+import org.rtkcollector.app.profile.NtripMountpointProfile
+import org.rtkcollector.app.profile.StationKey
+
+internal enum class SwitchingScope { CURRENT, ALL }
+
+internal data class StationView(
+    val candidate: StationCandidate,
+    val revision: CasterRevision,
+    val km: Double?,
+    val plaintext: Boolean,
+) {
+    val key get() = candidate.key
+}
+
+internal data class SwitchingState(
+    val recording: Boolean,
+    val current: StationKey?,
+    val connected: Boolean,
+    val scope: SwitchingScope = SwitchingScope.ALL,
+    val scopeLocked: Boolean = false,
+    val selectionLocked: Boolean = false,
+    val switching: Boolean = false,
+    val position: PositionSample? = null,
+    val fallback: Boolean = false,
+    val cacheLabel: String = "",
+    val progress: SwitchingRefresh? = null,
+    val problems: List<String> = emptyList(),
+    val ranked: List<StationView> = emptyList(),
+    val unsupported: List<StationView> = emptyList(),
+    val networkExpanded: Boolean = false,
+    val details: StationView? = null,
+    val detailSavedId: String? = null,
+    val message: String? = null,
+) {
+    val currentRow get() = ranked.firstOrNull { it.key == current }
+}
+
+internal data class SwitchingRefresh(val caster: String, val ordinal: Int, val total: Int)
+
+internal sealed interface SwitchingAction {
+    data object Back : SwitchingAction
+    data object OpenSaved : SwitchingAction
+    data object Refresh : SwitchingAction
+    data object CancelRefresh : SwitchingAction
+    data object ToggleNetwork : SwitchingAction
+    data object Dismiss : SwitchingAction
+    data class Scope(val value: SwitchingScope) : SwitchingAction
+    data class Fallback(val enabled: Boolean) : SwitchingAction
+    data class Details(val row: StationView) : SwitchingAction
+    data class Save(val row: StationView) : SwitchingAction
+    data class SavedIdentity(val id: String) : SwitchingAction
+    data class Confirm(val row: StationView, val savedId: String?) : SwitchingAction
+}
+
+internal fun stationCandidates(
+    casters: List<NtripCasterProfile>,
+    tables: List<CachedStations>,
+    saved: List<NtripMountpointProfile>,
+): List<StationCandidate> {
+    val castersById = casters.associateBy(NtripCasterProfile::id)
+    val stored = saved.mapNotNull { source ->
+        runCatching { StationKey.of(source) }.getOrNull()?.let { it to source }
+    }.groupBy({ it.first }, { it.second })
+    val advertised = tables.flatMap { table ->
+        table.rows.map { StationKey(table.key.casterId, it.mountpoint) to it }
+    }.toMap()
+    return (advertised.keys + stored.keys).mapNotNull { key ->
+        val caster = castersById[key.casterId] ?: return@mapNotNull null
+        StationCandidate(key, caster.name, advertised[key], stored[key].orEmpty())
+    }
+}
+
+internal fun SwitchingState.validateSelection(row: StationView, savedId: String?): Boolean =
+    !selectionLocked && !switching && row.key != current && row.candidate.canChoose &&
+        (savedId == null && !row.candidate.hasConflictingSavedPolicies ||
+            row.candidate.compatibleSaved.any { it.id == savedId })
+
+internal fun stationSystemsLabel(row: StationView): List<String> {
+    val standard = listOf("GPS", "GAL", "GLO", "BDS")
+    val names = row.candidate.advertised?.systems.orEmpty().map {
+        when (it) {
+            "GALILEO" -> "GAL"
+            "GLONASS" -> "GLO"
+            "BEIDOU", "CMP", "BDS2", "BDS3" -> "BDS"
+            else -> it
+        }
+    }.distinct()
+    return standard.filter { it in names } + names.filterNot { it in standard }
+}

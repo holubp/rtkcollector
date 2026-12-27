@@ -1,0 +1,37 @@
+name: RC20 Correction Protocol Test Evidence
+on:
+  push:
+    branches: [test/rc20-sourcetable-red, test/rc20-probe-red]
+
+permissions:
+  contents: read
+
+jobs:
+  correction-only:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: true
+      - name: Run the focused correction tests
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          case "$BRANCH" in
+            test/rc20-sourcetable-red) filter='*NtripClientTest' ;;
+            test/rc20-probe-red) filter='*CorrectionProbeTest' ;;
+            *) exit 2 ;;
+          esac
+          sh gradlew :core:correction:test --tests "$filter" --no-parallel
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rc20-correction-test-results
+          path: core/correction/build/test-results/test/*.xml

@@ -98,6 +98,7 @@ import org.rtkcollector.core.correction.NtripRuntimeController
 import org.rtkcollector.core.correction.NtripRuntimeSnapshot
 import org.rtkcollector.core.correction.NtripRuntimeState
 import org.rtkcollector.core.correction.Rtcm3Extractor
+import org.rtkcollector.core.correction.RoverEpoch
 import org.rtkcollector.core.correction.Rtcm3Frame
 import org.rtkcollector.core.correction.Rtcm3MsmParser
 import org.rtkcollector.core.correction.Rtcm3ReferenceStation
@@ -2539,6 +2540,23 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         handleRecordingHealthEvents(events)
     }
 
+    private fun recordCorrectionRoverClock(read: MockAdvisoryRead, time: MockDeviceTime?) {
+        val epoch = time?.utcMillis ?: return
+        val receipt = read.receiverFrameReceivedMillis ?: return
+        val context = read.context
+        val origin = context.origin as? ReceiverAdvisoryRead ?: return
+        if (context.admission?.usbGeneration != origin.physicalGeneration) return
+        publishReceiverHealth(origin) {
+            val previous = origin.correctionClock
+            if (previous == null || epoch > previous.utcMs && receipt >= previous.receivedElapsedMs) {
+                origin.correctionClock = RoverEpoch(epoch, receipt)
+            }
+        }
+    }
+
+    private fun correctionRoverClock(): RoverEpoch? =
+        receiverRead?.takeIf { running.get() && !usbRecoveryNeeded.get() }?.correctionClock
+
     private fun handleNtripSnapshot(snapshot: NtripRuntimeSnapshot) {
         if (running.get() && snapshot.state in setOf(NtripRuntimeState.AUTH_ERROR, NtripRuntimeState.TLS_ERROR, NtripRuntimeState.NETWORK_ERROR))
             raiseAlarm(RecordingAlarmEvidence.CORRECTIONS, "Correction intake interrupted; receiver recording continues.")
@@ -4603,6 +4621,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     record.bytes.getOrNull(2) == 0x01.toByte() && record.bytes.getOrNull(3) == 0x07.toByte() -> {
                         ubloxFrequencyTracker.record(UbloxMessageKind.NAV_PVT, nowMillis)
                         UbloxNavPvtParser.parse(record.bytes, nowMillis)?.let { telemetry ->
+                            val deviceTime = MockDeviceTime.navPvt(record.bytes, telemetry.utcTime)
+                            recordCorrectionRoverClock(mockRead, deviceTime)
                             val usablePosition = !requireValidPositionForExport || (
                                 telemetry.utcTime != null &&
                                     RecordingAlarmEvidence.validPosition(telemetry.latDeg, telemetry.lonDeg,
@@ -4619,7 +4639,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                             applyPrimaryScreenCandidate(
                                 telemetry.toSolutionCandidate(satellitesInView = freshUbloxSatellitesInView(nowMillis)),
                                 nowMillis, "UBX-NAV-PVT", mockRead,
-                            ) { MockDeviceTime.navPvt(record.bytes, telemetry.utcTime) }
+                            ) { deviceTime }
                         }
                     }
                     record.bytes.getOrNull(2) == 0x02.toByte() && record.bytes.getOrNull(3) == 0x15.toByte() -> {
@@ -4981,7 +5001,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                             }
                             "unicore_binary" -> {
                                 when (Um980BinaryParser.messageId(record.bytes)) {
-                                    12, 138 -> mockRead.recordRover(record.bytes, rtklibWorker, activeReceiverFamily)
+                                    12, 138 -> {
+                                        recordCorrectionRoverClock(mockRead, MockDeviceTime.unicoreBinary(record.bytes))
+                                        mockRead.recordRover(record.bytes, rtklibWorker, activeReceiverFamily)
+                                    }
                                 }
                                 recordBinaryFrequency(record.bytes, frequencyTracker)
                                 val now = System.currentTimeMillis()
@@ -4999,6 +5022,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                     observations = Um980BinaryParser.parseBestsatbObservations(record.bytes),
                                 )
                                 Um980BinaryParser.parseBestnavb(record.bytes)?.let { telemetry ->
+                                    val deviceTime = MockDeviceTime.unicoreBinary(record.bytes)
+                                    recordCorrectionRoverClock(mockRead, deviceTime)
                                     markSatelliteTelemetryObserved()
                                     if (exportJsonSolution) {
                                         solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_JSONL, telemetry.toJson())
@@ -5013,7 +5038,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                     val now = deviceSolutionWallClock()
                                     applyPrimaryScreenCandidate(
                                         telemetry.toBestnavCandidate(now), now, "UM980-BESTNAV", mockRead,
-                                    ) { MockDeviceTime.unicoreBinary(record.bytes) }
+                                    ) { deviceTime }
                                 }
                                 Um980BinaryParser.parseAdrnavb(record.bytes)?.let { telemetry ->
                                     markSatelliteTelemetryObserved()
@@ -5681,6 +5706,7 @@ private class ReceiverAdvisoryRead(val mockStamp: MockReceiverReadStamp?, val ph
     private val transitionOrigin = Any()
     @Volatile private var promoted = false
     @Volatile var processedThroughMillis = 0L
+    @Volatile var correctionClock: RoverEpoch? = null
 
     fun origin(): Any = if (promoted) this else transitionOrigin
     fun readTag(): Long = mockStamp?.readTag() ?: 0L
@@ -5799,8 +5825,11 @@ internal class RecordingMockSession(
 private class MockAdvisoryRead(private val session: RecordingMockSession?) {
     private data class Receipt(val start: Long, val receivedMs: Long)
     private val receipts = ArrayDeque<Receipt>()
+    private val receiverClockReceipts = ArrayDeque<Receipt>()
     private var inputStart = 0L
     private var frameReceivedMs: Long? = null
+    var receiverFrameReceivedMillis: Long? = null
+        private set
     lateinit var context: AdvisoryReadContext
         private set
     val generation get() = context.generation.coerceAtLeast(0L)
@@ -5809,8 +5838,13 @@ private class MockAdvisoryRead(private val session: RecordingMockSession?) {
         if (::context.isInitialized) {
             inputStart += context.byteCount
             if (read.generation != context.generation || read.gapBefore) receipts.clear()
+            if (read.origin !== context.origin || read.gapBefore) receiverClockReceipts.clear()
         }
         context = read
+        if (read.admission != null && read.origin is ReceiverAdvisoryRead) {
+            if (receiverClockReceipts.size == 128) receiverClockReceipts.removeFirst()
+            receiverClockReceipts.addLast(Receipt(inputStart, read.receivedMillis))
+        }
         if (generation == 0L || session?.accepted?.enabled != true) {
             receipts.clear()
         } else {
@@ -5824,6 +5858,9 @@ private class MockAdvisoryRead(private val session: RecordingMockSession?) {
         val start = inputStart + startInInput
         frameReceivedMs = if (startInInput >= 0) receipts.lastOrNull()?.receivedMs
         else receipts.lastOrNull { it.start <= start }?.receivedMs
+        receiverFrameReceivedMillis = if (startInInput >= 0)
+            receiverClockReceipts.lastOrNull()?.takeIf { it.start == inputStart }?.receivedMs
+        else receiverClockReceipts.lastOrNull { it.start <= start }?.receivedMs
     }
 
     inline fun offer(candidate: SolutionCandidate, sourceTime: () -> MockDeviceTime?) {

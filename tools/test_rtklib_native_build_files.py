@@ -210,21 +210,22 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
                 assert(result.lat_deg == "0" && result.lon_deg == "0");
                 assert(result.height_m == std::to_string(height));
                 assert(result.satellites_used == "8" && result.mock_generation == "1");
-                assert(result.timestamp_millis == std::to_string(mock_time_millis(sol.time)));
-                assert(result.mock_rover_epoch == result.timestamp_millis);
-                assert(result.mock_solution_utc == std::to_string(mock_time_millis(gpst2utc(sol.time))));
+                assert(result.gpst_millis == std::to_string(mock_time_millis(sol.time)));
+                assert(result.mock_rover_epoch == result.gpst_millis);
+                assert(result.timestamp_millis == std::to_string(mock_time_millis(gpst2utc(sol.time))));
+                assert(result.mock_solution_utc == result.timestamp_millis);
                 assert(result.nmea == "current NMEA" && result.pos == "current POS");
                 engine.latest = result;
             };
             const auto nan = std::numeric_limits<float>::quiet_NaN();
             const auto inf = std::numeric_limits<float>::infinity();
-            update(100, 9, 16, 25, "5", "5");
-            update(101, 0, 16, 36, "", "6");
-            update(102, 9, 16, 49, "5", "7");
-            update(103, 9, 16, nan, "5", "");
-            update(104, 9, inf, 64, "", "8");
-            update(105, 9, 16, inf, "5", "");
-            update(106, nan, 16, 81, "", "9");
+            update(100, 4, 9, 16, "5", "2");
+            update(101, 16, 0, 36, "6", "4");
+            update(102, 49, 16, 9, "5", "7");
+            update(103, 9, 16, nan, "", "");
+            update(104, 9, inf, 64, "", "");
+            update(105, 9, 16, inf, "", "");
+            update(106, nan, 16, 81, "", "");
         }
         static void check_upstream_gap() {
             FILE *file = fopen("rawx.bin", "rb");

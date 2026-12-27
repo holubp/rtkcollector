@@ -151,6 +151,10 @@ RTKLIB solution artifacts are derived/advisory outputs and must stay separate
 from receiver-derived `receiver-solution.nmea` and `receiver-solution.jsonl`.
 The real-time user-facing RTKLIB outputs are `rtklib-solution.nmea` and
 `rtklib-solution.pos`; optional diagnostics belong in `rtklib-status.jsonl`.
+Native RTKLIB POS uses GPST; synthetic live POS also uses the native GPST
+epoch when supplied. NMEA and live solution timestamps used by the dashboard
+and mock location are UTC. Native mock provenance retains the rover input
+epoch separately in GPST.
 Completed-session postprocessing may add `rtklib-postprocessed-forward.nmea`,
 `rtklib-postprocessed-forward.pos`, `rtklib-postprocessed-combined.nmea` and
 `rtklib-postprocessed-combined.pos`. These files are shareable only after an

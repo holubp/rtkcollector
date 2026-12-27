@@ -166,6 +166,7 @@ struct NativeResult {
     std::string mock_generation;
     std::string mock_rover_epoch;
     std::string mock_solution_utc;
+    std::string gpst_millis;
 };
 
 template <typename T>
@@ -464,9 +465,8 @@ static std::string long_to_string(long long value) {
 }
 
 static long long solution_time_millis(const sol_t *sol) {
-    if (sol->time.time <= 0) return 0;
-    return static_cast<long long>(sol->time.time) * 1000LL +
-           static_cast<long long>(sol->time.sec * 1000.0);
+    if (mock_time_millis(sol->time) == 0) return 0;
+    return mock_time_millis(gpst2utc(sol->time));
 }
 
 static int rover_format_for(const char *format) {
@@ -813,6 +813,28 @@ static bool observe_server_failure(RtklibEngineHandle *engine, NativeResult *res
     return true;
 }
 
+static bool local_accuracy(const sol_t &sol, const double *pos, double &h, double &v) {
+    const double xx = sol.qr[0], yy = sol.qr[1], zz = sol.qr[2];
+    const double xy = sol.qr[3], yz = sol.qr[4], zx = sol.qr[5];
+    const double ecef[] = {xx, xy, zx, xy, yy, yz, zx, yz, zz};
+    for (double value : ecef) if (!std::isfinite(value)) return false;
+    if (!std::isfinite(pos[0]) || !std::isfinite(pos[1]) ||
+        xx < 0 || yy < 0 || zz < 0 || xx + yy + zz == 0 ||
+        xy * xy > xx * yy || yz * yz > yy * zz || zx * zx > zz * xx) return false;
+    // The full determinant matters even when all two-axis minors are valid.
+    const double positive = xx * yy * zz + 2 * xy * yz * zx;
+    const double negative = xx * yz * yz + yy * zx * zx + zz * xy * xy;
+    if (negative - positive > 1e-12 * (std::abs(positive) + negative)) return false;
+
+    double enu[9]{};
+    covenu(pos, ecef, enu);
+    const double horizontal = enu[0] + enu[4];
+    if (!std::isfinite(horizontal) || !std::isfinite(enu[8]) || horizontal < 0 || enu[8] < 0) return false;
+    h = std::sqrt(horizontal);
+    v = std::sqrt(enu[8]);
+    return true;
+}
+
 static void update_result_from_server(RtklibEngineHandle *engine, NativeResult *result) {
     sol_t sol{};
     ssat_t satellite_status[MAXSAT]{};
@@ -843,14 +865,14 @@ static void update_result_from_server(RtklibEngineHandle *engine, NativeResult *
     double pos[3] = {0.0, 0.0, 0.0};
     ecef2pos(sol.rr, pos);
     result->fix_class = fix_class_for(sol.stat);
-    result->timestamp_millis = long_to_string(solution_time_millis(&sol));
-    if (mock_generation > 0 && mock_epoch > 0 && mock_time_millis(sol.time) > 0) {
-        const auto utc = mock_time_millis(gpst2utc(sol.time));
-        if (utc > 0) {
-            result->mock_generation = long_to_string(mock_generation);
-            result->mock_rover_epoch = long_to_string(mock_epoch);
-            result->mock_solution_utc = long_to_string(utc);
-        }
+    const auto utc = solution_time_millis(&sol);
+    const auto gpst = mock_time_millis(sol.time);
+    result->timestamp_millis = long_to_string(utc);
+    result->gpst_millis = gpst > 0 ? long_to_string(gpst) : "";
+    if (mock_generation > 0 && mock_epoch > 0 && utc > 0) {
+        result->mock_generation = long_to_string(mock_generation);
+        result->mock_rover_epoch = long_to_string(mock_epoch);
+        result->mock_solution_utc = result->timestamp_millis;
     }
     result->lat_deg = double_to_string(pos[0] * R2D);
     result->lon_deg = double_to_string(pos[1] * R2D);
@@ -883,12 +905,10 @@ static void update_result_from_server(RtklibEngineHandle *engine, NativeResult *
     // Both callers start from latest; covariance is optional and belongs to this solution.
     result->h_acc_m.clear();
     result->v_acc_m.clear();
-    const double qx = sol.qr[0], qy = sol.qr[1], qz = sol.qr[2];
-    if (std::isfinite(qx) && qx > 0.0 && std::isfinite(qy) && qy > 0.0) {
-        result->h_acc_m = double_to_string(std::sqrt(qx + qy));
-    }
-    if (std::isfinite(qz) && qz > 0.0) {
-        result->v_acc_m = double_to_string(std::sqrt(qz));
+    double h = 0, v = 0;
+    if (local_accuracy(sol, pos, h, v)) {
+        result->h_acc_m = double_to_string(h);
+        result->v_acc_m = double_to_string(v);
     }
 }
 
@@ -972,6 +992,7 @@ static jobjectArray to_java_result(JNIEnv *env, const RtklibEngineHandle *engine
         result.mock_generation,
         result.mock_rover_epoch,
         result.mock_solution_utc,
+        result.gpst_millis,
     };
     ScopedLocalRef<jclass> string_class(env, env->FindClass("java/lang/String"));
     if (!jni_allocation_ok(env, string_class.get())) return nullptr;

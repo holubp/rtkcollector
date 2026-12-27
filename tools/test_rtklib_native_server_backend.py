@@ -37,6 +37,6 @@ def test_native_bridge_reports_unix_epoch_solution_millis():
         bridge.index("static long long solution_time_millis"):
         bridge.index("static int rover_format_for")
     ]
-    assert "sol->time.time" in solution_time
+    assert "mock_time_millis(gpst2utc(sol->time))" in solution_time
     assert "time2gpst" not in solution_time
     assert "week * 604800.0" not in solution_time

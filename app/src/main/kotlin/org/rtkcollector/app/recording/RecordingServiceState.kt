@@ -121,6 +121,8 @@ data class RecordingServiceState(
     val rtklibDecodedCorrectionMessages: Long = 0,
     val rtklibOutputNmeaLines: Long = 0,
     val rtklibOutputPosLines: Long = 0,
+    val solutionSavingFailed: Boolean = false,
+    val failedSolutionFiles: List<String> = emptyList(),
     val ggaFixQuality: Int? = null,
     val bestnavPositionType: String? = null,
     val pppStatus: String? = null,
@@ -264,7 +266,7 @@ internal fun RecordingServiceState.withSelectedSolution(
     )
 
 internal fun recordingNotificationText(state: RecordingServiceState): String =
-    recordingNotificationText(
+    if (state.running && state.solutionSavingFailed) NO_POSITIONS_SAVING_MESSAGE else recordingNotificationText(
         running = state.running,
         receiverRxBytes = state.receiverRxBytes,
         correctionInputBytes = state.correctionInputBytes,

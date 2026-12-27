@@ -8,6 +8,13 @@ import org.rtkcollector.core.solution.SolutionCandidate
 import org.rtkcollector.core.solution.SolutionEngine
 
 class RecordingServiceStateTest {
+    @Test fun `saving failure remains visible even when receiver and corrections flow`() {
+        val running = RecordingServiceState(running = true, receiverRxBytes = 512, correctionInputBytes = 1024)
+        val failed = running.copy(solutionSavingFailed = true)
+        assertEquals("Recording failed: no positions are being saved", recordingNotificationText(failed))
+        assertEquals("Recording inactive", recordingNotificationText(failed.copy(running = false)))
+    }
+
     @Test fun `additional cleanup error cannot downgrade fatal recording failure`() {
         val fatal = RecordingServiceState(lastError = "raw failed", errorCategory = RecordingErrorCategory.STORAGE,
             errorSeverity = RecordingErrorSeverity.FATAL)

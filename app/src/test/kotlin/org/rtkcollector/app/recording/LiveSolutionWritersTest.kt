@@ -70,7 +70,7 @@ class LiveSolutionWritersTest {
             assertFalse(writers.offer(POS, "x".repeat(262_144)), "one record with separator exceeds the bound")
             writers.beginFinish()
             assertTrue(nmeaClosed.await(3, TimeUnit.SECONDS))
-            assertEquals(setOf(POS), writers.awaitFinish(0).pending)
+            assertEquals(setOf(POS), writers.awaitFinish(3_000).pending)
             assertEquals(1L, posClosed.count)
         } finally {
             release.countDown()

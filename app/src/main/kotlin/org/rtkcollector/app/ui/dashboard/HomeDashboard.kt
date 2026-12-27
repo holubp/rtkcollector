@@ -569,6 +569,7 @@ private fun CompactDashboard(
         )
         DashboardAlerts(
             displayedError = displayedError,
+            savingWarning = state.solutionSavingWarning(),
             recordingReliabilityWarning = recordingReliabilityWarning,
             loggingAdvisory = loggingAdvisory,
             alarmContent = alarmContent,
@@ -689,6 +690,7 @@ private fun RailDashboard(
             mockRecoveryContent()
             DashboardAlerts(
                 displayedError = displayedError,
+                savingWarning = state.solutionSavingWarning(),
                 recordingReliabilityWarning = recordingReliabilityWarning,
                 loggingAdvisory = loggingAdvisory,
                 alarmContent = alarmContent,
@@ -714,9 +716,16 @@ private fun RailDashboard(
     }
 }
 
+private fun DashboardState.solutionSavingWarning(): String? = when {
+    solutionSavingFailed -> org.rtkcollector.app.recording.NO_POSITIONS_SAVING_MESSAGE
+    failedSolutionFiles.isNotEmpty() -> "Not saving: " + failedSolutionFiles.joinToString()
+    else -> null
+}
+
 @Composable
 private fun DashboardAlerts(
     displayedError: DashboardErrorSnapshot?,
+    savingWarning: String?,
     recordingReliabilityWarning: String?,
     loggingAdvisory: String?,
     alarmContent: (@Composable () -> Unit)?,
@@ -725,11 +734,21 @@ private fun DashboardAlerts(
     onCopyError: () -> Unit,
 ) {
     val warning = recordingReliabilityWarning?.takeIf { it.isNotBlank() }
-    if (displayedError == null && warning == null && loggingAdvisory == null && alarmContent == null) return
+    if (displayedError == null && savingWarning == null && warning == null && loggingAdvisory == null && alarmContent == null) return
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         alarmContent?.invoke()
         ErrorStrip(snapshot = displayedError, onCopy = onCopyError)
+        savingWarning?.let { text ->
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            ) {
+                Text(text, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.labelMedium)
+            }
+        }
         warning?.let { RecordingReliabilityWarningStrip(text = it, onOpenBatterySettings = onOpenBatterySettings) }
         loggingAdvisory?.let { text ->
             Surface(color = MaterialTheme.colorScheme.tertiaryContainer,

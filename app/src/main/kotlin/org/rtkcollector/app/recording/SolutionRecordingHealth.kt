@@ -2,6 +2,8 @@ package org.rtkcollector.app.recording
 
 import org.rtkcollector.core.session.SessionArtifactFile
 
+internal const val NO_POSITIONS_SAVING_MESSAGE = "Recording failed: no positions are being saved"
+
 internal data class SolutionPath(
     val file: SessionArtifactFile,
     val writerUsable: Boolean,

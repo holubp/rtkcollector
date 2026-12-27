@@ -108,6 +108,7 @@ import org.rtkcollector.core.quality.SatelliteSignalObservation
 import org.rtkcollector.core.rtklib.RtklibConfig
 import org.rtkcollector.core.rtklib.RtklibBackendFactory
 import org.rtkcollector.core.rtklib.RtklibEngineSnapshot
+import org.rtkcollector.core.rtklib.RtklibEngineState
 import org.rtkcollector.core.rtklib.RtklibNativeBridge
 import org.rtkcollector.core.rtklib.RtklibOutputWriters
 import org.rtkcollector.core.rtklib.RtklibPreset
@@ -354,6 +355,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     @Volatile private var reconnectTransport: AndroidUsbSerialTransport? = null
     private var writers: RecordingSessionWriters? = null
     @Volatile private var liveSolutionWriters: LiveSolutionWriters? = null
+    @Volatile private var solutionRecordingHealth: SolutionRecordingHealth? = null
     private var writerLease: SessionWriterLease? = null
     private var advisoryFanout: AsyncAdvisoryFanout? = null
     private var activeSessionMetadata: SessionMetadata? = null
@@ -1112,6 +1114,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         recordingHealthMonitor.reset(SystemClock.elapsedRealtime())
         state = state.copy(
             lifecycle = RecordingLifecycleState.STARTING,
+            solutionSavingFailed = false,
+            failedSolutionFiles = emptyList(),
             errorCategory = RecordingErrorCategory.NONE,
             errorSeverity = RecordingErrorSeverity.NONE,
             lastError = null,
@@ -1436,6 +1440,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         onAllClosed = outputLease::close,
                     )
                     sessionWriters.claimSolutionStreams(selected)
+                    solutionRecordingHealth = SolutionRecordingHealth(solutionOnly = false)
                     liveSolutionWriters = solutions
                 } catch (failure: Throwable) {
                     outputLease.close()
@@ -3559,12 +3564,16 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     message = { closeReport.userMessage ?: "Session writer close failed." },
                 )
             }
-            val outcome = finalization.outcome
+            val outcome = if (finalization.outcome == "FINALIZED" && state.solutionSavingFailed)
+                "EVIDENCE_INCOMPLETE" else finalization.outcome
             if (outcome == "EVIDENCE_INCOMPLETE") {
                 recordRuntimeDiagnostic(DiagnosticCategory.SERVICE, "DEGRADED", {
-                    if (finalization.pendingSolutions.isEmpty()) "Essential evidence is incomplete; recording streams finalized independently."
-                    else "Raw close finished; still finalizing " +
-                        finalization.pendingSolutions.joinToString { it.fileName } + "."
+                    when {
+                        finalization.pendingSolutions.isNotEmpty() -> "Healthy streams closed; still finalizing " +
+                            finalization.pendingSolutions.joinToString { it.fileName } + "."
+                        state.solutionSavingFailed -> NO_POSITIONS_SAVING_MESSAGE
+                        else -> "Essential evidence is incomplete; recording streams finalized independently."
+                    }
                 })
             }
             runCatching {
@@ -3594,6 +3603,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         writerLease?.close()
         writerLease = null
         liveSolutionWriters = null
+        solutionRecordingHealth = null
         activeSessionLocation?.let { location ->
             ActiveRecordingSessionRegistry.deactivate(location)
             if (storage != ExportStorage.FULL) CompactSessionExports.schedule(location, storage)
@@ -3681,6 +3691,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             rtklibDecodedCorrectionMessages = 0,
             rtklibOutputNmeaLines = 0,
             rtklibOutputPosLines = 0,
+            solutionSavingFailed = false,
+            failedSolutionFiles = emptyList(),
             ubloxFrequency = "Frequency RAWX/SFRBX/TM2/NAV-PVT/NAV-SAT/NAV-DOP/GGA -/-/-/-/-/-/- Hz",
         ).clearBestSolutionFields(
             ubloxFrequency = "Frequency RAWX/SFRBX/TM2/NAV-PVT/NAV-SAT/NAV-DOP/GGA -/-/-/-/-/-/- Hz",
@@ -4153,7 +4165,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
             state = state.withCasterUploadSnapshot(snapshot)
         }
-        rtklibWorker?.snapshot()?.let { snapshot ->
+        val rtklib = rtklibWorker?.snapshot()
+        val outputs = liveSolutionWriters?.health().orEmpty()
+        updateSolutionSavingHealth(outputs, rtklib?.state)
+        rtklib?.let { snapshot ->
             if (running.get()) {
                 if (snapshot.state == org.rtkcollector.core.rtklib.RtklibEngineState.FAILED)
                     raiseAlarm(RecordingAlarmEvidence.RTKLIB, "RTKLIB processing interrupted; receiver recording continues.")
@@ -4177,7 +4192,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     },
                 )
             }
-            val outputs = liveSolutionWriters?.health().orEmpty()
             state = state.copy(
                 rtklibState = snapshot.state.name,
                 rtklibLastError = snapshot.lastError ?: state.rtklibLastError,
@@ -4203,6 +4217,40 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             applyTickStateDelta(BestSolutionTickLogic.compute(solutionCandidates.values, now, screenSolutionPolicy), now)
         }
         sendDashboard(state, epoch)
+    }
+
+    private fun updateSolutionSavingHealth(outputs: Map<SessionArtifactFile, SolutionWriterHealth>, rtklibState: RtklibEngineState?) {
+        if (!running.get() || state.lifecycle != RecordingLifecycleState.RECORDING) return
+        val health = solutionRecordingHealth ?: return
+        val paths = outputs.mapNotNull { (file, writer) ->
+            when (file) {
+                SessionArtifactFile.RTKLIB_SOLUTION_POS, SessionArtifactFile.RTKLIB_SOLUTION_NMEA ->
+                    SolutionPath(file, writer.usable, rtklibState != null &&
+                        rtklibState != RtklibEngineState.FAILED && rtklibState != RtklibEngineState.STOPPED)
+                SessionArtifactFile.RECEIVER_SOLUTION_NMEA, SessionArtifactFile.RECEIVER_SOLUTION_JSONL,
+                SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL -> SolutionPath(file, writer.usable, true)
+                else -> null
+            }
+        }
+        val assessment = health.observe(paths)
+        val failedFiles = assessment.failedFiles.map { it.fileName }
+        if (state.failedSolutionFiles == failedFiles && state.solutionSavingFailed == assessment.recordingFailed) return
+        val generation = synchronized(runtimeLock) {
+            if (health !== solutionRecordingHealth || !running.get() ||
+                state.lifecycle != RecordingLifecycleState.RECORDING) return
+            state = state.copy(
+                solutionSavingFailed = assessment.recordingFailed,
+                failedSolutionFiles = failedFiles,
+            )
+            if (assessment.newFailure) sessionDiagnostics?.record("solution-saving-failed", NO_POSITIONS_SAVING_MESSAGE,
+                critical = true, fields = mapOf("artifacts" to failedFiles.joinToString()))
+            alarmGeneration
+        }
+        if (assessment.newFailure) {
+            alarmController?.post(AlarmCommand.CauseRaised(generation, RecordingAlarmEvidence.SOLUTION_SAVING,
+                NO_POSITIONS_SAVING_MESSAGE, SystemClock.elapsedRealtime()))
+            if (health === solutionRecordingHealth) updateForegroundNotification(force = true)
+        }
     }
 
     private data class DashboardPublication(
@@ -4371,6 +4419,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 putExtra(EXTRA_STATE_BASELINE, state.baseline)
                 putExtra(EXTRA_STATE_RTCM_FRAMES, state.rtcmFrames)
                 putExtra(EXTRA_STATE_ERROR, state.lastError)
+                putExtra(EXTRA_STATE_SOLUTION_SAVING_FAILED, state.solutionSavingFailed)
+                putExtra(EXTRA_STATE_FAILED_SOLUTION_FILES, state.failedSolutionFiles.toTypedArray())
                 putExtra(EXTRA_STATE_LIFECYCLE, state.lifecycle.name)
                 putExtra(EXTRA_STATE_ERROR_CATEGORY, state.errorCategory.name)
                 putExtra(EXTRA_STATE_ERROR_SEVERITY, state.errorSeverity.name)
@@ -5483,6 +5533,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         const val EXTRA_STATE_BASELINE = "baseline"
         const val EXTRA_STATE_RTCM_FRAMES = "rtcmFrames"
         const val EXTRA_STATE_ERROR = "lastError"
+        const val EXTRA_STATE_SOLUTION_SAVING_FAILED = "solutionSavingFailed"
+        const val EXTRA_STATE_FAILED_SOLUTION_FILES = "failedSolutionFiles"
         const val EXTRA_STATE_LIFECYCLE = "lifecycle"
         const val EXTRA_STATE_ERROR_CATEGORY = "errorCategory"
         const val EXTRA_STATE_ERROR_SEVERITY = "errorSeverity"

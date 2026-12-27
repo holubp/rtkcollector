@@ -37,6 +37,8 @@ data class DashboardState(
     val correctionTransport: NtripTransportMode? = null,
     val uploadTransport: NtripTransportMode? = null,
     val receiverBusy: Boolean = isRecording,
+    val solutionSavingFailed: Boolean = false,
+    val failedSolutionFiles: List<String> = emptyList(),
 ) {
     fun withCurrentMockStatus(status: MockGpsStatus, setup: SetupBridgeState?): DashboardState {
         val running = setup

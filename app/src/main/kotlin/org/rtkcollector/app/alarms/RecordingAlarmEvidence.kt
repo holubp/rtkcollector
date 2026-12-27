@@ -14,6 +14,7 @@ object RecordingAlarmEvidence {
     val CORRECTIONS = AlarmCauseKey(AlarmCategory.RECORDING_INTERRUPTED, "corrections", "unavailable")
     val UPLOAD = AlarmCauseKey(AlarmCategory.RECORDING_INTERRUPTED, "upload", "unavailable")
     val RTKLIB = AlarmCauseKey(AlarmCategory.RECORDING_INTERRUPTED, "processing", "unavailable")
+    val SOLUTION_SAVING = AlarmCauseKey(AlarmCategory.RECORDING_INTERRUPTED, "positions", "not-saved")
     val STORAGE = AlarmCauseKey(AlarmCategory.RECORDING_INTERRUPTED, "storage", "write-failed")
     val SERVICE = AlarmCauseKey(AlarmCategory.RECORDING_INTERRUPTED, "recording", "unexpected-stop")
     val PROTOCOL = AlarmCauseKey(AlarmCategory.RECORDING_INTERRUPTED, "receiver protocol", "unavailable")

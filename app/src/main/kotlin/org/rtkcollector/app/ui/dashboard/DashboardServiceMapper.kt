@@ -181,6 +181,9 @@ fun dashboardStateFromRecordingIntent(intent: Intent): DashboardState {
             errorSeverity = errorSeverity,
         ).copy(
             receiverBusy = receiverBusy,
+            solutionSavingFailed = intent.getBooleanExtra(RecordingForegroundService.EXTRA_STATE_SOLUTION_SAVING_FAILED, false),
+            failedSolutionFiles = intent.getStringArrayExtra(RecordingForegroundService.EXTRA_STATE_FAILED_SOLUTION_FILES)
+                .orEmpty().toList(),
             correctionTransport = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_NTRIP_TRANSPORT_MODE)
                 ?.let { runCatching { NtripTransportMode.valueOf(it) }.getOrNull() },
             uploadTransport = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_UPLOAD_TRANSPORT_MODE)

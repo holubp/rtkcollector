@@ -110,6 +110,19 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
         self.assertIn(":app:compileSideloadDebugKotlin", workflow)
         self.assertIn("--metadata \"$RUNNER_TEMP/rtklib-ex-snapshot.json\"", workflow)
 
+    def test_missing_empty_or_skipped_reports_cannot_qualify(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with self.assertRaises(gate.GateError):
+                gate.require_test_results(root)
+            report = root / "TEST-example.xml"
+            for body in ("", "<testcase><skipped/></testcase>", "<testcase><error/></testcase>"):
+                report.write_text(f'<testsuite tests="1">{body}</testsuite>')
+                with self.assertRaises(gate.GateError):
+                    gate.require_test_results(root)
+            report.write_text('<testsuite tests="1"><testcase/></testsuite>')
+            self.assertEqual(gate.require_test_results(root), 1)
+
     def test_auto_mode_detects_termux(self) -> None:
         environment = {
             "PREFIX": "/data/data/com.termux/files/usr",

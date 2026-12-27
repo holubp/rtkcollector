@@ -4,7 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Stage v1.0-RC17, RC18 or RC19 from its own tag or v1.0 from main; older RC tags attach a debug APK
+        description: Existing v1.0-RC1..19 source tag, or v1.0 to stage main
+        required: true
+        type: string
+      expected_sha:
+        description: Reviewed 40-character source commit (peeled tag or main)
         required: true
         type: string
 
@@ -29,20 +33,19 @@ jobs:
         id: selection
         shell: bash
         run: |
-          if [[ "$RELEASE_TAG" == v1.0-RC17 || "$RELEASE_TAG" == v1.0-RC18 || "$RELEASE_TAG" == v1.0-RC19 ]]; then
-            test "$GITHUB_REF" = "refs/tags/$RELEASE_TAG"
-            echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-            echo "variant=release" >> "$GITHUB_OUTPUT"
-          elif [[ "$RELEASE_TAG" == v1.0 && "$GITHUB_REF" == refs/heads/main ]]; then
-            echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-            echo "variant=release" >> "$GITHUB_OUTPUT"
-          elif [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+-RC[0-9]+$ ]]; then
-            echo "ref=refs/tags/$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-            echo "variant=debug" >> "$GITHUB_OUTPUT"
-          else
-            echo "Specify an existing RC tag, or dispatch v1.0 from main for staging." >&2
-            exit 1
-          fi
+          test "$GITHUB_REF" = refs/heads/main
+          case "$RELEASE_TAG" in
+            v1.0)
+              echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+              echo "variant=release" >> "$GITHUB_OUTPUT" ;;
+            v1.0-RC17|v1.0-RC18|v1.0-RC19)
+              echo "ref=refs/tags/$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+              echo "variant=release" >> "$GITHUB_OUTPUT" ;;
+            v1.0-RC[1-9]|v1.0-RC1[0-6])
+              echo "ref=refs/tags/$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+              echo "variant=debug" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Unsupported release tag" >&2; exit 1 ;;
+          esac
 
       - name: Check out selected source
         uses: actions/checkout@v4
@@ -53,9 +56,12 @@ jobs:
 
       - name: Resolve immutable candidate
         id: source
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
         shell: bash
         run: |
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          echo "sha=$EXPECTED_SHA" >> "$GITHUB_OUTPUT"
 
   qualify:
     needs: select
@@ -63,11 +69,12 @@ jobs:
     with:
       source_sha: ${{ needs.select.outputs.sha }}
 
-  build-and-attach:
+  package:
     needs: [select, qualify]
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    outputs:
+      digest: ${{ steps.transfer.outputs.digest }}
+      artifact_id: ${{ steps.candidate.outputs.artifact-id }}
     env:
       RELEASE_TAG: ${{ inputs.tag }}
     steps:
@@ -84,28 +91,11 @@ jobs:
           QUALIFIED_SHA: ${{ needs.qualify.outputs.qualified_sha }}
         run: |
           test "$(git rev-parse HEAD)" = "$QUALIFIED_SHA"
-          if [[ "${{ needs.select.outputs.variant }}" == release ]]; then
+          if [[ "$RELEASE_TAG" == v1.0 ]]; then
             test "$QUALIFIED_SHA" = "$GITHUB_SHA"
-          fi
-          if [[ "$RELEASE_TAG" != v1.0 ]]; then
+          else
             test "$QUALIFIED_SHA" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
           fi
-
-      - name: Check out reviewed signing tooling
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          path: .release-tooling
-          sparse-checkout: |
-            tools/sign_sideload_apk.py
-            tools/test_sign_sideload_apk.py
-            .github/workflows/release-debug-apk.yml
-            .github/workflows/android.yml
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-
-      - name: Test signing tooling
-        run: python3 -m unittest discover -s .release-tooling/tools -p test_sign_sideload_apk.py -v
 
       - name: Set up JDK 21
         uses: actions/setup-java@v5
@@ -136,8 +126,11 @@ jobs:
           APK=app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk
           ANALYZER="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
           test "$("$ANALYZER" manifest application-id "$APK")" = org.rtkcollector.app
-          EXPECTED_VERSION_CODE=19
-          if [[ "$RELEASE_TAG" == v1.0-RC19 ]]; then EXPECTED_VERSION_CODE=20; fi
+          case "$RELEASE_TAG" in
+            v1.0-RC17|v1.0-RC18) EXPECTED_VERSION_CODE=19 ;;
+            v1.0-RC19|v1.0) EXPECTED_VERSION_CODE=20 ;;
+            *) exit 1 ;;
+          esac
           test "$("$ANALYZER" manifest version-code "$APK")" = "$EXPECTED_VERSION_CODE"
           test "$("$ANALYZER" manifest version-name "$APK")" = 1.0
           test "$("$ANALYZER" manifest debuggable "$APK")" = false
@@ -145,6 +138,95 @@ jobs:
           for abi in armeabi-v7a arm64-v8a; do
             unzip -p "$APK" "lib/$abi/librtkcollector_rtklib.so" | wc -c | grep -Eq '^[[:space:]]*[1-9][0-9]*$'
           done
+
+      - name: Prepare unsigned handoff
+        id: transfer
+        shell: bash
+        run: |
+          mkdir -p handoff
+          INPUT=app/build/outputs/apk/sideload/debug/app-sideload-debug.apk
+          if [[ "${{ needs.select.outputs.variant }}" == release ]]; then
+            INPUT=app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk
+          fi
+          cp "$INPUT" handoff/source.apk
+          echo "digest=$(sha256sum handoff/source.apk | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Include exact native source and license for 1.0
+        if: needs.select.outputs.variant == 'release'
+        shell: bash
+        run: |
+          UPSTREAM=third_party/rtklib-ex/upstream
+          REV="$(python3 -c 'import json; print(json.load(open("third_party/rtklib-ex/snapshot.json"))["resolvedCommit"])')"
+          test "$(git -C "$UPSTREAM" rev-parse HEAD)" = "$REV"
+          git -C "$UPSTREAM" archive --format=tar.gz --prefix=upstream/ "$REV" src license.txt > handoff/rtklib-ex-source.tar.gz
+          git -C "$UPSTREAM" show "$REV:license.txt" > handoff/rtklib-ex-license.txt
+
+      - uses: actions/upload-artifact@v4
+        id: candidate
+        with:
+          name: candidate-${{ github.run_attempt }}
+          path: handoff/
+          retention-days: 1
+          if-no-files-found: error
+
+  sign-and-stage:
+    needs: [select, qualify, package]
+    runs-on: ubuntu-latest
+    environment: sideload-signing
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      SOURCE_SHA: ${{ needs.select.outputs.sha }}
+    steps:
+      - name: Check out reviewed signing tooling
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tooling
+          sparse-checkout: |
+            tools/sign_sideload_apk.py
+            tools/test_sign_sideload_apk.py
+            .github/workflows/release-debug-apk.yml
+            .github/workflows/android.yml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Test signing tooling
+        run: python3 -m unittest discover -s .release-tooling/tools -p test_sign_sideload_apk.py -v
+
+      - name: Install signing tools
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0" >/dev/null'
+
+      - name: Require immutable artifact ID
+        env:
+          ARTIFACT_ID: ${{ needs.package.outputs.artifact_id }}
+        shell: bash
+        run: '[[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]'
+
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact_id }}
+          merge-multiple: true
+          path: handoff
+
+      - name: Verify source and artifact before signing
+        env:
+          DIGEST: ${{ needs.package.outputs.digest }}
+          QUALIFIED_SHA: ${{ needs.qualify.outputs.qualified_sha }}
+        shell: bash
+        run: |
+          test "$QUALIFIED_SHA" = "$SOURCE_SHA"
+          test "$(git -C .release-tooling rev-parse HEAD)" = "$GITHUB_SHA"
+          if [[ "$RELEASE_TAG" != v1.0 ]]; then
+            git -C .release-tooling fetch --no-tags origin "refs/tags/$RELEASE_TAG"
+            test "$(git -C .release-tooling rev-parse 'FETCH_HEAD^{commit}')" = "$SOURCE_SHA"
+          fi
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  handoff/source.apk\n' "$DIGEST" | sha256sum --check
+          mkdir -p release-assets
+          if [[ "${{ needs.select.outputs.variant }}" == release ]]; then
+            cp handoff/rtklib-ex-source.tar.gz handoff/rtklib-ex-license.txt release-assets/
+            (cd release-assets && sha256sum rtklib-ex-source.tar.gz rtklib-ex-license.txt > rtklib-ex.sha256)
+          fi
 
       - name: Sign APK with stable sideload identity
         env:
@@ -155,20 +237,14 @@ jobs:
           SIDELOAD_CERT_SHA256: ${{ vars.SIDELOAD_CERT_SHA256 }}
         shell: bash
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0" >/dev/null
-          mkdir -p release-assets
           ASSET="rtkcollector-${RELEASE_TAG}-sideload-${{ needs.select.outputs.variant }}.apk"
-          INPUT=app/build/outputs/apk/sideload/debug/app-sideload-debug.apk
-          if [[ "${{ needs.select.outputs.variant }}" == release ]]; then
-            INPUT=app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk
-          fi
           python3 .release-tooling/tools/sign_sideload_apk.py \
-            "$INPUT" \
+            "handoff/source.apk" \
             "release-assets/$ASSET" \
             --apksigner "$ANDROID_HOME/build-tools/36.0.0/apksigner" \
             | tee "release-assets/$ASSET.signing.txt"
           printf 'Source commit: %s\nSigning tooling commit: %s\n' \
-            "$(git rev-parse HEAD)" "$(git -C .release-tooling rev-parse HEAD)" \
+            "$SOURCE_SHA" "$(git -C .release-tooling rev-parse HEAD)" \
             >> "release-assets/$ASSET.signing.txt"
 
       - name: Stage checksum
@@ -180,18 +256,6 @@ jobs:
             sha256sum "$ASSET" | tee "$ASSET.sha256"
           )
 
-      - name: Include exact native source and license for 1.0
-        if: needs.select.outputs.variant == 'release'
-        shell: bash
-        run: |
-          UPSTREAM=third_party/rtklib-ex/upstream
-          REV="$(python3 -c 'import json; print(json.load(open("third_party/rtklib-ex/snapshot.json"))["resolvedCommit"])')"
-          test "$(git -C "$UPSTREAM" rev-parse HEAD)" = "$REV"
-          git -C "$UPSTREAM" archive --format=tar.gz --prefix=upstream/ "$REV" src license.txt > release-assets/rtklib-ex-source.tar.gz
-          git -C "$UPSTREAM" show "$REV:license.txt" > release-assets/rtklib-ex-license.txt
-          cd release-assets
-          sha256sum rtklib-ex-source.tar.gz rtklib-ex-license.txt > rtklib-ex.sha256
-
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -199,11 +263,28 @@ jobs:
           path: release-assets/
           if-no-files-found: error
 
+  attach:
+    needs: [select, sign-and-stage]
+    if: needs.select.outputs.variant == 'debug'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      SOURCE_SHA: ${{ needs.select.outputs.sha }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rtkcollector-${{ inputs.tag }}-sideload-debug
+          path: release-assets
       - name: Attach APK to prerelease
         if: needs.select.outputs.variant == 'debug'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
+          git init -q
+          git fetch --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "refs/tags/$RELEASE_TAG"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$SOURCE_SHA"
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease --jq '.isPrerelease' | grep -qx true
           gh release upload "$RELEASE_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber

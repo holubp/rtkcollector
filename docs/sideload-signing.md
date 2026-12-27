@@ -9,7 +9,7 @@ certificates and therefore could not update one another.
 ## Release Contract
 
 The GitHub sideload APK workflow signs older RC debug builds and stages
-non-debuggable RC17, RC18 and 1.0 builds with the same dedicated persistent sideload
+non-debuggable RC17, RC18, RC19 and 1.0 builds with the same dedicated persistent sideload
 key. Signing a debug build does **not** turn it into a production/Play build.
 The workflow has no fallback to ephemeral debug signing.
 It verifies the resulting signature against a pinned public SHA-256 fingerprint
@@ -65,8 +65,14 @@ password for the store and private key. Back up the keystore and recovery
 information independently; verify the backup can be opened with `keytool`.
 Do not send keystores or passwords in chat.
 
-Configure these repository Actions secrets at **Settings > Secrets and
-variables > Actions**, or using `gh secret set` with standard input:
+Use a [GitHub environment](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+named `sideload-signing` with deployment restricted to the **branch** `main`
+and no tags. Set the following as environment secrets from your independent
+backup. Do not rely on an automatically created, unrestricted environment.
+Before publication confirm the environment settings and retire any equivalent
+repository secrets after verifying the backup and migration. Old tags retain
+their original workflow code; never dispatch those workflows. Environment
+isolation is not established while repository-wide copies remain accessible.
 
 | Name | Value |
 | --- | --- |
@@ -90,7 +96,11 @@ signing must therefore remain on ephemeral CI runners, never cached or uploaded.
    tagging. The current workflow resolves the tag once and runs the same
    full CI on that SHA without signing secrets. Only the qualified commit
    may proceed to the signing job; a changed tag or missing result blocks it.
-2. Dispatch `release-debug-apk.yml` for the approved existing prerelease tag.
+2. Once this workflow is integrated, dispatch it **from main** with the
+   existing tag and expected 40-character peeled source commit. The read-only
+   package runner transfers the APK by SHA-256 to a separate signing runner.
+   Verify the dispatch and source commits independently. Unknown tags fail;
+   authorizing a new RC requires an explicit variant and version-code check.
 3. Require a successful signing/verification step before release upload.
 4. Download the APK, `.sha256` and `.signing.txt` assets independently.
 5. Run `sha256sum -c <apk>.sha256` and Android SDK
@@ -104,26 +114,23 @@ signing must therefore remain on ephemeral CI runners, never cached or uploaded.
 ## Field-test RC18 before GitHub 1.0
 
 After checking Android CI on the release branch and specification CI on
-the immutable candidate tag, run twice:
-`gh workflow run release-debug-apk.yml --ref v1.0-RC18 -f tag=v1.0-RC18`.
-This stages release assets only. Verify each as above, including both
-receipt commits against the tag's commit. Publish one verified set of six
-files as a GitHub **prerelease**, not as latest. See the
-[device checklist](releases/1.0-RC18.md). Keep the selected APK and its
+the immutable candidate tag, run twice with its reviewed full commit:
+`gh workflow run release-debug-apk.yml --ref main -f tag=v1.0-RC18 -f expected_sha=REVIEWED_SHA`.
+This stages release assets only. Confirm the source receipt matches the
+peeled tag and the tooling receipt matches the approved main commit.
+Publish one verified set of six files as a GitHub **prerelease**, not as latest.
+See the [device checklist](releases/1.0-RC18.md). Keep the selected APK and its
 SHA-256 for promotion. Do not tag 1.0 or upload to Play during this step.
 
 ## Stage and publish GitHub 1.0
 
-For an accepted RC18, integrate the **exact** tested commit in step 1,
-reuse its two verified runs instead of restaging in steps 2-3, and complete
-the device checks in step 3. In step 4, use the tested APK bytes with the
-stable filename and adjust the checksum filename accordingly. If code or
+Use only a qualified commit carrying the current workflow. If code or
 build inputs change, stage and test a new candidate before publication.
 
-1. Integrate the reviewed candidate into `main` and wait for Android and
+1. Require green CI on the candidate before integrating into `main`. Recheck Android and
    specification CI at the exact final commit. Confirm that the independent
    signing-key backup remains accessible and that `v1.0` is unused.
-2. Dispatch `gh workflow run release-debug-apk.yml --ref main -f tag=v1.0`.
+2. Dispatch `gh workflow run release-debug-apk.yml --ref main -f tag=v1.0 -f expected_sha=REVIEWED_SHA`.
    Here `v1.0` is a staging request, **not** an existing tag. The workflow
    checks out the dispatch SHA, builds `:app:assembleSideloadRelease`, checks
    the package, version, debug flag and both native ABIs, and stages the APK,
@@ -131,7 +138,7 @@ build inputs change, stage and test a new candidate before publication.
 3. Compare both receipt commits with the approved SHA. Repeat on the same
    commit and verify both signatures and checksums as above. Independently
    check the signed APK using `apkanalyzer manifest` (application-id
-   `org.rtkcollector.app`, version-name `1.0`, version-code `19`, debuggable
+   `org.rtkcollector.app`, version-name `1.0`, version-code `20`, debuggable
    `false`). Test the exact publication APK over a backed-up matching-key
    RC17 installation and on a clean device. Check retained settings and
    recordings, USB record/reconnect/stop, NTRIP, export and RTKLIB replay.

@@ -26,27 +26,31 @@ echo "Checking pending diff formatting..."
 git diff --check
 git diff --cached --check
 
-echo "Checking the Android test-compilation gate itself..."
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ROOT/tools${PYTHONPATH:+:$PYTHONPATH}" \
-    python3 -m unittest discover \
-    -s tools \
-    -p 'test_check_android_test_compilation.py' \
-    -v
-
 echo "Checking formal specification consistency..."
 python3 tools/check_spec_requirements.py docs/specification
 
-echo "Checking stable sideload signing..."
-python3 -m unittest discover -s tools -p 'test_sign_sideload_apk.py' -v
+# unittest discovery alone exits successfully for an empty selection.
+python3 -B - <<'PY'
+from pathlib import Path
+import unittest
 
-echo "Checking bundled alarm sounds..."
-python3 -m unittest discover -s tools -p 'test_generate_alarm_sounds.py' -v
-
-echo "Checking recording alarm foreground declarations..."
-python3 -m unittest discover -s tools -p 'test_alarm_manifest.py' -v
-
-echo "Checking specification assurance tooling..."
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$ROOT/tools${PYTHONPATH:+:$PYTHONPATH}" \
-    python3 -m unittest discover -s tools -p 'test_spec*.py' -v
+required = {
+    "test_check_android_test_compilation.py", "test_sign_sideload_apk.py",
+    "test_generate_alarm_sounds.py", "test_alarm_manifest.py",
+    "test_spec_assurance.py", "test_spec_check.py", "test_spec_review_handoff.py",
+    "test_spec_semantic_ledger.py", "test_spec_supporting_coverage.py",
+    "test_spec_supporting_security.py",
+}
+required.update(p.name for p in Path("tools").glob("test_spec*.py"))
+suite = unittest.TestSuite()
+for module in sorted(required):
+    tests = unittest.defaultTestLoader.discover("tools", pattern=module)
+    if not tests.countTestCases():
+        raise SystemExit(f"Empty or missing required suite: {module}")
+    suite.addTests(tests)
+result = unittest.TextTestRunner(verbosity=2).run(suite)
+if not result.wasSuccessful() or result.skipped:
+    raise SystemExit("Required contract tests failed or skipped")
+PY
 
 echo "Repository contract tests passed; the full specification check is a separate step."

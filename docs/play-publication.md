@@ -138,13 +138,13 @@ that physical unplug/reconnect tests have run. See [Android foreground-service t
 
 Before upload:
 
-1. Run `git diff --check`.
-2. Run both `:app:compileGooglePlayDebugKotlin` and
-   `:app:compileSideloadDebugKotlin` sequentially on a supported host.
-3. Run both flavor unit-test suites on a host where Android Gradle plugin
-   native tools run.
-4. Build a signed Google Play AAB with `:app:bundleGooglePlayRelease` on
-   Windows Android Studio or CI; never submit a sideload bundle.
+1. Require the successful GitHub Actions `build` aggregate for the exact SHA,
+   including the diff, full specification and security checks.
+2. Confirm both distribution compilations and the complete JVM suites ran.
+3. Check native tests and both release APK and lint results.
+4. Use the Actions-validated Google Play AAB, sign that same file with the
+   upload key and verify the signed artifact per [GPLAY.md](../GPLAY.md).
+   Never submit a sideload bundle.
 5. Install the release build on at least one Android 13+ device and verify
    notification permission flow before Play upload.
 6. Verify a plain rover recording, rover + NTRIP recording, session ZIP share

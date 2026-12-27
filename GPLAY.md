@@ -91,55 +91,30 @@ Account type is not a cosmetic choice. A personal account created after
 2023-11-13 must complete Play's closed-testing requirement before production
 access is enabled.
 
-## 2. Prepare A Reproducible Windows Release Build
+## 2. Obtain The Qualified Actions Build
 
-Use a Windows machine with a current Android Studio installation. Install the
-Android SDK components requested by the project, plus an Android NDK and CMake
-through **Tools > SDK Manager**. Install Git for Windows and Python 3, and use
-Android Studio's bundled JDK 21 (or newer supported JDK), or set `JAVA_HOME` to
-JDK 21. Full Android/Robolectric tests include API 36, which requires Java 21;
-the app still targets Java 17 bytecode. The release
-build intentionally fails if it cannot package the RTKLIB native library.
-
-1. Clone or update the repository and switch to the reviewed release commit.
-2. Confirm the checkout is clean:
-
-   ```powershell
-   git status --short --branch
-   git rev-parse HEAD
-   ```
-
-3. Provision the exact RTKLIB-EX commit recorded by the tracked snapshot into
-   the ignored local checkout. Keep generated snapshot metadata outside the
-   repository so this preparation cannot dirty the release source tree:
+1. Use **Android / Kotlin Bootstrap** on GitHub Actions for the exact reviewed
+   release commit. Require the successful `build` aggregate, not just a
+   green packaging job. Keep the SHA, run URL and reports. The hosted jobs
+   use JDK 21, the pinned RTKLIB-EX snapshot and a clean Android build.
+2. Check both test source sets, all JVM suites, specification assurance,
+   security checks, native tests, both flavors' lint and APK checks, and
+   the Google Play `:app:validateGooglePlayReleaseBundle` step. It builds
+   the unsigned bundle and checks for RTKLIB on both supported ABIs.
+3. Download the `unsigned-google-play-<commit SHA>` artifact from that run.
+   Extract it into an empty directory on the trusted signing machine.
+   Compare the SHA-256 printed in the job log with the accompanying checksum
+   and with the file itself:
 
    ```powershell
-   $snapshot = Get-Content third_party/rtklib-ex/snapshot.json | ConvertFrom-Json
-   $metadata = Join-Path $env:TEMP 'rtkcollector-rtklib-ex-snapshot.json'
-   python tools/update_rtklib_ex.py --ref $snapshot.resolvedCommit `
-     --destination third_party/rtklib-ex/upstream --metadata $metadata
-   git status --short
+   Get-FileHash .\app-googlePlay-release.aab -Algorithm SHA256
    ```
 
-   Do not substitute an RTKLIB branch name or a newer upstream HEAD. The final
-   `git status --short` must remain empty before the release metadata is added.
-
-4. Verify the **Android / Kotlin Bootstrap** GitHub Actions run on the exact
-   release commit before packaging. Require the successful `build` aggregate,
-   including full specification assurance, both Android test source sets,
-   regression suites, native, security, lint and variant checks. Retain the
-   run URL, SHA and reports. Do not substitute a local build or dry-run for
-   qualification. Any source change requires a fresh run.
-
-5. Confirm the release identity before continuing:
-
-   ```powershell
-   .\gradlew.bat :app:signingReport
-   ```
-
-   Record the upload-key certificate fingerprint. Verify
-   `applicationId = "org.rtkcollector.app"` in `app/build.gradle.kts`; the
-   signed AAB manifest is checked in Step 4.
+   Stop on mismatch. The artifact expires after seven days. If unavailable,
+   requalify the same commit using Actions. Never substitute a workstation
+   build, debug APK or artifact from another SHA.
+4. Verify `applicationId = "org.rtkcollector.app"` in `app/build.gradle.kts`.
+   Confirm the actual signed manifest separately in Step 4.
 
 ## 3. Create And Protect The Upload Key
 
@@ -150,14 +125,16 @@ Play should use that same distribution identity before initial enrollment;
 otherwise moving between sideload and Play installs requires a reinstall.
 
 Google Play App Signing is required for a new Play app. Google then signs
-the APKs delivered to users, while the local build uses a separate **upload
-key** to authenticate uploads.
+the APKs delivered to users. Use a separate **upload key** to authenticate
+uploads. Signing the existing artifact is a manual owner action, not a build.
 
-1. In Android Studio select **Build > Generate Signed Bundle / APK**.
-2. Select **Android App Bundle**.
-3. Create a new keystore if an upload key does not already exist. Use a strong,
-   unique keystore password and key password, a stable alias, and a long key
-   validity period.
+1. On a trusted machine with a JDK, locate the existing upload keystore and
+   confirm its certificate fingerprint against your Play registration.
+2. Only for first enrollment, if a new upload key is needed, use
+   `keytool -genkeypair -keystore play-upload.p12 -storetype PKCS12 -alias upload -keyalg RSA -keysize 3072 -validity 10000`.
+   Enter a strong password at the interactive prompt.
+3. Inspect the upload certificate with
+   `keytool -list -v -keystore play-upload.p12 -alias upload` and record its SHA-256.
 4. Store the keystore and its recovery information outside the repository, in
    encrypted storage with an independently recoverable backup. Store passwords
    in a password manager. Never commit a `.jks`, `.keystore`, passwords,
@@ -166,43 +143,40 @@ key** to authenticate uploads.
    upload key can be reset through Play Console; careless key handling still
    delays releases.
 
-Avoid adding signing secrets directly to `app/build.gradle.kts`. The Android
-Studio signing wizard can produce a one-off signed bundle without committing
-private key material into the project.
+Keep the Play upload key out of GitHub Actions and out of the repository.
 
-## 4. Build And Verify The Signed AAB
+## 4. Sign And Verify The Qualified AAB
 
-1. In the same Android Studio wizard, select the `googlePlayRelease` build
-   variant, enter the upload-key details, and generate the signed bundle.
-2. Record the resulting file, normally:
-
-   ```text
-   app/build/outputs/bundle/googlePlayRelease/app-googlePlay-release.aab
-   ```
-
-3. Run the project release-bundle check **before signing** as a build-input and
-   native-library preflight:
+1. Use the verified unsigned file from Step 2. Do not rebuild it. Use the
+   actual path to your upload keystore and its alias in place of the examples.
+2. [Sign the existing bundle](https://developer.android.com/build/building-cmdline)
+   as a separate file using the JDK, entering passwords at the prompt:
 
    ```powershell
-   .\gradlew.bat validateGooglePlayReleaseBundle
+   jarsigner -keystore C:\Secure\play-upload.p12 -signedjar rtkcollector-play-signed.aab app-googlePlay-release.aab upload
    ```
 
-   This task may build an unsigned Google Play release AAB. It does **not** verify
-   the upload-key-signed artifact from the Android Studio wizard.
-4. Verify the exact signed AAB recorded in Step 2. With a trusted local
-   `bundletool` JAR, run the following against that exact path, then retain the
-   output:
+3. Inspect the signature and compare its certificate fingerprint with the
+   registered upload certificate. Stop if signing, identity or verification
+   fails. Keep the signed SHA-256 separately from the unsigned checksum.
 
    ```powershell
-   $bundle = Resolve-Path app/build/outputs/bundle/googlePlayRelease/app-googlePlay-release.aab
+   $bundle = Resolve-Path .\rtkcollector-play-signed.aab
    jarsigner -verify -verbose -certs $bundle
-   java -jar <path-to-bundletool.jar> validate --bundle=$bundle
-   java -jar <path-to-bundletool.jar> dump manifest --bundle=$bundle
+   keytool -printcert -jarfile $bundle
+   Get-FileHash $bundle -Algorithm SHA256
    ```
 
-   Confirm the manifest package is `org.rtkcollector.app`. Generate and install
-   an APK set from this same signed AAB, or use Internal testing, for device
-   testing. Do not replace the signed AAB between verification and upload.
+4. Inspect the exact signed file with a trusted `bundletool` JAR. Retain the
+   output, confirm the package is `org.rtkcollector.app`, and verify version
+   code, permissions and manifest. Upload this file to Internal testing;
+   use Play-delivered APKs for device testing. Do not swap artifacts.
+
+   ```powershell
+   java -jar C:\Tools\bundletool.jar validate --bundle=$bundle
+   java -jar C:\Tools\bundletool.jar dump manifest --bundle=$bundle
+   ```
+
 5. Verify 16 KB page-size compatibility in the final native artifacts and run a
    release APK generated from the signed AAB on an Android 15+ 16 KB-page-size
    device or emulator. Exercise an RTKLIB-enabled route, not only app startup.

@@ -48,10 +48,9 @@
 - Raw stream is not modified.
 - Session is recoverable after unclean stop.
 
-## Bootstrap Validation
+## Automated Qualification
 
-The first skeleton should pass Gradle build and unit tests for pure Kotlin data
-models and simple parser behaviour. The experimental Android foreground-service
-and USB serial path should at least pass `:app:compileDebugKotlin` locally. Full
-APK assembly may fail on Termux if SDK native tools such as `aapt2` cannot run
-on the Android/aarch64 host.
+Use GitHub Actions on dedicated development and testing branches, never a
+tablet or Codespace. Follow the [promotion procedure](../CONTRIBUTING.md).
+An intentionally failing test may be pushed for diagnosis; only fully
+qualified candidates may be integrated or released.

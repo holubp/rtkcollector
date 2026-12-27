@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
-"""Compile Android test source sets and run feasible tests before code is pushed.
+"""Compile both Android test source sets and run the full suite in GitHub Actions.
 
-The Termux mode deliberately bypasses only Android resource processing, whose
-host binary cannot run in the supported aarch64 Termux environment. It still
-compiles every app JVM unit-test source and runs the non-Robolectric app tests,
-so missing test dependencies, stale test calls and ordinary test regressions
-remain blocking failures. Clean CI runs the complete suite, including all
-Robolectric classes that need a host-compatible Android runtime artifact.
+Constrained-host helpers remain regression-tested for compatibility. They are
+not an alternative to the standard qualification gate.
 """
 
 from __future__ import annotations
@@ -17,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
@@ -321,6 +318,33 @@ def run_gate(
     return resolved_mode
 
 
+def require_test_results(directory: Path) -> int:
+    """Reject missing, empty, failing or skipped Gradle test reports."""
+    count = 0
+    for report in directory.glob("TEST-*.xml"):
+        suite = ET.parse(report).getroot()
+        cases = suite.findall("testcase")
+        if not cases or len(cases) != int(suite.attrib["tests"]):
+            raise GateError(f"Empty or incomplete report: {report}")
+        for tag in ("failure", "error", "skipped"):
+            if suite.find(f".//{tag}") is not None:
+                raise GateError(f"Unexpected {tag} in {report}")
+        count += len(cases)
+    if not count:
+        raise GateError(f"No test results in {directory}")
+    return count
+
+
+def report_standard_results(root: Path) -> None:
+    """Require executed JVM tests for every module and both app distributions."""
+    directories = [root.joinpath(*task.strip(":").split(":")[:-1], "build/test-results/test")
+                   for task in PURE_JVM_TEST_TASKS]
+    directories.extend(root / f"app/build/test-results/test{flavor}DebugUnitTest"
+                       for flavor in ("GooglePlay", "Sideload"))
+    for directory in directories:
+        print(f"{directory.relative_to(root)}: {require_test_results(directory)} passed")
+
+
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Compile Android test source sets for GitHub Actions qualification.",
@@ -350,6 +374,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     try:
         resolved = run_gate(root, mode=args.mode)
+        if resolved == "standard":
+            report_standard_results(root)
     except (GateError, subprocess.CalledProcessError) as error:
         print(f"ERROR: Android test-compilation gate failed: {error}", file=sys.stderr)
         return 1

@@ -11,7 +11,10 @@ The [review index](plans/2026-12-27-rc20.md#independent-plan-review-2026-12-27)
 maps each to its tasks and required regression cases. Inline execution was
 requested. The owner directed GitHub Actions-only qualification. Dedicated
 development pushes can run red; integration and release require successful
-CI for the exact candidate. T1 formal reconciliation remains open.
+CI for the exact candidate. The owner approved the Actions-only contract
+and documentation inventory at `4d34dd3`. [Hosted feedback](https://github.com/holubp/rtkcollector/actions/runs/52152667348)
+confirmed independent Kotlin and native execution with assurance still
+blocking. T1 formal reconciliation of the features remains open.
 Formal approvals, implementation, the final independent Astra xhigh safety
 review, GitHub Actions, native visual comparisons and hardware runs remain
 separate gates. No RC20 release is authorized by design approval.

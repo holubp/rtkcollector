@@ -1060,6 +1060,7 @@ class ProfileStores(context: Context) {
                 profileBaud = 230400,
                 serialBaud = 230400,
             ),
+            M8tDefaults.usbProfile,
         )
 
     private fun defaultNtripCasterProfiles(): List<NtripCasterProfile> =
@@ -1082,7 +1083,7 @@ class ProfileStores(context: Context) {
                 id = "default-record-everything",
                 name = "Default V1 recording outputs",
             ),
-        )
+        ) + M8tDefaults.outputs()
 
     private fun defaultRtklibProfiles(): List<RtklibProfile> =
         listOf(
@@ -1133,6 +1134,7 @@ class ProfileStores(context: Context) {
                 mockPolicy = org.rtkcollector.core.solution.SolutionSourcePolicy.RTKLIB_ONLY,
                 isProtected = true,
             ),
+            M8tDefaults.preferredMockPolicy,
         )
 
     private fun defaultStorageProfiles(): List<StorageProfile> =

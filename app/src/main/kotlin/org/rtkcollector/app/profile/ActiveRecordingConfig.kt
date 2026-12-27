@@ -35,6 +35,7 @@ data class ActiveRecordingConfig(
     val solutionPolicy: ActiveSolutionPolicyConfig,
     val recording: ActiveRecordingOutputConfig,
     val storage: ActiveStorageConfig,
+    val nativeUbloxOnly: Boolean = false,
 ) {
     val expectedSessionArtifactNames: List<String> by lazy {
         buildSet {
@@ -373,6 +374,7 @@ data class ActiveRecordingConfig(
                 solutionPolicy = solutionPolicy,
                 recording = recordingOutput,
                 storage = storage,
+                nativeUbloxOnly = usbBaudProfile.nativeUbloxOnly,
             )
         }
     }

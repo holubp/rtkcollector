@@ -262,7 +262,9 @@ data class RecordingSettingsSet(
                 builtInRoverNtrip(),
                 builtInTemporaryBase(),
                 builtInFixedBase(),
-            )
+            ) + builtInM8tSets()
+
+        fun builtInM8tSets(): List<RecordingSettingsSet> = M8tDefaults.sets()
 
         fun builtInPlainRover(): RecordingSettingsSet =
             builtInUm980SettingsSet(

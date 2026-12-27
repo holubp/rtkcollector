@@ -824,9 +824,9 @@ class RecordingAlarmServiceTest {
                     return delegate.closeNonEventStreams()
                 }
             }
-            val recorderClass = Class.forName("org.rtkcollector.app.recording.RecordingForegroundService\$SessionRawRecorder")
-            val recorder = recorderClass.declaredConstructors.single { it.parameterCount == 4 }.apply { isAccessible = true }
-                .newInstance(writers, true, 0L, org.rtkcollector.core.capture.RawRecordingFlushPolicy())
+            val recorder = RecordingForegroundService.SessionRawRecorder(
+                writers, savesObservations = true, recordCorrectionInput = true, initialFlushElapsedRealtimeMillis = 0L,
+            )
             val payload = byteArrayOf(1, 2, 3, 4, 5, 6)
             var worker: Thread? = null
             var intake: org.rtkcollector.core.correction.NtripRuntimeController? = null
@@ -857,9 +857,8 @@ class RecordingAlarmServiceTest {
                 } else {
                     worker = Thread {
                         runCatching {
-                            (recorder as org.rtkcollector.core.capture.RawRecorder).appendReceiverBytes(payload)
-                            if (phase.startsWith("raw-flush")) recorderClass.getDeclaredMethod("flushRawNow", Long::class.javaPrimitiveType)
-                                .apply { isAccessible = true }.invoke(recorder, 1L)
+                            recorder.appendReceiverBytes(payload)
+                            if (phase.startsWith("raw-flush")) recorder.flushRawNow(1L)
                         }.onFailure {
                             if (phase.endsWith("failure")) {
                                 val actual = (it as? java.lang.reflect.InvocationTargetException)?.targetException ?: it

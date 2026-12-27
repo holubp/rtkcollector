@@ -8,8 +8,49 @@ import org.junit.jupiter.api.Test
 
 class BuiltInSettingsSetTest {
     @Test
+    fun `M8T presets retain their order and use distinct capture and mock choices`() {
+        val sets = RecordingSettingsSet.builtInM8tSets()
+        val outputs = M8tDefaults.outputs().associateBy(RecordingPolicyProfile::id)
+        assertEquals(listOf("ublox-m8t-raw", M8tDefaults.RAW_RTKLIB_ID, "ublox-m8t-raw-rtklib-mock",
+            "ublox-m8t-rtklib-no-raw", "ublox-m8t-rtklib-mock-no-raw"), sets.map { it.id })
+        assertEquals(4, sets.count { it.workflowId == "rover-rtklib" })
+        assertEquals(sets, RecordingSettingsSet.builtInDefaults().filter { it.receiverProfileId == "ublox-m8t" })
+        val selected = sets.map { outputs.getValue(it.recordingOutputProfileRef.id) }
+        assertEquals(listOf(true, true, true, false, false), selected.map { it.recordReceiverRx })
+        assertEquals(listOf(false, true, true, false, false), selected.map { it.recordNtripCorrectionInput })
+        assertEquals(listOf(false, false, true, false, true), selected.map { it.enableMockLocation })
+        assertEquals(listOf(true, true, true, false, true), selected.map { it.exportNmea })
+        assertTrue(selected.all { it.isProtected && it.recordTxToReceiver && it.mockLocationRateHz == 1 })
+        assertTrue(sets.all { it.isProtected && it.ntripMountpointProfileRef == null &&
+            it.ntripCasterUploadProfileRef == null && !it.baseCasterUploadEnabled })
+        val native = M8tDefaults.usbProfile
+        assertTrue(native.matchesUsb(0x1546, 0x01a7))
+        assertTrue(native.matchesUsb(0x1546, 0x01a8))
+        assertFalse(native.matchesUsb(0x1546, 0x01a9))
+        assertFalse(native.matchesUsb(0x0403, 0x6001))
+        assertEquals(native.profileBaud, native.serialBaud)
+    }
+
+    @Test
+    fun `fresh activation clears only an explicitly scoped built in mountpoint`() {
+        val set = RecordingSettingsSet.builtInM8tSets().first { it.id == M8tDefaults.RAW_RTKLIB_ID }
+        val source = ActiveSetupOptionKey.NTRIP_MOUNTPOINT
+        val baud = ActiveSetupOptionKey.USB_BAUD
+        val selected = ActiveSetupSelections(set.id)
+            .choose(set, source, SelectionChoice.profile("chosen-source"))
+            .choose(set, baud, SelectionChoice.profile("custom-baud"))
+        val activated = selected.onFreshActivation(set)
+        assertEquals(selected.activeChoices - source, activated.activeChoices)
+        assertEquals(selected.rememberedChoices - source, activated.rememberedChoices)
+        assertEquals(selected.transientChoices - source, activated.transientChoices)
+        assertTrue(source in selected.activeChoices || source in selected.rememberedChoices || source in selected.transientChoices)
+        assertEquals(selected, selected.onFreshActivation(set.copy(isProtected = false)))
+        assertEquals(selected, ActiveSetupSelections.fromJson(selected.toJson()))
+    }
+
+    @Test
     fun `built in settings sets expose focused UM980 workflows`() {
-        val defaults = RecordingSettingsSet.builtInDefaults()
+        val defaults = RecordingSettingsSet.builtInDefaults().filter { it.receiverProfileId == "um980-n4" }
 
         assertEquals(
             listOf(

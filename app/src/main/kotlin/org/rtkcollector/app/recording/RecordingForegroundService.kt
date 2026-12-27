@@ -900,6 +900,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val config = snapshot.config
         config.validateObservationStorage()
         val usb = incoming.usbDevice() ?: throw IllegalArgumentException("No USB device supplied.")
+        require(!config.nativeUbloxOnly || org.rtkcollector.app.profile.isNativeUbloxUsb(usb.vendorId, usb.productId)) {
+            "The selected USB profile requires a native u-blox device."
+        }
         val baseId = snapshot.profileIds[ActiveSetupOptionKey.BASE_COORDINATE]
         val basePosition = if (config.workflowId == "fixed-base") {
             val selectedBaseId = baseId?.takeIf(String::isNotBlank)
@@ -5232,7 +5235,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun Intent.optionalDoubleExtra(name: String): Double? =
         if (hasExtra(name)) getDoubleExtra(name, Double.NaN).takeUnless { it.isNaN() } else null
 
-    private class SessionRawRecorder(
+    internal class SessionRawRecorder(
         private val writers: RecordingSessionWriters,
         val savesObservations: Boolean,
         private val recordCorrectionInput: Boolean,

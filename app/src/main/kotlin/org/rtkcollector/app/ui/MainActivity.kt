@@ -877,9 +877,12 @@ fun RtkCollectorApp(
     }
     fun activateSettingsSet(id: String) {
         val set = requireNotNull(settingsSets.firstOrNull { it.id == id }) { "Settings set is missing." }
-        val choices = profileStore.activeSelections(set)
+        val previousChoices = profileStore.activeSelections(set)
+        val choices = previousChoices.onFreshActivation(set)
         if (set.workflowApplicationPolicy == org.rtkcollector.app.profile.WorkflowApplicationPolicy.LEAVE_INTACT) {
             profileStore.saveActiveSelections(choices.copy(workflowBaselineId = selectedWorkflowId))
+        } else if (choices != previousChoices) {
+            profileStore.saveActiveSelections(choices)
         }
         selectedSettingsSetId = id
         profileStore.saveSelectedSettingsSetId(id)
@@ -5175,6 +5178,7 @@ private fun ProfileStores.profileEditorData(
                         value = profileUsbChoice?.toProfileValue().orEmpty(),
                         optionItems = usbOptions,
                     ),
+                    EditableProfileField("nativeUbloxOnly", "Native u-blox USB only", profile.nativeUbloxOnly.toString(), boolean = true),
                 ),
             ).asProtectedProfileView(profile.isProtected)
         }
@@ -5722,6 +5726,7 @@ private fun ProfileStores.saveProfileEditorData(
                         usbPid = usbChoice?.productId,
                         usbDeviceName = usbChoice?.deviceName,
                         usbProductName = usbChoice?.productName,
+                        nativeUbloxOnly = values.optional("nativeUbloxOnly").toBooleanStrictOrFalse(),
                     )
                 } else {
                     profile
@@ -7148,16 +7153,7 @@ private fun UsbDevice.isSerialCandidate(requireSinglePair: Boolean = false): Boo
 }
 
 private fun UsbManager.selectUsbDevice(profile: UsbBaudProfile): UsbDevice? {
-    val devices = deviceList.values
-    val selectedVid = profile.usbVid
-    val selectedPid = profile.usbPid
-    if (selectedVid == null && selectedPid == null) {
-        return devices.firstOrNull()
-    }
-    return devices.firstOrNull { device ->
-        (selectedVid == null || device.vendorId == selectedVid) &&
-            (selectedPid == null || device.productId == selectedPid)
-    }
+    return deviceList.values.firstOrNull { device -> profile.matchesUsb(device.vendorId, device.productId) }
 }
 
 private fun UsbBaudProfile.usbDeviceChoice(): UsbDeviceChoice? {

@@ -167,13 +167,22 @@ data class UsbBaudProfile(
     val usbDeviceName: String? = null,
     val usbProductName: String? = null,
     val isProtected: Boolean = false,
+    val nativeUbloxOnly: Boolean = false,
 ) {
     fun validate() {
         require(id.isNotBlank()) { "USB/baud profile id must not be blank." }
         require(name.isNotBlank()) { "USB/baud profile name must not be blank." }
         require(profileBaud in BAUD_RANGE) { "Initial receiver baud must be 9600..921600." }
         require(serialBaud in BAUD_RANGE) { "Target receiver and host baud must be 9600..921600." }
+        require(!nativeUbloxOnly || profileBaud == serialBaud &&
+            (usbVid == null || usbVid == 0x1546) && (usbPid == null || usbPid in 0x01a7..0x01a8)) {
+            "Native u-blox USB requires a compatible USB selection and no baud transition."
+        }
     }
+
+    fun matchesUsb(vendorId: Int, productId: Int): Boolean =
+        (!nativeUbloxOnly || isNativeUbloxUsb(vendorId, productId)) &&
+            (usbVid == null || vendorId == usbVid) && (usbPid == null || productId == usbPid)
 
     fun copyProfile(id: String, name: String): UsbBaudProfile =
         copy(id = id, name = name, isProtected = false).also(UsbBaudProfile::validate)
@@ -184,6 +193,7 @@ data class UsbBaudProfile(
         .put("isProtected", isProtected)
         .put("profileBaud", profileBaud)
         .put("serialBaud", serialBaud)
+        .put("nativeUbloxOnly", nativeUbloxOnly)
         .putNullable("usbVid", usbVid)
         .putNullable("usbPid", usbPid)
         .putNullable("usbDeviceName", usbDeviceName)
@@ -202,9 +212,13 @@ data class UsbBaudProfile(
             usbPid = json.optNullableInt("usbPid"),
             usbDeviceName = json.optNullableString("usbDeviceName"),
             usbProductName = json.optNullableString("usbProductName"),
+            nativeUbloxOnly = json.optBoolean("nativeUbloxOnly", false),
         ).also(UsbBaudProfile::validate)
     }
 }
+
+internal fun isNativeUbloxUsb(vendorId: Int, productId: Int): Boolean =
+    vendorId == 0x1546 && productId in 0x01a7..0x01a8
 
 data class NtripCasterProfile(
     val id: String,

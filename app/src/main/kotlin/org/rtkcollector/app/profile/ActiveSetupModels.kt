@@ -209,6 +209,20 @@ data class ActiveSetupSelections(
 
     fun copyForSettingsSet(newSettingsSetId: String): ActiveSetupSelections = ActiveSetupSelections(newSettingsSetId)
 
+    internal fun onFreshActivation(set: RecordingSettingsSet): ActiveSetupSelections {
+        require(set.id == settingsSetId) { "Selection belongs to another settings set." }
+        if (!M8tDefaults.clearsSourceOnActivation(set) || set.isOptionLocked(ActiveSetupOptionKey.NTRIP_MOUNTPOINT)) {
+            return this
+        }
+        val source = ActiveSetupOptionKey.NTRIP_MOUNTPOINT
+        return copy(
+            activeChoices = activeChoices - source,
+            rememberedChoices = rememberedChoices - source,
+            transientChoices = transientChoices - source,
+            transientAnswerGenerations = transientAnswerGenerations - source,
+        )
+    }
+
     fun reapply(set: RecordingSettingsSet, currentWorkflowId: String? = null): ActiveSetupSelections {
         require(set.id == settingsSetId) { "Selection belongs to another settings set." }
         return ActiveSetupSelections(

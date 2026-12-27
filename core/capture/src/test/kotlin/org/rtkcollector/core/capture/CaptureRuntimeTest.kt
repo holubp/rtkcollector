@@ -2,11 +2,65 @@ package org.rtkcollector.core.capture
 
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.rtkcollector.core.transport.SerialTransport
 import java.util.ArrayDeque
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class CaptureRuntimeTest {
+    @Test
+    fun `read admitted before a slow raw append keeps its original generation and offsets`() {
+        val admission = RoverAdmission()
+        assertEquals(0L, admission.transition(null, 20L))
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val observed = mutableListOf<RxAdmission>()
+        val raw = mutableListOf<Byte>()
+        val failure = AtomicReference<Throwable?>()
+        val blocking = object : RawRecorder {
+            override fun appendReceiverBytes(bytes: ByteArray) {
+                if (raw.isEmpty()) {
+                    entered.countDown()
+                    assertTrue(release.await(5, TimeUnit.SECONDS))
+                }
+                raw.addAll(bytes.asList())
+            }
+            override fun appendTransmittedBytes(bytes: ByteArray) = Unit
+            override fun appendCorrectionInputBytes(bytes: ByteArray) = Unit
+            override fun close() = Unit
+        }
+        val first = byteArrayOf(1, 2, 3)
+        val gap = byteArrayOf(4, 5)
+        val second = byteArrayOf(6, 7, 8)
+        val runtime = CaptureRuntime(FakeSerialTransport(reads = queueOf(first, gap, second)),
+            blocking, MemoryEvents(), rxAdmission = admission, admittedAdvisoryFanout = { bytes, stamp, _ ->
+                assertArrayEquals(bytes, raw.takeLast(bytes.size).toByteArray(), "append runs before delivery")
+                observed += stamp
+            })
+        runtime.open()
+        val reader = Thread {
+            runCatching { runtime.readOnce(32, 7L) }.onFailure(failure::set)
+        }.apply { start() }
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            assertEquals(3L, admission.transition(20L, null))
+        } finally {
+            release.countDown()
+            reader.join(5_000)
+        }
+        assertFalse(reader.isAlive)
+        failure.get()?.let { throw it }
+        runtime.readOnce(32, 7L)
+        assertEquals(5L, admission.transition(null, 21L))
+        runtime.readOnce(32, 8L)
+        assertEquals(listOf(RxAdmission(0, 3, 7, 20), RxAdmission(3, 5, 7, null), RxAdmission(5, 8, 8, 21)), observed)
+        assertArrayEquals(first + gap + second, raw.toByteArray())
+    }
+
     @Test
     fun `close failures retain throwable identity and still close transport`() {
         val failure = java.nio.channels.ClosedChannelException()

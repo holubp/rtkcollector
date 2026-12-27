@@ -1,6 +1,6 @@
 # M8T rover recording, RTKLIB output and init profile order
 
-2026-12-27 | Design for review | Baseline: v1.0-RC19 (`9924166`)
+2026-12-27 | Design for review | Target: RC20 | Baseline: v1.0-RC19 (`9924166`)
 
 This is a proposal, not a change to the approved recording contract. The
 operator needs to know where corrections go, whether a session can be replayed,
@@ -188,6 +188,108 @@ screening, do not publish either POS file in NMEA-only mode, and retain the
 screening decisions and requested GPX. Apply empty-result retirement only to
 outputs owned by this invocation. Clear temporary files on all exit paths.
 
+## RC19 field findings and RC20 checks
+
+The interrupted M8T recording contains 3,041 RTKLIB POS epochs: 1,878 float,
+1,159 fixed and 4 DGPS. The missing dashboard fix did not mean the solver
+had no solution. In an RC19 reproduction, a GPS-time timestamp interpreted as
+UTC caused the screen to reject the RTKLIB fix while retaining receiver
+accuracy. The separate mock path could still select RTKLIB. Correcting only
+the timestamp restored the displayed fix. The following checks apply across
+receiver types and storage policies wherever the affected path is active.
+
+### RC20-1: One time scale at each boundary
+
+Keep solver time and rover observation matching in their native time scales.
+Convert GPST to UTC exactly once at the native solution boundary for UTC
+consumers, using RTKLIB's leap-second conversion, not a constant subtraction.
+Use that instant for dashboard selection, fix-loss evaluation, live GGA,
+UTC status and exported UTC timestamps. Preserve monotonic receipt times,
+mock observation identity and the already-correct mock UTC conversion.
+Never widen freshness limits or substitute the phone clock to admit a fix.
+Identify the time scale of POS output explicitly; preserve standard GPST
+where specified. Do not shift existing UTC data or rewrite prior sessions.
+
+**Check:** Replay generated epochs across UTC midnight and with two different
+GPS-to-UTC offsets. At the incident date the offset is 18 seconds. Compare
+screen, mock and files for the same observation, including forward, combined
+and screened outputs. Verify stale, future and duplicate handling still works.
+
+### RC20-2: One solution per displayed position
+
+Update source, fix type, coordinates, time and Acc H/V together from the same
+selected solution and epoch. Do not let NAV-PVT, GGA or BESTNAV overwrite
+individual fields of an RTKLIB position, or vice versa. Clear unavailable
+fields rather than retaining prior values. With no eligible fix, show no
+current position or accuracy. Keep independent receiver, satellite, RTKLIB
+engine and mock status visible; the mock source does not select the screen.
+
+**Check:** Interleave distinct receiver and RTKLIB fixes, missing accuracy,
+dropout, recovery and reconnect. Verify every displayed snapshot under
+RTKLIB-only, receiver-only and automatic selection, including when mock
+falls back but the screen must not. Check both fix labels and numeric values.
+
+### RC20-3: Local horizontal and vertical uncertainty
+
+For RTKLIB ECEF position covariance, reconstruct the full symmetric matrix
+from `sol.qr` (XX, YY, ZZ, XY, YZ, ZX). Rotate it to east, north, up at this
+fix's latitude and longitude before computing H = sqrt(EE + NN) and
+V = sqrt(UU) in metres. These are estimates, not measured position errors.
+Do not rotate local covariance twice or reinterpret receiver-reported accuracy.
+Use consistent estimates wherever H/V are reported, including the dashboard,
+status, solution exports and eligible mock fields. Preserve distinct POS
+component semantics and Android validity rules. Never invent zero accuracy
+or reuse the last estimate when covariance is absent or invalid.
+
+**Check:** At latitude and longitude zero, diagonal ECEF variances of 4, 9
+and 16 square metres give H = 5 m and V = 2 m. Also compare against an
+independently rotated non-diagonal fixture away from the equator. Exercise
+missing, non-finite and invalid variance inputs followed by a valid fix.
+
+### RC20-4: Bound the buffered solution tail
+
+After time alignment the interrupted POS and NMEA files ended about 19 and
+13 seconds before the last raw observation. This does not establish how much
+was lost to buffering. For each enabled live solution file, including the
+independent receiver track, flush application buffers after 256 KiB or two
+seconds from the first unflushed write, whichever comes first. Schedule the
+deadline even if input falls silent. Serialize flushes with that file's writes
+and final drain on Stop. Bound queues and isolate slow or failed destinations
+from USB, raw flushing, the solver, mock publishing and other healthy outputs.
+Report backlog, drops and failures separately. Apply the recording failure
+rules above. This bounds application buffering on healthy storage, not OS or
+SAF persistence after power loss; do not require a disk sync per fix.
+
+**Check:** Use a controlled clock for both thresholds, idle input and Stop.
+Block and fail individual writers. In raw and solution-only modes on private
+storage and SAF, interrupt the app without Stop, reopen and compare the last
+complete epochs with accepted writes and completed flushes. Preserve partial
+files and incomplete status. Verify independent raw bytes and deadlines.
+
+### RC20-5: Mock GPS compatibility without satellite extras
+
+The P30 Pro report shows an Android system process failure while Huawei
+location logging serialized a location bundle. It does not identify which
+value or app caused it. Treat this as a compatibility precaution, not a
+confirmed crash fix.
+
+In Mock GPS settings offer **Omit satellite extras**. With no explicit choice,
+default it on for Huawei Android 10 (API 29) and retain existing behavior
+elsewhere. Persist a device-local override in either direction. Resolve it
+outside the capture path and show when it will take effect (next mock start).
+When on, pass no extras bundle, not even an empty one or alternative count
+keys. Keep all supported standard location fields, source and rate rules,
+and in-app satellite monitoring intact. When off, counts remain best effort.
+No platform call or failure may block USB recording or RTKLIB.
+
+**Check:** Inspect the submitted Android Location for both defaults, both
+overrides, upgrade with no saved choice and restart. Compare standard fields
+and in-app counts with identical fixes. Test a blocked or throwing sink.
+Separately run the P30 Pro with extras omitted, M8T at 5 Hz, live RTKLIB,
+corrections and Mock GPS for at least 30 minutes, including locked-screen
+operation. Record mock cadence, system restarts, raw continuity and final
+file tails. A successful run is device evidence, not proof of causation.
+
 ## Init/shutdown profile order
 
 In the management screen, put **Reorder** at top right. While reordering,
@@ -224,12 +326,13 @@ boundaries, accessible drag implementation and test fixture construction
 are builder decisions. No new behavior is authorized by this draft.
 
 Before implementation reconcile the formal contract and capability map,
-especially ARCH-RAW-001..004, ARCH-CORR-001, ARCH-TX-001, ARCH-WRITER-001,
+especially ARCH-RAW-001..004, ARCH-CORR-001, ARCH-TX-001, ARCH-WRITER-001..003,
 WF-ROVER-RTKLIB-001, WF-RTKLIB-001, WF-BUILTIN-SETTINGS-001,
 WF-SETTINGS-OWNERSHIP-001, WF-PROFILE-FILTER-001, WF-SOLUTION-001,
 RX-UBLOX-M8T-001, RX-UBLOX-RTKLIB-001, ANDROID-CAPTURE-001,
 ANDROID-CONFIG-001, ANDROID-SERVICE-001, ANDROID-STORAGE-001,
-ANDROID-ALARM-001/003/004/005, ANDROID-MOCK-001/003, UI-STOP-001, UI-DASH-006,
+ANDROID-ALARM-001/003/004/005, ANDROID-MOCK-001..004, ANDROID-STATE-002,
+UI-STOP-001, UI-DASH-004..006,
 SESSION-FILES-001, SESSION-NMEA-001, SESSION-META-001, SESSION-RTKLIB-001,
 SESSION-UM980-REPLAY-001, UI-SETUP-005/006/009, UI-PROFILE-001..003
 and SEC-IMPORT-002/003.
@@ -260,7 +363,11 @@ approvals separately. This design does not approve any test result or release.
    cannot regenerate, remain shareable and survive reopening without fake files.
 4. Verify drag, keyboard/accessibility, pinned rows, Cancel, save, restarts,
    built-in updates and legacy/current backup round trips on mixed profiles.
-5. Run repository gates and clean-host CI with generated fixtures. Separately
+5. Record a separate result for each RC20-1 through RC20-5 check above.
+   Keep the P30 Pro run distinct from automated mock tests. Neither a
+   successful mock call nor a decreasing Acc H/V proves the displayed fix
+   or the saved track is correct.
+6. Run repository gates and clean-host CI with generated fixtures. Separately
    field-test M8T USB with a real RTCM3 mountpoint, mock permission changes
    and reconnect, and confirm UM980 raw recording remains byte-exact. Keep
    private recordings out of CI; report unexecuted device checks as such.

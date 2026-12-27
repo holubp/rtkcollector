@@ -1,6 +1,17 @@
 # Superpowers Plan Status
 
-Last reviewed: 2026-12-26
+Last reviewed: 2026-12-27
+
+## M8T recording and RC19 field follow-up (2026-12-27)
+
+**Open.** The [RC20 design](specs/2026-12-27-m8t-recording-and-profile-order-design.md)
+covers M8T workflow selection, recording presets, solution outputs and init
+profile order. Five additional checks cover RTKLIB time conversion, consistent
+dashboard fixes, local accuracy estimates, buffered solution loss and optional
+Mock GPS satellite extras. The dashboard failure was reproduced on RC19.
+The cause of the Huawei system restart is unconfirmed. Combined design review,
+formal contract reconciliation, implementation, automated checks and P30 Pro
+validation remain pending.
 
 ## Mock GPS lifecycle and live rate changes (2026-12-26)
 
@@ -15,7 +26,7 @@ Astra xhigh passed the epoch/covariance and Off-to-On replay repairs. Both
 receiver-route replay regressions reproduced on the prior code and pass on
 the update. APK assembly waits for unit tests in CI. Current assurance,
 hosted API 29 and native checks, plus layout and device checks, remain.
-RC19 is not published.
+At this checkpoint RC19 was not yet published.
 
 ## USB presence and read-only firmware (2026-12-26)
 

@@ -20,6 +20,7 @@ enum class RtklibFixClass {
 
 data class RtklibSolutionSnapshot(
     val fixClass: RtklibFixClass,
+    /** UTC Unix milliseconds. GPST is retained separately for POS output. */
     val timestampMillis: Long,
     val latDeg: Double? = null,
     val lonDeg: Double? = null,
@@ -29,6 +30,7 @@ data class RtklibSolutionSnapshot(
     val satellitesUsed: Int? = null,
     val satelliteUsages: List<RtklibSatelliteUsage> = emptyList(),
     val mockProvenance: RtklibMockProvenance? = null,
+    val gpstMillis: Long? = null,
 )
 
 /** Advisory only: full rover input provenance and UTC paired with this native solution. */

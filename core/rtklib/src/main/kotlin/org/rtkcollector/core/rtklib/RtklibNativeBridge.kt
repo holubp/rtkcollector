@@ -316,6 +316,7 @@ private data class NativeResult(
                     mockProvenance = if (generation != null && roverEpoch != null && solutionUtc != null) {
                         RtklibMockProvenance(generation, roverEpoch, solutionUtc)
                     } else null,
+                    gpstMillis = value(19).toLongOrNull()?.takeIf { it > 0 },
                 )
             } else {
                 null

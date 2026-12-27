@@ -58,7 +58,7 @@ internal object RtklibSolutionOutputSynthesizer {
         val lat = solution.latDeg ?: return null
         val lon = solution.lonDeg ?: return null
         return listOf(
-            posTimeFormatter.format(Instant.ofEpochMilli(solution.timestampMillis)),
+            posTimeFormatter.format(Instant.ofEpochMilli(solution.gpstMillis ?: solution.timestampMillis)),
             lat.format(9),
             lon.format(9),
             solution.ellipsoidalHeightM?.format(4).orEmpty(),

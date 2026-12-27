@@ -15,11 +15,16 @@ reference are required before release. The interactive preview is not Android
 evidence. Written design review, formal reconciliation, implementation, CI
 and field testing remain open. No new GGA transmission or automatic roaming.
 
-## M8T recording and RC19 field follow-up (2026-12-27)
+## M8T recording, list ordering and RC19 field follow-up (2026-12-27)
 
 **Open.** The [RC20 design](specs/2026-12-27-m8t-recording-and-profile-order-design.md)
-covers M8T workflow selection, recording presets, solution outputs and init
-profile order. Five additional checks cover RTKLIB time conversion, consistent
+covers M8T workflow selection, recording presets and solution outputs.
+[RC20-ORDER](specs/2026-12-27-m8t-recording-and-profile-order-design.md#profile-and-workflow-ordering-rc20-order)
+extends drag and alphabetical reordering to all ten profile families plus
+workflows, from Menu and Home even during recording. Shared display orders
+must round-trip separately from configuration arrays, with no change to
+recording, current or next setup, or service state. Five additional checks
+cover RTKLIB time conversion, consistent
 dashboard fixes, local accuracy estimates, buffered solution loss and optional
 Mock GPS satellite extras. The dashboard failure was reproduced on RC19.
 The cause of the Huawei system restart is unconfirmed. Combined design review,

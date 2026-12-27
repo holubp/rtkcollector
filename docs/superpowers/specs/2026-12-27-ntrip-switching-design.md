@@ -155,8 +155,11 @@ Refresh distances while visible without moving a target under a finger or
 retargeting an open sheet. With neither source, show **Position unavailable**
 and access to saved mountpoints, not an unranked recommendation list.
 In the regular Home Mountpoint picker and mountpoint management list, show
-a small right-aligned km value when both positions are known. Keep their
-existing order and actions. Omit unknown distances.
+a small right-aligned km value when both positions are known. Respect the
+shared [saved-profile display order](2026-12-27-m8t-recording-and-profile-order-design.md#profile-and-workflow-ordering-rc20-order)
+and ordinary actions. Omit unknown distances. Distance updates never reorder
+saved profiles. The discovery list remains distance-ranked with no reorder
+controls. Saving a discovered station must not change its distance rank.
 
 ## Discovery and refresh (SW-CACHE)
 
@@ -363,7 +366,8 @@ casters in hosted CI, not private recordings, accounts or public caster tests:
 - SW-UI: visual checks above plus independent bookmark, sheet cancel and
   switch actions, both themes, progress, failure, no fix and locked controls.
 - SW-POS: reference distances, ties, moving rover, expiry, no fix, opt-in,
-  denial, mock rejection, local-only fallback and original picker ordering.
+  denial, mock rejection, local-only fallback and independent saved-picker
+  ordering before and after a filtered reorder during recording.
 - SW-CACHE: mixed services, malformed/incomplete tables, stale and cancelled
   refreshes, identity changes, same-name sources and failure isolation.
 - SW-SELECT: both scopes, fixed options, saved/temporary identity, no duplicate

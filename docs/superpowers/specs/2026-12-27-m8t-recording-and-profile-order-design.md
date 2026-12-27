@@ -1,4 +1,4 @@
-# M8T rover recording, RTKLIB output and init profile order
+# M8T rover recording, RTKLIB output and list ordering
 
 2026-12-27 | Design for review | Target: RC20 | Baseline: v1.0-RC19 (`9924166`)
 
@@ -290,24 +290,94 @@ corrections and Mock GPS for at least 30 minutes, including locked-screen
 operation. Record mock cadence, system restarts, raw continuity and final
 file tails. A successful run is device evidence, not proof of causation.
 
-## Init/shutdown profile order
+## Profile and workflow ordering (RC20-ORDER)
 
-In the management screen, put **Reorder** at top right. While reordering,
-replace ordinary actions with **Cancel / Save** and show right-hand drag
-handles on the name rows, edge auto-scroll and accessible move up/down actions.
-Drag by handle; scrolling elsewhere must not reorder or activate a profile.
-Built-ins may move but remain read-only. Cancel or Back discards the draft.
+Make the same lists easy to navigate from Menu and Home without changing
+what a profile does or which configuration will run. This replaces the
+init-only proposal. Support **eleven independent display orders**:
 
-Use one persisted ID order. A filtered edit permutes only matching slots, not
-the whole list. Example: `[M1, U1, M2, U2]` becomes `[M2, U1, M1, U2]` when M2
-moves above M1 under M8T. An out-of-filter active row is pinned and cannot
-move in that view. Any allows all rows. Save only against the original list
-and filter; if they change concurrently, reload rather than overwrite changes.
-Do not change active IDs, profile contents, locks or settings references.
-Home, Menu, console and other init-profile pickers must respect this order.
-Preserve order across restarts, built-in refresh and settings export/import;
-append new defaults without moving known IDs. Validate missing/duplicate IDs
-before saving. Reuse the ordered command-profile array.
+| List | Display-order key |
+|---|---|
+| Settings sets | SETTINGS_SET |
+| Init/shutdown profiles | COMMANDS |
+| NTRIP correction casters | NTRIP_CASTER |
+| Saved NTRIP mountpoints | NTRIP_MOUNTPOINT |
+| NTRIP caster uploads | NTRIP_CASTER_UPLOAD |
+| USB/baud profiles | USB_BAUD |
+| Recording outputs | RECORDING_OUTPUTS |
+| RTKLIB profiles | RTKLIB |
+| Solution policies | SOLUTION_POLICY |
+| Storage profiles | STORAGE |
+| Workflows | WORKFLOW |
+
+Offer reorder mode in Menu lists and the corresponding Home pickers,
+including during recording. Use the same order wherever those choices are
+displayed, including console, editor and base handoff pickers. Do not add
+Home tiles for lists not already on Home. Preserve locked, disabled and
+inapplicable selectors: their order can still be managed from Menu without
+granting permission to change the selection. Built-ins can move but their
+contents remain protected. Exclude the device filter, session history and
+the distance-ranked [NTRIP discovery list](2026-12-27-ntrip-switching-design.md).
+Only saved mountpoints participate, not temporary sources or cache entries.
+
+### Interaction
+
+Put a compact **up/down arrows** icon at top right with the accessible name
+and tooltip **Reorder**. Keep Add and other normal controls distinct. Entering
+reorder mode creates a draft, not a selection. Replace normal row actions
+with a right-hand drag handle on each movable name row. Keep the name,
+current-state marker and lock visible. Show **A-Z** and **Z-A** sort icons,
+**Cancel** and **Save** in a reachable header. Use accessible labels, adequate
+touch targets, edge auto-scroll, keyboard and accessibility move up/down
+actions. Drag only by handle; the rest of the row still scrolls. Tapping or
+dragging must never activate, edit, apply or switch anything in this mode.
+
+Sort the draft once by displayed name, case-insensitively, without status
+markers, badges or distances. Keep equal names in their prior relative
+order in both directions. Sorting is not a permanent mode: the user can
+immediately drag individual rows, then save that exact arrangement.
+Cancel, Back or dismiss discards the draft. Save updates only that list's
+display preference and returns to the list without selecting the moved row.
+
+### Filtered slots and persistence
+
+Pin **Off** first in the upload picker. Never sort or store it as a profile.
+Other placeholders and out-of-filter active rows stay pinned, with
+no handles. In a filtered view, drag and both sorts permute only slots of
+visible, movable IDs in the full order. Example: `[M1, U1, M2, U2]` becomes
+`[M2, U1, M1, U2]` after moving M2 above M1 under M8T. U1 and U2 keep their
+exact slots. Apply the same rule to caster restrictions and workflow
+eligibility. There is no separate order per filter or screen. Reject a
+stale Save if the list, filter, eligible IDs or saved order changed while
+editing. Reload rather than losing concurrent changes. Routine monitoring
+and distance updates are not list changes.
+
+Persist separate presentation-only lists of stable item IDs keyed by family.
+Use workflow IDs for workflow rows, never translated names, list indices or
+object references. Apply the permutation to a display copy only. Never sort
+the underlying configuration arrays, workflow registry or backup profile
+arrays. Their first entries can decide the default caster for a new
+mountpoint, the USB permission fallback and the fallback settings set.
+Selection, edits and callbacks must resolve by identity even after a reorder.
+
+Start from existing display order when no preference exists. Validate that
+a draft is a permutation of the eligible IDs. Save atomically, retaining
+the last good order on failure. Preserve surviving IDs across renames,
+restarts and built-in refreshes; drop removed IDs and append new or copied
+items in deterministic original order. Include display orders explicitly
+in transactional settings export/import. Legacy backups without these lists
+must still load. Reject malformed or duplicate IDs before committing restore;
+reconcile version differences without creating profiles from unknown IDs,
+losing hidden items or transplanting an ID between families.
+
+### Recording isolation
+
+No reorder operation, including Save during recording, may issue a service
+update, change a setup or selection revision, interfere with a pending live
+switch, change the modified marker, reapply a set or change an active or
+next-Start choice. Invalidate only the display order. Preserve validation,
+locks, device and correction routing, fallback behaviour and the running
+service snapshot. Do not enable settings import during recording.
 
 ## Alternatives and approval boundary
 
@@ -328,14 +398,15 @@ are builder decisions. No new behavior is authorized by this draft.
 Before implementation reconcile the formal contract and capability map,
 especially ARCH-RAW-001..004, ARCH-CORR-001, ARCH-TX-001, ARCH-WRITER-001..003,
 WF-ROVER-RTKLIB-001, WF-RTKLIB-001, WF-BUILTIN-SETTINGS-001,
-WF-SETTINGS-OWNERSHIP-001, WF-PROFILE-FILTER-001, WF-SOLUTION-001,
+WF-SETTINGS-OWNERSHIP-001, WF-SETTINGS-DEPENDENCY-001, WF-PROFILE-FILTER-001,
+WF-SOLUTION-001,
 RX-UBLOX-M8T-001, RX-UBLOX-RTKLIB-001, ANDROID-CAPTURE-001,
 ANDROID-CONFIG-001, ANDROID-SERVICE-001, ANDROID-STORAGE-001,
 ANDROID-ALARM-001/003/004/005, ANDROID-MOCK-001..004, ANDROID-STATE-002,
 UI-STOP-001, UI-DASH-004..006,
 SESSION-FILES-001, SESSION-NMEA-001, SESSION-META-001, SESSION-RTKLIB-001,
-SESSION-UM980-REPLAY-001, UI-SETUP-005/006/009, UI-PROFILE-001..003
-and SEC-IMPORT-002/003.
+SESSION-UM980-REPLAY-001, UI-SETUP-002/003/005/006/009, UI-PROFILE-001..003
+and SEC-IMPORT-002/003/005.
 Scope any raw exception explicitly; raw safety remains mandatory elsewhere.
 Update verification matrix, guidance and user docs; obtain required digest-bound
 approvals separately. This design does not approve any test result or release.
@@ -361,8 +432,19 @@ approvals separately. This design does not approve any test result or release.
 3. Check all three preferences on M8T and UM980 live and replay; test screened
    UM980 GPX, output rollback and unselected-file hashes. Verify no-raw sessions
    cannot regenerate, remain shareable and survive reopening without fake files.
-4. Verify drag, keyboard/accessibility, pinned rows, Cancel, save, restarts,
-   built-in updates and legacy/current backup round trips on mixed profiles.
+4. RC20-ORDER: exercise every family and workflows through Menu and each
+   corresponding Home picker. Verify shared order, isolated families, both
+   case-insensitive stable sorts followed by drag, handle-only moves, edge
+   scrolling, keyboard/accessibility, Cancel/Back, stale drafts, pinned Off,
+   filtered and out-of-filter rows, built-in protection, restart, new and
+   removed IDs and legacy/current/invalid backup round trips. Check saved
+   mountpoint order is independent of distance-ranked discovery.
+   Move each original first item to the end and compare canonical arrays,
+   default caster, USB permission target, fallback settings, locks and
+   resolved next Start before and after. During active capture and a pending
+   source change, assert no reorder-induced service calls or revisions,
+   no USB request/re-init, NTRIP reconnect, RTKLIB restart or mock change,
+   unchanged active configuration and uninterrupted byte-exact recording.
 5. Record a separate result for each RC20-1 through RC20-5 check above.
    Keep the P30 Pro run distinct from automated mock tests. Neither a
    successful mock call nor a decreasing Acc H/V proves the displayed fix

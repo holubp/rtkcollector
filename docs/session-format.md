@@ -15,6 +15,7 @@ session/
   correction-input.raw
   correction-input.rtcm3
   correction-input.rtcm3.sha256 optional, verified mirror of correction-input.raw
+  correction-segments.jsonl    optional, versioned physical correction connection index
   recorded-exports.zip optional, verified original sidecars
   base-caster-upload.rtcm3 optional, fixed-base/base upload stream
   events.jsonl
@@ -198,7 +199,19 @@ sent to the receiver. Correction input records the NTRIP byte stream before
 receiver injection; `correction-input.rtcm3` is a same-byte RTCM3-named copy for
 downstream tools that expect an RTCM3 extension. The canonical correction input
 is `correction-input.raw`; the `.rtcm3` mirror is best-effort where storage
-permits. `receiver-solution.nmea` and
+permits.
+
+When an indexed recording retains correction inputs, `correction-segments.jsonl`
+has one ordered begin, decision, and end per physical connection, including
+failed or cancelled connections. Its records use opaque source references and
+half-open byte offsets into the observed RX and correction streams. Decisions
+identify the exact admitted probe frames and the continuous suffix; rejected
+bytes stay in the raw capture but are excluded from replay. The final metadata
+binds the authoritative RX, correction, and index sizes and SHA-256 digests.
+The mirror cannot substitute for an unverified correction input, and a torn or
+changed index must not lead to replay as one combined base.
+
+`receiver-solution.nmea` and
 solution JSONL files are advisory exports derived from the RX stream and may be
 disabled by recording policy; parser/export failure must not stop raw
 recording. Direct NMEA sharing offers only non-empty NMEA artifacts that already

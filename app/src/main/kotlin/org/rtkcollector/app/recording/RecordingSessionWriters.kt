@@ -29,6 +29,7 @@ internal interface RecordingSessionWriters : Closeable {
     fun appendReceiverRx(bytes: ByteArray)
     fun appendTxToReceiver(bytes: ByteArray)
     fun appendCorrectionInput(bytes: ByteArray)
+    fun appendCorrectionBoundary(record: String): Unit = error("Correction index storage is not enabled.")
     fun appendBaseCasterUploadRtcm(bytes: ByteArray)
     fun appendEventJson(json: String)
     fun flushEvents() = Unit
@@ -92,6 +93,11 @@ internal class PathRecordingSessionWriters private constructor(
     override fun appendCorrectionInput(bytes: ByteArray) {
         delegate.appendCorrectionInput(bytes)
         count(bytes.size * 2L)
+    }
+
+    override fun appendCorrectionBoundary(record: String) {
+        delegate.appendCorrectionBoundary(record)
+        count(record.length.toLong())
     }
 
     override fun appendBaseCasterUploadRtcm(bytes: ByteArray) {
@@ -212,6 +218,7 @@ internal class SafRecordingSessionWriters(
     private val rtklibSolutionPos: OutputStream,
     private val rtklibStatus: OutputStream,
     private val extractedRtcm: OutputStream,
+    private val correctionIndex: OutputStream? = null,
 ) : RecordingSessionWriters {
     private val totalBytes = AtomicLong(0)
     private var finalCloseReport: SessionWriterCloseReport? = null
@@ -261,6 +268,14 @@ internal class SafRecordingSessionWriters(
         correctionInputRtcm3.writeBestEffort(bytes)
         count(bytes.size)
         if (correctionInputRtcm3 != null) count(bytes.size)
+    }
+
+    override fun appendCorrectionBoundary(record: String) {
+        val index = checkNotNull(correctionIndex) { "Correction index storage is not enabled." }
+        correctionInput.flush()
+        index.write(record.toByteArray(StandardCharsets.US_ASCII))
+        index.flush()
+        count(record.length)
     }
 
     override fun appendBaseCasterUploadRtcm(bytes: ByteArray) {
@@ -326,6 +341,7 @@ internal class SafRecordingSessionWriters(
         txToReceiver.flush()
         correctionInput.flush()
         correctionInputRtcm3.flushBestEffort()
+        correctionIndex?.flush()
         baseCasterUploadRtcm3.flush()
         events.flush()
         solutionStreams.forEach { (artifact, stream) ->
@@ -372,6 +388,13 @@ internal class SafRecordingSessionWriters(
             stream = correctionInputRtcm3,
             artifact = SessionArtifactFile.CORRECTION_INPUT_RTCM3,
             category = SessionWriterIssueCategory.BINARY_SIDECAR,
+            severity = SessionWriterIssueSeverity.DEGRADED,
+            issues = issues,
+        )
+        closeOptionalStream(
+            stream = correctionIndex,
+            artifact = SessionArtifactFile.CORRECTION_SEGMENTS_JSONL,
+            category = SessionWriterIssueCategory.STRUCTURED_SIDECAR,
             severity = SessionWriterIssueSeverity.DEGRADED,
             issues = issues,
         )
@@ -513,6 +536,8 @@ internal class SafRecordingSessionWriters(
                     rtklibSolutionPos = appendPlanned(SessionArtifactFile.RTKLIB_SOLUTION_POS),
                     rtklibStatus = appendPlanned(SessionArtifactFile.RTKLIB_STATUS_JSONL),
                     extractedRtcm = appendPlanned(SessionArtifactFile.RTCM_EXTRACTED_RTCM3),
+                    correctionIndex = SessionArtifactFile.CORRECTION_SEGMENTS_JSONL
+                        .takeIf { it in filePlan }?.let(::appendStream),
                 )
             } catch (failure: Throwable) {
                 openedStreams.forEach { target -> finaliseOpenedSafStream(target, failure) }

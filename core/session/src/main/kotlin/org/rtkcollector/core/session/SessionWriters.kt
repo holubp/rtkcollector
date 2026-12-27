@@ -27,6 +27,7 @@ class SessionWriters private constructor(
     private val rtklibSolutionPos: OutputStream,
     private val rtklibStatus: OutputStream,
     private val extractedRtcm: OutputStream,
+    private val correctionIndex: OutputStream?,
 ) : Closeable {
     private var finalCloseReport: SessionWriterCloseReport? = null
     private var eventCloseReport: SessionWriterCloseReport? = null
@@ -49,6 +50,13 @@ class SessionWriters private constructor(
     fun appendCorrectionInput(bytes: ByteArray) {
         correctionInput.write(bytes)
         correctionInputRtcm3.writeBestEffort(bytes)
+    }
+
+    fun appendCorrectionBoundary(record: String) {
+        val index = checkNotNull(correctionIndex) { "Correction index storage is not enabled." }
+        correctionInput.flush()
+        index.write(record.toByteArray(StandardCharsets.US_ASCII))
+        index.flush()
     }
 
     fun appendBaseCasterUploadRtcm(bytes: ByteArray) {
@@ -126,6 +134,7 @@ class SessionWriters private constructor(
         txToReceiver.flush()
         correctionInput.flush()
         correctionInputRtcm3.flushBestEffort()
+        correctionIndex?.flush()
         baseCasterUploadRtcm3.flush()
         events.flush()
         writerTargets().filter { it.artifact in independentlyOwnedSolutionFiles && !solutionOwnership.owns(it.artifact) }
@@ -222,6 +231,8 @@ class SessionWriters private constructor(
                     rtklibSolutionPos = openPlanned(SessionArtifactFile.RTKLIB_SOLUTION_POS),
                     rtklibStatus = openPlanned(SessionArtifactFile.RTKLIB_STATUS_JSONL),
                     extractedRtcm = openPlanned(SessionArtifactFile.RTCM_EXTRACTED_RTCM3),
+                    correctionIndex = SessionArtifactFile.CORRECTION_SEGMENTS_JSONL
+                        .takeIf { it in filePlan }?.let(::openRequired),
                 )
             } catch (failure: Throwable) {
                 openedStreams.forEach { target ->
@@ -271,6 +282,10 @@ class SessionWriters private constructor(
         add(SessionWriterTarget(correctionInput, SessionArtifactFile.CORRECTION_INPUT_RAW, SessionWriterIssueCategory.BINARY_SIDECAR, SessionWriterIssueSeverity.DEGRADED))
         correctionInputRtcm3?.let {
             add(SessionWriterTarget(it, SessionArtifactFile.CORRECTION_INPUT_RTCM3, SessionWriterIssueCategory.BINARY_SIDECAR, SessionWriterIssueSeverity.DEGRADED))
+        }
+        correctionIndex?.let {
+            add(SessionWriterTarget(it, SessionArtifactFile.CORRECTION_SEGMENTS_JSONL,
+                SessionWriterIssueCategory.STRUCTURED_SIDECAR, SessionWriterIssueSeverity.DEGRADED))
         }
         add(SessionWriterTarget(baseCasterUploadRtcm3, SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3, SessionWriterIssueCategory.BINARY_SIDECAR, SessionWriterIssueSeverity.DEGRADED))
         add(SessionWriterTarget(extractedRtcm, SessionArtifactFile.RTCM_EXTRACTED_RTCM3, SessionWriterIssueCategory.BINARY_SIDECAR, SessionWriterIssueSeverity.DEGRADED))

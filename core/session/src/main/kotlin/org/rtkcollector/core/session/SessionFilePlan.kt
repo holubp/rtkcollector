@@ -7,8 +7,11 @@ class SessionFilePlan(files: Set<SessionArtifactFile>) {
     operator fun contains(file: SessionArtifactFile): Boolean = file in files
 
     companion object {
-        fun raw(solutionFiles: Set<SessionArtifactFile> = independentlyOwnedSolutionFiles): SessionFilePlan =
-            SessionFilePlan(observationFiles + commonFiles + solutionFiles)
+        fun raw(
+            solutionFiles: Set<SessionArtifactFile> = independentlyOwnedSolutionFiles,
+            indexedCorrections: Boolean = false,
+        ): SessionFilePlan = SessionFilePlan(observationFiles + commonFiles + solutionFiles +
+            listOfNotNull(SessionArtifactFile.CORRECTION_SEGMENTS_JSONL.takeIf { indexedCorrections }))
 
         fun solutionOnly(solutionFiles: Set<SessionArtifactFile>): SessionFilePlan =
             SessionFilePlan(commonFiles + solutionFiles)

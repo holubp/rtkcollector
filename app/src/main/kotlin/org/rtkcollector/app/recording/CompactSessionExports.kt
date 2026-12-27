@@ -191,6 +191,9 @@ internal object CompactSessionExports {
         return raw
     }
 
+    fun verifySegments(directory: Path): List<org.rtkcollector.core.session.CorrectionSpan> =
+        verifyIndexedCorrection(directory)?.spans.orEmpty()
+
     fun restore(dir: Path): Int = restore(dir, ::publish)
 
     internal fun restore(dir: Path, install: (Path, Path) -> Unit): Int =

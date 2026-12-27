@@ -83,6 +83,12 @@ object RtklibSessionPostprocessor {
             return RtklibPostprocessResult.failed(error.message ?: "session.json could not be read.")
         }
         metadata.replayBlockReason?.let { return RtklibPostprocessResult.failed(it) }
+        val indexed = runCatching { verifyIndexedCorrection(sessionDirectory) }.getOrElse { failure ->
+            return RtklibPostprocessResult.failed(failure.message ?: "Correction source boundaries could not be verified.")
+        }
+        if (indexed != null) {
+            return RtklibPostprocessResult.failed("This session requires independent replay of each correction segment.")
+        }
         val receiverRxRaw = sessionDirectory.resolve(SessionArtifactFile.RECEIVER_RX_RAW.fileName)
         if (!Files.isRegularFile(receiverRxRaw) || Files.size(receiverRxRaw) <= 0L) {
             return RtklibPostprocessResult.failed("${SessionArtifactFile.RECEIVER_RX_RAW.fileName} is required for RTKLIB postprocessing.")

@@ -10,6 +10,27 @@ import org.rtkcollector.core.correction.NtripTransportMode
 
 class CasterDialSnapshotTest {
     @Test
+    fun `a reparsed committed start config must bind without accepting another owner or transport`() {
+        val caster = NtripCasterProfile("owner", "Caster", "Caster.Example", 443, "user", "secret-ref")
+        val source = NtripMountpointProfile("source", "Source", caster.id, "BASE")
+        val credentials = NtripCredentials("user", "sentinel-password")
+        val snapshot = CasterDialSnapshot(CasterRevision(caster.id, 0), caster.name,
+            caster.toCore(false), caster.protocolPolicy, credentials)
+        val config = ActiveNtripConfig.fromProfiles(caster, source) { credentials.password }
+        assertTrue(snapshot.matches(config))
+        assertTrue(snapshot.matches(config.copy(host = "caster.example")))
+        for (different in listOf(
+            config.copy(casterProfileId = "different-owner"),
+            config.copy(host = "other.example"),
+            config.copy(port = 2101),
+            config.copy(transportMode = NtripTransportMode.PLAINTEXT),
+            config.copy(protocolPolicy = "NTRIP_V1_ONLY"),
+            config.copy(username = "other-user"),
+            config.copy(password = "rotated-password"),
+        )) assertFalse(snapshot.matches(different))
+    }
+
+    @Test
     fun `endpoint account transport protocol binding and deletion each retire the earlier caster revision`() {
         val owner = NtripCasterProfile("owner", "Original", host = "first.example.invalid", username = "old", secretId = "old")
         val original = mapOf(owner.id to 9L)

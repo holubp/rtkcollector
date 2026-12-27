@@ -166,10 +166,10 @@ class BestSolutionTickLogicTest {
                 assertTrue(session.admit(request))
                 assertTrue(worker.offerRoverBytes(first, 0, null, mockGeneration = generation).accepted)
                 assertTrue(firstPos.await(2, TimeUnit.SECONDS), "Rover POS sink did not run: ${worker.snapshot()}")
-                session.refreshNative(worker, "ublox")
+                session.refreshNative("ublox") { worker }
                 assertNull(session.feed.select(now()), "The native result arrived before a matching parsed frame")
                 session.recordRover(first, generation, now())
-                session.refreshNative(worker, "ublox")
+                session.refreshNative("ublox") { worker }
                 assertEquals(epoch - 18_000, session.feed.select(now())?.updatedAtMillis)
                 session.notifyFeed()
                 assertTrue(platformEntered.await(2, TimeUnit.SECONDS), "RTKLIB alone must publish under $policy")
@@ -177,14 +177,14 @@ class BestSolutionTickLogicTest {
                 session.recordRover(next, generation, now())
                 assertTrue(worker.offerRoverBytes(next, 0, null, mockGeneration = generation).accepted)
                 assertTrue(secondPos.await(2, TimeUnit.SECONDS))
-                session.refreshNative(worker, "ublox")
+                session.refreshNative("ublox") { worker }
                 assertEquals(epoch - 17_000, session.feed.select(now())?.updatedAtMillis)
                 assertTrue(worker.offerCorrectionBytes(byteArrayOf(1), 0).accepted)
                 assertTrue(correctionNmea.await(2, TimeUnit.SECONDS))
                 assertEquals(1L, platformRelease.count, "Both RTKLIB sinks ran while the provider was blocked")
                 assertEquals(epoch + 1_000, worker.snapshot().latestSolution?.timestampMillis)
                 assertNull(worker.latestMockSolution())
-                session.refreshNative(worker, "ublox")
+                session.refreshNative("ublox") { worker }
                 assertNull(session.feed.select(now()), "Explicit null must invalidate, not reuse the dashboard result")
                 session.disconnect()
                 controller.retire(request.sessionId)

@@ -1,11 +1,24 @@
 package org.rtkcollector.core.correction
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
 
 class NtripTransportSecurityTest {
+    @Test
+    fun `canonical endpoint equality is independent of parsing identity`() {
+        val dns = NtripEndpoint.parse("Caster.Example", 443)
+        val same = NtripEndpoint.parse("caster.example", 443)
+        assertEquals(dns, same)
+        assertEquals(dns.hashCode(), same.hashCode())
+        assertEquals(NtripEndpoint.parse("[2001:DB8::1]", 443),
+            NtripEndpoint.parse("[2001:db8:0:0:0:0:0:1]", 443))
+        assertNotEquals(dns, NtripEndpoint.parse("caster.example", 2101))
+        assertNotEquals(dns, NtripEndpoint.parse("other.example", 443))
+    }
+
     @Test
     fun `system trust TLS is valid without insecure capability`() {
         val policy = policy("caster.example", NtripTransportMode.TLS, NtripTlsVerification.SystemTrust)

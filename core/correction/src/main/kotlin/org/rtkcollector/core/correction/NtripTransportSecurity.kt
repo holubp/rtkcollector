@@ -17,6 +17,12 @@ class NtripEndpoint private constructor(
     val hostHeader: String,
     val sniName: String?,
 ) {
+    // Every other field is derived from the canonical host and port by parse().
+    override fun equals(other: Any?): Boolean =
+        other is NtripEndpoint && host == other.host && port == other.port
+
+    override fun hashCode(): Int = 31 * host.hashCode() + port
+
     companion object {
         fun parse(host: String, port: Int): NtripEndpoint {
             require(port in 1..65535) { "NTRIP port must be between 1 and 65535" }

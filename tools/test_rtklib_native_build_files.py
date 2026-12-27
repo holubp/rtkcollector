@@ -35,6 +35,12 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
     import zlib
 
     src = _pinned_native_sources()
+    # Pin the numeric sample to the same checkout as the solver. No private inputs.
+    rinex = src.parent / "test/data/rinex"
+    for source, target in (("07590920.05o", "sample-rover.obs"),
+                           ("30400920.05o", "sample-base.obs"),
+                           ("07590920.05n", "sample.nav")):
+        (tmp_path / target).write_bytes((rinex / source).read_bytes())
     cmake = (REPO_ROOT / "app/src/main/cpp/CMakeLists.txt").read_text(encoding="utf-8")
     assert '"${RTKLIB_GENERATED_DIR}/unicore_obsvmcmp.c"' in cmake.split("add_library(", 1)[1]
     # Use the app's complete pinned C source list, generated adaptations and flags.
@@ -299,6 +305,94 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
             rtkcollector_replay_time(b, 0);
             assert(env.calls == calls && !active_progress);
         }
+        static void check_independent_base_solves() {
+            obs_t measurements{};
+            nav_t navigation{};
+            sta_t station{};
+            assert(readrnx("sample-base.obs", 1, "", &measurements, &navigation, &station) > 0);
+            assert(measurements.n > 10 && norm(station.pos, 3) > 6300000);
+            const auto first = measurements.data[0].time;
+            const auto last = measurements.data[measurements.n - 1].time;
+            const double shift = 4.0;
+            for (int base = 0; base < 2; ++base) {
+                static rtcm_t caster;
+                assert(init_rtcm(&caster));
+                caster.staid = base + 1;
+                std::copy(station.pos, station.pos + 3, caster.sta.pos);
+                caster.sta.pos[1] += base * shift;
+                const std::string prefix = "paired-solver-base-" + std::to_string(base);
+                const std::string raw_path = prefix + ".rtcm3";
+                FILE *out = fopen(raw_path.c_str(), "wb");
+                assert(out && gen_rtcm3(&caster, 1005, 0, 0));
+                assert(fwrite(caster.buff, caster.nbyte, 1, out) == 1);
+                int begin = 0;
+                while (begin < measurements.n) {
+                    caster.time = measurements.data[begin].time;
+                    caster.obs.n = 0;
+                    int end = begin;
+                    while (end < measurements.n && std::fabs(timediff(measurements.data[end].time, caster.time)) < DTTOL) {
+                        assert(caster.obs.n < MAXOBS);
+                        obsd_t observation = measurements.data[end++];
+                        observation.SNR[0] = 45;
+                        caster.obs.data[caster.obs.n++] = observation;
+                    }
+                    assert(end > begin && gen_rtcm3(&caster, 1074, 0, 0));
+                    assert(fwrite(caster.buff, caster.nbyte, 1, out) == 1);
+                    begin = end;
+                }
+                assert(fclose(out) == 0);
+                free_rtcm(&caster);
+                RinexConversionOutput paired{};
+                std::string error;
+                assert(convert_raw_to_rinex(STRFMT_RTCM3, 1, raw_path, prefix, first,
+                                            &paired, &error, timeadd(first, -.01), timeadd(last, .01)));
+                assert(read_rinex_reference(paired.observation) == RinexReference::PRESENT);
+                const auto pos = prefix + ".pos";
+                if (!run_postpos_output({"sample-rover.obs", paired.observation, "sample.nav"},
+                                        "ROVER_KINEMATIC_RTK", 1, SOLTYPE_COMBINED, SOLF_LLH, pos, &error)) {
+                    fprintf(stderr, "%s: %s\n", prefix.c_str(), error.c_str());
+                    assert(false);
+                }
+            }
+            free(measurements.data);
+            freenav(&navigation, 0xff);
+
+            struct Epoch {
+                std::string time;
+                double east_axis;
+            };
+            const auto epochs = [](const char *path) {
+                std::ifstream pos(path);
+                std::vector<Epoch> out;
+                std::string row;
+                while (std::getline(pos, row)) {
+                    if (row.empty() || row[0] == '%') continue;
+                    double llh[3]{}, ecef[3]{};
+                    int quality{};
+                    assert(std::sscanf(row.c_str(), "%*s %*s %lf %lf %lf %d",
+                                       llh, llh + 1, llh + 2, &quality) == 4);
+                    if (quality != SOLQ_FIX && quality != SOLQ_FLOAT) continue;
+                    llh[0] *= D2R;
+                    llh[1] *= D2R;
+                    pos2ecef(llh, ecef);
+                    out.push_back({row.substr(0, 23), ecef[1]});
+                }
+                return out;
+            };
+            const auto first_base = epochs("paired-solver-base-0.pos");
+            const auto second_base = epochs("paired-solver-base-1.pos");
+            std::vector<double> shifts;
+            for (const auto &a : first_base) {
+                for (const auto &b : second_base) {
+                    if (a.time == b.time) shifts.push_back(b.east_axis - a.east_axis);
+                }
+            }
+            // Same measurements but different base coordinates must produce a corresponding
+            // ECEF displacement. Reject standalone fixes or a solver reusing the old base.
+            assert(shifts.size() >= 3);
+            std::sort(shifts.begin(), shifts.end());
+            assert(std::fabs(shifts[shifts.size() / 2] - shift) < 1.0);
+        }
         static void check_conversion() {
             // Same thread, two sessions: hold course only within the first one.
             sol_t position{};
@@ -416,6 +510,7 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
             check_progress();
             check_ring_boundary();
             check_upstream_gap();
+            check_independent_base_solves();
             FILE *rawx = fopen("rawx.bin", "rb");
             assert(rawx);
             raw.obs.data = observations;

@@ -25,11 +25,16 @@ class CaptureRuntimeTest {
             override fun close() = Unit
         }
         val observed = mutableListOf<Pair<RxAdmission, ByteArray>>()
+        val advisoryTags = mutableListOf<Long>()
         val runtime = CaptureRuntime(transport, recorder, MemoryEvents(), rxAdmission = RoverAdmission(),
-            recordObservations = false, admittedAdvisoryFanout = { bytes, stamp, _ -> observed.add(stamp to bytes) })
+            recordObservations = false, physicalReadGeneration = 11L, admittedAdvisoryFanout = { bytes, stamp, tag, _ ->
+                observed += stamp to bytes
+                advisoryTags += tag
+            })
         runtime.open()
         assertEquals(receiver.size, runtime.readOnce(32, 7L))
-        assertEquals(RxAdmission(0, 3, 7, null), observed.single().first)
+        assertEquals(RxAdmission(0, 3, 11, null), observed.single().first)
+        assertEquals(listOf(7L), advisoryTags)
         assertArrayEquals(receiver, observed.single().second)
         runtime.sendToReceiver(command)
         assertArrayEquals(command, transmitted.toByteArray())
@@ -60,7 +65,7 @@ class CaptureRuntimeTest {
         val gap = byteArrayOf(4, 5)
         val second = byteArrayOf(6, 7, 8)
         val runtime = CaptureRuntime(FakeSerialTransport(reads = queueOf(first, gap, second)),
-            blocking, MemoryEvents(), rxAdmission = admission, admittedAdvisoryFanout = { bytes, stamp, _ ->
+            blocking, MemoryEvents(), rxAdmission = admission, admittedAdvisoryFanout = { bytes, stamp, _, _ ->
                 assertArrayEquals(bytes, raw.takeLast(bytes.size).toByteArray(), "append runs before delivery")
                 observed += stamp
             })

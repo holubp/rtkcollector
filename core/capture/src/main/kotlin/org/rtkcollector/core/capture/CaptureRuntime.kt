@@ -13,8 +13,9 @@ class CaptureRuntime(
     private val stampedAdvisoryFanout: ((ByteArray, Long, Long) -> Unit)? = null,
     private val elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000L },
     private val rxAdmission: RoverAdmission? = null,
-    private val admittedAdvisoryFanout: ((ByteArray, RxAdmission, Long) -> Unit)? = null,
+    private val admittedAdvisoryFanout: ((ByteArray, RxAdmission, Long, Long) -> Unit)? = null,
     private val recordObservations: Boolean = true,
+    private val physicalReadGeneration: Long? = null,
 ) {
     init {
         require(admittedAdvisoryFanout == null || rxAdmission != null)
@@ -43,12 +44,13 @@ class CaptureRuntime(
             return bytes
         }
 
-        val admission = rxAdmission?.admit(bytes.size, stamp)
+        val admission = rxAdmission?.admit(bytes.size, physicalReadGeneration ?: stamp)
         val receivedMillis = if (stampedAdvisoryFanout != null || admittedAdvisoryFanout != null) elapsedMillis() else 0L
         if (recordObservations) recorder.appendReceiverBytes(bytes)
         runAdvisory("advisory-fanout-error") {
             when {
-                admittedAdvisoryFanout != null -> admittedAdvisoryFanout.invoke(bytes, checkNotNull(admission), receivedMillis)
+                admittedAdvisoryFanout != null ->
+                    admittedAdvisoryFanout.invoke(bytes, checkNotNull(admission), stamp, receivedMillis)
                 stampedAdvisoryFanout != null -> stampedAdvisoryFanout.invoke(bytes, stamp, receivedMillis)
                 else -> advisoryFanout?.accept(bytes)
             }

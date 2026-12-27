@@ -62,6 +62,7 @@ import org.rtkcollector.app.usb.AndroidUsbSerialTransport
 import org.rtkcollector.app.usb.UsbSerialOpenOptions
 import org.rtkcollector.core.capture.AdvisoryConsumer
 import org.rtkcollector.core.capture.AdvisoryReadContext
+import org.rtkcollector.core.capture.RoverAdmission
 import org.rtkcollector.core.capture.AsyncAdvisoryFanout
 import org.rtkcollector.core.capture.AdvisoryFanout
 import org.rtkcollector.core.capture.CaptureEvent
@@ -443,6 +444,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private val receiverTx = ReceiverTxGate()
     private val usbIdentity = UsbReconnectIdentity()
     private val usbReadFence = ReceiverReadRecoveryFence()
+    private val physicalReadGenerations = java.util.concurrent.atomic.AtomicLong()
     private val usbConsent = UsbRecoveryConsent()
     private val usbRecoveryNeeded = AtomicBoolean(false)
     @Volatile private var usbRecoveryStage: String? = null
@@ -1220,7 +1222,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun initializeRecording(intent: Intent, snapshot: RunningSetupSnapshot, lease: RecordingStartupLease) {
         requireStartup(lease)
         val mock = mockSession?.takeIf { it.initial.sessionId == snapshot.sessionId }
-        val firstRead = ReceiverAdvisoryRead(mock?.newReadStamp())
+        val firstRead = ReceiverAdvisoryRead(mock?.newReadStamp(), physicalReadGenerations.incrementAndGet())
         val firstReadRevision = usbReadFence.beforeRead()
         if (!startupOwner.publish(lease) { sessionCancellation = lease.cancellation }) return
         startupStage(lease, "accepted")
@@ -1511,8 +1513,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 recorder = recorder,
                 eventSink = eventSink,
                 advisoryReadStamp = firstRead::readTag,
-                stampedAdvisoryFanout = { bytes, tag, received ->
-                    asyncAdvisoryFanout.accept(bytes, tag, firstRead.origin(), received, continuityOrigin = firstRead)
+                rxAdmission = recorder.admission,
+                physicalReadGeneration = firstRead.physicalGeneration,
+                admittedAdvisoryFanout = { bytes, admission, tag, received ->
+                    asyncAdvisoryFanout.accept(bytes, tag, firstRead.origin(), received,
+                        continuityOrigin = firstRead, admission = admission)
                 },
                 elapsedMillis = SystemClock::elapsedRealtime,
             )
@@ -1921,7 +1926,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         // A pending stall may have recovered on the old port while
                         // checking access. Fence it before actually replacing it.
                         invalidateReceiverRead()
-                        resumedRead = ReceiverAdvisoryRead(mockSession?.newReadStamp())
+                        resumedRead = ReceiverAdvisoryRead(mockSession?.newReadStamp(), physicalReadGenerations.incrementAndGet())
                     }) { "USB changed before reopening." }
                     transport?.close()
                     reconnectTransport?.close()
@@ -1935,8 +1940,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         val readStamp = resumedRead
                         val captureRuntime = CaptureRuntime(usbTransport, recorder, eventSink,
                             advisoryReadStamp = readStamp::readTag,
-                            stampedAdvisoryFanout = { bytes, tag, received ->
-                                fanout.accept(bytes, tag, readStamp.origin(), received, continuityOrigin = readStamp)
+                            rxAdmission = recorder.admission,
+                            physicalReadGeneration = readStamp.physicalGeneration,
+                            admittedAdvisoryFanout = { bytes, admission, tag, received ->
+                                fanout.accept(bytes, tag, readStamp.origin(), received,
+                                    continuityOrigin = readStamp, admission = admission)
                             },
                             elapsedMillis = SystemClock::elapsedRealtime)
                         val current = { running.get() && usbIdentity.isCurrent(lease) && reconnectTransport === usbTransport }
@@ -4803,7 +4811,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     rtklibWorker?.offerRoverBytes(
                         bytes = bytes,
                         timestampMillis = System.currentTimeMillis(),
-                        sessionOffsetBytes = activeRecorder?.receiverRxBytes,
+                        sessionOffsetBytes = mockRead.context.admission?.rxEnd,
                         mockGeneration = mockRead.generation,
                         mockGapBefore = mockRead.context.gapBefore,
                     )
@@ -5200,6 +5208,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         initialFlushElapsedRealtimeMillis: Long,
         private val rawFlushPolicy: RawRecordingFlushPolicy = RawRecordingFlushPolicy(),
     ) : RawRecorder {
+        val admission = RoverAdmission()
         private var unflushedReceiverRxBytes: Long = 0
         private var lastRawFlushElapsedRealtimeMillis: Long = initialFlushElapsedRealtimeMillis
         var receiverRxBytes: Long = 0
@@ -5616,7 +5625,7 @@ private fun RunningSetupSnapshot.mockRequest(omitSatelliteExtras: Boolean) = Moc
 )
 
 /** The physical read origin is independent of mock eligibility and survives a soft stall. */
-private class ReceiverAdvisoryRead(val mockStamp: MockReceiverReadStamp?) {
+private class ReceiverAdvisoryRead(val mockStamp: MockReceiverReadStamp?, val physicalGeneration: Long) {
     private val transitionOrigin = Any()
     @Volatile private var promoted = false
     @Volatile var processedThroughMillis = 0L

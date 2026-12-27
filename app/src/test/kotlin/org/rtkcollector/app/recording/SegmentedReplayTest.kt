@@ -3,12 +3,21 @@ package org.rtkcollector.app.recording
 import java.io.ByteArrayOutputStream
 import java.io.StringWriter
 import java.nio.file.Files
+import java.nio.file.Path
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.rtkcollector.core.correction.Rtcm3Extractor
 import org.rtkcollector.core.session.CorrectionSpan
+import org.rtkcollector.core.session.CorrectionSegmentIndex
+import org.rtkcollector.core.session.fingerprintCorrectionInput
+import org.rtkcollector.core.rtklib.RtklibFileFormat
+import org.rtkcollector.core.rtklib.RtklibPostprocessBackend
+import org.rtkcollector.core.rtklib.RtklibPostprocessMode
+import org.rtkcollector.core.rtklib.RtklibPostprocessRequest
+import org.rtkcollector.core.rtklib.RtklibPostprocessResult
 import org.rtkcollector.core.session.FrameRange
 import org.rtkcollector.core.session.InputCursor
 import org.rtkcollector.core.session.SegmentDecision
@@ -78,6 +87,100 @@ class SegmentedReplayTest {
         } catch (_: IllegalStateException) {
             assertEquals(early + midnight + next, out.toString())
         }
+    }
+
+    @Test
+    fun regeneratedSpansAccountForRejectionAndNoDataBeforeAnyPublication() {
+        val directory = folder.newFolder().toPath()
+        val navigation = UbloxFrame.build(2, 0x13, byteArrayOf(91))
+        val measurements = (1..4).map { UbloxFrame.build(2, 0x15, byteArrayOf(it.toByte())) }
+        val bases = (1..4).map { referenceFrame(it * 300) + frame(1074, it) }
+        val rover = ByteArrayOutputStream().apply { write(navigation); measurements.forEach { write(it) } }.toByteArray()
+        val correction = ByteArrayOutputStream().apply { bases.forEach { write(it) } }.toByteArray()
+        val records = StringBuilder()
+        val journal = CorrectionSegmentIndex { records.append(it) }
+        var rxAt = navigation.size.toLong()
+        var correctionAt = 0L
+        bases.forEachIndexed { index, base ->
+            val id = index + 1L
+            val before = InputCursor(rxAt, correctionAt)
+            journal.begin(id, if (index == 0 || index == 3) "A" else "B", before)
+            journal.decide(id, if (index == 1) SegmentDecision.Reject
+                else SegmentDecision.Admit(emptyList(), correctionAt), before)
+            rxAt += measurements[index].size
+            correctionAt += base.size
+            journal.end(id, InputCursor(rxAt, correctionAt))
+        }
+        val indexBytes = records.toString().toByteArray(Charsets.US_ASCII)
+        Files.write(directory.resolve("receiver-rx.raw"), rover)
+        Files.write(directory.resolve("correction-input.raw"), correction)
+        Files.write(directory.resolve("correction-segments.jsonl"), indexBytes)
+        Files.write(directory.resolve("correction-input.rtcm3"), frame(1074))
+        val metadata = JSONObject().put("stopOutcome", "FINALIZED").put("stopReason", "USER")
+            .put("stoppedAt", "2026-12-28T00:01:00Z").put("receiverDriverId", "ublox-m8t")
+            .put("observationStorage", "RAW").put("correctionIndexVersion", 1)
+        for ((key, bytes) in listOf("indexedReceiver" to rover, "indexedCorrection" to correction, "correctionIndex" to indexBytes)) {
+            val digest = bytes.inputStream().use(::fingerprintCorrectionInput)
+            metadata.put("${key}Bytes", digest.lengthBytes).put("${key}Sha256", digest.sha256)
+        }
+        Files.write(directory.resolve("session.json"), metadata.toString().toByteArray())
+        val nmea = directory.resolve("rtklib-postprocessed-combined.nmea")
+        val output = directory.resolve("rtklib-postprocessed-combined.pos")
+        Files.write(nmea, "previous nmea".toByteArray())
+        Files.write(output, "previous pos".toByteArray())
+        val invoked = mutableListOf<Long>()
+        val posHeader = "%  GPST latitude longitude height Q ns\n"
+        val a = "2026/12/27 23:59:59.950 49.0 15.0 300.0 1 11\n"
+        val restored = "2026/12/28 00:00:00.050 49.0 15.0 300.0 2 10\n"
+        fun run(failLast: Boolean, path: Path = directory): RtklibPostprocessResult =
+            RtklibSessionPostprocessor.postprocessFilesystemSession(path, RtklibPostprocessMode.FORWARD_BACKWARD,
+                object : RtklibPostprocessBackend {
+                    override fun postprocess(request: RtklibPostprocessRequest): RtklibPostprocessResult {
+                        val id = checkNotNull(request.segmentGeneration)
+                        invoked.add(id)
+                        assertArrayEquals(bases[(id - 1).toInt()], Files.readAllBytes(request.correctionRtcm3))
+                        assertArrayEquals(measurements[(id - 1).toInt()] + navigation, Files.readAllBytes(request.receiverRxRaw))
+                        if (id == 3L) return RtklibPostprocessResult.failed("No paired base observations").copy(insufficientData = true)
+                        if (failLast && id == 4L) return RtklibPostprocessResult.failed("Segment solver fault")
+                        Files.write(request.outputPos, (posHeader + if (id == 1L) a else restored).toByteArray())
+                        return RtklibPostprocessResult.success()
+                    }
+                }, RtklibFileFormat.POS)
+
+        assertFalse(run(failLast = true).success)
+        assertEquals(listOf(1L, 3L, 4L), invoked)
+        assertEquals("previous pos", String(Files.readAllBytes(output)))
+        invoked.clear()
+        val done = run(failLast = false)
+        assertTrue(done.message, done.success)
+        assertEquals(2, done.processedSegments)
+        assertEquals(setOf(2L, 3L), done.segmentGaps.mapNotNull { it.generation }.toSet())
+        assertEquals(posHeader + a + restored, String(Files.readAllBytes(output)))
+        assertEquals("previous nmea", String(Files.readAllBytes(nmea)))
+        assertArrayEquals(rover, Files.readAllBytes(directory.resolve("receiver-rx.raw")))
+        assertArrayEquals(correction, Files.readAllBytes(directory.resolve("correction-input.raw")))
+        invoked.clear()
+        Files.write(directory.resolve("correction-input.raw"), correction.copyOf(correction.size - 1))
+        assertFalse(run(failLast = false).success)
+        assertTrue(invoked.isEmpty())
+        assertEquals(posHeader + a + restored, String(Files.readAllBytes(output)))
+    }
+
+    private fun referenceFrame(east: Int): ByteArray {
+        val fields = listOf(12 to 1005L, 12 to 7L, 6 to 0L, 4 to 0L, 38 to 63_781_370_000L,
+            2 to 0L, 38 to east * 10_000L, 2 to 0L, 38 to 0L)
+        val bytes = ByteArray(25)
+        bytes[0] = 0xd3.toByte()
+        bytes[2] = 19
+        var at = 24
+        for ((width, value) in fields) for (shift in width - 1 downTo 0) {
+            val pos = at / 8
+            bytes[pos] = (bytes[pos].toInt() or (((value ushr shift) and 1L).toInt() shl (7 - at % 8))).toByte()
+            at++
+        }
+        val crc = Rtcm3Extractor.crc24q(bytes, 22)
+        repeat(3) { bytes[22 + it] = (crc ushr ((2 - it) * 8)).toByte() }
+        return bytes
     }
 
     private fun frame(type: Int, marker: Int = 0): ByteArray = ByteArray(9).apply {

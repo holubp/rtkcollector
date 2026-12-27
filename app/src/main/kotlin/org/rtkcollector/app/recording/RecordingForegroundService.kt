@@ -391,9 +391,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     @Volatile private var activeCasterUploadSecurityPolicy: org.rtkcollector.core.correction.NtripEndpointSecurityPolicy? = null
     private var casterUploadController: NtripCasterUploadController? = null
     @Volatile private var rtklibWorker: RtklibWorker? = null
-    @Volatile private var correctionSolverGeneration: Long? = null
+    private data class CorrectionSolver(val generation: Long, val worker: RtklibWorker)
+    @Volatile private var correctionSolver: CorrectionSolver? = null
     @Volatile private var correctionSolverStart: ((Long) -> Boolean)? = null
     private val correctionCommitLock = Any()
+    private val rtklibPresentationLock = Any()
     private var rtklibBackendFactory: () -> RtklibBackendFactory = { RtklibNativeBridge() }
     private var activeWorkflowUsesNtrip: Boolean = false
     private var activeNtripSendToReceiver: Boolean = true
@@ -2191,7 +2193,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         rtcmExtractor: Rtcm3Extractor,
         generation: Long,
     ) {
-        rtklibWorker?.takeIf { correctionSolverGeneration == generation }?.offerCorrectionBytes(
+        correctionSolver?.takeIf { it.generation == generation }?.worker?.offerCorrectionBytes(
             bytes = bytes,
             timestampMillis = System.currentTimeMillis(),
             sessionOffsetBytes = recorder.correctionBytesReceived,
@@ -2222,10 +2224,22 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun retireCorrectionGeneration(generation: Long) {
         // This runs after the dial's last payload callback and before its worker can redial.
         val solver = synchronized(correctionCommitLock) {
-            rtklibWorker.takeIf { correctionSolverGeneration == generation }?.also { correctionSolverGeneration = null }
+            correctionSolver?.takeIf { it.generation == generation }?.worker?.also { correctionSolver = null }
         }
-        solutionCandidates.remove("RTKLIB")
-        satelliteMonitorController.clearCorrectionSource()
+        if (solver != null) {
+            // Same USB generation can produce fixes on either side of the base boundary.
+            mockSession?.invalidateNativeSolution()
+        }
+        synchronized(rtklibPresentationLock) {
+            dashboardPublicationEpoch.incrementAndGet()
+            solutionCandidates.remove("RTKLIB")
+            satelliteMonitorController.clearCorrectionSource()
+            if (solver != null) {
+                state = state.copy(rtklibState = "Waiting for corrections", rtklibFixClass = "n/a",
+                    rtklibSolutionAgeMs = null, rtklibLatLon = "n/a", rtklibEllipsoidalHeight = "n/a",
+                    rtklibAccuracyHv = "n/a")
+            }
+        }
         state = state.copy(correctionsActive = false, ntripStationId = "", ntripBaseLatLon = "n/a",
             ntripBaseLatDeg = null, ntripBaseLonDeg = null, baseline = "n/a",
             correctionInputRtcmAtMillis = null, correctionLastUpdatedAtMillis = null)
@@ -2717,8 +2731,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val snapshotId = intent.getStringExtra(EXTRA_RTKLIB_SNAPSHOT_ID) ?: "n/a"
         fun launch(generation: Long?): Boolean {
             if (!running.get() || rtklibWorker != null) return false
-            fun ownsSolver() = running.get() && (generation == null || correctionSolverGeneration == generation)
-            val worker = RtklibWorker(
+            lateinit var worker: RtklibWorker
+            fun ownsSolver() = running.get() && if (generation == null) rtklibWorker === worker
+                else correctionSolver?.worker === worker
+            worker = RtklibWorker(
                 backendFactory = rtklibBackendFactory(),
                 outputWriters = RtklibOutputWriters.fromCallbacks(
                     appendNmeaLine = if (outputNmea) ({ if (ownsSolver()) solutions.offer(SessionArtifactFile.RTKLIB_SOLUTION_NMEA, it) }) else null,
@@ -2726,8 +2742,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 ),
                 statusSink = { snapshot -> if (ownsSolver()) appendRtklibStatus(solutions, snapshot) },
             )
-            correctionSolverGeneration = generation
             rtklibWorker = worker
+            correctionSolver = generation?.let { CorrectionSolver(it, worker) }
             val admission = worker.startAsync(config)
             val snapshot = worker.snapshot()
             state = state.copy(rtklibState = snapshot.state.name, rtklibRoutePlan = routePlanText,
@@ -2748,7 +2764,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         correctionSolverStart?.invoke(generation) ?: true
 
     private fun receivingRtklib(): RtklibWorker? =
-        rtklibWorker.takeIf { activeRecorder?.correctionIngress == null || correctionSolverGeneration != null }
+        if (correctionSolverStart == null) rtklibWorker else correctionSolver?.worker
 
     private fun rtklibPresetFrom(value: String?): RtklibPreset =
         runCatching { RtklibPreset.valueOf(value.orEmpty()) }
@@ -3127,7 +3143,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val request = session?.accepted
         val generation = session?.feed?.generation()
         if (request?.enabled == true) {
-            session.refreshNative(rtklibWorker, activeReceiverFamily)
+            session.refreshNative(activeReceiverFamily, ::receivingRtklib)
             session.notifyFeed()
         }
         val status = mockGps?.status() ?: return
@@ -3901,7 +3917,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         ntripReconnectRequested.set(false)
         casterUploadController = null
         rtklibWorker = null
-        correctionSolverGeneration = null
+        correctionSolver = null
         correctionSolverStart = null
         activeWorkflowUsesNtrip = false
         activeSatelliteTelemetry = SatelliteTelemetryCapability.NONE
@@ -4437,10 +4453,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
             state = state.withCasterUploadSnapshot(snapshot)
         }
-        val rtklib = receivingRtklib()?.snapshot()
+        val rtklibOwner = receivingRtklib()
+        val rtklib = rtklibOwner?.snapshot()
         val outputs = liveSolutionWriters?.health().orEmpty()
         updateSolutionSavingHealth(outputs, rtklib?.state)
-        rtklib?.let { snapshot ->
+        if (rtklib != null) synchronized(rtklibPresentationLock) {
+            if (rtklibOwner !== receivingRtklib()) return@synchronized
+            val snapshot = rtklib
             if (running.get() && state.observationStorage == ObservationStorage.RAW) {
                 if (snapshot.state == org.rtkcollector.core.rtklib.RtklibEngineState.FAILED)
                     raiseAlarm(RecordingAlarmEvidence.RTKLIB, "RTKLIB processing interrupted; receiver recording continues.")
@@ -4866,7 +4885,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         }
                     }
                     record.bytes.getOrNull(2) == 0x02.toByte() && record.bytes.getOrNull(3) == 0x15.toByte() -> {
-                        mockRead.recordRover(record.bytes, rtklibWorker, activeReceiverFamily)
+                        mockRead.recordRover(record.bytes, activeReceiverFamily, ::receivingRtklib)
                         ubloxFrequencyTracker.record(UbloxMessageKind.RAWX, nowMillis)
                         offerSatelliteMonitorObservations(
                             engines = receiverObservationMonitorEngines(),
@@ -5098,10 +5117,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 AdvisoryConsumer("rtklib-rover-input") { bytes ->
                     val admission = mockRead.context.admission
                     val ingress = activeRecorder?.correctionIngress
-                    val worker = receivingRtklib()
-                    val generation = correctionSolverGeneration
-                    if (ingress != null && (admission == null || admission.correctionGeneration != generation ||
-                            !ingress.permits(admission))) return@AdvisoryConsumer
+                    val worker = if (ingress == null) receivingRtklib() else {
+                        val scoped = correctionSolver ?: return@AdvisoryConsumer
+                        if (admission == null || admission.correctionGeneration != scoped.generation ||
+                            !ingress.permits(admission)) return@AdvisoryConsumer
+                        scoped.worker
+                    }
                     worker?.offerRoverBytes(
                         bytes = bytes,
                         timestampMillis = System.currentTimeMillis(),
@@ -5232,7 +5253,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                 when (Um980BinaryParser.messageId(record.bytes)) {
                                     12, 138 -> {
                                         recordCorrectionRoverClock(mockRead, MockDeviceTime.unicoreBinary(record.bytes))
-                                        mockRead.recordRover(record.bytes, rtklibWorker, activeReceiverFamily)
+                                        mockRead.recordRover(record.bytes, activeReceiverFamily, ::receivingRtklib)
                                     }
                                 }
                                 recordBinaryFrequency(record.bytes, frequencyTracker)
@@ -6056,13 +6077,13 @@ internal class RecordingMockSession(
         roverEpochs?.record(bytes, generation, receivedMs)
     }
 
-    // Only the advisory and observer lanes use this lock. Read and apply in one order so
-    // an older snapshot cannot overtake the explicit null from a later native step.
+    // The correction owner and advisory lanes serialize native publications and withdrawal.
+    // Read the current worker inside this lock so a retired worker cannot re-enter the feed.
     @Synchronized
-    fun refreshNative(worker: RtklibWorker?, receiverFamily: String) {
+    fun refreshNative(receiverFamily: String, currentWorker: () -> RtklibWorker?) {
         if (accepted?.enabled != true) return
         val epochs = roverEpochs ?: return
-        if (worker == null) return
+        val worker = currentWorker() ?: return
         val generation = feed.generation()
         val solution = worker.latestMockSolution()
         val candidate = solution?.let { RtklibSolutionCandidateMapper.toCandidate(it, receiverFamily) }
@@ -6073,6 +6094,9 @@ internal class RecordingMockSession(
             epochs.offerNative(feed, candidate, proof)
         }
     }
+
+    @Synchronized
+    fun invalidateNativeSolution() = feed.invalidateNative(feed.generation())
 }
 
 /** Advisory-worker-only context; set by AsyncAdvisoryFanout before processing a chunk. */
@@ -6128,13 +6152,13 @@ private class MockAdvisoryRead(private val session: RecordingMockSession?) {
         active.feed.observeDevice(candidate, generation, receipt, time)
     }
 
-    fun recordRover(frame: ByteArray, worker: RtklibWorker?, receiverFamily: String) {
+    fun recordRover(frame: ByteArray, receiverFamily: String, currentWorker: () -> RtklibWorker?) {
         session?.let {
             if (it.accepted?.enabled != true) return
             val receipt = frameReceivedMs
             it.recordRover(frame, if (receipt == null) 0L else generation, receipt ?: context.receivedMillis)
             // The solver can callback before the advisory parser reaches this observation.
-            it.refreshNative(worker, receiverFamily)
+            it.refreshNative(receiverFamily, currentWorker)
         }
     }
 }

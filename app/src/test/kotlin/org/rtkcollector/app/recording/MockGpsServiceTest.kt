@@ -19,6 +19,7 @@ import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.util.ReflectionHelpers
 import org.rtkcollector.app.mocklocation.MockGpsController
+import org.rtkcollector.app.mocklocation.MockFixFeed
 import org.rtkcollector.app.mocklocation.MockGpsPhase
 import org.rtkcollector.app.mocklocation.MockGpsRecoveryStore
 import org.rtkcollector.app.mocklocation.MockRoverEpochsTest
@@ -891,6 +892,48 @@ class MockGpsServiceTest {
                 } finally {
                     gate.release.countDown()
                 }
+            }
+        }
+    }
+
+    @Test fun retiringCorrectionSolverWithdrawsQueuedMockFixWithoutRetiringUsb() {
+        Fixture(playback = Playback(), policy = SolutionSourcePolicy.RTKLIB_PREFERRED).use { f ->
+            val gate = Barrier()
+            f.gps.publishGate = gate
+            val nativeScope = Class.forName(RecordingForegroundService::class.java.name + "\$CorrectionSolver")
+                .declaredConstructors.single().apply { isAccessible = true }
+            val initialPublishes = f.gps.published.size
+            try {
+                f.start()
+                // Attach the fixture's already-running playback engine to one correction generation.
+                val generation = 12L
+                ReflectionHelpers.setField(f.service, "correctionSolver",
+                    nativeScope.newInstance(generation, f.worker))
+                ReflectionHelpers.setField(f.service, "correctionSolverStart", { _: Long -> false })
+                val session = ReflectionHelpers.getField<Any>(f.service, "mockSession")
+                val feed = ReflectionHelpers.getField<MockFixFeed>(session, "feed")
+                val usbGeneration = feed.generation()
+                val runtime = f.runtime
+                f.sendRover(1)
+                f.await("first mock write is in flight") { gate.entered.count == 0L }
+                f.sendRover(2)
+                f.await("second old-base fix is eligible but GPS is still blocked") {
+                    feed.select(android.os.SystemClock.elapsedRealtime())?.latDeg == 52.0
+                }
+                ReflectionHelpers.callInstanceMethod<Unit>(f.service, "retireCorrectionGeneration",
+                    ReflectionHelpers.ClassParameter.from(Long::class.javaPrimitiveType!!, generation))
+                assertNull(feed.select(android.os.SystemClock.elapsedRealtime()))
+                assertEquals(usbGeneration, feed.generation())
+                assertSame(runtime, f.runtime)
+                assertEquals("n/a", f.state.rtklibFixClass)
+                gate.release.countDown()
+                f.sendRover(3)
+                f.await("in-flight mock write returned") { f.gps.published.size == initialPublishes + 1 }
+                assertEquals(51.0, f.gps.published.last().first, 0.00001)
+                f.stop()
+                f.assertRaw()
+            } finally {
+                gate.release.countDown()
             }
         }
     }

@@ -6,11 +6,18 @@ import org.rtkcollector.app.profile.isNativeUbloxUsb
 internal fun List<UsbDeviceChoice>.matchingReceivers(profile: UsbBaudProfile?): List<UsbDeviceChoice> =
     if (profile == null) emptyList() else filter { profile.matchesUsb(it.vendorId, it.productId) }
 
-internal fun receiverBadge(recording: Boolean, starting: Boolean, present: Boolean): String = when {
-    recording -> "RECORDING"
-    starting -> "STARTING"
-    !present -> "DEV DISCN"
-    else -> "READY"
+internal enum class HomeStatus(val accessibleName: String) {
+    DISCONNECTED("USB receiver disconnected"),
+    READY("Ready"),
+    STARTING("Starting"),
+    RECORDING("Recording"),
+}
+
+internal fun homeStatus(recording: Boolean, starting: Boolean, present: Boolean): HomeStatus = when {
+    recording -> HomeStatus.RECORDING
+    starting -> HomeStatus.STARTING
+    !present -> HomeStatus.DISCONNECTED
+    else -> HomeStatus.READY
 }
 
 internal enum class FirmwarePort { NATIVE_UBLOX, FTDI, BRIDGE }

@@ -219,6 +219,7 @@ tasks.register<org.gradle.api.tasks.testing.Test>("termuxTestDebugUnitTest") {
         excludeTestsMatching("org.rtkcollector.app.recording.MockGpsServiceTest")
         excludeTestsMatching("org.rtkcollector.app.recording.SafSolutionWriterIsolationTest")
         excludeTestsMatching("org.rtkcollector.app.ui.profiles.ReorderControlsTest")
+        excludeTestsMatching("org.rtkcollector.app.ui.dashboard.HomeHeaderRenderTest")
     }
 }
 

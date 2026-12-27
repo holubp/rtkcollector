@@ -17,14 +17,14 @@ class UsbSelectionModelsTest {
         val profile = org.rtkcollector.app.profile.UsbBaudProfile("usb", "USB", usbVid = 1, usbPid = 2)
         val wrong = UsbDeviceChoice(1, 3, "other")
         val match = UsbDeviceChoice(1, 2, "receiver")
-        assertEquals("DEV DISCN", receiverBadge(false, false, false))
-        assertEquals("STARTING", receiverBadge(false, true, false))
-        assertEquals("RECORDING", receiverBadge(true, true, false))
+        assertEquals(HomeStatus.DISCONNECTED, homeStatus(false, false, false))
+        assertEquals(HomeStatus.STARTING, homeStatus(false, true, false))
+        assertEquals(HomeStatus.RECORDING, homeStatus(true, true, false))
         assertEquals(emptyList<UsbDeviceChoice>(), listOf(wrong).matchingReceivers(profile))
         assertEquals(emptyList<UsbDeviceChoice>(), listOf(match).matchingReceivers(null))
         assertEquals(listOf(match), listOf(wrong, match).matchingReceivers(profile))
         assertEquals(2, listOf(wrong, match).matchingReceivers(profile.copy(usbVid = null, usbPid = null)).size)
-        assertEquals("READY", receiverBadge(false, false, true))
+        assertEquals(HomeStatus.READY, homeStatus(false, false, true))
     }
 
     @Test fun `active recording permission guidance never asks user to restart recording`() {

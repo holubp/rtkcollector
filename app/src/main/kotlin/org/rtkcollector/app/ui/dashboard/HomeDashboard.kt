@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -41,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -50,9 +53,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -66,11 +72,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import org.rtkcollector.app.R
 import org.rtkcollector.app.ui.common.HelpOverlay
 import org.rtkcollector.app.ui.common.HelpTopic
 import org.rtkcollector.app.ui.common.TidyColors
 import org.rtkcollector.app.ui.common.TidyMetricRow
+import org.rtkcollector.app.ui.usb.homeStatus
 import org.rtkcollector.core.correction.NtripTransportMode
 import kotlinx.coroutines.delay
 import kotlin.math.ceil
@@ -207,35 +215,7 @@ fun HomeDashboard(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Image(
-                            painter = painterResource(id = R.mipmap.ic_launcher_foreground),
-                            contentDescription = null,
-                            modifier = Modifier.size(32.dp),
-                        )
-                        DashboardTitle(state = state)
-                    }
-                },
-                actions = {
-                    MockGpsStatusChip(
-                        state = state.mockGps,
-                        fixed = state.status.fixedMockGps,
-                        onClick = onMockGps,
-                    )
-                    RecordingStateBadge(state.isRecording, startInProgress, receiverPresent)
-                    Button(
-                        onClick = onMenu,
-                        colors = dashboardSecondaryButtonColors(),
-                    ) {
-                        Text("Menu")
-                    }
-                },
-            )
+            HomeHeader(state, startInProgress, receiverPresent, onMockGps, onMenu)
         },
         bottomBar = {
             BottomActionBar(
@@ -348,21 +328,91 @@ fun HomeDashboard(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DashboardTitle(state: DashboardState) {
-    Column {
-        Text(
-            text = "RtkCollector",
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = dashboardContextLine(state.status),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+internal fun HomeHeader(
+    state: DashboardState,
+    startInProgress: Boolean,
+    receiverPresent: Boolean,
+    onMockGps: () -> Unit,
+    onMenu: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val status = homeStatus(state.isRecording, startInProgress, receiverPresent)
+    Surface(color = MaterialTheme.colorScheme.surface) {
+        BoxWithConstraints(modifier.fillMaxWidth().windowInsetsPadding(TopAppBarDefaults.windowInsets)
+            .padding(horizontal = 10.dp, vertical = 4.dp)) {
+            val density = LocalDensity.current
+            val measurer = rememberTextMeasurer()
+            val titleStyle = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, fontWeight = FontWeight.Medium)
+            val mockStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+            val menuStyle = MaterialTheme.typography.labelLarge
+            val fixed = state.status.fixedMockGps
+            val fullMock = state.mockGps.label
+            val shortMock = fullMock.replaceFirst("Mock GPS", "Mock")
+            fun labelWidth(text: String, style: androidx.compose.ui.text.TextStyle): Int =
+                measurer.measure(AnnotatedString(text), style = style, softWrap = false, maxLines = 1).size.width
+            val fit = with(density) {
+                val fixedWidth = if (fixed) 18.dp.roundToPx() else 0
+                fun mockWidth(text: String) = maxOf(48.dp.roundToPx(), labelWidth(text, mockStyle) + 14.dp.roundToPx() + fixedWidth)
+                fitHomeHeader(
+                    maxWidth.roundToPx(),
+                    brand = 48.dp.roundToPx() + labelWidth("RtkCollector", titleStyle),
+                    fullMock = mockWidth(fullMock), shortMock = mockWidth(shortMock),
+                    fullMenu = maxOf(64.dp.roundToPx(), labelWidth("Menu", menuStyle) + 24.dp.roundToPx()),
+                    iconMenu = 48.dp.roundToPx(), status = 42.dp.roundToPx(),
+                )
+            }
+            val brand: @Composable (Modifier) -> Unit = { brandModifier ->
+                Row(
+                    modifier = brandModifier.testTag("home-brand"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Image(painterResource(R.mipmap.ic_launcher_foreground), null, Modifier.size(32.dp))
+                    Column {
+                        Text("RtkCollector", style = titleStyle, maxLines = 1, softWrap = false)
+                        Text(dashboardContextLine(state.status), style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            val controls: @Composable () -> Unit = {
+                Row(Modifier.testTag("home-controls"), horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    MockGpsStatusChip(state.mockGps, fixed, onMockGps, if (fit.shortMock) shortMock else fullMock)
+                    HomeStatusIcon(status)
+                    if (fit.iconMenu) {
+                        IconButton(onClick = onMenu, modifier = Modifier.size(48.dp).testTag("home-menu")
+                            .semantics { contentDescription = "Menu" }) {
+                            val color = MaterialTheme.colorScheme.onSurface
+                            Canvas(Modifier.size(22.dp)) {
+                                for (row in 1..3) drawLine(color, Offset(size.width / 6, size.height * row / 4),
+                                    Offset(size.width * 5 / 6, size.height * row / 4), 2.dp.toPx(), StrokeCap.Round)
+                            }
+                        }
+                    } else {
+                        Button(onClick = onMenu, colors = dashboardSecondaryButtonColors(),
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            modifier = Modifier.widthIn(min = 64.dp).heightIn(min = 48.dp).testTag("home-menu")) {
+                            Text("Menu", style = menuStyle)
+                        }
+                    }
+                }
+            }
+            if (fit.secondLine) {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                    brand(Modifier.fillMaxWidth())
+                    controls()
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    brand(Modifier.weight(1f))
+                    controls()
+                }
+            }
+        }
     }
 }
 
@@ -373,46 +423,11 @@ private fun dashboardContextLine(status: DashboardStatus): String =
         .ifBlank { "Setup required" }
 
 @Composable
-private fun RecordingStateBadge(
-    isRecording: Boolean,
-    startInProgress: Boolean,
-    receiverPresent: Boolean,
-) {
-    val label = org.rtkcollector.app.ui.usb.receiverBadge(isRecording, startInProgress, receiverPresent)
-    val background = when {
-        isRecording -> MaterialTheme.colorScheme.primary
-        startInProgress -> MaterialTheme.colorScheme.surfaceVariant
-        !receiverPresent -> MaterialTheme.colorScheme.errorContainer
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh
-    }
-    val foreground = when {
-        isRecording -> MaterialTheme.colorScheme.onPrimary
-        !startInProgress && !receiverPresent -> MaterialTheme.colorScheme.onErrorContainer
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    Surface(
-        shape = MaterialTheme.shapes.small,
-        color = background,
-        modifier = Modifier.padding(end = 2.dp),
-    ) {
-        Text(
-            text = label,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp).semantics {
-                if (label == "DEV DISCN") contentDescription = "USB receiver disconnected"
-            },
-            style = MaterialTheme.typography.labelSmall,
-            color = foreground,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
 private fun MockGpsStatusChip(
     state: MockGpsDashboardState,
     fixed: Boolean,
     onClick: () -> Unit,
+    label: String,
 ) {
     val background = if (fixed) {
         MaterialTheme.colorScheme.surfaceContainerLowest
@@ -433,17 +448,25 @@ private fun MockGpsStatusChip(
         color = background,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
-            .padding(end = 4.dp)
+            .heightIn(min = 48.dp).widthIn(min = 48.dp)
             .semantics {
                 if (!fixed) role = Role.Button
                 contentDescription = if (fixed) "${state.label}, fixed" else state.label
             }
             .clickable(enabled = !fixed, onClick = onClick),
     ) {
-        Row(modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)) {
-            Text(state.label, style = MaterialTheme.typography.labelSmall, color = foreground,
-                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (fixed) Text(" 🔒", style = MaterialTheme.typography.labelSmall, color = foreground)
+        Row(modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = foreground,
+                fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+            if (fixed) Canvas(Modifier.size(15.dp)) {
+                val stroke = androidx.compose.ui.graphics.drawscope.Stroke(1.3.dp.toPx())
+                drawRoundRect(foreground, topLeft = Offset(size.width * .15f, size.height * .45f),
+                    size = androidx.compose.ui.geometry.Size(size.width * .7f, size.height * .48f),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()), style = stroke)
+                drawArc(foreground, 180f, 180f, false, topLeft = Offset(size.width * .29f, size.height * .15f),
+                    size = androidx.compose.ui.geometry.Size(size.width * .42f, size.height * .6f), style = stroke)
+            }
         }
     }
 }

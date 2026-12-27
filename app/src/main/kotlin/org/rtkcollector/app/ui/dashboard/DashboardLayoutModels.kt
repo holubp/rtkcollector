@@ -1,5 +1,15 @@
 package org.rtkcollector.app.ui.dashboard
 
+internal data class HomeHeaderFit(val iconMenu: Boolean, val shortMock: Boolean, val secondLine: Boolean)
+
+internal fun fitHomeHeader(width: Int, brand: Int, fullMock: Int, shortMock: Int, fullMenu: Int, iconMenu: Int, status: Int): HomeHeaderFit =
+    when {
+        brand + fullMock + fullMenu + status <= width -> HomeHeaderFit(false, false, false)
+        brand + fullMock + iconMenu + status <= width -> HomeHeaderFit(true, false, false)
+        brand + shortMock + iconMenu + status <= width -> HomeHeaderFit(true, true, false)
+        else -> HomeHeaderFit(true, true, true)
+    }
+
 enum class DashboardLayoutPreference(
     val storageId: String,
     val displayName: String,

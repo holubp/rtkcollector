@@ -49,6 +49,7 @@ internal fun NtripSwitchingScreen(state: SwitchingState, onAction: (SwitchingAct
     val colors = if (MaterialTheme.colorScheme.surface.luminance() < 0.4f) dark else light
     BoxWithConstraints(Modifier.fillMaxSize().background(colors.paper).systemBarsPadding()) {
         val compact = maxWidth <= 395.dp
+        val showSourceGlyph = maxWidth > 350.dp
         Column(Modifier.fillMaxSize().testTag("ntrip-switching")) {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -67,7 +68,7 @@ internal fun NtripSwitchingScreen(state: SwitchingState, onAction: (SwitchingAct
             Row(Modifier.fillMaxWidth().heightIn(min = 58.dp)
                 .background(if (connected) colors.green else colors.hint).padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(11.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (maxWidth > 350.dp) StationGlyph(if (state.switching) "refresh" else "tower", activeColor, Modifier.size(24.dp))
+                if (showSourceGlyph) StationGlyph(if (state.switching) "refresh" else "tower", activeColor, Modifier.size(24.dp))
                 Column(Modifier.weight(1f)) {
                     val heading = if (connected) "Active source" else if (state.recording) "Previous source" else "Selected source"
                     Text(listOfNotNull(heading, state.currentRow?.candidate?.casterName).joinToString(" · "),
@@ -323,7 +324,9 @@ private fun StationGlyph(name: String, color: Color, modifier: Modifier) {
     Canvas(modifier) {
         fun point(x: Float, y: Float) = Offset(size.width * x / 24f, size.height * y / 24f)
         fun lines(vararg positions: Pair<Float, Float>) {
-            positions.zipWithNext().forEach { (a, b) ->
+            for (index in 1 until positions.size) {
+                val a = positions[index - 1]
+                val b = positions[index]
                 drawLine(color, point(a.first, a.second), point(b.first, b.second), 1.65.dp.toPx())
             }
         }

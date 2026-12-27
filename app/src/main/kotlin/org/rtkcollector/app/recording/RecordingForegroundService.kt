@@ -1146,6 +1146,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             sessionTotalBytes = 0,
             ntripTransferred = "0 B",
             ntripRates = "n/a",
+            ntripSwitchMessage = null,
+            ntripSwitchPending = false,
             rawRecordingActive = false,
             correctionsActive = false,
             receiverRtkStatus = "n/a",
@@ -2959,7 +2961,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
         fun displayPhase(phase: String, message: String?) {
             if (!current()) return
-            state = state.copy(ntripState = phase, correctionsActive = false, ntripSwitchMessage = message)
+            state = state.copy(ntripState = phase, correctionsActive = false, ntripSwitchMessage = message,
+                ntripSwitchPending = phase != "DISCONNECTED")
             broadcastState()
         }
         if (!current() || !candidate.authorizeDial()) {
@@ -2982,7 +2985,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 else {
                     published = receipt
                     latestAcceptedSetupState = RecordingSetupBridge.current()
-                    state = state.copy(ntripUrl = ntripDisplayUrl(candidate), ntripSwitchMessage = null)
+                    state = state.copy(ntripUrl = ntripDisplayUrl(candidate), ntripSwitchMessage = null, ntripSwitchPending = false)
                     true
                 }
             }
@@ -3038,7 +3041,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun rejectCorrectionSwitch(pending: PendingSource, reason: String) {
         if (!running.get() || activeSetupSessionId != pending.request.sessionId) return
         lastSetupReceipt = RecordingSetupBridge.rejectSource(pending, reason) ?: return
-        state = state.copy(ntripSwitchMessage = reason)
+        state = state.copy(ntripSwitchMessage = reason, ntripSwitchPending = false)
         broadcastState()
     }
 
@@ -4594,6 +4597,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 putExtra(EXTRA_STATE_SETTINGS_STORAGE_PROFILE_LABEL, state.settingsStorageProfileLabel)
                 putExtra(EXTRA_STATE_NTRIP, state.ntripState)
                 putExtra(EXTRA_STATE_NTRIP_SWITCH_MESSAGE, state.ntripSwitchMessage)
+                putExtra(EXTRA_STATE_NTRIP_SWITCH_PENDING, state.ntripSwitchPending)
                 putExtra(EXTRA_STATE_NTRIP_TRANSPORT_MODE,
                     activeSetupSessionId?.let(RecordingSetupBridge::serviceDial)?.endpoint?.transport?.name)
                 putExtra(EXTRA_STATE_UPLOAD_TRANSPORT_MODE,
@@ -5773,6 +5777,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         const val EXTRA_STATE_SESSION_TOTAL_BYTES = "sessionTotalBytes"
         const val EXTRA_STATE_NTRIP = "ntripState"
         const val EXTRA_STATE_NTRIP_SWITCH_MESSAGE = "ntripSwitchMessage"
+        const val EXTRA_STATE_NTRIP_SWITCH_PENDING = "ntripSwitchPending"
         const val EXTRA_STATE_DISCOVERY_ROVER_LAT = "discoveryRoverLat"
         const val EXTRA_STATE_DISCOVERY_ROVER_LON = "discoveryRoverLon"
         const val EXTRA_STATE_DISCOVERY_ROVER_RECEIPT = "discoveryRoverReceiptElapsed"

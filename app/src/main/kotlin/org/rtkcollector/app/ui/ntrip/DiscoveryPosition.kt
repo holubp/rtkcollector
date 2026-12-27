@@ -16,7 +16,7 @@ internal data class RoverDiscoveryPosition(val sessionId: String, val coordinate
 internal data class PhoneDiscoveryPosition(val coordinates: StationCoordinates, val receivedMs: Long, val mocked: Boolean)
 
 internal fun interface PhonePositionSource {
-    fun listen(update: (PhoneDiscoveryPosition) -> Unit): AutoCloseable?
+    fun listen(update: (PhoneDiscoveryPosition?) -> Unit): AutoCloseable?
 }
 
 /** UI-thread-only lifetime object. Never shares or retains the phone fix outside this screen. */
@@ -38,7 +38,8 @@ internal class DiscoveryPosition(private val phone: PhonePositionSource) : AutoC
             listening = true
             val leaseGeneration = ++generation
             phoneLease = runCatching { phone.listen { sample ->
-                if (leaseGeneration == generation && !sample.mocked &&
+                if (leaseGeneration == generation && sample == null) lastPhone = null
+                else if (leaseGeneration == generation && sample != null && !sample.mocked &&
                     (lastPhone?.receivedMs ?: Long.MIN_VALUE) <= sample.receivedMs) lastPhone = sample
             } }.getOrNull()
         }
@@ -70,7 +71,7 @@ internal fun canReadCoarsePhonePosition(context: Context): Boolean =
 
 internal class AndroidPhonePositionSource(private val context: Context) : PhonePositionSource {
     @SuppressLint("MissingPermission")
-    override fun listen(update: (PhoneDiscoveryPosition) -> Unit): AutoCloseable? {
+    override fun listen(update: (PhoneDiscoveryPosition?) -> Unit): AutoCloseable? {
         if (!canReadCoarsePhonePosition(context)) return null
         val manager = context.getSystemService(LocationManager::class.java) ?: return null
         val provider = LocationManager.NETWORK_PROVIDER
@@ -78,7 +79,7 @@ internal class AndroidPhonePositionSource(private val context: Context) : PhoneP
         val listener = object : LocationListener {
             override fun onLocationChanged(location: Location) { location.sample()?.let(update) }
             override fun onProviderEnabled(provider: String) = Unit
-            override fun onProviderDisabled(provider: String) = Unit
+            override fun onProviderDisabled(provider: String) { update(null) }
             @Deprecated("Required for older Android versions")
             override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
         }

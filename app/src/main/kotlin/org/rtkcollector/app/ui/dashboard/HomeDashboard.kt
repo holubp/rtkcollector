@@ -1877,6 +1877,7 @@ private fun CorrectionsCard(
         onHelp = onHelp,
     ) {
         MajorValue(state.ntrip.status)
+        state.ntrip.switchMessage?.let { Metric("Source change", it) }
         Metric("Caster / mountpoint", state.ntrip.url)
         Metric("Mountpoint", state.status.mountpoint)
         PlaintextNtripTag(state.correctionTransport)

@@ -805,6 +805,8 @@ data class NtripCardState(
     val uploadBytes: String = "0 B",
     val uploadDroppedBytes: String = "0 B",
     val uploadLastError: String? = null,
+    val switchMessage: String? = null,
+    val switchPending: Boolean = false,
 )
 
 data class CasterUploadCardState(

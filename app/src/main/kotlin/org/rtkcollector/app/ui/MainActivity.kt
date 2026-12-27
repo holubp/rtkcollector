@@ -2383,13 +2383,13 @@ fun RtkCollectorApp(
                     NtripSwitchingRoute(
                         store = profileStore, profileRevision = profileRevision, current = current,
                         restrictedCasterId = live?.casterRestrictionId ?: selectedSet?.correctionCasterRestrictionRef()?.id,
-                        recording = state.isRecording, connected = state.ntrip.status == "Connected" ||
-                            state.ntrip.status.startsWith("Restored "),
+                        recording = state.isRecording, connected = state.ntrip.status == "Connected",
                         selectionLocked = selectedSet == null || startInProgress ||
                             ActiveSetupOptionKey.NTRIP_MOUNTPOINT in live?.lockedOptions.orEmpty() ||
                             selectedSet.isOptionLocked(ActiveSetupOptionKey.NTRIP_MOUNTPOINT),
-                        switching = pendingSetupSelection?.let { it.option == ActiveSetupOptionKey.NTRIP_MOUNTPOINT && it.failure == null } == true,
-                        activeSession = live?.sessionId, rover = rover, liveMessage = null,
+                        switching = state.ntrip.switchPending ||
+                            pendingSetupSelection?.let { it.option == ActiveSetupOptionKey.NTRIP_MOUNTPOINT && it.failure == null } == true,
+                        activeSession = live?.sessionId, rover = rover, liveMessage = state.ntrip.switchMessage,
                         onBack = { screen = if (switchingFromHome) AppScreen.HOME else AppScreen.SETTINGS },
                         onOpenSaved = { screen = AppScreen.MOUNTPOINT_SELECTOR },
                         onSelected = { choice, revision -> applyCorrectionChoice(choice.source, choice.savedId == null, revision) },

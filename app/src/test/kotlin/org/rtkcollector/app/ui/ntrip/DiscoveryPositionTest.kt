@@ -8,7 +8,7 @@ class DiscoveryPositionTest {
     fun roverFirstAndLocalOnly() {
         var calls = 0
         var closes = 0
-        var update: ((PhoneDiscoveryPosition) -> Unit)? = null
+        var update: ((PhoneDiscoveryPosition?) -> Unit)? = null
         val controller = DiscoveryPosition(PhonePositionSource { callback ->
             calls++
             update = callback
@@ -30,6 +30,9 @@ class DiscoveryPositionTest {
         val approximate = requireNotNull(controller.current(null, "active", 7_300L, true, true, true))
         assertTrue(approximate.approximate)
         assertEquals(100L, approximate.ageMs)
+        oldCallback(null)
+        assertNull(controller.current(null, "active", 7_300L, true, true, true))
+        oldCallback(PhoneDiscoveryPosition(loc, 7_200L, mocked = false))
         assertNull(controller.current(null, "active", 37_201L, true, true, true))
 
         assertFalse(requireNotNull(controller.current(rover.copy(receivedMs = 37_200L), "active",

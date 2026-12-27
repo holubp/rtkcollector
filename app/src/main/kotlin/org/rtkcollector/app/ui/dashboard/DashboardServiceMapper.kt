@@ -107,7 +107,9 @@ fun dashboardStateFromRecordingIntent(intent: Intent): DashboardState {
         url = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_NTRIP_URL) ?: "n/a",
         status = displayCorrectionNtripStatus(
             intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_NTRIP),
-        ).let { status -> intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_NTRIP_SWITCH_MESSAGE) ?: status },
+        ),
+        switchMessage = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_NTRIP_SWITCH_MESSAGE),
+        switchPending = intent.getBooleanExtra(RecordingForegroundService.EXTRA_STATE_NTRIP_SWITCH_PENDING, false),
         lastUpdated = displayCorrectionLastUpdatedAt(
             positiveLongExtra(intent, RecordingForegroundService.EXTRA_STATE_CORRECTION_LAST_UPDATED_AT),
         ),
@@ -320,6 +322,10 @@ private fun displayCorrectionNtripStatus(value: String?): String = when (value?.
     "CONNECTING", "RESOLVING" -> "Connecting"
     "AUTHENTICATING" -> "Authenticating"
     "RECONNECT_WAIT" -> "Retrying"
+    "PREVIOUS" -> "Previous source"
+    "SWITCHING" -> "Checking new source"
+    "RESTORING" -> "Restoring previous source"
+    "DISCONNECTED" -> "Disconnected"
     "AUTH_ERROR" -> "Auth failure"
     "TLS_ERROR" -> "TLS failure"
     "NETWORK_ERROR" -> "Connection failed"

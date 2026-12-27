@@ -23,6 +23,8 @@ import org.rtkcollector.app.ui.ComposeRenderFixture
 import org.rtkcollector.core.correction.StationGga
 import org.rtkcollector.core.correction.StationRow
 import org.rtkcollector.core.correction.StationService
+import org.json.JSONArray
+import org.json.JSONObject
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w480dp-h900dp-mdpi")
@@ -38,6 +40,7 @@ class NtripSwitchingRenderTest {
             NtripSwitchingScreen(reference(), actions::add)
         }
         saveArtifact(bitmap, "ntrip-360-light.png")
+        verifyAndWriteMetrics(360, 720, "light")
         val firstSave = compose.onNodeWithContentDescription("Save SLAP01CZE0", useUnmergedTree = true)
         firstSave.assertIsDisplayed()
         val rail = firstSave.fetchSemanticsNode().boundsInRoot
@@ -60,6 +63,7 @@ class NtripSwitchingRenderTest {
             NtripSwitchingScreen(reference()) { }
         }
         saveArtifact(bitmap, "ntrip-412-dark.png")
+        verifyAndWriteMetrics(412, 820, "dark")
         compose.onNodeWithText("Physical stations (7)").assertIsDisplayed()
         compose.onNodeWithText("Rover · 1 s ago").assertIsDisplayed()
         compose.onNodeWithContentDescription("Saved CPAR00CZE0", useUnmergedTree = true).assertIsDisplayed()
@@ -67,6 +71,47 @@ class NtripSwitchingRenderTest {
         bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
         assertTrue(pixels.count { it == 0xff13342b.toInt() } > 100)
         assertTrue(pixels.count { it == 0xff203f66.toInt() } > 50)
+    }
+
+    @Test
+    fun narrowDarkViewMatchesReferenceAnchors() = captureAndCheck(360, 720, dark = true)
+
+    @Test
+    fun standardLightViewMatchesReferenceAnchors() = captureAndCheck(412, 820, dark = false)
+
+    private fun captureAndCheck(width: Int, height: Int, dark: Boolean) {
+        val mode = if (dark) "dark" else "light"
+        val fixture = ComposeRenderFixture(compose) { compose.activity.findViewById(android.R.id.content) }
+        val bitmap = fixture.capture("ntrip-nearby-render", width, height, dark, fontScale = 1f) {
+            NtripSwitchingScreen(reference()) { }
+        }
+        saveArtifact(bitmap, "ntrip-$width-$mode.png")
+        verifyAndWriteMetrics(width, height, mode)
+    }
+
+    private fun verifyAndWriteMetrics(width: Int, height: Int, mode: String) {
+        val content = compose.onNodeWithTag("ntrip-switching").fetchSemanticsNode().boundsInRoot
+        val rowHeight = if (width <= 395) 75.09375f else 76.71875f
+        val expectedVisible = if (width <= 395) 6 else 7
+        val rows = JSONArray()
+        for ((index, row) in reference().ranked.take(expectedVisible).withIndex()) {
+            val bounds = compose.onNodeWithTag("station-${row.key.casterId}-${row.key.mountpoint}")
+                .fetchSemanticsNode().boundsInRoot
+            val top = bounds.top - content.top
+            rows.put(JSONObject().put("label", row.key.mountpoint).put("top", top.toDouble())
+                .put("height", bounds.height.toDouble()).put("left", (bounds.left - content.left).toDouble())
+                .put("width", bounds.width.toDouble()))
+        }
+        File("build/reports/rc20-visual/ntrip-$width-$mode.json").writeText(JSONObject()
+            .put("contentWidth", width).put("contentHeight", height).put("rows", rows).toString())
+        assertEquals(expectedVisible, rows.length())
+        for (index in 0 until rows.length()) {
+            val row = rows.getJSONObject(index)
+            assertEquals("top of ${row.getString("label")}", 256f + rowHeight * index, row.getDouble("top").toFloat(), 2f)
+            assertEquals("height of ${row.getString("label")}", rowHeight, row.getDouble("height").toFloat(), 2f)
+            assertEquals(0f, row.getDouble("left").toFloat(), 2f)
+            assertEquals(width.toFloat(), row.getDouble("width").toFloat(), 2f)
+        }
     }
 
     private fun saveArtifact(bitmap: Bitmap, name: String) {

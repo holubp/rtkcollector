@@ -89,6 +89,9 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          # Pushes populate only their branch cache. PR and release qualification are read-only.
+          cache-read-only: ${{ github.event_name != 'push' }}
 
       - name: Test Android test-compilation gate
         run: python3 -m unittest discover -s tools -p 'test_check_android_test_compilation.py' -v
@@ -251,7 +254,13 @@ jobs:
           flavor="${{ matrix.flavor }}"
           APK="app/build/outputs/apk/$flavor/release/app-$flavor-release-unsigned.apk"
           test "$("$ANALYZER" manifest debuggable "$APK")" = false
-          "$ANALYZER" manifest permissions "$APK" | grep -Fx android.permission.ACCESS_MOCK_LOCATION
+          PERMISSIONS="$("$ANALYZER" manifest permissions "$APK")"
+          grep -Fx android.permission.ACCESS_MOCK_LOCATION <<< "$PERMISSIONS"
+          grep -Fx android.permission.ACCESS_COARSE_LOCATION <<< "$PERMISSIONS"
+          if grep -Ex 'android.permission.ACCESS_(FINE|BACKGROUND)_LOCATION' <<< "$PERMISSIONS"; then
+            echo "Nearby station discovery must not request fine or background location." >&2
+            exit 1
+          fi
 
       - name: Validate unsigned Google Play bundle and both native ABIs
         if: matrix.flavor == 'googlePlay'

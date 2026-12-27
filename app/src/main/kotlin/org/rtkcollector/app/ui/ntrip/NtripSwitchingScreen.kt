@@ -88,11 +88,11 @@ internal fun NtripSwitchingScreen(state: SwitchingState, onAction: (SwitchingAct
                     }, color = activeColor, fontSize = 12.sp, lineHeight = 16.sp)
                 }
             }
-            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(top = 7.dp)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp)) {
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(7.dp)).border(1.dp, colors.action, RoundedCornerShape(7.dp))) {
                     SwitchingScope.entries.forEach { scope ->
                         val selected = state.scope == scope
-                        Box(Modifier.weight(1f).heightIn(min = 48.dp)
+                        Box(Modifier.weight(1f).heightIn(min = 38.dp)
                             .background(if (selected) colors.action else colors.paper)
                             .clickable(enabled = !state.scopeLocked, role = Role.Tab) { onAction(SwitchingAction.Scope(scope)) },
                             contentAlignment = Alignment.Center) {
@@ -112,7 +112,8 @@ internal fun NtripSwitchingScreen(state: SwitchingState, onAction: (SwitchingAct
                         lineHeight = 17.sp, fontWeight = FontWeight.Bold)
                     Text(state.cacheLabel, color = colors.secondary, fontSize = 12.sp, lineHeight = 15.sp)
                 }
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth().heightIn(min = 28.dp)
                     .toggleable(state.fallback, role = Role.Checkbox) { onAction(SwitchingAction.Fallback(it)) },
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(Modifier.size(18.dp).background(if (state.fallback) colors.action else colors.paper, RoundedCornerShape(3.dp))

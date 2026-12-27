@@ -1,0 +1,21 @@
+name: RC20 Admission Test Evidence
+on:
+  push:
+    branches: [test/rc20-rx-admission-red]
+permissions:
+  contents: read
+jobs:
+  admission:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: true
+      - run: sh gradlew :core:capture:test :core:session:test --continue --no-parallel

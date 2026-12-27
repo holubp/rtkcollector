@@ -9,6 +9,27 @@ import kotlin.test.assertTrue
 
 class ProfileGraphJournalTest {
     @Test
+    fun `a rejected profile transaction rolls back display and RTKLIB preferences with the prior graph`() {
+        val original = mapOf("owner" to "local-binding", "rtklibFileFormat" to "NMEA_ONLY",
+            "displayOrders" to """{"COMMANDS":["local-command"]}""")
+        val target = FakeTarget(original, listOf(true, true, false, true))
+        var credentialsStaged = false
+        assertFailsWith<GraphPublicationException> {
+            restoreProfilesThenCredentials(credentialBackup(), {}, { graph ->
+                ProfileGraphJournal(target).publish(mapOf(
+                    "owner" to graph.ntripCasterProfiles.single().secretId,
+                    "rtklibFileFormat" to "POS_ONLY",
+                    "displayOrders" to """{"COMMANDS":["new-command"]}""",
+                )) {}
+            }, { credentialsStaged = true })
+        }
+        assertFalse(credentialsStaged)
+        val restarted = FakeTarget(target.durableValues())
+        ProfileGraphJournal(restarted).requireRecovered()
+        original.forEach { (key, value) -> assertEquals(value, restarted.values[key]) }
+    }
+
+    @Test
     fun `ordinary restore publishes disarmed graph before explicit passwords and enables only after success`() {
         val backup = credentialBackup()
         val target = FakeTarget(mapOf("owner" to "local-binding"))

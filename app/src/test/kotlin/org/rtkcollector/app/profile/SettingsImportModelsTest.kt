@@ -1,5 +1,6 @@
 package org.rtkcollector.app.profile
 
+import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -10,6 +11,43 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SettingsImportModelsTest {
+    @Test
+    fun `v3 preview accepts preferences and remaps only caster order references`() {
+        val source = sampleBackup(false).toJson()
+            .put("formatVersion", 3)
+            .put("rtklibFileFormat", "POS_ONLY")
+            .put("displayOrders", JSONObject()
+                .put("NTRIP_CASTER", JSONArray(listOf("caster", "deleted")))
+                .put("COMMANDS", JSONArray(listOf("command"))))
+        val preview = validateSettingsImportJson(source.toString())
+        assertTrue(preview is SettingsImportValidationResult.Valid)
+        val restored = settingsBackupImportPlan(preview.backup, emptySet(), idFactory = deterministicIdFactory()).backup
+        val json = restored.toJson()
+        val orders = json.getJSONObject("displayOrders")
+        val caster = orders.getJSONArray("NTRIP_CASTER")
+        assertEquals(1, caster.length())
+        assertEquals(restored.ntripCasterProfiles.single().id, caster.getString(0))
+        assertEquals("POS_ONLY", json.getString("rtklibFileFormat"))
+        assertEquals("command", orders.getJSONArray("COMMANDS").getString(0))
+    }
+
+    @Test
+    fun `v3 rejects malformed display orders before restore`() {
+        val source = sampleBackup(false).toJson().put("formatVersion", 3).put("rtklibFileFormat", "BOTH")
+        source.put("displayOrders", JSONObject())
+        assertTrue(validateSettingsImportJson(source.toString()) is SettingsImportValidationResult.Valid)
+        for (invalid in listOf(
+            JSONArray(listOf("caster", "caster")),
+            JSONArray(listOf("")),
+            JSONArray(listOf(" \n ")),
+            JSONArray(listOf(42)),
+            "caster",
+        )) {
+            source.put("displayOrders", JSONObject().put("NTRIP_CASTER", invalid))
+            assertTrue(validateSettingsImportJson(source.toString()) is SettingsImportValidationResult.Invalid)
+        }
+    }
+
     @Test fun `a backup rejected by the restore planner is never offered for sharing`() {
         val source = sampleBackup(true)
         assertEquals(source.plaintextPasswordsBySecretId,

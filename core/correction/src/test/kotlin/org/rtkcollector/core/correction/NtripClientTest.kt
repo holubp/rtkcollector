@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.io.IOException
 import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.CountDownLatch
@@ -216,6 +217,41 @@ class NtripClientTest {
         assertEquals(listOf("MOUNT_A", "MOUNT_B"), result.mountpoints)
         assertTrue(socket.outputText().startsWith("GET / HTTP/1.1\r\n"))
     }
+
+    @Test
+    fun `sourcetable read rejects unsuccessful or incomplete tables`() {
+        val row = "STR;BASE;Base in Prague;RTCM 3.2;1077(1);2;GPS;NET;CZE;50;14;0;0;X;N;N;0;\r\n"
+        val response = "SOURCETABLE 200 OK\r\n\r\n"
+        val marker = "ENDSOURCETABLE\r\n"
+        listOf(
+            "HTTP/1.1 401 Unauthorized\r\n\r\n$row$marker",
+            "SOURCETABLE 403 Forbidden\r\n\r\n$row$marker",
+            "$response$row",
+            "$response${row.replace("Base in Prague", "ENDSOURCETABLE")}",
+            "$response${row.repeat(1_048_576 / row.length + 1)}$marker",
+            "HTTP/1.1 200 OK\r\nContent-Length: ${row.length + marker.length + 20}\r\n\r\n$row$marker",
+        ).forEachIndexed { index, bytes ->
+            val socket = FakeNtripSocket(bytes.toByteArray(Charsets.US_ASCII))
+            val client = NtripSourcetableClient(NtripSourcetableRequest(host = "caster.example", port = 2101),
+                FakeNtripSocketConnector(socket))
+            assertThrows(IOException::class.java, { client.fetch() }, "invalid response $index")
+        }
+    }
+
+    @Test
+    fun `sourcetable reads a successful chunked table even when rows cross chunks`() {
+        val body = "STR;BASE;Example;RTCM 3.2\r\nENDSOURCETABLE\r\n"
+        val chunks = body.chunked(5).joinToString("") { "${it.length.toString(16)}\r\n$it\r\n" }
+        val response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n$chunks"
+        fun fetch(ending: String): NtripSourcetableResult {
+            val socket = FakeNtripSocket((response + ending).toByteArray(Charsets.US_ASCII))
+            return NtripSourcetableClient(NtripSourcetableRequest(host = "caster.example", port = 2101),
+                FakeNtripSocketConnector(socket)).fetch()
+        }
+        assertEquals(listOf("BASE"), fetch("0\r\n\r\n").mountpoints)
+        assertThrows(IOException::class.java) { fetch("") }
+    }
+
 
     @Test
     fun `tls selected socket receives exact correction request bytes`() {

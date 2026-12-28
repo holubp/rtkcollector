@@ -174,7 +174,7 @@ data class SettingsBackupFile(
                 json.put("activeSetupSelections", JSONObject().also { selections ->
                     activeSetupSelections.forEach { (setId, state) ->
                         require(setId == state.settingsSetId) { "Selection state key must match its settings set." }
-                        selections.put(setId, state.toJson())
+                        selections.put(setId, state.toJson(includeLocalCasterRevision = false))
                     }
                 })
                 json.put("migrationRecovery", JSONObject().also { recovery ->

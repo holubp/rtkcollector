@@ -53,6 +53,11 @@ class CorrectionChoiceTest {
             SelectionChoice.temporary(choice, revision))
         val restored = ActiveSetupSelections.fromJson(selections.toJson())
         assertEquals(revision, restored.activeChoices[ActiveSetupOptionKey.NTRIP_MOUNTPOINT]?.temporaryCasterRevision)
+        val portable = selections.toJson(includeLocalCasterRevision = false)
+        assertFalse(portable.toString().contains("credential-token"))
+        val unbound = ActiveSetupSelections.fromJson(portable).activeChoices[ActiveSetupOptionKey.NTRIP_MOUNTPOINT]
+        assertEquals(choice.source, unbound?.temporarySource)
+        assertEquals(null, unbound?.temporaryCasterRevision)
         assertThrows(IllegalArgumentException::class.java) {
             SelectionChoice.temporary(choice, revision.copy(casterId = "another-caster"))
         }

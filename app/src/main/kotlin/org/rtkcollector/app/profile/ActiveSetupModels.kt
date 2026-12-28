@@ -256,10 +256,12 @@ data class ActiveSetupSelections(
         )
     }
 
-    fun toJson(): JSONObject = JSONObject()
+    fun toJson(): JSONObject = toJson(includeLocalCasterRevision = true)
+
+    internal fun toJson(includeLocalCasterRevision: Boolean): JSONObject = JSONObject()
         .put("settingsSetId", settingsSetId)
-        .put("rememberedChoices", rememberedChoices.toJson())
-        .put("activeChoices", activeChoices.toJson())
+        .put("rememberedChoices", rememberedChoices.toJson(includeLocalCasterRevision))
+        .put("activeChoices", activeChoices.toJson(includeLocalCasterRevision))
         .apply { workflowBaselineId?.let { put("workflowBaselineId", it) } }
         .apply { uploadSelection?.let { put("uploadSelection", it.toJson()) } }
 
@@ -279,11 +281,11 @@ data class ActiveSetupSelections(
     }
 }
 
-private fun SelectionChoice.toJson(): JSONObject = JSONObject().put("kind", kind.name)
+private fun SelectionChoice.toJson(includeLocalCasterRevision: Boolean = true): JSONObject = JSONObject().put("kind", kind.name)
     .apply {
         profileId?.let { put("profileId", it) }
         temporarySource?.let { put("temporarySource", it.toJson()) }
-        temporaryCasterRevision?.let {
+        temporaryCasterRevision?.takeIf { includeLocalCasterRevision }?.let {
             put("temporaryCasterRevision", JSONObject().put("casterId", it.casterId)
                 .put("revision", it.revision).put("credentialRevision", it.credentialRevision))
         }
@@ -298,8 +300,8 @@ private fun JSONObject.toSelectionChoice(): SelectionChoice = SelectionChoice(
     },
 )
 
-private fun Map<ActiveSetupOptionKey, SelectionChoice>.toJson(): JSONObject = JSONObject().also { json ->
-    forEach { (key, choice) -> json.put(key.name, choice.toJson()) }
+private fun Map<ActiveSetupOptionKey, SelectionChoice>.toJson(includeLocalCasterRevision: Boolean): JSONObject = JSONObject().also { json ->
+    forEach { (key, choice) -> json.put(key.name, choice.toJson(includeLocalCasterRevision)) }
 }
 
 private fun JSONObject?.toSelectionMap(): Map<ActiveSetupOptionKey, SelectionChoice> =

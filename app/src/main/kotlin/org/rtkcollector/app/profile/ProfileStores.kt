@@ -494,6 +494,53 @@ class ProfileStores(context: Context) {
         }
     }
 
+    internal fun casterEditorBaseline(id: String): Pair<CasterRevision, NtripCasterProfile>? = withRecoveredConfiguration {
+        val revision = casterRevision(id) ?: return@withRecoveredConfiguration null
+        withCasterRevision(revision) { revision to it }
+    }
+
+    /** A redacted editor draft never resolves a password outside the owner transaction. */
+    internal fun saveCorrectionCasterEdit(
+        expected: CasterRevision,
+        edited: NtripCasterProfile,
+        submittedPassword: String?,
+        consent: CasterCredentialReuse?,
+    ) {
+        val saved = withCasterRevision(expected) { committed -> runCatching {
+            require(!committed.isProtected && edited.id == committed.id && !edited.isProtected) {
+                "The caster is not editable."
+            }
+            edited.validate()
+            val password = if (consent != null) {
+                require(submittedPassword == null && consent.allows(expected, committed, edited)) {
+                    "The saved-password destination changed. Review it and try again."
+                }
+                committed.secretId.takeIf(String::isNotBlank)?.let(ownerSecrets::getPassword)
+                    ?.takeIf(String::isNotEmpty) ?: error("No readable saved password is available. Replace or clear it.")
+            } else {
+                if (submittedPassword == null) {
+                    require(edited.hasSamePasswordDestination(committed)) {
+                        "A saved password cannot follow a changed caster destination without confirmation."
+                    }
+                }
+                submittedPassword
+            }
+            val newBinding = if (password == null) committed.secretId else "ntrip-edit-${UUID.randomUUID()}"
+            val retainedTable = edited.hasSamePasswordDestination(committed) &&
+                edited.protocolPolicy == committed.protocolPolicy && edited.usernameOnly == committed.usernameOnly &&
+                edited.requiresTlsVerificationChoice == committed.requiresTlsVerificationChoice
+            val updated = edited.copy(
+                secretId = newBinding,
+                sourcetableMountpoints = if (retainedTable) committed.sourcetableMountpoints else emptyList(),
+            ).also(NtripCasterProfile::validate)
+            if (!password.isNullOrEmpty()) {
+                ownerSecrets.putNewPasswords(mapOf(newBinding to password))
+            }
+            saveNtripCasterProfiles(readCommittedCasters().map { if (it.id == committed.id) updated else it })
+        } }
+        checkNotNull(saved) { "The caster or its password changed. Reopen its settings and try again." }.getOrThrow()
+    }
+
     private fun <T> withCasterRevision(expected: CasterRevision, action: (NtripCasterProfile) -> T): T? =
         withRecoveredConfiguration {
             val caster = readCommittedCasters().singleOrNull { it.id == expected.casterId }

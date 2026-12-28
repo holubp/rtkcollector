@@ -170,6 +170,21 @@ class ProfileEditorModelsTest {
     }
 
     @Test
+    fun `legacy plaintext hint is not shown as an active transport until explicitly selected`() {
+        val fields = ntripSecurityEditorFields(
+            NtripTransportMode.PLAINTEXT, NtripTlsVerification.SystemTrust, false, false,
+            requiresTlsVerificationChoice = true,
+        )
+        val form = fields.associate { it.key to it.value } + ("requiresTlsVerificationChoice" to "true")
+        val transport = fields.first { it.key == "transportMode" }
+        assertEquals("", transport.withRuntimeProfileValidation(form).value)
+        val chosen = updatedNtripSecurityEditorValues(form, "transportMode", "PLAINTEXT")
+        assertEquals("false", chosen["requiresTlsVerificationChoice"])
+        assertEquals("PLAINTEXT", transport.withRuntimeProfileValidation(chosen).value)
+        assertTrue(fields.first { it.key == "tlsVerification" }.withRuntimeProfileValidation(chosen).hidden)
+    }
+
+    @Test
     fun `explicit TLS choice clears legacy unsafe marker`() {
         val changed = updatedNtripSecurityEditorValues(
             mapOf("transportMode" to "TLS", "tlsVerification" to "UNSAFE",

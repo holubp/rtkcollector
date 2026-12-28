@@ -165,6 +165,7 @@ import org.rtkcollector.app.profile.SelectionChoice
 import org.rtkcollector.app.profile.UploadSelection
 import org.rtkcollector.app.profile.ConfigurationReadiness
 import org.rtkcollector.app.profile.correctionCasterRestrictionRef
+import org.rtkcollector.app.profile.CasterCredentialReuse
 import org.rtkcollector.app.ui.profiles.settingsSetSelectionPolicyFields
 import org.rtkcollector.app.ui.profiles.withSettingsSetSelectionPolicies
 import org.rtkcollector.app.recording.RecordingSetupBridge
@@ -3620,6 +3621,13 @@ fun RtkCollectorApp(
                     if (target == null) {
                         screen = AppScreen.SETTINGS
                     } else {
+                        val casterBaseline = remember(target) {
+                            if (target.kind == ProfileKind.NTRIP_CASTER) profileStore.casterEditorBaseline(target.id)
+                            else null
+                        }
+                        var pendingCasterReuse by remember(target) {
+                            mutableStateOf<Pair<Map<String, String>, CasterCredentialReuse>?>(null)
+                        }
                         val data = profileStore.profileEditorData(
                             target = target,
                             settingsSets = settingsSets,
@@ -3627,6 +3635,26 @@ fun RtkCollectorApp(
                             usbDeviceChoices = usbDeviceChoices,
                             baseCoordinates = baseCoordinateStore.coordinates(),
                         )
+                        fun commitProfileEdit(values: Map<String, String>, reuse: CasterCredentialReuse? = null) {
+                            confirmSharedEdit(data.title, profileUsers(target)) {
+                                runCatching {
+                                    profileStore.saveProfileEditorData(
+                                        target = target,
+                                        values = values,
+                                        settingsSets = settingsSets,
+                                        savePassword = secretStore::putPassword,
+                                        baseCoordinates = baseCoordinateStore.coordinates(),
+                                        casterBaseline = casterBaseline,
+                                        casterReuse = reuse,
+                                    )
+                                }.onSuccess { updated ->
+                                    refreshProfileUi(updated)
+                                    screen = target.kind.backScreen()
+                                }.onFailure { error ->
+                                    Toast.makeText(context, "Cannot save profile: ${error.message}", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
                         ProfileEditorScreen(
                             data = data,
                             readSavedPassword = if (target.kind == ProfileKind.NTRIP_CASTER ||
@@ -3775,7 +3803,7 @@ fun RtkCollectorApp(
                                     casterDiscoveryOnlyEdit(data.fields, values) else null
                                 if (inclusion != null) {
                                     runCatching {
-                                        val revision = requireNotNull(profileStore.casterRevision(target.id)) {
+                                        val revision = requireNotNull(casterBaseline?.first) {
                                             "The caster is no longer available."
                                         }
                                         check(profileStore.setCasterDiscoveryInclusion(revision, inclusion)) {
@@ -3790,22 +3818,39 @@ fun RtkCollectorApp(
                                 } else if (!canChangeActiveSetup(state.isRecording, startInProgress) &&
                                     target.kind == ProfileKind.SETTINGS_SET && target.id == selectedSettingsSetId) {
                                     Toast.makeText(context, "Stop recording before editing the active settings set.", Toast.LENGTH_LONG).show()
-                                } else confirmSharedEdit(data.title, profileUsers(target)) { runCatching {
-                                    profileStore.saveProfileEditorData(
-                                        target = target,
-                                        values = values,
-                                        settingsSets = settingsSets,
-                                        savePassword = secretStore::putPassword,
-                                        baseCoordinates = baseCoordinateStore.coordinates(),
-                                    )
-                                }.onSuccess { updated ->
-                                    refreshProfileUi(updated)
-                                    screen = target.kind.backScreen()
-                                }.onFailure { error ->
-                                    Toast.makeText(context, "Cannot save profile: ${error.message}", Toast.LENGTH_LONG).show()
-                                } }
+                                } else {
+                                    val reuse = casterBaseline?.let { (revision, initial) ->
+                                        if ("clearPassword" in values && values["clearPassword"] != "true" &&
+                                            values["password"].isNullOrEmpty()
+                                        ) runCatching {
+                                            CasterCredentialReuse.propose(revision, initial, initial.applyCorrectionCasterEditor(values))
+                                        }.getOrNull() else null
+                                    }
+                                    if (reuse != null) pendingCasterReuse = values.toMap() to reuse
+                                    else commitProfileEdit(values)
+                                }
                             },
                         )
+                        pendingCasterReuse?.let { (values, reuse) ->
+                            AlertDialog(
+                                onDismissRequest = { pendingCasterReuse = null },
+                                title = { Text("Use saved password?") },
+                                text = {
+                                    val plaintext = if (reuse.plaintext) "\n\nPlaintext sends credentials unencrypted." else ""
+                                    Text("Correction download for ${reuse.account}:\n${reuse.oldAddress}\n\u2192 ${reuse.newAddress}" +
+                                        plaintext + "\n\nSaving does not connect or switch the running stream.")
+                                },
+                                confirmButton = {
+                                    TextButton(onClick = {
+                                        pendingCasterReuse = null
+                                        commitProfileEdit(values, reuse)
+                                    }) { Text("Use saved password") }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { pendingCasterReuse = null }) { Text("Back to edit") }
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -5819,6 +5864,22 @@ private fun MockGpsOptionButton(
     }
 }
 
+private fun NtripCasterProfile.applyCorrectionCasterEditor(values: Map<String, String>): NtripCasterProfile =
+    copy(
+        name = values.required("name"),
+        host = values.optional("host").orEmpty(),
+        port = values.optional("port")?.toIntOrNull() ?: 2101,
+        username = values.optional("username").orEmpty(),
+        transportMode = values.optional("transportMode")?.let { NtripTransportMode.valueOf(it) } ?: transportMode,
+        tlsVerification = NtripTlsVerification.SystemTrust,
+        unsafeTlsAcknowledged = false,
+        requiresTlsVerificationChoice = requiresTlsVerificationChoice &&
+            values.optional("requiresTlsVerificationChoice") != "false",
+        includeInAllCasters = values.optional("includeInAllCasters")?.toBooleanStrictOrNull() ?: includeInAllCasters,
+        usernameOnly = values.optional("usernameOnly")?.toBooleanStrictOrNull() ?: usernameOnly,
+        protocolPolicy = values.optional("protocolPolicy") ?: "NTRIP_V2_PREFERRED_WITH_COMPATIBILITY",
+    )
+
 private fun ProfileStores.saveProfileEditorData(
     target: ProfileEditorTarget,
     values: Map<String, String>,
@@ -5826,6 +5887,8 @@ private fun ProfileStores.saveProfileEditorData(
     savePassword: (String, String) -> Unit,
     baseCoordinates: List<AcceptedBaseCoordinate> = emptyList(),
     validateMigrationRepair: Boolean = false,
+    casterBaseline: Pair<CasterRevision, NtripCasterProfile>? = null,
+    casterReuse: CasterCredentialReuse? = null,
 ): List<RecordingSettingsSet> {
     when (target.kind) {
         ProfileKind.SETTINGS_SET -> {
@@ -5872,53 +5935,14 @@ private fun ProfileStores.saveProfileEditorData(
             saveSettingsSets(updated)
             return updated
         }
-        ProfileKind.NTRIP_CASTER -> saveNtripCasterProfiles(
-            ntripCasterProfiles().map { profile ->
-                if (profile.id == target.id) {
-                    require(!profile.isProtected) { "Protected NTRIP caster profiles cannot be edited." }
-                    val transportMode = values.optional("transportMode")?.let { value ->
-                        runCatching { NtripTransportMode.valueOf(value) }.getOrDefault(profile.transportMode)
-                    } ?: profile.transportMode
-                    val selectedTlsVerification = values.optional("tlsVerification")?.let { value ->
-                        runCatching { ntripTlsVerificationFromStorage(value) }.getOrDefault(profile.tlsVerification)
-                    } ?: profile.tlsVerification
-                    val tlsVerification = if (transportMode == NtripTransportMode.PLAINTEXT) {
-                        NtripTlsVerification.SystemTrust
-                    } else {
-                        selectedTlsVerification
-                    }
-                    val host = values.optional("host").orEmpty()
-                    val port = values.optional("port")?.toIntOrNull() ?: 2101
-                    profile.copy(
-                        name = values.required("name"),
-                        host = host,
-                        port = port,
-                        username = values.optional("username").orEmpty(),
-                        transportMode = transportMode,
-                        tlsVerification = tlsVerification,
-                        unsafeTlsAcknowledged = false,
-                        requiresTlsVerificationChoice = profile.requiresTlsVerificationChoice &&
-                            values.optional("requiresTlsVerificationChoice") != "false",
-                        includeInAllCasters = values.optional("includeInAllCasters")?.toBooleanStrictOrNull()
-                            ?: profile.includeInAllCasters,
-                        usernameOnly = values.optional("usernameOnly")?.toBooleanStrictOrNull() ?: profile.usernameOnly,
-                        protocolPolicy = values.optional("protocolPolicy").orEmpty().ifBlank {
-                            "NTRIP_V2_PREFERRED_WITH_COMPATIBILITY"
-                        },
-                        sourcetableMountpoints = values.optional("sourcetableMountpoints")
-                            ?.lines()
-                            ?.map(String::trim)
-                            ?.filter(String::isNotBlank)
-                            ?: profile.sourcetableMountpoints,
-                    ).let { edited ->
-                        stageNtripCredentialEdit(edited, credentialSubmission(values, profile.host, profile.port,
-                            profile.username, profile.transportMode.name), savePassword)
-                    }
-                } else {
-                    profile
-                }
-            },
-        ).also {
+        ProfileKind.NTRIP_CASTER -> {
+            val (revision, profile) = requireNotNull(casterBaseline) { "Reopen the caster editor and try again." }
+            require(revision.casterId == target.id)
+            val edited = profile.applyCorrectionCasterEditor(values)
+            val password = if (casterReuse != null) null else credentialSubmission(
+                values, profile.host, profile.port, profile.username, profile.transportMode.name,
+            )
+            saveCorrectionCasterEdit(revision, edited, password, casterReuse)
             return updateSettingsSetReferenceNames(settingsSets, target.kind, target.id, values.required("name"))
         }
         ProfileKind.NTRIP_CASTER_UPLOAD -> saveNtripCasterUploadProfiles(

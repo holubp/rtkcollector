@@ -587,6 +587,36 @@ class ActiveSelectionsStoreTest {
     }
 
     @Test
+    fun correctionCasterEditorRejectsStaleConsentAndNeverCopiesAnUnreadablePassword() {
+        val store = ProfileStores(context)
+        val secrets = context.getSharedPreferences("ntrip-secrets", Context.MODE_PRIVATE)
+        val original = NtripCasterProfile("consent-caster", "Consent", host = "old.invalid", username = "alice",
+            secretId = "consent-unreadable")
+        val changed = original.copy(host = "new.invalid")
+        store.saveNtripCasterProfiles(listOf(original))
+        assertTrue(secrets.edit().putString("consent-unreadable.iv", "partial")
+            .putString("consent-unreadable.revision", "initial").commit())
+        val (revision, baseline) = requireNotNull(store.casterEditorBaseline(original.id))
+        val consent = requireNotNull(CasterCredentialReuse.propose(revision, baseline, changed))
+        val before = secrets.all
+        assertThrows(IllegalArgumentException::class.java) {
+            store.saveCorrectionCasterEdit(revision, changed, null, null)
+        }
+        assertThrows(IllegalStateException::class.java) {
+            store.saveCorrectionCasterEdit(revision, changed, null, consent)
+        }
+        assertEquals(before, secrets.all)
+        assertEquals(baseline, store.casterEditorBaseline(original.id)?.second)
+        assertTrue(secrets.edit().putString("consent-unreadable.revision", "rotated").commit())
+        val rotated = secrets.all
+        assertThrows(IllegalStateException::class.java) {
+            store.saveCorrectionCasterEdit(revision, changed, "", null)
+        }
+        assertEquals(rotated, secrets.all)
+        assertEquals(baseline, store.casterEditorBaseline(original.id)?.second)
+    }
+
+    @Test
     fun committedCasterRevisionRetiresQueuedDiscoveryAcrossOwnerChanges() {
         val prefs = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
         val secretPrefs = context.getSharedPreferences("ntrip-secrets", Context.MODE_PRIVATE)

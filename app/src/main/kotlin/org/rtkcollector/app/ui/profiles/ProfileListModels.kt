@@ -163,8 +163,10 @@ fun EditableProfileField.withRuntimeProfileValidation(values: Map<String, String
     val currentValue = values[key] ?: value
     return when (key) {
         "transportMode" -> copy(
-            value = currentValue,
+            value = if (values["requiresTlsVerificationChoice"] == "true") "" else currentValue,
             helperText = when {
+                values["requiresTlsVerificationChoice"] == "true" ->
+                    "Choose TLS or Plaintext and save before connecting. The legacy transport is not active."
                 currentValue == NtripTransportMode.PLAINTEXT.name && plaintextGgaUploadEnabled ->
                     "\u26A0 Plaintext \u2014 credentials and GGA position are sent unencrypted."
                 currentValue == NtripTransportMode.PLAINTEXT.name ->
@@ -183,7 +185,11 @@ fun EditableProfileField.withRuntimeProfileValidation(values: Map<String, String
         } else {
             copy(value = currentValue)
         }
-        "tlsVerification" -> copy(value = currentValue)
+        "tlsVerification" -> copy(
+            value = currentValue,
+            hidden = hidden || (values["transportMode"] == NtripTransportMode.PLAINTEXT.name &&
+                values["requiresTlsVerificationChoice"] != "true"),
+        )
         else -> copy(value = currentValue)
     }
 }

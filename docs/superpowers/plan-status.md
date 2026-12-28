@@ -43,8 +43,12 @@ The first hosted Kotlin run confirmed the deliberate unresolved carrier API
 on the test-only SHA. Typed sourcetable outcomes (including shared editor
 publication and redacted diagnostics) and USB attachment compatibility have
 now been integrated for the next Actions checkpoint. Hosted regressions still
-need to qualify them. Credential destination consent, Home UI polish, unlisted
-picker behavior and full observed-band persistence/display are open.
+need to qualify them. The correction-caster editor now has revision-bound
+saved-password consent and explicit legacy transport selection; hosted tests
+and in-place upgrade evidence are pending. Home UI polish is staged on
+`codex/rc21-profile-ui` only and still needs effective-profile badges and
+layout/action verification. Unlisted picker behavior and full observed-band
+persistence/display are open.
 
 ## RC20 public-release field follow-up (2026-12-28)
 

@@ -17,7 +17,7 @@ internal fun casterDiscoveryOnlyEdit(fields: List<EditableProfileField>, submitt
 internal fun credentialEditorFields(label: String, hasSaved: Boolean): List<EditableProfileField> = buildList {
     add(EditableProfileField("password", if (hasSaved) "Replacement ${label.lowercase()}" else label, "",
         secret = true, hasSavedCredential = hasSaved, helperText = if (hasSaved)
-            "Leave blank to keep the saved password for the same server, account and transport."
+            "Leave blank to keep the saved password for this destination. You can enter a replacement or clear it."
             else null))
     if (hasSaved) add(EditableProfileField("clearPassword", "Clear saved password", "false", boolean = true))
 }

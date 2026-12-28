@@ -4,8 +4,27 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.rtkcollector.app.profile.NtripCasterProfile
 import org.rtkcollector.app.profile.NtripCasterUploadProfile
+import org.rtkcollector.app.profile.CasterCredentialReuse
+import org.rtkcollector.app.profile.CasterRevision
+import org.rtkcollector.core.correction.NtripTransportMode
 
 class NtripCredentialEditTest {
+    @Test fun `reuse binds exact new destination and both old revisions`() {
+        val old = NtripCasterProfile("c", "Caster", host = "old.invalid", port = 443, username = "alice")
+        val new = old.copy(host = "NEW.invalid", port = 2101, transportMode = NtripTransportMode.PLAINTEXT)
+        val revision = CasterRevision(old.id, 3, "credential-one")
+        val consent = requireNotNull(CasterCredentialReuse.propose(revision, old, new))
+        assertTrue(consent.allows(revision, old, new.copy(host = "new.invalid")))
+        assertFalse(consent.allows(revision.copy(credentialRevision = "rotated"), old, new))
+        assertFalse(consent.allows(revision.copy(revision = 4), old, new))
+        assertFalse(consent.allows(revision, old, new.copy(port = 2102)))
+        assertFalse(consent.allows(revision, old, new.copy(protocolPolicy = "NTRIP_V1_ONLY")))
+        assertNull(CasterCredentialReuse.propose(revision, old, new.copy(username = "bob")))
+        assertNull(CasterCredentialReuse.propose(revision, old, new.copy(usernameOnly = true)))
+        assertNull(CasterCredentialReuse.propose(revision, old, new.copy(id = "other")))
+        assertNull(CasterCredentialReuse.propose(revision, old, old.copy(host = "OLD.invalid")))
+    }
+
     @Test fun `caster exclusion alone bypasses shared configuration publication`() {
         val fields = listOf(
             EditableProfileField("includeInAllCasters", "Include", "true", boolean = true),

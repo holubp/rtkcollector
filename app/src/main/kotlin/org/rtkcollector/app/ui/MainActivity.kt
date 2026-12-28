@@ -1179,7 +1179,8 @@ fun RtkCollectorApp(
             require(!startInProgress && sourceSessionId == RecordingSetupBridge.current()?.sessionId) {
                 "Recording changed. Select a coordinate from the current recording."
             }
-            require(sourceSessionId != null || (!state.isRecording && !ProcessReceiverConnectionOwnership.isOwned)) {
+            require(sourceSessionId != null || (!state.isRecording && !ProcessReceiverConnectionOwnership.isOwned &&
+                !ActiveRecordingSessionRegistry.hasStartBlockingOwnership())) {
                 "Wait for recording to stop before applying fixed-base settings."
             }
             val (plan, encoded) = profileStore.withRecoveredConfiguration {
@@ -1225,7 +1226,7 @@ fun RtkCollectorApp(
             while (fixedBaseHandoffStore.read() == encoded) {
                 // STOPPED broadcasts carry no session identity. Wait for live ownership instead.
                 val receiverOrWritersOwned = ProcessReceiverConnectionOwnership.isOwned ||
-                    ActiveRecordingSessionRegistry.isAnyActive()
+                    ActiveRecordingSessionRegistry.hasStartBlockingOwnership()
                 when (confirmed.recoveryAction(RecordingSetupBridge.current()?.sessionId, receiverOrWritersOwned)) {
                     FixedBaseRecoveryAction.STOP_CONFIRMED_SESSION -> if (!stopDispatched) {
                         val validation = runCatching { stagedFixedBaseUpload(confirmed.sessionId) }
@@ -2263,7 +2264,8 @@ fun RtkCollectorApp(
                                         "Wait for persistent receiver configuration write to finish before recording.",
                                         Toast.LENGTH_LONG,
                                     ).show()
-                                } else if (ProcessReceiverConnectionOwnership.isOwned || ActiveRecordingSessionRegistry.isAnyActive()) {
+                                } else if (ProcessReceiverConnectionOwnership.isOwned ||
+                                    ActiveRecordingSessionRegistry.hasStartBlockingOwnership()) {
                                     Toast.makeText(context, "Wait for the receiver and recording files to be released.",
                                         Toast.LENGTH_LONG).show()
                                 } else {

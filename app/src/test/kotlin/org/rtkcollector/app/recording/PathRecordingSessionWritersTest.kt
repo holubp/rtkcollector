@@ -39,7 +39,7 @@ class PathRecordingSessionWritersTest {
             close = writers::closeSolution,
             onAllClosed = lease.retain()::close,
         )
-        val diagnostics = lease.retain()
+        val diagnostics = lease.retainDiagnostics()
         try {
             writers.appendReceiverRx(byteArrayOf(3, 5))
             writers.appendTxToReceiver(byteArrayOf(8))
@@ -54,9 +54,10 @@ class PathRecordingSessionWritersTest {
             lease.close()
             assertThrows(IllegalArgumentException::class.java) { registry.requireInactive(session.toString(), "share") }
             val next = tempDir.resolve("next").toString()
-            registry.activate(next)
+            assertThrows(IllegalArgumentException::class.java) { registry.activate(next) }
             release.countDown()
             assertEquals(emptySet<SessionArtifactFile>(), solutions.awaitFinish(3_000).pending)
+            registry.activate(next)
             assertThrows(IllegalArgumentException::class.java) { registry.requireInactive(session.toString(), "delete") }
             diagnostics.close()
             registry.requireInactive(session.toString(), "share")

@@ -22,6 +22,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.robolectric.annotation.Config
 import org.rtkcollector.app.alarms.*
+import org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry
+import org.rtkcollector.app.sessions.SessionWriterLease
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33, 35], shadows = [RecordingAlarmServiceTest.StartupUsbRequestShadow::class])
@@ -1536,6 +1538,42 @@ class RecordingAlarmServiceTest {
         } finally {
             maintenance.close(); io.release.countDown(); controller.destroy()
             RecordingSetupBridge.stop(snapshot.sessionId); startupIo = null
+        }
+    }
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `service can start at a different location while only old diagnostics retain ownership`() {
+        val io = StartupIo("diagnostic-tail-admission")
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val oldLocation = service.filesDir.resolve("old-diagnostic-session").absolutePath
+        val root = SessionWriterLease(ActiveRecordingSessionRegistry.retainWriter(oldLocation))
+        val diagnostics = root.retainDiagnostics()
+        val next = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+            .copy(sessionId = java.util.UUID.randomUUID().toString())
+        try {
+            root.close()
+            assertFalse(ActiveRecordingSessionRegistry.hasStartBlockingOwnership())
+            startWithUsb(service, next)
+            val startup = field("startupOwner").get(service) as RecordingStartupOwner
+            assertTrue(startup.awaitStopped(10_000))
+            val state = field("state").get(service) as RecordingServiceState
+            assertEquals(RecordingLifecycleState.RECORDING, state.lifecycle)
+            assertNotEquals(oldLocation, state.sessionPath)
+            assertTrue(ActiveRecordingSessionRegistry.isActive(requireNotNull(state.sessionPath)))
+            assertThrows(IllegalArgumentException::class.java) {
+                ActiveRecordingSessionRegistry.requireInactive(oldLocation, "share")
+            }
+        } finally {
+            diagnostics.close()
+            root.close()
+            io.release.countDown()
+            controller.destroy()
+            awaitStop(service)
+            RecordingSetupBridge.stop(next.sessionId)
+            startupIo = null
         }
     }
 

@@ -29,26 +29,28 @@ class SessionDiagnosticsIsolationTest {
 
     @Test fun `start rejection retains writer lease until deferred close finishes`() {
         val registry = org.rtkcollector.app.sessions.ActiveSessionRegistry()
-        val lease = registry.retainWriter(directory.toString())
+        val lease = org.rtkcollector.app.sessions.SessionWriterLease(registry.retainWriter(directory.toString()))
         val writers = PathRecordingSessionWriters.open(directory)
         val cleanup = mutableListOf<Runnable>()
         val log = createSessionDiagnostics("s", writers,
-            org.rtkcollector.app.diagnostics.DiagnosticsStore(directory.resolve("app").toFile()), lease,
+            org.rtkcollector.app.diagnostics.DiagnosticsStore(directory.resolve("app").toFile()), lease.retainDiagnostics(),
             scheduleCleanup = { cleanup.add(it) }, startWorker = { throw java.util.concurrent.RejectedExecutionException() })
         assertTrue(cleanup.isEmpty(), "No event close may be scheduled while producers can still write")
         writers.appendEventJson("{\"type\":\"producer-before-shutdown\"}")
         writers.flushEvents()
         assertFalse(log.awaitClosed(1))
         assertThrows(IllegalArgumentException::class.java) { registry.requireInactive(directory.toString(), "share") }
-        registry.activate(directory.resolve("new-session").toString())
+        assertThrows(IllegalArgumentException::class.java) { registry.activate(directory.resolve("new-session").toString()) }
         log.seal()
         log.seal()
         assertEquals(1, cleanup.size)
         assertFalse(log.awaitClosed(1))
+        writers.closeNonEventStreams()
+        lease.close()
+        registry.activate(directory.resolve("new-session").toString())
         cleanup.single().run()
         assertTrue(log.awaitClosed(1000))
         registry.requireInactive(directory.toString(), "share")
-        writers.closeNonEventStreams()
     }
 
     @Test fun `metadata failure cannot orphan an already owned event stream`() {

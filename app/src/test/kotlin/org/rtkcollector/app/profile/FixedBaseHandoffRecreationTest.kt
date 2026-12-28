@@ -3,10 +3,12 @@ package org.rtkcollector.app.profile
 import android.content.Context
 import android.content.Intent
 import android.os.Looper
+import java.io.Closeable
 import java.time.Duration
 import java.util.UUID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,13 +27,19 @@ import org.rtkcollector.app.recording.RecordingForegroundService
 import org.rtkcollector.app.recording.RecordingSetupBridge
 import org.rtkcollector.app.recording.RecordingSetupBridgeTest
 import org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry
+import org.rtkcollector.app.sessions.SessionWriterLease
 import org.rtkcollector.app.ui.MainActivity
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class FixedBaseHandoffRecreationTest {
     @Test
-    fun confirmedBaseHandoffSurvivesActivityRecreationWhileStopStillOwnsReceiver() {
+    fun recreatedHandoffWaitsForSolutionAfterReceiverAndLocationRelease() = verifyHandoff(solutionClosesLast = true)
+
+    @Test
+    fun recreatedHandoffWaitsForReceiverAfterSolutionAndLocationRelease() = verifyHandoff(solutionClosesLast = false)
+
+    private fun verifyHandoff(solutionClosesLast: Boolean) {
         // This fixture represents a configured app; do not invoke legacy secret-store migration.
         val context = RuntimeEnvironment.getApplication()
         val preferences = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
@@ -84,9 +92,13 @@ class FixedBaseHandoffRecreationTest {
         val started = mutableListOf<Intent>()
         val shadow = shadowOf(context)
         fun drainServiceRequests() { started += generateSequence { shadow.nextStartedService }.toList() }
+        var solutionLease: Closeable? = null
+        var diagnosticLease: Closeable? = null
         try {
             ActiveRecordingSessionRegistry.activate(location)
-            ActiveRecordingSessionRegistry.retainWriter(location).use { writer ->
+            SessionWriterLease(ActiveRecordingSessionRegistry.retainWriter(location)).use { writer ->
+                val solution = writer.retain().also { solutionLease = it }
+                diagnosticLease = writer.retainDiagnostics()
                 requireNotNull(RecordingSetupBridge.acceptStart(RecordingSetupBridge.stageStart(
                     snapshot, deferredUpload = FixedBaseUploadNomination.of(upload),
                 )))
@@ -123,10 +135,19 @@ class FixedBaseHandoffRecreationTest {
                     val otherRevision = store.selectionRevision(previous)
                     writer.close()
                     ActiveRecordingSessionRegistry.deactivate(location)
+                    if (solutionClosesLast) lease.close() else solution.close()
+                    assertFalse(ActiveRecordingSessionRegistry.isAnyActive())
+                    assertEquals(!solutionClosesLast, ProcessReceiverConnectionOwnership.isOwned)
+                    assertEquals(solutionClosesLast, ActiveRecordingSessionRegistry.hasStartBlockingOwnership())
+                    assertFalse("published while the last non-diagnostic owner was still held",
+                        driveMain(500) { pending.read() != encoded })
                     assertEquals(encoded, pending.read())
-                    lease.close()
+                    if (solutionClosesLast) solution.close() else lease.close()
 
                     driveMainUntil("the replacement Activity must publish and consume the confirmed handoff") { pending.read() == null }
+                    assertThrows(IllegalArgumentException::class.java) {
+                        ActiveRecordingSessionRegistry.requireInactive(location, "share")
+                    }
                     assertEquals(targetId, store.selectedSettingsSetId())
                     assertEquals("fixed-base", store.selectedWorkflowId())
                     assertEquals(coordinate, AcceptedBaseCoordinateStore(context).selectedCoordinate())
@@ -155,18 +176,24 @@ class FixedBaseHandoffRecreationTest {
             RecordingSetupBridge.stop(sessionId)
             ActiveRecordingSessionRegistry.deactivate(location)
             lease.close()
+            solutionLease?.close()
+            diagnosticLease?.close()
         }
     }
 
     private fun driveMainUntil(message: String, condition: () -> Boolean) {
+        assertTrue(message, driveMain(5_000, condition))
+    }
+
+    private fun driveMain(durationMillis: Long, condition: () -> Boolean): Boolean {
         val main = shadowOf(Looper.getMainLooper())
-        val deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos()
+        val deadline = System.nanoTime() + Duration.ofMillis(durationMillis).toNanos()
         do {
             main.idleFor(Duration.ofMillis(16))
-            if (condition()) return
+            if (condition()) return true
             // Compose's coroutine Delay may run on the real-time executor, not the shadow clock.
             Thread.sleep(10)
         } while (System.nanoTime() < deadline)
-        assertTrue(message, condition())
+        return condition()
     }
 }

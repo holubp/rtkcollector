@@ -353,6 +353,26 @@ class Rc20RecordingMatrixTest {
                             fail("A pending writer must prevent archiving")
                         }
                     }
+                    if (blockPosClose) {
+                        await { !ReflectionHelpers.getField<RecordingStopDispatcher>(service, "stopDispatcher").isBusy }
+                        assertFalse(ProcessReceiverConnectionOwnership.isOwned)
+                        val next = snapshot.copy(sessionId = UUID.randomUUID().toString(),
+                            config = config.copy(storage = config.storage.copy(kind = "APP_PRIVATE", treeUri = null)))
+                        val opens = io.successfulOpens.get()
+                        try {
+                            val token = RecordingSetupBridge.stageStart(next, dial = owner)
+                            service.onStartCommand(Intent(RecordingForegroundService.ACTION_START)
+                                .putExtra(RecordingForegroundService.EXTRA_SETUP_TOKEN, token), 0, 4)
+                            assertEquals("Previous recording files are still finalizing. Wait before pressing Start.", state().lastError)
+                            assertEquals(RecordingLifecycleState.FAILED, state().lifecycle)
+                            assertNull(RecordingSetupBridge.current())
+                            assertNull(RecordingSetupBridge.acceptStart(token))
+                            assertEquals(opens, io.successfulOpens.get())
+                            assertFalse(ProcessReceiverConnectionOwnership.isOwned)
+                        } finally {
+                            RecordingSetupBridge.stop(next.sessionId)
+                        }
+                    }
                     io.release.countDown()
                     await {
                         blockedFile in io.closedDocuments && runCatching {

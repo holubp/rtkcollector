@@ -15,15 +15,42 @@ import java.util.concurrent.atomic.AtomicReference
 class ActiveRecordingSessionRegistryTest {
     @Test fun `retained diagnostic writer protects old session without blocking new recording`() {
         val registry = ActiveSessionRegistry()
-        val lease = registry.retainWriter("/old-session")
+        val lease = SessionWriterLease(registry.retainWriter("/old-session"))
+        val diagnostic = lease.retainDiagnostics()
+        assertTrue(registry.hasStartBlockingOwnership()) // Root still owns files and final metadata.
+        lease.close()
         assertFalse(registry.isAnyActive())
+        assertFalse(registry.hasStartBlockingOwnership())
         assertThrows(IllegalArgumentException::class.java) { registry.requireInactive("/old-session", "share") }
         assertThrows(IllegalArgumentException::class.java) { registry.withDestructiveOperation("/old-session", "delete") {} }
+        assertThrows(IllegalArgumentException::class.java) { registry.activate("/old-session") }
         registry.activate("/new-session")
-        lease.close()
-        lease.close()
+        diagnostic.close()
+        diagnostic.close()
         registry.requireInactive("/old-session", "share")
         assertTrue(registry.isActive("/new-session"))
+    }
+
+    @Test fun `solution ownership blocks other locations whichever owner releases first`() {
+        for (rootReleasesFirst in listOf(true, false)) {
+            val registry = ActiveSessionRegistry()
+            val oldLocation = "content://provider/session-1"
+            val newLocation = "content://provider/session-2"
+            registry.activate(oldLocation)
+            val root = SessionWriterLease(registry.retainWriter(oldLocation))
+            val solution = root.retain()
+            registry.deactivate(oldLocation)
+            val (first, last) = if (rootReleasesFirst) root to solution else solution to root
+            first.close()
+            first.close()
+            assertFalse(registry.isAnyActive())
+            assertTrue(registry.hasStartBlockingOwnership())
+            assertThrows(IllegalArgumentException::class.java) { registry.activate(newLocation) }
+            last.close()
+            assertFalse(registry.hasStartBlockingOwnership())
+            registry.activate(newLocation)
+            registry.requireInactive(oldLocation, "share")
+        }
     }
     @TempDir
     lateinit var tempDir: Path

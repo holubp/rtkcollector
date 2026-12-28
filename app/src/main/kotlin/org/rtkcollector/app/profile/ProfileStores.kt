@@ -812,7 +812,9 @@ class ProfileStores(context: Context) {
         filter: ProfileDeviceFilter,
         confirmedRecord: String? = null,
     ) = withRecoveredConfiguration {
-        ActiveRecordingSessionRegistry.requireNoActiveRecording("publish fixed-base handoff")
+        require(!ActiveRecordingSessionRegistry.hasStartBlockingOwnership()) {
+            "Wait for recording and non-diagnostic files to finish before applying fixed-base settings."
+        }
         val pendingKey = ConfirmedFixedBaseHandoffStore.KEY
         require(preferences.getString(pendingKey, null) == confirmedRecord) {
             "The confirmed fixed-base handoff changed."

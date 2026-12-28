@@ -1083,6 +1083,19 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             if (!alarmKeepsAlive()) stopSelf()
             return
         }
+        // Check after taking receiver ownership, before accepting a new setup or opening any resources.
+        if (ActiveRecordingSessionRegistry.hasStartBlockingOwnership()) {
+            RecordingSetupBridge.cancelStart(incoming.getStringExtra(EXTRA_SETUP_TOKEN))
+            releaseReceiverConnectionLease()
+            running.set(false)
+            state = state.copy(running = false, lifecycle = RecordingLifecycleState.FAILED,
+                lastError = "Previous recording files are still finalizing. Wait before pressing Start.",
+                errorCategory = RecordingErrorCategory.SERVICE_LIFECYCLE,
+                errorSeverity = RecordingErrorSeverity.DEGRADED)
+            broadcastState()
+            if (!alarmKeepsAlive()) stopSelf()
+            return
+        }
         retainedStorageFailureReport = SessionWriterCloseReport()
         earlyRawCloseFailure.set(false)
         rawReaderOwnsStorage.set(false)
@@ -1460,7 +1473,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             check(startupOwner.retainForCleanup(lease) { activeSessionMetadata = metadata })
             if (!startupOwner.isCurrent(lease) || !running.get() || alarmDestroyed) return
             val ownership = checkNotNull(writerLease)
-            val diagnosticLease = ownership.retain()
+            val diagnosticLease = ownership.retainDiagnostics()
             val maintenance = diagnosticMaintenance
             val essentialLog = createSessionDiagnostics(metadata.sessionUuid, sessionWriters,
                 diagnosticsStore, diagnosticLease, scheduleCleanup = { maintenance.execute(it) })

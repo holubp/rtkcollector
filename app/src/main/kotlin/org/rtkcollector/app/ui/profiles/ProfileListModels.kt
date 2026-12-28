@@ -29,8 +29,8 @@ data class ProfileListRow(
     val distanceLabel: String? = null,
     val appliedChoicesLabel: String? = null,
     val hasFactoryResetBaseline: Boolean = false,
+    val showFactoryBadge: Boolean = false,
 ) {
-    val showFactoryBadge: Boolean get() = isProtected
     val canResetFactorySettings: Boolean get() = isProtected && hasFactoryResetBaseline && hasLocalOverrides
     val displayName: String = name.withSettingsModificationMarker(hasLocalOverrides)
     val tone: ProfileRowTone

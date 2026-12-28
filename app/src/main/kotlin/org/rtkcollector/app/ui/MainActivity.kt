@@ -675,9 +675,15 @@ fun RtkCollectorApp(
         settingsSets.firstOrNull { it.id == selectedSettingsSetId }
             ?.let { profileStore.resolvedActiveSetup(it, selectedWorkflowId).resolvedProfiles }
     }
-    val factoryProfileGraph = remember(currentProfileRevision) {
-        runCatching { profileStore.ownershipProfileGraph() }
-            .getOrElse { org.rtkcollector.app.profile.ActiveSetupProfileGraph() }
+    val factoryProfileGraph = remember(currentProfileRevision, settingsSets) {
+        runCatching {
+            val graph = profileStore.ownershipProfileGraph()
+            graph.copy(factoryIds = profileStore.factoryBadgeIds(graph, settingsSets))
+        }.getOrElse { ActiveSetupProfileGraph() }
+    }
+    fun List<ProfileListRow>.withFactoryBadges(family: DisplayFamily): List<ProfileListRow> {
+        val ids = factoryProfileGraph.factoryIds[family].orEmpty()
+        return map { it.copy(showFactoryBadge = it.id in ids) }
     }
     val matchedReceivers = remember(usbDeviceChoices, receiverSetup) {
         usbDeviceChoices.filter { it.serialCandidate }.matchingReceivers(receiverSetup?.usbBaud)
@@ -2253,7 +2259,7 @@ fun RtkCollectorApp(
                         acceptedSetup?.let { accepted ->
                             factoryDashboardTiles(
                                 factoryProfileGraph, accepted.profileIds,
-                                settingsSets.singleOrNull { it.id == accepted.settingsSetId }?.isProtected == true,
+                                accepted.settingsSetId in factoryProfileGraph.factoryIds[DisplayFamily.SETTINGS_SET].orEmpty(),
                                 displayState.status.uploadEnabled,
                             )
                         }.orEmpty()
@@ -2265,7 +2271,7 @@ fun RtkCollectorApp(
                             ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD to receiverSetup?.upload?.id,
                             ActiveSetupOptionKey.STORAGE to receiverSetup?.storage?.id,
                         ),
-                        settingsSets.singleOrNull { it.id == selectedSettingsSetId }?.isProtected == true,
+                        selectedSettingsSetId in factoryProfileGraph.factoryIds[DisplayFamily.SETTINGS_SET].orEmpty(),
                         displayState.status.uploadEnabled,
                     )
                     val firmwareWarning = firmwareEvidence?.takeIf {
@@ -2678,7 +2684,8 @@ fun RtkCollectorApp(
                     reorder = profileReorder(DisplayFamily.SETTINGS_SET, OrderViewScope.DEVICE),
                     title = "Settings sets",
                     state = SettingsSetListState(
-                        rows = filteredSettingsSetRows(settingsSets, selectedSettingsSetId, selectedDeviceFilter, profileStore),
+                        rows = filteredSettingsSetRows(settingsSets, selectedSettingsSetId, selectedDeviceFilter, profileStore)
+                            .withFactoryBadges(DisplayFamily.SETTINGS_SET),
                     ),
                     onSelect = { id ->
                         if (!canChangeActiveSetup(state.isRecording, startInProgress)) {
@@ -2722,7 +2729,8 @@ fun RtkCollectorApp(
                 AppScreen.NTRIP_CASTER -> ProfileListScreen(
                     reorder = profileReorder(DisplayFamily.NTRIP_CASTER),
                     title = "NTRIP casters",
-                    rows = profileStore.ntripCasterProfiles().map { it.profileRow() },
+                    rows = profileStore.ntripCasterProfiles().map { it.profileRow() }
+                        .withFactoryBadges(DisplayFamily.NTRIP_CASTER),
                     onSelect = {},
                     onEdit = { id ->
                         profileEditorTarget = ProfileEditorTarget(ProfileKind.NTRIP_CASTER, id)
@@ -2763,7 +2771,7 @@ fun RtkCollectorApp(
                             isSelected = it.id == profileStore.activeProfileId(
                                 settingsSets.firstOrNull { set -> set.id == selectedSettingsSetId }, ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD),
                         )
-                    },
+                    }.withFactoryBadges(DisplayFamily.NTRIP_CASTER_UPLOAD),
                     onSelect = { id ->
                         val profile = profileStore.ntripCasterUploadProfiles().firstOrNull { it.id == id }
                         if (!rejectFixedOption(ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD) && profile != null) {
@@ -2810,7 +2818,7 @@ fun RtkCollectorApp(
                     rows = profileStore.ntripMountpointProfiles().map {
                         it.profileRow(profileStore.ntripCasterProfiles(), catalog = pickerCatalogs?.get(it.casterProfileId))
                             .copy(distanceLabel = pickerDistances[it.id])
-                    },
+                    }.withFactoryBadges(DisplayFamily.NTRIP_MOUNTPOINT),
                     onSelect = {},
                     onEdit = { id ->
                         profileEditorTarget = ProfileEditorTarget(ProfileKind.NTRIP_MOUNTPOINT, id)
@@ -2855,7 +2863,7 @@ fun RtkCollectorApp(
                             ActiveSetupOptionKey.RECEIVER_COMMAND,
                         ),
                         filter = selectedDeviceFilter,
-                    ),
+                    ).withFactoryBadges(DisplayFamily.COMMANDS),
                     onSelect = {},
                     onEdit = { id ->
                         profileEditorTarget = ProfileEditorTarget(ProfileKind.COMMANDS, id)
@@ -2892,7 +2900,8 @@ fun RtkCollectorApp(
                 AppScreen.RECORDING_OUTPUTS -> ProfileListScreen(
                     reorder = profileReorder(DisplayFamily.RECORDING_OUTPUTS),
                     title = "Recording outputs",
-                    rows = profileStore.recordingPolicyProfiles().map { it.profileRow() },
+                    rows = profileStore.recordingPolicyProfiles().map { it.profileRow() }
+                        .withFactoryBadges(DisplayFamily.RECORDING_OUTPUTS),
                     onSelect = {},
                     onEdit = { id ->
                         profileEditorTarget = ProfileEditorTarget(ProfileKind.RECORDING_OUTPUTS, id)
@@ -2928,7 +2937,8 @@ fun RtkCollectorApp(
                 AppScreen.RTKLIB_PROFILES -> ProfileListScreen(
                     reorder = profileReorder(DisplayFamily.RTKLIB),
                     title = "RTKLIB profiles",
-                    rows = profileStore.rtklibProfiles().map { it.profileRow() },
+                    rows = profileStore.rtklibProfiles().map { it.profileRow() }
+                        .withFactoryBadges(DisplayFamily.RTKLIB),
                     onSelect = {},
                     onEdit = { id ->
                         profileEditorTarget = ProfileEditorTarget(ProfileKind.RTKLIB, id)
@@ -2962,7 +2972,8 @@ fun RtkCollectorApp(
                 AppScreen.SOLUTION_POLICIES -> ProfileListScreen(
                     reorder = profileReorder(DisplayFamily.SOLUTION_POLICY),
                     title = "Solution and mock policy",
-                    rows = profileStore.solutionPolicyProfiles().map { it.profileRow() },
+                    rows = profileStore.solutionPolicyProfiles().map { it.profileRow() }
+                        .withFactoryBadges(DisplayFamily.SOLUTION_POLICY),
                     onSelect = {},
                     onEdit = { id ->
                         profileEditorTarget = ProfileEditorTarget(ProfileKind.SOLUTION_POLICY, id)
@@ -2996,7 +3007,8 @@ fun RtkCollectorApp(
                 AppScreen.STORAGE -> ProfileListScreen(
                     reorder = profileReorder(DisplayFamily.STORAGE),
                     title = "Storage location profiles",
-                    rows = profileStore.storageProfiles().map { it.profileRow() },
+                    rows = profileStore.storageProfiles().map { it.profileRow() }
+                        .withFactoryBadges(DisplayFamily.STORAGE),
                     onSelect = {},
                     onEdit = { id ->
                         profileEditorTarget = ProfileEditorTarget(ProfileKind.STORAGE, id)
@@ -3032,7 +3044,8 @@ fun RtkCollectorApp(
                 AppScreen.USB_BAUD -> ProfileListScreen(
                     reorder = profileReorder(DisplayFamily.USB_BAUD),
                     title = "USB and baud profiles",
-                    rows = profileStore.usbBaudProfiles().map { it.profileRow() },
+                    rows = profileStore.usbBaudProfiles().map { it.profileRow() }
+                        .withFactoryBadges(DisplayFamily.USB_BAUD),
                     onSelect = {},
                     onEdit = { id ->
                         profileEditorTarget = ProfileEditorTarget(ProfileKind.USB_BAUD, id)
@@ -3177,7 +3190,8 @@ fun RtkCollectorApp(
                 AppScreen.SETTINGS_SET_SELECTOR -> ProfileListScreen(
                     reorder = profileReorder(DisplayFamily.SETTINGS_SET, OrderViewScope.DEVICE),
                     title = "Select workflow/settings",
-                    rows = filteredSettingsSetRows(settingsSets, selectedSettingsSetId, selectedDeviceFilter, profileStore),
+                    rows = filteredSettingsSetRows(settingsSets, selectedSettingsSetId, selectedDeviceFilter, profileStore)
+                        .withFactoryBadges(DisplayFamily.SETTINGS_SET),
                     onSelect = { id ->
                         if (state.isRecording) {
                             Toast.makeText(context, "Stop recording before changing workflow.", Toast.LENGTH_LONG).show()
@@ -3201,7 +3215,8 @@ fun RtkCollectorApp(
                     title = "Select NTRIP mountpoint",
                     rows = savedMountpointRows(profileStore, settingsSets.firstOrNull { it.id == selectedSettingsSetId },
                         state.isRecording, RecordingSetupBridge.current(), pickerCatalogs.orEmpty())
-                        .map { it.copy(distanceLabel = pickerDistances[it.id]) },
+                        .map { it.copy(distanceLabel = pickerDistances[it.id]) }
+                        .withFactoryBadges(DisplayFamily.NTRIP_MOUNTPOINT),
                     onSelect = { id ->
                         if (startInProgress || rejectFixedOption(ActiveSetupOptionKey.NTRIP_MOUNTPOINT)) {
                             if (startInProgress) {
@@ -3231,7 +3246,7 @@ fun RtkCollectorApp(
                         selectedCommandProfileId = profileStore.activeProfileId(
                             settingsSets.firstOrNull { set -> set.id == selectedSettingsSetId }, ActiveSetupOptionKey.RECEIVER_COMMAND),
                         filter = selectedDeviceFilter,
-                    ),
+                    ).withFactoryBadges(DisplayFamily.COMMANDS),
                     onSelect = { id ->
                         if (state.isRecording) {
                             Toast.makeText(context, "Stop recording before changing init/shutdown profiles.", Toast.LENGTH_LONG).show()
@@ -3261,7 +3276,7 @@ fun RtkCollectorApp(
                     rows = profileStore.storageProfiles().map {
                         it.profileRow(isSelected = it.id == profileStore.activeProfileId(
                             settingsSets.firstOrNull { set -> set.id == selectedSettingsSetId }, ActiveSetupOptionKey.STORAGE))
-                    },
+                    }.withFactoryBadges(DisplayFamily.STORAGE),
                     onSelect = { id ->
                         if (state.isRecording) {
                             Toast.makeText(context, "Stop recording before changing storage.", Toast.LENGTH_LONG).show()
@@ -3716,6 +3731,7 @@ fun RtkCollectorApp(
                             usbDeviceChoices = usbDeviceChoices,
                             baseCoordinates = baseCoordinateStore.coordinates(),
                             pickerCatalogs = pickerCatalogs.orEmpty(),
+                            factoryProfiles = factoryProfileGraph.factoryIds,
                         )
                         fun commitProfileEdit(values: Map<String, String>, reuse: CasterCredentialReuse? = null) {
                             confirmSharedEdit(data.title, profileUsers(target)) {
@@ -4031,8 +4047,9 @@ fun RtkCollectorApp(
                             val outside = key == ActiveSetupOptionKey.RECEIVER_COMMAND &&
                                 graph.commandProfiles.firstOrNull { it.id == ref.id }
                                     ?.let { !selectedDeviceFilter.matchesCommandProfile(it) } == true
-                            add(ProfileListRow(ref.id, ref.name, graph.isFactoryProfile(key, ref.id), false,
-                                isSelected = selected == ref.id, outsideFilter = outside))
+                            add(ProfileListRow(ref.id, ref.name, false, false,
+                                isSelected = selected == ref.id, outsideFilter = outside,
+                                showFactoryBadge = factoryProfileGraph.isFactoryProfile(key, ref.id)))
                         }
                     },
                     onSelect = { id ->
@@ -4158,8 +4175,15 @@ fun RtkCollectorApp(
                         live = if (selector == DashboardSelector.MOUNTPOINT && state.isRecording) RecordingSetupBridge.current() else null,
                         pickerCatalogs = pickerCatalogs.orEmpty(),
                     ).let { rows ->
-                        if (selector == DashboardSelector.MOUNTPOINT) rows.map { it.copy(distanceLabel = pickerDistances[it.id]) }
-                        else rows
+                        when (selector) {
+                            DashboardSelector.SETTINGS_SET -> rows.withFactoryBadges(DisplayFamily.SETTINGS_SET)
+                            DashboardSelector.MOUNTPOINT -> rows.map { it.copy(distanceLabel = pickerDistances[it.id]) }
+                                .withFactoryBadges(DisplayFamily.NTRIP_MOUNTPOINT)
+                            DashboardSelector.INIT_PROFILES -> rows.withFactoryBadges(DisplayFamily.COMMANDS)
+                            DashboardSelector.UPLOAD -> rows.withFactoryBadges(DisplayFamily.NTRIP_CASTER_UPLOAD)
+                            DashboardSelector.STORAGE -> rows.withFactoryBadges(DisplayFamily.STORAGE)
+                            DashboardSelector.DEVICE, DashboardSelector.WORKFLOW -> rows
+                        }
                     },
                     onSelect = { id ->
                         if (startInProgress) {
@@ -4334,7 +4358,8 @@ fun RtkCollectorApp(
                             title = "Select fixed-base settings set",
                             rows = baseSettingsSetCandidates.map { candidate ->
                                 candidate.profileRow(isSelected = candidate.settingsSet.id == pendingFixedBaseSettingsSetId)
-                            }.inPresentationOrder(displayOrders[DisplayFamily.SETTINGS_SET].orEmpty()),
+                            }.withFactoryBadges(DisplayFamily.SETTINGS_SET)
+                                .inPresentationOrder(displayOrders[DisplayFamily.SETTINGS_SET].orEmpty()),
                             onSelect = { id ->
                                 pendingFixedBaseSettingsSetId = id
                                 pendingFixedBaseCommandAction = baseSettingsSetCandidates.firstOrNull {
@@ -5455,10 +5480,10 @@ private fun ProfileStores.profileEditorData(
     usbDeviceChoices: List<UsbDeviceChoice> = emptyList(),
     baseCoordinates: List<AcceptedBaseCoordinate> = emptyList(),
     pickerCatalogs: Map<String, CachedStations> = emptyMap(),
+    factoryProfiles: Map<DisplayFamily, Set<String>> = emptyMap(),
 ): ProfileEditorData {
     val presentation = displayOrders()
-    val factoryAliases by lazy { factoryProfileAliases() }
-    fun factoryIds(family: DisplayFamily) = factoryProfileIds(family, factoryAliases)
+    fun factoryIds(family: DisplayFamily) = factoryProfiles[family].orEmpty()
     return when (target.kind) {
         ProfileKind.SETTINGS_SET -> settingsSets.first { it.id == target.id }.let { set ->
             val visibleWorkflows = org.rtkcollector.app.profile.availableWorkflowIds(

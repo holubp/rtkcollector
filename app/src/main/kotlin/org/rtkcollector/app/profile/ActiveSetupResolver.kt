@@ -149,21 +149,23 @@ data class ActiveSetupProfileGraph(
     val recordingOutputProfiles: List<RecordingPolicyProfile> = emptyList(),
     val storageProfiles: List<StorageProfile> = emptyList(),
     val baseCoordinates: List<AcceptedBaseCoordinate> = emptyList(),
+    val factoryIds: Map<DisplayFamily, Set<String>> = emptyMap(),
 ) {
     fun isFactoryProfile(key: ActiveSetupOptionKey, id: String?): Boolean {
         if (id == null) return false
-        return when (key) {
-            ActiveSetupOptionKey.RECEIVER_COMMAND -> commandProfiles.singleOrNull { it.id == id }?.isProtected
-            ActiveSetupOptionKey.USB_BAUD -> usbBaudProfiles.singleOrNull { it.id == id }?.isProtected
-            ActiveSetupOptionKey.NTRIP_CASTER -> ntripCasterProfiles.singleOrNull { it.id == id }?.isProtected
-            ActiveSetupOptionKey.NTRIP_MOUNTPOINT -> ntripMountpointProfiles.singleOrNull { it.id == id }?.isProtected
-            ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD -> ntripCasterUploadProfiles.singleOrNull { it.id == id }?.isProtected
-            ActiveSetupOptionKey.RTKLIB -> rtklibProfiles.singleOrNull { it.id == id }?.isProtected
-            ActiveSetupOptionKey.SOLUTION_POLICY -> solutionPolicyProfiles.singleOrNull { it.id == id }?.isProtected
-            ActiveSetupOptionKey.RECORDING_OUTPUT -> recordingOutputProfiles.singleOrNull { it.id == id }?.isProtected
-            ActiveSetupOptionKey.STORAGE -> storageProfiles.singleOrNull { it.id == id }?.isProtected
-            ActiveSetupOptionKey.WORKFLOW, ActiveSetupOptionKey.BASE_COORDINATE -> false
-        } == true
+        val family = when (key) {
+            ActiveSetupOptionKey.RECEIVER_COMMAND -> DisplayFamily.COMMANDS
+            ActiveSetupOptionKey.USB_BAUD -> DisplayFamily.USB_BAUD
+            ActiveSetupOptionKey.NTRIP_CASTER -> DisplayFamily.NTRIP_CASTER
+            ActiveSetupOptionKey.NTRIP_MOUNTPOINT -> DisplayFamily.NTRIP_MOUNTPOINT
+            ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD -> DisplayFamily.NTRIP_CASTER_UPLOAD
+            ActiveSetupOptionKey.RTKLIB -> DisplayFamily.RTKLIB
+            ActiveSetupOptionKey.SOLUTION_POLICY -> DisplayFamily.SOLUTION_POLICY
+            ActiveSetupOptionKey.RECORDING_OUTPUT -> DisplayFamily.RECORDING_OUTPUTS
+            ActiveSetupOptionKey.STORAGE -> DisplayFamily.STORAGE
+            ActiveSetupOptionKey.WORKFLOW, ActiveSetupOptionKey.BASE_COORDINATE -> return false
+        }
+        return id in factoryIds[family].orEmpty()
     }
 
     fun referenceFor(key: ActiveSetupOptionKey, id: String): ProfileReference? {

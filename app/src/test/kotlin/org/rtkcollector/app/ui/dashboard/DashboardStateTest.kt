@@ -537,11 +537,15 @@ class DashboardStateTest {
     fun `factory tiles follow displayed profile ids and do not badge an off upload`() {
         val factory = org.rtkcollector.app.profile.NtripMountpointProfile("factory-base", "Factory", "caster", "BASE",
             isProtected = true)
-        val custom = factory.copy(id = "user-copy", isProtected = false)
+        val custom = factory.copy(id = "foreign-protected")
         val upload = org.rtkcollector.app.profile.NtripCasterUploadProfile("factory-upload", "Built-in upload",
             isProtected = true)
         val graph = org.rtkcollector.app.profile.ActiveSetupProfileGraph(
-            ntripMountpointProfiles = listOf(factory, custom), ntripCasterUploadProfiles = listOf(upload))
+            ntripMountpointProfiles = listOf(factory, custom), ntripCasterUploadProfiles = listOf(upload),
+            factoryIds = mapOf(
+                org.rtkcollector.app.profile.DisplayFamily.NTRIP_MOUNTPOINT to setOf(factory.id),
+                org.rtkcollector.app.profile.DisplayFamily.NTRIP_CASTER_UPLOAD to setOf(upload.id),
+            ))
         val live = mapOf(ActiveSetupOptionKey.NTRIP_MOUNTPOINT to factory.id,
             ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD to upload.id)
         assertEquals(setOf(DashboardSetupItem.MOUNTPOINT), factoryDashboardTiles(graph, live, false, false))

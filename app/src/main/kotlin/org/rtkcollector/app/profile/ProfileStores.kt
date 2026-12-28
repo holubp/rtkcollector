@@ -1439,28 +1439,37 @@ class ProfileStores(context: Context) {
     private fun defaultCommandProfiles(): List<CommandProfile> =
         defaultCommandProfilesForTests()
 
-    internal fun factoryProfileAliases(): Map<String, String> {
-        val commands = commandProfiles()
+    private fun factoryProfileAliases(graph: ActiveSetupProfileGraph): Map<String, String> {
+        val commands = graph.commandProfiles
         return M8tDefaults.factoryDependencyIds(
-            commands, usbBaudProfiles(), rtklibProfiles(), solutionPolicyProfiles(), recordingPolicyProfiles(),
+            commands, graph.usbBaudProfiles, graph.rtklibProfiles, graph.solutionPolicyProfiles, graph.recordingOutputProfiles,
         ) + defaultCommandProfiles().filter { it.id.isUm980ReliabilityPreset() }.associate { factory ->
             factory.id to factory.unshadow(commands, CommandProfile::id) { row, id -> row.copy(id = id) }.id
         }
     }
 
-    internal fun factoryProfileIds(family: DisplayFamily, aliases: Map<String, String>): Set<String> = when (family) {
-        DisplayFamily.SETTINGS_SET -> defaultSettingsSets().map { it.id }
-        DisplayFamily.COMMANDS -> defaultCommandProfiles().map { it.id }
-        DisplayFamily.NTRIP_CASTER -> defaultNtripCasterProfiles().map { it.id }
-        DisplayFamily.NTRIP_MOUNTPOINT -> defaultNtripMountpointProfiles().map { it.id }
-        DisplayFamily.NTRIP_CASTER_UPLOAD -> defaultNtripCasterUploadProfiles().map { it.id }
-        DisplayFamily.USB_BAUD -> defaultUsbBaudProfiles().map { it.id }
-        DisplayFamily.RECORDING_OUTPUTS -> defaultRecordingPolicyProfiles().map { it.id }
-        DisplayFamily.RTKLIB -> defaultRtklibProfiles().map { it.id }
-        DisplayFamily.SOLUTION_POLICY -> defaultSolutionPolicyProfiles().map { it.id }
-        DisplayFamily.STORAGE -> defaultStorageProfiles().map { it.id }
-        DisplayFamily.WORKFLOW -> emptyList()
-    }.mapTo(linkedSetOf()) { aliases[it] ?: it }
+    internal fun factoryBadgeIds(
+        graph: ActiveSetupProfileGraph,
+        settings: List<RecordingSettingsSet>,
+    ): Map<DisplayFamily, Set<String>> {
+        val aliases = factoryProfileAliases(graph)
+        // Alias resolution is presentation-only; protection controls editing independently.
+        fun ids(defaults: List<String>, protectedIds: List<String>): Set<String> =
+            defaults.map { aliases[it] ?: it }.intersect(protectedIds.toSet())
+        val factorySets = M8tDefaults.withUnshadowedFactorySets(defaultSettingsSets(), settings)
+        return mapOf(
+            DisplayFamily.SETTINGS_SET to ids(factorySets.map { it.id }, settings.filter { it.isProtected }.map { it.id }),
+            DisplayFamily.COMMANDS to ids(defaultCommandProfiles().map { it.id }, graph.commandProfiles.filter { it.isProtected }.map { it.id }),
+            DisplayFamily.NTRIP_CASTER to ids(defaultNtripCasterProfiles().map { it.id }, graph.ntripCasterProfiles.filter { it.isProtected }.map { it.id }),
+            DisplayFamily.NTRIP_MOUNTPOINT to ids(defaultNtripMountpointProfiles().map { it.id }, graph.ntripMountpointProfiles.filter { it.isProtected }.map { it.id }),
+            DisplayFamily.NTRIP_CASTER_UPLOAD to ids(defaultNtripCasterUploadProfiles().map { it.id }, graph.ntripCasterUploadProfiles.filter { it.isProtected }.map { it.id }),
+            DisplayFamily.USB_BAUD to ids(defaultUsbBaudProfiles().map { it.id }, graph.usbBaudProfiles.filter { it.isProtected }.map { it.id }),
+            DisplayFamily.RECORDING_OUTPUTS to ids(defaultRecordingPolicyProfiles().map { it.id }, graph.recordingOutputProfiles.filter { it.isProtected }.map { it.id }),
+            DisplayFamily.RTKLIB to ids(defaultRtklibProfiles().map { it.id }, graph.rtklibProfiles.filter { it.isProtected }.map { it.id }),
+            DisplayFamily.SOLUTION_POLICY to ids(defaultSolutionPolicyProfiles().map { it.id }, graph.solutionPolicyProfiles.filter { it.isProtected }.map { it.id }),
+            DisplayFamily.STORAGE to ids(defaultStorageProfiles().map { it.id }, graph.storageProfiles.filter { it.isProtected }.map { it.id }),
+        )
+    }
 
     companion object {
         private val CONFIGURATION_LOCK = Any()

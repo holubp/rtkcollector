@@ -417,7 +417,8 @@ class Rc20RecordingMatrixTest {
                 fun state(): RecordingServiceState = ReflectionHelpers.getField(service, "state")
                 fun receiveBytes(bytes: ByteArray) {
                     expectedRx.write(bytes)
-                    io.incoming.add(bytes)
+                    // This USB endpoint reports a 64-byte maximum packet size.
+                    bytes.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
                     await { state().receiverRxBytes == expectedRx.size().toLong() }
                 }
                 fun receiveOnUsb(marker: Byte) = receiveBytes(byteArrayOf(marker, 0x62, 0, 0, 13, 10))

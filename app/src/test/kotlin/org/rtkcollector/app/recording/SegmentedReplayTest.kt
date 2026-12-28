@@ -152,7 +152,10 @@ class SegmentedReplayTest {
                             return RtklibPostprocessResult.failed("RTKLIB could not read complete converted RINEX navigation")
                         }
                         if (id == 3L && corrupt == "bad-satellites") {
-                            Files.write(request.outputPos, (posHeader + "2026/12/28 00:00:18.000 49.0 15.0 300.0 2 10 0 0 0 0 0 0 0 5\n").toByteArray())
+                            if (request.writePos) {
+                                val middle = "2026/12/28 00:00:18.000 49.0 15.0 300.0 2 10 0 0 0 0 0 0 0 5\n"
+                                Files.write(request.outputPos, (posHeader + middle).toByteArray())
+                            }
                             Files.write(request.outputNmea, replayFixtureNmea("000000.00", "281226", satellites = "xx").toByteArray())
                             return RtklibPostprocessResult.success()
                         }
@@ -195,12 +198,15 @@ class SegmentedReplayTest {
             assertEquals("previous pos", output.toFile().readText())
             assertEquals("previous nmea", nmea.toFile().readText())
         }
-        invoked.clear()
-        val satelliteFailure = run(failLast = false, format = RtklibFileFormat.BOTH, corrupt = "bad-satellites")
-        assertFalse(satelliteFailure.success)
-        assertEquals(listOf(1L, 3L), invoked)
-        assertEquals("previous pos", output.toFile().readText())
-        assertEquals("previous nmea", nmea.toFile().readText())
+        for (format in listOf(RtklibFileFormat.NMEA_ONLY, RtklibFileFormat.BOTH)) {
+            invoked.clear()
+            val satelliteFailure = run(failLast = false, format = format, corrupt = "bad-satellites")
+            assertFalse(satelliteFailure.success)
+            assertTrue(satelliteFailure.message, satelliteFailure.message?.contains("GGA position") == true)
+            assertEquals(listOf(1L, 3L), invoked)
+            assertEquals("previous pos", output.toFile().readText())
+            assertEquals("previous nmea", nmea.toFile().readText())
+        }
         invoked.clear()
         val laterOnly = run(failLast = false, corrupt = "empty-first")
         assertTrue(laterOnly.message, laterOnly.success)

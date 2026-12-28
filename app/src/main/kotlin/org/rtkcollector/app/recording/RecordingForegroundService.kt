@@ -394,7 +394,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private var ntripConnector: NtripSocketConnector = JavaNtripSocketConnector()
     @Volatile private var activeNtripRuntimeConfig: NtripRuntimeConfig? = null
     @Volatile private var activeCasterUploadSecurityPolicy: org.rtkcollector.core.correction.NtripEndpointSecurityPolicy? = null
-    private var casterUploadController: NtripCasterUploadController? = null
+    @Volatile private var casterUploadController: NtripCasterUploadController? = null
     @Volatile private var rtklibWorker: RtklibWorker? = null
     private data class CorrectionSolver(val generation: Long, val worker: RtklibWorker)
     @Volatile private var correctionSolver: CorrectionSolver? = null
@@ -1559,7 +1559,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         ),
                     ),
                     exportJsonSolution = intent.getBooleanExtra(EXTRA_EXPORT_JSON_SOLUTION, true),
-                    casterUploadController = uploadController,
                     mockRead = mockRead,
                     savesObservations = savesObservations,
                 )
@@ -5339,7 +5338,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         exportNmea: Boolean,
         nmeaExportOptions: Um980NmeaExportOptions,
         exportJsonSolution: Boolean,
-        casterUploadController: NtripCasterUploadController?,
         mockRead: MockAdvisoryRead,
         savesObservations: Boolean,
     ): AdvisoryFanout {

@@ -744,10 +744,14 @@ class ProfileStores(context: Context) {
             defaults = ::defaultSettingsSets,
             decode = RecordingSettingsSet::fromJson,
             migrate = { entries, defaults ->
-                val enabled = rtklibProfiles().filter(RtklibProfile::enabled).mapTo(linkedSetOf(), RtklibProfile::id)
+                val solvers = rtklibProfiles()
+                val enabled = solvers.filter(RtklibProfile::enabled).mapTo(linkedSetOf(), RtklibProfile::id)
+                val factoryIds = M8tDefaults.factoryDependencyIds(
+                    commandProfiles(), usbBaudProfiles(), solvers, solutionPolicyProfiles(), recordingPolicyProfiles(),
+                )
                 ProfileStoreMigrations.settingsSets(entries, defaults, enabled,
                     readActiveSelections().filterValues(ActiveSetupSelections::hasSavedWorkflowChoice).keys,
-                    recordingPolicyProfiles())
+                    factoryIds)
             },
             encode = RecordingSettingsSet::toJson,
             migrateMissing = true,
@@ -958,13 +962,16 @@ class ProfileStores(context: Context) {
             validatePriorProfileGraph()
             // Migrate only the backup's copy. Ordinary getters can publish old-profile repairs.
             val stored = storedProfileGraphSnapshot()
+            val commands = ProfileStoreMigrations.commandProfiles(stored.commandProfiles, defaultCommandProfiles())
+            val usb = ProfileStoreMigrations.usbBaudProfiles(stored.usbBaudProfiles, defaultUsbBaudProfiles())
             val solverProfiles = ProfileStoreMigrations.rtklibProfiles(stored.rtklibProfiles, defaultRtklibProfiles())
+            val policies = ProfileStoreMigrations.solutionPolicyProfiles(stored.solutionPolicyProfiles, defaultSolutionPolicyProfiles())
             val outputs = ProfileStoreMigrations.recordingPolicyProfiles(
                 stored.recordingPolicyProfiles, defaultRecordingPolicyProfiles(),
             )
             stored.copy(
-                commandProfiles = ProfileStoreMigrations.commandProfiles(stored.commandProfiles, defaultCommandProfiles()),
-                usbBaudProfiles = ProfileStoreMigrations.usbBaudProfiles(stored.usbBaudProfiles, defaultUsbBaudProfiles()),
+                commandProfiles = commands,
+                usbBaudProfiles = usb,
                 ntripCasterProfiles = ProfileStoreMigrations.ntripCasterProfiles(stored.ntripCasterProfiles, defaultNtripCasterProfiles()),
                 ntripCasterUploadProfiles = ProfileStoreMigrations.ntripCasterUploadProfiles(
                     stored.ntripCasterUploadProfiles, defaultNtripCasterUploadProfiles(),
@@ -974,15 +981,13 @@ class ProfileStores(context: Context) {
                 ),
                 recordingPolicyProfiles = outputs,
                 rtklibProfiles = solverProfiles,
-                solutionPolicyProfiles = ProfileStoreMigrations.solutionPolicyProfiles(
-                    stored.solutionPolicyProfiles, defaultSolutionPolicyProfiles(),
-                ),
+                solutionPolicyProfiles = policies,
                 storageProfiles = ProfileStoreMigrations.storageProfiles(stored.storageProfiles, defaultStorageProfiles()),
                 settingsSets = ProfileStoreMigrations.settingsSets(
                     stored.settingsSets, defaultSettingsSets(),
                     solverProfiles.filter(RtklibProfile::enabled).mapTo(linkedSetOf(), RtklibProfile::id),
                     stored.activeSetupSelections.filterValues(ActiveSetupSelections::hasSavedWorkflowChoice).keys,
-                    outputs,
+                    M8tDefaults.factoryDependencyIds(commands, usb, solverProfiles, policies, outputs),
                 ),
                 selectedSettingsSetId = selectedSettingsSetId(),
                 selectedWorkflowId = selectedWorkflowId(),
@@ -1393,14 +1398,7 @@ class ProfileStores(context: Context) {
                 satelliteTelemetry = SatelliteTelemetryCapability.UM980_BINARY,
                 isProtected = true,
             ),
-            CommandProfile(
-                id = "ublox-m8t-raw-1hz-safe",
-                name = "u-blox M8T raw 1 Hz safe",
-                receiverFamily = "ublox-m8t",
-                runtimeScript = UBLOX_M8T_RAW_1HZ_SCRIPT,
-                satelliteTelemetry = SatelliteTelemetryCapability.UBLOX_NAV_SAT,
-                isProtected = true,
-            ),
+            M8tDefaults.rawCommand,
             CommandProfile(
                 id = "ublox-m8t-raw-5hz-rtklib-ex",
                 name = "u-blox M8T raw 5 Hz RTKLIB-EX",
@@ -1409,14 +1407,7 @@ class ProfileStores(context: Context) {
                 satelliteTelemetry = SatelliteTelemetryCapability.UBLOX_NAV_SAT,
                 isProtected = true,
             ),
-            CommandProfile(
-                id = "ublox-m8t-raw-status-mock",
-                name = "u-blox M8T raw + status/mock",
-                receiverFamily = "ublox-m8t",
-                runtimeScript = UBLOX_M8T_RAW_STATUS_MOCK_SCRIPT,
-                satelliteTelemetry = SatelliteTelemetryCapability.UBLOX_NAV_SAT,
-                isProtected = true,
-            ),
+            M8tDefaults.mockCommand,
         ) + Um980ReliabilityProfiles.commands(UM980_BINARY_MULTI_HZ_SCRIPT)
 
     private fun defaultUsbBaudProfiles(): List<UsbBaudProfile> =
@@ -1466,17 +1457,7 @@ class ProfileStores(context: Context) {
                 enabled = false,
                 isProtected = true,
             ),
-            RtklibProfile(
-                id = RTKLIB_ROVER_KINEMATIC_PROFILE_ID,
-                name = "RTKLIB rover kinematic RTK",
-                enabled = true,
-                preset = RtklibProfile.PRESET_ROVER_KINEMATIC_RTK,
-                frequencyCount = 1,
-                serverCycleMillis = 50,
-                serverBufferBytes = 65_536,
-                solutionBufferBytes = 65_536,
-                isProtected = true,
-            ),
+            M8tDefaults.roverSolver,
             RtklibProfile(
                 id = RTKLIB_TEMPORARY_BASE_STATIC_PROFILE_ID,
                 name = "RTKLIB temporary-base static RTK",
@@ -1493,13 +1474,7 @@ class ProfileStores(context: Context) {
                 name = "Automatic best solution",
                 isProtected = true,
             ),
-            SolutionPolicyProfile(
-                id = "solution-device-internal",
-                name = "Device internal solution only",
-                screenPolicy = org.rtkcollector.core.solution.SolutionSourcePolicy.DEVICE_INTERNAL_ONLY,
-                mockPolicy = org.rtkcollector.core.solution.SolutionSourcePolicy.DEVICE_INTERNAL_ONLY,
-                isProtected = true,
-            ),
+            M8tDefaults.devicePolicy,
             SolutionPolicyProfile(
                 id = "solution-rtklib",
                 name = "RTKLIB solution only",

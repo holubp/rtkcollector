@@ -212,6 +212,107 @@ class ActiveSelectionsStoreTest {
     }
 
     @Test
+    fun m8tFactoryDependenciesKeepTheirContentAcrossCollisionsReloadAndRestore() {
+        val prefs = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
+        assertTrue(prefs.edit().clear().commit())
+        val store = ProfileStores(context)
+        val canonical = M8tDefaults.sets()
+        val rover = canonical.single { it.id == M8tDefaults.RAW_RTKLIB_ID }
+        val operator = rover.copy(name = "Operator M8T", isProtected = false)
+        val native = M8tDefaults.usbProfile
+        val ftdi = UsbBaudProfile(native.id, "Operator FTDI", usbVid = 0x0403, usbPid = 0x6001)
+        val occupiedUsbAlias = ftdi.copy(id = "${native.id}-factory")
+        val solver = M8tDefaults.roverSolver
+        val disabledSolver = solver.copy(name = "Operator solver off", enabled = false, isProtected = false)
+        val fallback = M8tDefaults.preferredMockPolicy
+        val deviceOnly = fallback.copy(name = "Operator device only", isProtected = false,
+            screenPolicy = SolutionSourcePolicy.DEVICE_INTERNAL_ONLY, mockPolicy = SolutionSourcePolicy.DEVICE_INTERNAL_ONLY)
+        val rawCommand = M8tDefaults.rawCommand
+        val mockCommand = M8tDefaults.mockCommand
+        val operatorCommands = listOf(rawCommand, mockCommand).map {
+            it.copy(name = "Operator ${it.name}", runtimeScript = "# no receiver commands", isProtected = false)
+        }
+        store.saveSettingsSets(listOf(operator, canonical.last()))
+        store.saveSelectedSettingsSetId(operator.id)
+        store.saveUsbBaudProfiles(listOf(ftdi, occupiedUsbAlias))
+        store.saveRtklibProfiles(listOf(disabledSolver))
+        store.saveSolutionPolicyProfiles(listOf(deviceOnly))
+        store.saveCommandProfiles(operatorCommands)
+        val assigned = mapOf(
+            ActiveSetupOptionKey.USB_BAUD to SelectionChoice.profile(ftdi.id),
+            ActiveSetupOptionKey.RTKLIB to SelectionChoice.profile(disabledSolver.id),
+            ActiveSetupOptionKey.SOLUTION_POLICY to SelectionChoice.profile(deviceOnly.id),
+            ActiveSetupOptionKey.RECEIVER_COMMAND to SelectionChoice.profile(rawCommand.id),
+        )
+        store.saveActiveSelections(ActiveSetupSelections(operator.id, activeChoices = assigned))
+
+        fun verify(snapshot: SettingsBackupFile) {
+            val c = NtripCasterProfile("fake-caster", "Fake caster", host = "example.invalid")
+            val s = NtripMountpointProfile("fake-source", "Fake source", c.id, "BASE")
+            val graph = ActiveSetupProfileGraph(
+                commandProfiles = snapshot.commandProfiles, usbBaudProfiles = snapshot.usbBaudProfiles,
+                ntripCasterProfiles = listOf(c), ntripMountpointProfiles = listOf(s),
+                rtklibProfiles = snapshot.rtklibProfiles, solutionPolicyProfiles = snapshot.solutionPolicyProfiles,
+                recordingOutputProfiles = snapshot.recordingPolicyProfiles, storageProfiles = snapshot.storageProfiles,
+            )
+            assertEquals(operator, snapshot.settingsSets.single { it.id == operator.id })
+            assertEquals(assigned, snapshot.activeSetupSelections.getValue(operator.id).activeChoices)
+            assertEquals(ftdi, graph.usbBaudProfiles.single { it.id == ftdi.id })
+            assertEquals(occupiedUsbAlias, graph.usbBaudProfiles.single { it.id == occupiedUsbAlias.id })
+            assertEquals(disabledSolver, graph.rtklibProfiles.single { it.id == solver.id })
+            assertEquals(deviceOnly, graph.solutionPolicyProfiles.single { it.id == fallback.id })
+            assertEquals(operatorCommands, graph.commandProfiles.filterNot(CommandProfile::isProtected))
+
+            val factorySets = snapshot.settingsSets.filter { it.isProtected && it.receiverProfileId == M8tDefaults.FAMILY }
+            assertEquals(canonical.map { it.name }.toSet(), factorySets.map { it.name }.toSet())
+            assertEquals(4, factorySets.size)
+            for (set in factorySets) {
+                val usesRtklib = set.workflowId == "rover-rtklib"
+                val mock = set.name.endsWith("+ Mock GPS")
+                val command = if (mock) mockCommand else rawCommand
+                assertEquals(native.copy(id = "${native.id}-factory-2"), graph.usbBaudProfiles.single { it.id == set.usbBaudProfileRef.id })
+                assertEquals(command.copy(id = "${command.id}-factory"), graph.commandProfiles.single { it.id == set.commandProfileRef.id })
+                var selection = ActiveSetupSelections(set.id)
+                if (usesRtklib) {
+                    selection = selection.choose(set, ActiveSetupOptionKey.NTRIP_MOUNTPOINT, SelectionChoice.profile(s.id))
+                    assertEquals(solver.copy(id = "${solver.id}-factory"), graph.rtklibProfiles.single { it.id == set.rtklibProfileRef?.id })
+                    assertEquals(fallback.copy(id = "${fallback.id}-factory"), graph.solutionPolicyProfiles.single { it.id == set.solutionPolicyProfileRef?.id })
+                }
+                val start = ActiveRecordingConfig.resolve(set, selection, graph, "Factory M8T", { null })
+                start.validateForStart()
+                assertTrue(start.nativeUbloxOnly)
+                assertEquals(9_600, start.serialBaud)
+                assertEquals(usesRtklib, start.rtklib.enabled)
+                assertEquals(mock, start.recording.enableMockLocation)
+                assertTrue(SessionArtifact.RECEIVER_RX_RAW in start.recording.expectedSessionArtifacts)
+                assertEquals(usesRtklib, SessionArtifact.CORRECTION_INPUT_RAW in start.recording.expectedSessionArtifacts)
+                if (usesRtklib) assertEquals(SolutionSourcePolicy.RTKLIB_PREFERRED, start.solutionPolicy.screenPolicy)
+            }
+        }
+
+        val before = prefs.all.toMap()
+        val exported = store.buildCommittedBackup(SettingsSetExportOptions())
+        assertEquals(before, prefs.all.toMap())
+        fun verifyReload() {
+            val reopened = ProfileStores(context)
+            val live = exported.copy(
+                settingsSets = reopened.settingsSets(), commandProfiles = reopened.commandProfiles(),
+                usbBaudProfiles = reopened.usbBaudProfiles(), rtklibProfiles = reopened.rtklibProfiles(),
+                solutionPolicyProfiles = reopened.solutionPolicyProfiles(), recordingPolicyProfiles = reopened.recordingPolicyProfiles(),
+                activeSetupSelections = mapOf(operator.id to reopened.activeSelections(operator)),
+            )
+            assertEquals(exported.settingsSets, live.settingsSets)
+            verify(live)
+        }
+        verifyReload()
+        verifyReload()
+        val decoded = SettingsBackupFile.fromJson(org.json.JSONObject(exported.portableJson()))
+        verify(decoded)
+        store.replaceImportedSettings(decoded.copy(privateRecoveryInput = null), decoded.settingsSets, operator.id, null, null)
+        verifyReload()
+    }
+
+    @Test
     fun implicitM8tSettingsAlsoResolveToProtectedOutputsAfterAnOutputOnlySave() {
         val prefs = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
         assertTrue(prefs.edit().clear().commit())
@@ -237,20 +338,26 @@ class ActiveSelectionsStoreTest {
         val presets = store.commandProfiles().filter { it.id.startsWith("um980-binary-reliability-") }
         assertEquals(3, presets.size)
         val users = presets.map { it.copy(id = "operator-${it.id}", runtimeScript = "MODE ROVER", isProtected = false) }
-        val sets = users.map { profile ->
+        val max5 = presets.single { it.id == "um980-binary-reliability-max-5" }
+        val idCollision = max5.copy(name = "Operator custom Max-5", runtimeScript = "MODE ROVER\nBESTNAVB COM1 0.1",
+            isProtected = false)
+        val aliasCollision = idCollision.copy(id = "${max5.id}-factory", name = "Another operator profile")
+        val operatorCommands = users + listOf(idCollision, aliasCollision)
+        val sets = operatorCommands.map { profile ->
             RecordingSettingsSet.builtInRoverNtrip().copy(id = "set-${profile.id}", isProtected = false,
                 commandProfileRef = ProfileReference(profile.id, profile.name))
         }
-        store.saveCommandProfiles(users + presets.first().copy(runtimeScript = "MODE ROVER"))
+        store.saveCommandProfiles(operatorCommands + presets.first().copy(runtimeScript = "MODE ROVER"))
         store.saveSettingsSets(sets)
         repeat(2) {
             val reloaded = ProfileStores(context)
             val commands = reloaded.commandProfiles().associateBy(CommandProfile::id)
-            assertEquals(users, users.map { commands.getValue(it.id) })
-            assertEquals(presets, presets.map { commands.getValue(it.id) })
+            assertEquals(operatorCommands, operatorCommands.map { commands.getValue(it.id) })
+            assertEquals(presets.filterNot { it == max5 }, presets.filterNot { it == max5 }.map { commands.getValue(it.id) })
+            assertEquals(max5.copy(id = "${max5.id}-factory-2"), commands.getValue("${max5.id}-factory-2"))
             assertEquals(sets, reloaded.settingsSets().filter { it.id in sets.map(RecordingSettingsSet::id) })
             val backup = reloaded.buildCommittedBackup(SettingsSetExportOptions())
-            assertEquals(users, backup.commandProfiles.filterNot(CommandProfile::isProtected))
+            assertEquals(operatorCommands, backup.commandProfiles.filterNot(CommandProfile::isProtected))
             assertEquals(sets, backup.settingsSets.filter { it.id in sets.map(RecordingSettingsSet::id) })
         }
     }

@@ -38,6 +38,28 @@ internal object M8tDefaults {
         isProtected = true, nativeUbloxOnly = true,
     )
 
+    val roverSolver = RtklibProfile(
+        id = ProfileStores.RTKLIB_ROVER_KINEMATIC_PROFILE_ID, name = "RTKLIB rover kinematic RTK",
+        enabled = true, preset = RtklibProfile.PRESET_ROVER_KINEMATIC_RTK,
+        frequencyCount = 1, serverCycleMillis = 50, serverBufferBytes = 65_536,
+        solutionBufferBytes = 65_536, isProtected = true,
+    )
+    val devicePolicy = SolutionPolicyProfile(
+        id = "solution-device-internal", name = "Device internal solution only",
+        screenPolicy = SolutionSourcePolicy.DEVICE_INTERNAL_ONLY,
+        mockPolicy = SolutionSourcePolicy.DEVICE_INTERNAL_ONLY, isProtected = true,
+    )
+    val rawCommand get() = CommandProfile(
+        id = ProfileStores.UBLOX_M8T_RAW_1HZ_PROFILE_ID, name = "u-blox M8T raw 1 Hz safe",
+        receiverFamily = FAMILY, runtimeScript = ProfileStores.UBLOX_M8T_RAW_1HZ_SCRIPT,
+        satelliteTelemetry = SatelliteTelemetryCapability.UBLOX_NAV_SAT, isProtected = true,
+    )
+    val mockCommand get() = CommandProfile(
+        id = ProfileStores.UBLOX_M8T_RAW_STATUS_MOCK_PROFILE_ID, name = "u-blox M8T raw + status/mock",
+        receiverFamily = FAMILY, runtimeScript = ProfileStores.UBLOX_M8T_RAW_STATUS_MOCK_SCRIPT,
+        satelliteTelemetry = SatelliteTelemetryCapability.UBLOX_NAV_SAT, isProtected = true,
+    )
+
     val strictScreenPreferredMockPolicy = SolutionPolicyProfile(
         id = PREFERRED_MOCK_ID, name = "RTKLIB screen, prefer RTKLIB for Mock GPS",
         screenPolicy = SolutionSourcePolicy.RTKLIB_ONLY,
@@ -76,24 +98,50 @@ internal object M8tDefaults {
         stored: List<RecordingPolicyProfile>,
     ): RecordingPolicyProfile {
         val earlierName = presets.single { it.outputId == factory.id }.let { earlierFactoryLabels[it.id] }
-        val existing = stored.firstOrNull { it.id == factory.id && it.isFactoryOutput(factory, earlierName) }
-            ?: stored.firstOrNull { it.id.isFactoryAliasOf(factory.id) && it.isFactoryOutput(factory, earlierName) }
-        val id = existing?.id ?: (sequenceOf(factory.id) + factoryAliases(factory.id))
-            .first { candidate -> stored.none { it.id == candidate } }
-        return factory.copy(id = id)
+        return factory.unshadow(stored, RecordingPolicyProfile::id, { row, id -> row.copy(id = id) }) { row, expected ->
+            (row.name == expected.name || row.name == earlierName) && row.copy(name = expected.name) == expected
+        }
     }
 
-    private fun RecordingPolicyProfile.isFactoryOutput(factory: RecordingPolicyProfile, earlierName: String?): Boolean =
-        (name == factory.name || name == earlierName) && copy(id = factory.id, name = factory.name) == factory
+    // Both the live getters and the backup copy resolve these IDs from the same materialized lists.
+    fun factoryDependencyIds(
+        commands: List<CommandProfile>,
+        usb: List<UsbBaudProfile>,
+        solvers: List<RtklibProfile>,
+        policies: List<SolutionPolicyProfile>,
+        outputs: List<RecordingPolicyProfile>,
+    ): Map<String, String> = buildMap {
+        listOf(rawCommand, mockCommand).forEach { factory ->
+            put(factory.id, factory.unshadow(commands, CommandProfile::id) { row, id -> row.copy(id = id) }.id)
+        }
+        put(usbProfile.id, usbProfile.unshadow(usb, UsbBaudProfile::id) { row, id -> row.copy(id = id) }.id)
+        put(roverSolver.id, roverSolver.unshadow(solvers, RtklibProfile::id) { row, id -> row.copy(id = id) }.id)
+        listOf(preferredMockPolicy, devicePolicy).forEach { factory ->
+            put(factory.id, factory.unshadow(policies, SolutionPolicyProfile::id) { row, id -> row.copy(id = id) }.id)
+        }
+        presets.forEach { preset ->
+            put(preset.outputId, unshadowedRawOutput(outputProfile(preset), outputs).id)
+        }
+    }
 
-    fun withFactoryOutputReference(
+    fun withFactoryReferences(
         set: RecordingSettingsSet,
-        storedOutputs: List<RecordingPolicyProfile>,
+        factoryIds: Map<String, String>,
     ): RecordingSettingsSet {
         val preset = presets.singleOrNull { it.ownsSetId(set.id) } ?: return set
         if (!matchesFactory(set, preset) && !isLegacyPlainFactoryChooser(set)) return set
-        val output = unshadowedRawOutput(outputProfile(preset), storedOutputs)
-        return set.copy(recordingOutputProfileRef = set.recordingOutputProfileRef.copy(id = output.id))
+        val factory = settingsSet(preset)
+        fun ProfileReference.withFactoryId(expected: ProfileReference?): ProfileReference {
+            if (expected == null || withoutFactoryAliasOf(expected).id != expected.id) return this
+            return factoryIds[expected.id]?.let { copy(id = it) } ?: this
+        }
+        return set.copy(
+            commandProfileRef = set.commandProfileRef.withFactoryId(factory.commandProfileRef),
+            usbBaudProfileRef = set.usbBaudProfileRef.withFactoryId(factory.usbBaudProfileRef),
+            rtklibProfileRef = set.rtklibProfileRef?.withFactoryId(factory.rtklibProfileRef),
+            solutionPolicyProfileRef = set.solutionPolicyProfileRef?.withFactoryId(factory.solutionPolicyProfileRef),
+            recordingOutputProfileRef = set.recordingOutputProfileRef.withFactoryId(factory.recordingOutputProfileRef),
+        )
     }
 
     fun withUnshadowedRtklibFactory(
@@ -126,8 +174,15 @@ internal object M8tDefaults {
         val factory = settingsSet(preset).copy(id = stored.id)
         if (preset.raw) {
             if (!matchesFactory(stored, preset)) return stored
-            return factory.copy(overrides = stored.overrides,
-                recordingOutputProfileRef = factory.recordingOutputProfileRef.copy(id = stored.recordingOutputProfileRef.id))
+            val storedPolicy = stored.solutionPolicyProfileRef
+            val canonicalPolicy = factory.solutionPolicyProfileRef
+            return stored.copy(
+                name = factory.name,
+                solutionPolicyProfileRef = storedPolicy?.takeIf {
+                    it.withoutFactoryAliasOf(canonicalPolicy) == canonicalPolicy
+                } ?: canonicalPolicy,
+                recordingOutputProfileRef = stored.recordingOutputProfileRef.copy(name = factory.recordingOutputProfileRef.name),
+            )
         }
         val previousLabel = "M8T ${preset.label}"
         val previous = factory.copy(name = previousLabel, solutionPolicyProfileRef = previousRtklibPolicy(preset),
@@ -138,9 +193,14 @@ internal object M8tDefaults {
 
     private fun matchesFactory(set: RecordingSettingsSet, preset: Preset): Boolean {
         val factory = settingsSet(preset).copy(id = set.id)
-        val output = set.recordingOutputProfileRef
-        if (output.id != preset.outputId && !output.id.isFactoryAliasOf(preset.outputId)) return false
-        val shape = set.copy(overrides = SettingsSetOverrides(), recordingOutputProfileRef = output.copy(id = preset.outputId))
+        val shape = set.copy(
+            overrides = SettingsSetOverrides(),
+            commandProfileRef = set.commandProfileRef.withoutFactoryAliasOf(factory.commandProfileRef),
+            usbBaudProfileRef = set.usbBaudProfileRef.withoutFactoryAliasOf(factory.usbBaudProfileRef),
+            rtklibProfileRef = set.rtklibProfileRef?.withoutFactoryAliasOf(factory.rtklibProfileRef),
+            solutionPolicyProfileRef = set.solutionPolicyProfileRef?.withoutFactoryAliasOf(factory.solutionPolicyProfileRef),
+            recordingOutputProfileRef = set.recordingOutputProfileRef.withoutFactoryAliasOf(factory.recordingOutputProfileRef),
+        )
         val policies = if (preset.rtklib) {
             listOf(factory.solutionPolicyProfileRef, previousRtklibPolicy(preset), rc20ReusedPolicyId.reference())
         } else listOf(factory.solutionPolicyProfileRef)
@@ -152,17 +212,11 @@ internal object M8tDefaults {
         }
     }
 
-    private fun factoryAliases(id: String): Sequence<String> =
-        sequenceOf("$id-factory") + generateSequence(2) { it + 1 }.map { "$id-factory-$it" }
-
-    private fun String.isFactoryAliasOf(id: String): Boolean {
-        val prefix = "$id-factory"
-        return this == prefix || (startsWith("$prefix-") &&
-            removePrefix("$prefix-").toIntOrNull()?.let { it >= 2 && this == "$prefix-$it" } == true)
-    }
-
     private fun Preset.ownsSetId(candidate: String): Boolean =
         candidate == id || (id == RAW_RTKLIB_ID && candidate.isFactoryAliasOf(id))
+
+    private fun ProfileReference.withoutFactoryAliasOf(factory: ProfileReference?): ProfileReference =
+        if (factory != null && id.isFactoryAliasOf(factory.id)) copy(id = factory.id) else this
 
     private fun SolutionPolicyProfile.reference(): ProfileReference = ProfileReference(id, name)
 
@@ -184,11 +238,11 @@ internal object M8tDefaults {
             },
             usbBaudProfileRef = ProfileReference(usbProfile.id, usbProfile.name),
             rtklibProfileRef = if (preset.rtklib) {
-                ProfileReference(ProfileStores.RTKLIB_ROVER_KINEMATIC_PROFILE_ID, "RTKLIB rover kinematic RTK")
+                ProfileReference(roverSolver.id, roverSolver.name)
             } else null,
             solutionPolicyProfileRef = when {
                 preset.rtklib -> preferredMockPolicy.reference()
-                else -> ProfileReference("solution-device-internal", "Device internal solution only")
+                else -> devicePolicy.reference()
             },
             recordingOutputProfileRef = ProfileReference(preset.outputId, preset.name),
             storageProfileRef = ProfileReference(ProfileStores.DEFAULT_STORAGE_PROFILE_ID, "App-private external storage"),
@@ -199,4 +253,35 @@ internal object M8tDefaults {
         return set.workflowId == "rover-rtklib" && !set.overrides.hasChanges &&
             presets.any { it.ownsSetId(set.id) && matchesFactory(set, it) }
     }
+}
+
+private fun factoryAliases(id: String): Sequence<String> =
+    sequenceOf("$id-factory") + generateSequence(2) { it + 1 }.map { "$id-factory-$it" }
+
+internal fun String.isFactoryAliasOf(id: String): Boolean {
+    val prefix = "$id-factory"
+    return this == prefix || (startsWith("$prefix-") &&
+        removePrefix("$prefix-").toIntOrNull()?.let { it >= 2 && this == "$prefix-$it" } == true)
+}
+
+internal fun <T> T.unshadow(
+    stored: List<T>,
+    idOf: (T) -> String,
+    withId: (T, String) -> T,
+): T = unshadow(stored, idOf, withId) { row, expected -> row == expected }
+
+private fun <T> T.unshadow(
+    stored: List<T>,
+    idOf: (T) -> String,
+    withId: (T, String) -> T,
+    matchesFactory: (T, T) -> Boolean,
+): T {
+    val id = idOf(this)
+    if (stored.any { idOf(it) == id && matchesFactory(it, this) }) return this
+    val alias = stored.firstOrNull { row ->
+        val rowId = idOf(row)
+        rowId.isFactoryAliasOf(id) && matchesFactory(row, withId(this, rowId))
+    }?.let(idOf)
+    val target = alias ?: (sequenceOf(id) + factoryAliases(id)).first { candidate -> stored.none { idOf(it) == candidate } }
+    return withId(this, target)
 }

@@ -6,11 +6,27 @@ internal object ProfileStoreMigrations {
         profiles: List<CommandProfile>,
         defaults: List<CommandProfile>,
     ): List<CommandProfile> {
+        val isolated = defaults.filter { profile ->
+            profile.id.isUm980ReliabilityPreset() || profile.id == ProfileStores.UBLOX_M8T_RAW_1HZ_PROFILE_ID ||
+                profile.id == ProfileStores.UBLOX_M8T_RAW_STATUS_MOCK_PROFILE_ID
+        }
+        val legacy = defaults - isolated.toSet()
         val rewritten = profiles.map { profile ->
-            profile.canonicalBuiltInCommandProfile(defaults) ?: profile
+            val factory = isolated.firstOrNull { profile.id == it.id || profile.id.isFactoryAliasOf(it.id) }
+            when {
+                factory == null -> profile.canonicalBuiltInCommandProfile(legacy) ?: profile
+                // Keep the existing refresh for protected opt-in rows, never for a user occupant.
+                profile.isProtected && factory.id.isUm980ReliabilityPreset() && profile.id == factory.id &&
+                    profile.name == factory.name -> factory
+                else -> profile
+            }
         }.distinctBy(CommandProfile::id)
 
-        return rewritten.withMissingDefaults(defaults, CommandProfile::id)
+        val factoryDefaults = defaults.map { row ->
+            if (row in isolated) row.unshadow(rewritten, CommandProfile::id) { profile, id -> profile.copy(id = id) }
+            else row
+        }
+        return rewritten.withMissingDefaults(factoryDefaults, CommandProfile::id)
     }
 
     fun usbBaudProfiles(
@@ -23,7 +39,14 @@ internal object ProfileStoreMigrations {
             } else {
                 profile
             }
-        }.withMissingDefaults(defaults, UsbBaudProfile::id)
+        }.let { stored ->
+            val factoryDefaults = defaults.map { row ->
+                if (row.id == M8tDefaults.usbProfile.id) {
+                    row.unshadow(stored, UsbBaudProfile::id) { profile, id -> profile.copy(id = id) }
+                } else row
+            }
+            stored.withMissingDefaults(factoryDefaults, UsbBaudProfile::id)
+        }
 
     fun ntripCasterProfiles(
         profiles: List<NtripCasterProfile>,
@@ -82,14 +105,25 @@ internal object ProfileStoreMigrations {
         }
 
     fun rtklibProfiles(profiles: List<RtklibProfile>, defaults: List<RtklibProfile>): List<RtklibProfile> =
-        profiles.withMissingDefaults(defaults, RtklibProfile::id)
+        profiles.withMissingDefaults(defaults.map { row ->
+            if (row.id == M8tDefaults.roverSolver.id) {
+                row.unshadow(profiles, RtklibProfile::id) { profile, id -> profile.copy(id = id) }
+            } else row
+        }, RtklibProfile::id)
 
     fun solutionPolicyProfiles(
         profiles: List<SolutionPolicyProfile>,
         defaults: List<SolutionPolicyProfile>,
     ): List<SolutionPolicyProfile> = profiles.map { profile ->
         if (profile == M8tDefaults.rc20ReusedPolicyId) M8tDefaults.strictScreenPreferredMockPolicy else profile
-    }.withMissingDefaults(defaults, SolutionPolicyProfile::id)
+    }.let { stored ->
+        val factoryDefaults = defaults.map { row ->
+            if (row.id == M8tDefaults.preferredMockPolicy.id || row.id == M8tDefaults.devicePolicy.id) {
+                row.unshadow(stored, SolutionPolicyProfile::id) { profile, id -> profile.copy(id = id) }
+            } else row
+        }
+        stored.withMissingDefaults(factoryDefaults, SolutionPolicyProfile::id)
+    }
 
     fun storageProfiles(
         profiles: List<StorageProfile>,
@@ -108,7 +142,7 @@ internal object ProfileStoreMigrations {
         defaults: List<RecordingSettingsSet>,
         enabledRtklibIds: Set<String> = setOf(ProfileStores.RTKLIB_ROVER_KINEMATIC_PROFILE_ID, ProfileStores.RTKLIB_TEMPORARY_BASE_STATIC_PROFILE_ID),
         settingsSetIdsWithWorkflowChoices: Set<String> = emptySet(),
-        recordingOutputs: List<RecordingPolicyProfile> = M8tDefaults.outputs(),
+        m8tFactoryIds: Map<String, String> = emptyMap(),
     ): List<RecordingSettingsSet> =
         settingsSets.map { settingsSet ->
             val normalized = M8tDefaults.migrateFactorySetName(settingsSet.copy(
@@ -127,12 +161,13 @@ internal object ProfileStoreMigrations {
             ))
             val canonical = defaults.firstOrNull { it.id == normalized.id && it.isProtected }
                 ?.takeIf { normalized.recognizesProtectedDefault(it) }
-            val repaired = normalized.repairRtklibWorkflow(enabledRtklibIds, normalized.id in settingsSetIdsWithWorkflowChoices)
+            val repaired = normalized.repairRtklibWorkflow(enabledRtklibIds, normalized.id in settingsSetIdsWithWorkflowChoices,
+                m8tFactoryIds[M8tDefaults.roverSolver.id])
             val refreshed = if (repaired == normalized) repaired else M8tDefaults.migrateFactorySetName(repaired)
             if (canonical != null) refreshed.restoreProtectedDefault(canonical) else refreshed
         }.let { stored ->
             stored.withMissingDefaults(M8tDefaults.withUnshadowedRtklibFactory(defaults, stored), RecordingSettingsSet::id)
-                .map { M8tDefaults.withFactoryOutputReference(it, recordingOutputs) }
+                .map { M8tDefaults.withFactoryReferences(it, m8tFactoryIds) }
         }
 }
 
@@ -154,11 +189,12 @@ internal fun NtripCasterUploadProfile.clearUnsafeAcknowledgementUnlessUnchanged(
 private fun String.normalizedProfileName(): String =
     trim().lowercase().replace(Regex("\\s+"), " ")
 
+private fun String.isUm980ReliabilityPreset(): Boolean =
+    this in setOf("um980-binary-reliability-recommended", "um980-binary-reliability-max-5", "um980-binary-reliability-max-15")
+
 private fun CommandProfile.canonicalBuiltInCommandProfile(defaults: List<CommandProfile>): CommandProfile? {
     val defaultsById = defaults.associateBy(CommandProfile::id)
-    // The opt-in presets were never historical defaults. A matching display name is not ownership.
-    val defaultsByName = defaults.filterNot { it.id.startsWith("um980-binary-reliability-") }
-        .associateBy { it.name.normalizedProfileName() }
+    val defaultsByName = defaults.associateBy { it.name.normalizedProfileName() }
     val canonicalId = when {
         id == ProfileStores.OLD_UM980_COMMAND_PROFILE_ID -> ProfileStores.UM980_BINARY_MULTI_HZ_PROFILE_ID
         defaultsById.containsKey(id) -> id
@@ -176,13 +212,17 @@ private fun legacyBuiltInCommandProfileIdByName(name: String): String? =
         else -> null
     }
 
-private fun RecordingSettingsSet.repairRtklibWorkflow(enabledRtklibIds: Set<String>, hasSavedWorkflowChoice: Boolean): RecordingSettingsSet {
+private fun RecordingSettingsSet.repairRtklibWorkflow(
+    enabledRtklibIds: Set<String>,
+    hasSavedWorkflowChoice: Boolean,
+    factoryRoverSolverId: String?,
+): RecordingSettingsSet {
     val rtklibId = rtklibProfileRef?.id ?: return this
-    if (!receiverProfileId.equals(M8tDefaults.FAMILY, ignoreCase = true) || rtklibId !in enabledRtklibIds) {
-        return this
-    }
+    if (!receiverProfileId.equals(M8tDefaults.FAMILY, ignoreCase = true)) return this
     val workflowPolicy = optionPolicies.policyFor(ActiveSetupOptionKey.WORKFLOW)
     val oldPlainChooser = !hasSavedWorkflowChoice && M8tDefaults.isLegacyPlainFactoryChooser(this)
+    val enabledFactorySolver = factoryRoverSolverId != null && factoryRoverSolverId in enabledRtklibIds
+    if (rtklibId !in enabledRtklibIds && !(oldPlainChooser && enabledFactorySolver)) return this
     val partiallyRepaired = workflowId == "rover-rtklib" &&
         workflowApplicationPolicy == WorkflowApplicationPolicy.SET_SPECIFIC &&
         workflowPolicy in setOf(SettingsSetOptionPolicy.CHOOSE_ONCE_REMEMBER, SettingsSetOptionPolicy.ASK_EVERY_TIME)

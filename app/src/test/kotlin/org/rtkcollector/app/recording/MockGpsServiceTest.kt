@@ -1250,7 +1250,7 @@ class MockGpsServiceTest {
             return bytes
         }
 
-        private fun navPvt(second: Int, latitudeMinutes: String, validTime: Int = 7): ByteArray {
+        internal fun navPvt(second: Int, latitudeMinutes: String, validTime: Int = 7): ByteArray {
             val body = ByteBuffer.allocate(92).order(ByteOrder.LITTLE_ENDIAN)
             body.putInt(0, tow(second))
             body.putShort(4, 2024)

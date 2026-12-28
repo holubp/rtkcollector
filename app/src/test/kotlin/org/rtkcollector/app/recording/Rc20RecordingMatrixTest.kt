@@ -85,6 +85,9 @@ class Rc20RecordingMatrixTest {
     @Test fun m8tRawRecording() =
         verifyM8tPreset("ublox-m8t-raw", raw = true, solver = false, mock = false, format = RtklibFileFormat.BOTH)
 
+    @Test fun m8tRawRecordingWithDeviceMock() =
+        verifyM8tPreset("ublox-m8t-plain-rover-mock", raw = true, solver = false, mock = true, format = RtklibFileFormat.BOTH)
+
     @Test fun m8tRawAndRtklib() =
         verifyM8tPreset(M8tDefaults.RAW_RTKLIB_ID, raw = true, solver = true, mock = false, format = RtklibFileFormat.POS_ONLY)
 
@@ -92,17 +95,17 @@ class Rc20RecordingMatrixTest {
         verifyM8tPreset("ublox-m8t-raw-rtklib-mock", raw = true, solver = true, mock = true, format = RtklibFileFormat.BOTH)
 
     @Test fun m8tRtklibWithoutRaw() =
-        verifyM8tPreset("ublox-m8t-rtklib-no-raw", raw = false, solver = true, mock = false, format = RtklibFileFormat.NMEA_ONLY)
+        verifyM8tPreset(M8tDefaults.RAW_RTKLIB_ID, raw = false, solver = true, mock = false, format = RtklibFileFormat.NMEA_ONLY)
 
     @Test fun m8tRtklibAndMockWithoutRaw() =
-        verifyM8tPreset("ublox-m8t-rtklib-mock-no-raw", raw = false, solver = true, mock = true, format = RtklibFileFormat.POS_ONLY)
+        verifyM8tPreset("ublox-m8t-raw-rtklib-mock", raw = false, solver = true, mock = true, format = RtklibFileFormat.POS_ONLY)
 
     @Test fun m8tSolutionOnlySafDoesNotOpenRawWhenMockIsDenied() =
-        verifyM8tPreset("ublox-m8t-rtklib-mock-no-raw", raw = false, solver = true, mock = true,
+        verifyM8tPreset("ublox-m8t-raw-rtklib-mock", raw = false, solver = true, mock = true,
             format = RtklibFileFormat.BOTH, saf = true, allowMock = false)
 
     @Test fun m8tSolutionOnlySafFailurePreservesPartialFileAndLiveSolverUntilStop() =
-        verifyM8tPreset("ublox-m8t-rtklib-no-raw", raw = false, solver = true, mock = false,
+        verifyM8tPreset(M8tDefaults.RAW_RTKLIB_ID, raw = false, solver = true, mock = false,
             format = RtklibFileFormat.POS_ONLY, saf = true, failPos = true)
 
     @Test fun switchUnderBackpressure() =
@@ -189,8 +192,10 @@ class Rc20RecordingMatrixTest {
                     listOf(caster), listOf(source), emptyList(), stores.rtklibProfiles(), stores.solutionPolicyProfiles(),
                     stores.recordingPolicyProfiles(), stores.storageProfiles())
                 val baseSelections = ActiveSetupSelections(id)
-                val selections = if (solver) baseSelections.choose(set, ActiveSetupOptionKey.NTRIP_MOUNTPOINT,
+                val withSource = if (solver) baseSelections.choose(set, ActiveSetupOptionKey.NTRIP_MOUNTPOINT,
                     SelectionChoice.profile(source.id)) else baseSelections
+                val selections = if (raw) withSource else withSource.choose(set, ActiveSetupOptionKey.RECORDING_OUTPUT,
+                    SelectionChoice.profile(M8tDefaults.solutionOnlyOutputId(mock)))
                 val setup = ActiveSetupResolver.resolve(set, selections, set.workflowId, profileGraph = graph)
                 val resolved = ActiveRecordingConfig.resolve(set, selections,
                     graph, set.name, { null }, currentWorkflowId = set.workflowId, rtklibFileFormat = format)
@@ -201,7 +206,9 @@ class Rc20RecordingMatrixTest {
                     resolved.copy(storage = resolved.storage.copy(kind = "SAF_TREE", treeUri = tree.toString()))
                 }
                 config.validateForStart()
-                val output = stores.recordingPolicyProfiles().single { it.id == set.recordingOutputProfileRef?.id }
+                val output = stores.recordingPolicyProfiles().single {
+                    it.id == setup.option(ActiveSetupOptionKey.RECORDING_OUTPUT).effectiveValueId
+                }
                 val snapshot = RunningSetupSnapshot(sessionId, 0, id, config, output,
                     setup.snapshot().profileIds, emptySet(), null)
                 fun state(): RecordingServiceState = ReflectionHelpers.getField(service, "state")
@@ -229,7 +236,8 @@ class Rc20RecordingMatrixTest {
                 await { state().lifecycle == RecordingLifecycleState.RECORDING && (!solver || sink.correctionSeen.get()) }
                 val receiverRtcm = if (blockExtractedRtcmOpen) msm(System.currentTimeMillis()) else byteArrayOf()
                 if (blockedOpen != null) assertTrue(io.entered.await(5, TimeUnit.SECONDS))
-                val remainingRx = receiverRtcm + MockRoverEpochsTest.rawx(2300, 1.0)
+                val deviceFix = if (!solver && mock) MockGpsServiceTest.navPvt(19, "07.038") else byteArrayOf()
+                val remainingRx = receiverRtcm + MockRoverEpochsTest.rawx(2300, 1.0) + deviceFix
                 val receiver = earlyRx + remainingRx
                 remainingRx.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
                 await(explain = {
@@ -244,11 +252,14 @@ class Rc20RecordingMatrixTest {
                         sink.roverSeen.get() && mockProgress &&
                             (!format.nmea || state.rtklibOutputNmeaLines > 0) &&
                             (!format.pos || state.rtklibOutputPosLines > 0)
-                    } else state().receiverRxBytes == receiver.size.toLong()
+                    } else state().receiverRxBytes == receiver.size.toLong() &&
+                        (!(mock && allowMock) || location.published.isNotEmpty())
                 }
                 assertEquals(mock && allowMock && blocked == null, location.published.isNotEmpty())
                 assertFalse(state().solutionSavingFailed)
-                if (mock && allowMock && blocked == null) assertEquals(51.0, location.published.first().first, .001)
+                if (mock && allowMock && blocked == null) {
+                    assertEquals(if (solver) 51.0 else 48.1173, location.published.first().first, .001)
+                }
                 val directory = java.io.File(requireNotNull(state().sessionPath))
                 fun artifact(name: String): ByteArray? = if (saf) io.streams[name]?.toByteArray()
                     else directory.resolve(name).takeIf { it.isFile }?.readBytes()

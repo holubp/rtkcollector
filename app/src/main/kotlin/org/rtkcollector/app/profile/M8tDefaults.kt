@@ -9,16 +9,27 @@ internal object M8tDefaults {
     private const val NATIVE_USB_ID = "ublox-m8t-native-usb"
     private const val PREFERRED_MOCK_ID = "solution-m8t-rtklib-preferred"
 
-    private data class Preset(val id: String, val label: String, val rtklib: Boolean, val raw: Boolean, val mock: Boolean) {
+    private data class Preset(
+        val id: String, val label: String, val rtklib: Boolean, val raw: Boolean, val mock: Boolean,
+    ) {
         val outputId get() = "$id-outputs"
+        val name get() = "u-blox M8T $label"
     }
 
     private val presets = listOf(
-        Preset("ublox-m8t-raw", "Raw recording", rtklib = false, raw = true, mock = false),
-        Preset(RAW_RTKLIB_ID, "Raw + RTKLIB", rtklib = true, raw = true, mock = false),
-        Preset("ublox-m8t-raw-rtklib-mock", "Raw + RTKLIB + Mock GPS", rtklib = true, raw = true, mock = true),
+        Preset("ublox-m8t-raw", "Plain rover", rtklib = false, raw = true, mock = false),
+        Preset("ublox-m8t-plain-rover-mock", "Plain rover + Mock GPS", rtklib = false, raw = true, mock = true),
+        Preset(RAW_RTKLIB_ID, "Rover + RTKLIB", rtklib = true, raw = true, mock = false),
+        Preset("ublox-m8t-raw-rtklib-mock", "Rover + RTKLIB + Mock GPS", rtklib = true, raw = true, mock = true),
+    )
+    private val solutionOnly = listOf(
         Preset("ublox-m8t-rtklib-no-raw", "RTKLIB (no raw)", rtklib = true, raw = false, mock = false),
         Preset("ublox-m8t-rtklib-mock-no-raw", "RTKLIB + Mock GPS (no raw)", rtklib = true, raw = false, mock = true),
+    )
+    private val earlierFactoryLabels = mapOf(
+        "ublox-m8t-raw" to "M8T Raw recording",
+        RAW_RTKLIB_ID to "M8T Raw + RTKLIB",
+        "ublox-m8t-raw-rtklib-mock" to "M8T Raw + RTKLIB + Mock GPS",
     )
 
     val usbProfile = UsbBaudProfile(
@@ -33,9 +44,9 @@ internal object M8tDefaults {
         mockPolicy = SolutionSourcePolicy.RTKLIB_PREFERRED, isProtected = true,
     )
 
-    fun outputs(): List<RecordingPolicyProfile> = presets.map { preset ->
+    fun outputs(): List<RecordingPolicyProfile> = (presets + solutionOnly).map { preset ->
         RecordingPolicyProfile(
-            id = preset.outputId, name = "M8T ${preset.label}",
+            id = preset.outputId, name = preset.name,
             recordReceiverRx = preset.raw, recordTxToReceiver = true,
             recordNtripCorrectionInput = preset.raw && preset.rtklib,
             exportNmea = preset.raw || preset.mock,
@@ -45,9 +56,25 @@ internal object M8tDefaults {
         )
     }
 
-    fun sets(): List<RecordingSettingsSet> = presets.map { preset ->
+    fun sets(): List<RecordingSettingsSet> = presets.map(::settingsSet)
+
+    fun solutionOnlyOutputId(mock: Boolean): String = solutionOnly.single { it.mock == mock }.outputId
+
+    fun migrateFactorySetName(stored: RecordingSettingsSet): RecordingSettingsSet {
+        if (!stored.isProtected || stored.receiverProfileId != FAMILY) return stored
+        val current = presets.singleOrNull { it.id == stored.id && earlierFactoryLabels[it.id] == stored.name }
+        if (current != null) {
+            val label = stored.recordingOutputProfileRef
+            return stored.copy(name = current.name, recordingOutputProfileRef =
+                if (label.id == current.outputId && label.name == stored.name) label.copy(name = current.name) else label)
+        }
+        val retired = solutionOnly.singleOrNull { it.id == stored.id && "M8T ${it.label}" == stored.name }
+        return retired?.let { stored.copy(name = it.name, isProtected = false) } ?: stored
+    }
+
+    private fun settingsSet(preset: Preset): RecordingSettingsSet =
         RecordingSettingsSet(
-            id = preset.id, name = "M8T ${preset.label}",
+            id = preset.id, name = preset.name,
             workflowId = if (preset.rtklib) "rover-rtklib" else "plain-rover",
             receiverProfileId = FAMILY,
             commandProfileRef = if (preset.mock) {
@@ -60,15 +87,14 @@ internal object M8tDefaults {
                 ProfileReference(ProfileStores.RTKLIB_ROVER_KINEMATIC_PROFILE_ID, "RTKLIB rover kinematic RTK")
             } else null,
             solutionPolicyProfileRef = when {
-                preset.mock -> ProfileReference(preferredMockPolicy.id, preferredMockPolicy.name)
+                preset.mock && preset.rtklib -> ProfileReference(preferredMockPolicy.id, preferredMockPolicy.name)
                 preset.rtklib -> ProfileReference("solution-rtklib", "RTKLIB solution only")
                 else -> ProfileReference("solution-device-internal", "Device internal solution only")
             },
-            recordingOutputProfileRef = ProfileReference(preset.outputId, "M8T ${preset.label}"),
+            recordingOutputProfileRef = ProfileReference(preset.outputId, preset.name),
             storageProfileRef = ProfileReference(ProfileStores.DEFAULT_STORAGE_PROFILE_ID, "App-private external storage"),
             isProtected = true,
         ).withWorkflowActivationMode(WorkflowActivationMode.SELECT_CHANGEABLE)
-    }
 
     fun clearsSourceOnActivation(set: RecordingSettingsSet): Boolean =
         set.workflowId == "rover-rtklib" && sets().any { it == set }

@@ -132,7 +132,7 @@ class ActiveSelectionsStoreTest {
         val store = ProfileStores(context)
         val defaults = store.settingsSets()
         val m8t = M8tDefaults.sets()
-        assertEquals(5, m8t.size)
+        assertEquals(4, m8t.size)
         val base = defaults.single { it.id == M8tDefaults.RAW_RTKLIB_ID }
         val caster = NtripCasterProfile("refresh-caster", "Refresh caster", host = "example.invalid")
         val mount = NtripMountpointProfile("refresh-base", "Refresh base", caster.id, "BASE")

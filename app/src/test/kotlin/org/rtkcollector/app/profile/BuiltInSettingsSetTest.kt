@@ -11,15 +11,18 @@ class BuiltInSettingsSetTest {
     fun `M8T presets retain their order and use distinct capture and mock choices`() {
         val sets = RecordingSettingsSet.builtInM8tSets()
         val outputs = M8tDefaults.outputs().associateBy(RecordingPolicyProfile::id)
-        assertEquals(listOf("ublox-m8t-raw", M8tDefaults.RAW_RTKLIB_ID, "ublox-m8t-raw-rtklib-mock",
-            "ublox-m8t-rtklib-no-raw", "ublox-m8t-rtklib-mock-no-raw"), sets.map { it.id })
-        assertEquals(4, sets.count { it.workflowId == "rover-rtklib" })
+        assertEquals(listOf("ublox-m8t-raw", "ublox-m8t-plain-rover-mock", M8tDefaults.RAW_RTKLIB_ID,
+            "ublox-m8t-raw-rtklib-mock"), sets.map { it.id })
+        assertEquals(2, sets.count { it.workflowId == "rover-rtklib" })
         assertEquals(sets, RecordingSettingsSet.builtInDefaults().filter { it.receiverProfileId == "ublox-m8t" })
         val selected = sets.map { outputs.getValue(it.recordingOutputProfileRef.id) }
-        assertEquals(listOf(true, true, true, false, false), selected.map { it.recordReceiverRx })
-        assertEquals(listOf(false, true, true, false, false), selected.map { it.recordNtripCorrectionInput })
-        assertEquals(listOf(false, false, true, false, true), selected.map { it.enableMockLocation })
-        assertEquals(listOf(true, true, true, false, true), selected.map { it.exportNmea })
+        assertTrue(selected.all { it.recordReceiverRx && it.exportNmea })
+        assertEquals(listOf(false, false, true, true), selected.map { it.recordNtripCorrectionInput })
+        assertEquals(listOf(false, true, false, true), selected.map { it.enableMockLocation })
+        assertTrue(sets.all { set -> set.name.startsWith("u-blox M8T ") &&
+            ActiveSetupOptionKey.entries.none(set::isOptionLocked) })
+        assertEquals("solution-device-internal", sets[1].solutionPolicyProfileRef?.id)
+        assertEquals(M8tDefaults.preferredMockPolicy.id, sets[3].solutionPolicyProfileRef?.id)
         assertTrue(selected.all { it.isProtected && it.recordTxToReceiver && it.mockLocationRateHz == 1 })
         assertTrue(sets.all { it.isProtected && it.ntripMountpointProfileRef == null &&
             it.ntripCasterUploadProfileRef == null && !it.baseCasterUploadEnabled })
@@ -29,6 +32,21 @@ class BuiltInSettingsSetTest {
         assertFalse(native.matchesUsb(0x1546, 0x01a9))
         assertFalse(native.matchesUsb(0x0403, 0x6001))
         assertEquals(native.profileBaud, native.serialBaud)
+    }
+
+    @Test
+    fun `retired no-raw preset becomes a saved set without losing its selection policy`() {
+        val factory = M8tDefaults.sets().last()
+        val outputId = M8tDefaults.solutionOnlyOutputId(mock = true)
+        val legacy = factory.copy(id = "ublox-m8t-rtklib-mock-no-raw", name = "M8T RTKLIB + Mock GPS (no raw)",
+            recordingOutputProfileRef = ProfileReference(outputId, "M8T RTKLIB + Mock GPS (no raw)"),
+            optionPolicies = factory.optionPolicies.withPolicy(ActiveSetupOptionKey.NTRIP_MOUNTPOINT,
+                SettingsSetOptionPolicy.LOCKED))
+        val migrated = ProfileStoreMigrations.settingsSets(listOf(legacy), M8tDefaults.sets())
+        val retained = migrated.single { it.id == legacy.id }
+        assertEquals(legacy.copy(name = "u-blox M8T RTKLIB + Mock GPS (no raw)", isProtected = false), retained)
+        assertEquals(migrated, ProfileStoreMigrations.settingsSets(migrated, M8tDefaults.sets()))
+        assertFalse(M8tDefaults.outputs().single { it.id == outputId }.recordReceiverRx)
     }
 
     @Test

@@ -1068,9 +1068,11 @@ to **Rover: NTRIP → RTKLIB**. Save and re-apply the set, then select your NTRI
 mountpoint on Home. Changing the workflow on Home alone does not repair
 the settings set's activation policy.
 
-The built-in M8T presets distinguish **Raw recording**, **Raw + RTKLIB**,
-**Raw + RTKLIB + Mock GPS**, **RTKLIB (no raw)**, and **RTKLIB + Mock GPS (no
-raw)**. Corrections go to RTKLIB on the phone, not to the M8T. Select a
+The built-in **u-blox M8T** settings sets are **Plain rover**, **Plain rover +
+Mock GPS**, **Rover + RTKLIB**, and **Rover + RTKLIB + Mock GPS**. All four
+retain raw data and let you change the applied selections. For RTKLIB
+without raw data, explicitly choose a **no raw** recording-output profile.
+Corrections go to RTKLIB on the phone, not to the M8T. Select a
 mountpoint on Home after activating or re-applying a built-in RTKLIB set.
 Returning to the screen or restarting the app does not by itself clear a
 remembered selection. Copy a preset to customize its choices.

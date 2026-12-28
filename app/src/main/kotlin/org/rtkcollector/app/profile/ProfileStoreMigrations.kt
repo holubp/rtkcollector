@@ -105,7 +105,7 @@ internal object ProfileStoreMigrations {
         enabledRtklibIds: Set<String> = setOf(ProfileStores.RTKLIB_ROVER_KINEMATIC_PROFILE_ID, ProfileStores.RTKLIB_TEMPORARY_BASE_STATIC_PROFILE_ID),
     ): List<RecordingSettingsSet> =
         settingsSets.map { settingsSet ->
-            val normalized = settingsSet.copy(
+            val normalized = M8tDefaults.migrateFactorySetName(settingsSet.copy(
                 commandProfileRef = if (settingsSet.commandProfileRef.id == ProfileStores.OLD_UM980_COMMAND_PROFILE_ID) {
                     ProfileReference(ProfileStores.UM980_BINARY_MULTI_HZ_PROFILE_ID, "UM980 multi-Hz binary RTK+PPP")
                 } else {
@@ -118,7 +118,7 @@ internal object ProfileStoreMigrations {
                 } else {
                     settingsSet.recordingOutputProfileRef
                 },
-            )
+            ))
             val canonical = defaults.firstOrNull { it.id == normalized.id && it.isProtected }
                 ?.takeIf { normalized.recognizesProtectedDefault(it) }
             val repaired = normalized.repairRtklibWorkflow(enabledRtklibIds)

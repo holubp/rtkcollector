@@ -253,14 +253,17 @@ the built-in to create an editable named settings set with a predefined
 mountpoint. User-created copies MUST NOT be reset to built-in defaults during
 migration.
 
-Provide five protected copyable M8T presets: Raw recording (plain rover);
-Raw + RTKLIB; Raw + RTKLIB + Mock GPS; RTKLIB (no raw); RTKLIB + Mock GPS
-(no raw). The latter four MUST activate rover-rtklib, single-frequency
+Provide four consistently named, copyable `u-blox M8T` factory settings sets:
+Plain rover, Plain rover + Mock GPS, Rover + RTKLIB, and
+Rover + RTKLIB + Mock GPS. Their applied setup choices MUST NOT be locked
+by the factory settings sets. The RTKLIB sets MUST activate rover-rtklib, single-frequency
 kinematic phone-only corrections. Use M8T USB 1 Hz RAWX, SFRBX and NAV-PVT,
 not an implicit 5 Hz or UM980 baud change. Require compatible serial settings.
-The first three retain raw RX; the two raw RTKLIB presets also retain
-corrections. The RTKLIB presets use RTKLIB on screen. Only the two Mock
-GPS presets enable mock by default (RTKLIB preferred, 1 Hz). No preset
+All four retain raw RX; the two RTKLIB sets also retain corrections and
+use RTKLIB on screen. Only the two Mock GPS sets enable mock by default
+at 1 Hz, preferring RTKLIB when it is enabled. Keep RTKLIB solution-only
+storage available as explicit recording-output choices, with and without
+Mock GPS. Keep existing saved solution-only sets. No factory set
 selects a source uploader. Require explicit selection
 of a mountpoint on fresh activation or Re-apply of RTKLIB presets; no fixed
 station, passwords or borrowed last choice. Editor return and restart are
@@ -277,7 +280,7 @@ before Start. Refreshing built-ins MUST preserve operator choices even on
 same-ID user-owned sets; protected built-in content remains authoritative.
 
 Verification:
-- Automated: activate all five through Start, run migration twice, include
+- Automated: activate all four and the explicit solution-only choices through Start, run migration twice, include
   partial and edited same-ID sets, locks, permissions and fresh activation.
 - Automated: built-in settings-set and profile-store migration tests.
 - Manual: selecting `UM980 rover + NTRIP` shows Mountpoint unresolved and Upload

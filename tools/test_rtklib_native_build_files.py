@@ -320,6 +320,9 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
                 std::vector<uint8_t> payload(16, 0);
                 int week = 0;
                 const double tow = time2gpst(time, &week);
+                // RTCM 1019 expands its 10-bit week using the host clock.
+                // Move this 2005 public sample one GPS rollover to 2024.
+                week += 1024;
                 std::memcpy(payload.data(), &tow, sizeof(tow));
                 payload[8] = week & 255; payload[9] = (week >> 8) & 255;
                 payload[13] = 1;
@@ -392,16 +395,19 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
                 caster.sta.pos[1] += base * shift;
                 const std::string prefix = "paired-solver-base-" + std::to_string(run);
                 const std::string raw_path = prefix + ".rtcm3";
+                const std::string shifted_path = prefix + ".shifted.rtcm3";
                 FILE *out = fopen(raw_path.c_str(), "wb");
-                assert(out && gen_rtcm3(&caster, 1005, 0, 0));
+                FILE *shifted = fopen(shifted_path.c_str(), "wb");
+                assert(out && shifted && gen_rtcm3(&caster, 1005, 0, 0));
                 assert(fwrite(caster.buff, caster.nbyte, 1, out) == 1);
+                assert(fwrite(caster.buff, caster.nbyte, 1, shifted) == 1);
                 for (int i = 0; i < ephemerides.n; ++i) {
                     const eph_t &eph = ephemerides.eph[i];
                     if (satsys(eph.sat, nullptr) != SYS_GPS) continue;
                     caster.ephsat = eph.sat;
                     caster.nav.eph[eph.sat - 1] = eph;
                     assert(gen_rtcm3(&caster, 1019, 0, 0));
-                    assert(fwrite(caster.buff, caster.nbyte, 1, out) == 1);
+                    assert(fwrite(caster.buff, caster.nbyte, 1, shifted) == 1);
                 }
                 int begin = 0;
                 while (begin < measurements.n) {
@@ -416,9 +422,11 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
                     }
                     assert(end > begin && gen_rtcm3(&caster, 1074, 0, 0));
                     assert(fwrite(caster.buff, caster.nbyte, 1, out) == 1);
+                    assert(fwrite(caster.buff, caster.nbyte, 1, shifted) == 1);
                     begin = end;
                 }
                 assert(fclose(out) == 0);
+                assert(fclose(shifted) == 0);
                 free_rtcm(&caster);
                 RinexConversionOutput paired{};
                 std::string error;
@@ -431,7 +439,7 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
                     fprintf(stderr, "%s: %s\n", prefix.c_str(), error.c_str());
                     assert(false);
                 }
-                if (!solve_staged("paired-solver-rover.ubx", raw_path, prefix + ".raw.pos", &error)) {
+                if (!solve_staged("paired-solver-rover.ubx", shifted_path, prefix + ".raw.pos", &error)) {
                     fprintf(stderr, "%s raw: %s\n", prefix.c_str(), error.c_str());
                     assert(false);
                 }

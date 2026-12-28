@@ -177,14 +177,14 @@ class SegmentedReplayTest {
         assertTrue(afterRestore.message, afterRestore.success)
         assertEquals(listOf(1L, 3L, 4L), invoked)
         assertEquals(done.segmentGaps, afterRestore.segmentGaps)
-        assertEquals(posHeader + a + restored, Files.readString(reopened.resolve(output.fileName)))
-        assertEquals(aNmea + restoredNmea, Files.readString(reopened.resolve(nmea.fileName)))
+        assertEquals(posHeader + a + restored, reopened.resolve(output.fileName).toFile().readText())
+        assertEquals(aNmea + restoredNmea, reopened.resolve(nmea.fileName).toFile().readText())
         invoked.clear()
         Files.write(reopened.resolve("correction-input.raw"), correction.copyOf(correction.size - 1))
         assertFalse(run(failLast = false, path = reopened, format = RtklibFileFormat.BOTH).success)
         assertTrue(invoked.isEmpty())
-        assertEquals(posHeader + a + restored, Files.readString(reopened.resolve(output.fileName)))
-        assertEquals(aNmea + restoredNmea, Files.readString(reopened.resolve(nmea.fileName)))
+        assertEquals(posHeader + a + restored, reopened.resolve(output.fileName).toFile().readText())
+        assertEquals(aNmea + restoredNmea, reopened.resolve(nmea.fileName).toFile().readText())
     }
 
     private fun referenceFrame(east: Int): ByteArray {

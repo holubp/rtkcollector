@@ -305,6 +305,71 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
             rtkcollector_replay_time(b, 0);
             assert(env.calls == calls && !active_progress);
         }
+        // Encode GPS L1 observations from the pinned public RINEX using the
+        // RXM-RAWX layout consumed by the pinned RTKLIB u-blox decoder.
+        static void write_fixture_rawx() {
+            obs_t obs{}; nav_t nav{}; sta_t sta{};
+            assert(readrnx("sample-rover.obs", 1, "", &obs, &nav, &sta) > 0);
+            FILE *out = fopen("paired-solver-rover.ubx", "wb");
+            assert(out);
+            int begin = 0, epochs = 0;
+            while (begin < obs.n) {
+                const gtime_t time = obs.data[begin].time;
+                int end = begin;
+                while (end < obs.n && std::fabs(timediff(obs.data[end].time, time)) < DTTOL) ++end;
+                std::vector<uint8_t> payload(16, 0);
+                int week = 0;
+                const double tow = time2gpst(time, &week);
+                std::memcpy(payload.data(), &tow, sizeof(tow));
+                payload[8] = week & 255; payload[9] = (week >> 8) & 255;
+                payload[13] = 1;
+                for (int i = begin; i < end; ++i) {
+                    const auto &o = obs.data[i];
+                    int prn = 0;
+                    if (satsys(o.sat, &prn) != SYS_GPS || o.P[0] == 0.0 || o.L[0] == 0.0) continue;
+                    const size_t offset = payload.size();
+                    payload.resize(offset + 32, 0);
+                    std::memcpy(payload.data() + offset, &o.P[0], sizeof(double));
+                    std::memcpy(payload.data() + offset + 8, &o.L[0], sizeof(double));
+                    std::memcpy(payload.data() + offset + 16, &o.D[0], sizeof(float));
+                    payload[offset + 21] = static_cast<uint8_t>(prn);
+                    payload[offset + 24] = 0xff; payload[offset + 25] = 0xff;
+                    payload[offset + 26] = 45;
+                    payload[offset + 30] = 7;
+                    ++payload[11];
+                }
+                if (payload[11]) {
+                    assert(payload.size() <= 65535);
+                    std::vector<uint8_t> frame{0xb5, 0x62, 0x02, 0x15,
+                        static_cast<uint8_t>(payload.size() & 255), static_cast<uint8_t>(payload.size() >> 8)};
+                    frame.insert(frame.end(), payload.begin(), payload.end());
+                    uint8_t a = 0, b = 0;
+                    for (size_t i = 2; i < frame.size(); ++i) { a += frame[i]; b += a; }
+                    frame.push_back(a); frame.push_back(b);
+                    assert(fwrite(frame.data(), frame.size(), 1, out) == 1);
+                    ++epochs;
+                }
+                begin = end;
+            }
+            assert(epochs >= 3 && fclose(out) == 0);
+            free(obs.data); freenav(&nav, 0xff);
+        }
+        // Mirrors the production strict-segment conversion and solve sequence.
+        static bool solve_staged(const std::string &rover, const std::string &base,
+                                 const std::string &pos, std::string *error) {
+            RinexConversionOutput r{}, b{};
+            if (!convert_raw_to_rinex(STRFMT_UBX, 1, rover, pos + ".rover", {}, &r, error) ||
+                !r.first_epoch.time || !r.last_epoch.time) return false;
+            if (!convert_raw_to_rinex(STRFMT_RTCM3, 1, base, pos + ".base", r.first_epoch,
+                                      &b, error, r.first_epoch, r.last_epoch) || !b.first_epoch.time ||
+                read_rinex_reference(b.observation) != RinexReference::PRESENT ||
+                (r.navigation.empty() && b.navigation.empty())) return false;
+            std::vector<std::string> inputs{r.observation, b.observation};
+            inputs.insert(inputs.end(), r.navigation.begin(), r.navigation.end());
+            inputs.insert(inputs.end(), b.navigation.begin(), b.navigation.end());
+            return run_postpos_output(inputs, "ROVER_KINEMATIC_RTK", 1, SOLTYPE_COMBINED,
+                                      SOLF_LLH, pos, error);
+        }
         static void check_independent_base_solves() {
             obs_t measurements{};
             nav_t navigation{};
@@ -314,6 +379,9 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
             const auto first = measurements.data[0].time;
             const auto last = measurements.data[measurements.n - 1].time;
             const double shift = 4.0;
+            write_fixture_rawx();
+            obs_t unused{}; nav_t ephemerides{}; sta_t unused_station{};
+            assert(readrnx("sample.nav", 1, "", &unused, &ephemerides, &unused_station) > 0);
             for (int run = 0; run < 3; ++run) {
                 // The third conversion is a new physical session at A after running B.
                 const int base = run % 2;
@@ -327,6 +395,14 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
                 FILE *out = fopen(raw_path.c_str(), "wb");
                 assert(out && gen_rtcm3(&caster, 1005, 0, 0));
                 assert(fwrite(caster.buff, caster.nbyte, 1, out) == 1);
+                for (int i = 0; i < ephemerides.n; ++i) {
+                    const eph_t &eph = ephemerides.eph[i];
+                    if (satsys(eph.sat, nullptr) != SYS_GPS) continue;
+                    caster.ephsat = eph.sat;
+                    caster.nav.eph[eph.sat - 1] = eph;
+                    assert(gen_rtcm3(&caster, 1019, 0, 0));
+                    assert(fwrite(caster.buff, caster.nbyte, 1, out) == 1);
+                }
                 int begin = 0;
                 while (begin < measurements.n) {
                     caster.time = measurements.data[begin].time;
@@ -355,7 +431,12 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
                     fprintf(stderr, "%s: %s\n", prefix.c_str(), error.c_str());
                     assert(false);
                 }
+                if (!solve_staged("paired-solver-rover.ubx", raw_path, prefix + ".raw.pos", &error)) {
+                    fprintf(stderr, "%s raw: %s\n", prefix.c_str(), error.c_str());
+                    assert(false);
+                }
             }
+            free(unused.data); freenav(&ephemerides, 0xff);
             free(measurements.data);
             freenav(&navigation, 0xff);
 
@@ -401,6 +482,21 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
             }
             // Same measurements but different base coordinates must produce a corresponding
             // ECEF displacement. Reject standalone fixes or a solver reusing the old base.
+            assert(shifts.size() >= 3);
+            std::sort(shifts.begin(), shifts.end());
+            assert(std::fabs(shifts[shifts.size() / 2] - shift) < 1.0);
+            const auto raw_a = epochs("paired-solver-base-0.raw.pos");
+            const auto raw_b = epochs("paired-solver-base-1.raw.pos");
+            const auto raw_restored = epochs("paired-solver-base-2.raw.pos");
+            assert(raw_a.size() >= 3 && raw_a.size() == raw_restored.size());
+            for (size_t i = 0; i < raw_a.size(); ++i) {
+                assert(raw_a[i].time == raw_restored[i].time && raw_a[i].quality == raw_restored[i].quality &&
+                       raw_a[i].satellites == raw_restored[i].satellites &&
+                       std::fabs(raw_a[i].east_axis - raw_restored[i].east_axis) < .001);
+            }
+            shifts.clear();
+            for (const auto &a : raw_a) for (const auto &b : raw_b)
+                if (a.time == b.time) shifts.push_back(b.east_axis - a.east_axis);
             assert(shifts.size() >= 3);
             std::sort(shifts.begin(), shifts.end());
             assert(std::fabs(shifts[shifts.size() / 2] - shift) < 1.0);
@@ -576,7 +672,19 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
             } while (raw.nbyte || ftell(fp) - start < 3);
             return result;
         }
-        int main(void) {
+        int main(int argc, char **argv) {
+            if (argc == 5 && std::strcmp(argv[1], "solve-staged") == 0) {
+                std::string error;
+                if (!solve_staged(argv[2], argv[3], argv[4], &error)) {
+                    fprintf(stderr, "staged solve failed: %s\n", error.c_str());
+                    return 1;
+                }
+                return 0;
+            }
+            if (argc != 1) {
+                fprintf(stderr, "usage: %s [solve-staged rover.ubx base.rtcm3 output.pos]\n", argv[0]);
+                return 2;
+            }
             check_progress();
             check_ring_boundary();
             check_upstream_gap();

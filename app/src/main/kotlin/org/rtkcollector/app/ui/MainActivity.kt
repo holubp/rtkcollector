@@ -697,14 +697,16 @@ fun RtkCollectorApp(
     }
     val latestState = rememberUpdatedState(state)
     var pickerDistances by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var pickerCatalogs by remember { mutableStateOf<Map<String, CachedStations>>(emptyMap()) }
     var pendingUnlistedStation by remember { mutableStateOf<Pair<NtripMountpointProfile, CasterRevision>?>(null) }
     val showingMountpoints = dashboardSelector == DashboardSelector.MOUNTPOINT ||
         screen == AppScreen.NTRIP_MOUNTPOINT_PROFILES || screen == AppScreen.MOUNTPOINT_SELECTOR ||
         (screen == AppScreen.PROFILE_EDITOR && profileEditorTarget?.kind == ProfileKind.NTRIP_MOUNTPOINT)
+    var pickerCatalogs by remember(showingMountpoints, profileRevision) {
+        mutableStateOf<Map<String, CachedStations>?>(null)
+    }
     LaunchedEffect(showingMountpoints, profileRevision) {
         pickerDistances = emptyMap()
-        pickerCatalogs = emptyMap()
+        pickerCatalogs = null
         if (showingMountpoints) {
             val saved = withContext(Dispatchers.IO) {
                 runCatching { profileStore.ntripMountpointProfiles() }.getOrDefault(emptyList())
@@ -1090,7 +1092,11 @@ fun RtkCollectorApp(
         }
     }
     fun selectNtripMountpoint(profile: NtripMountpointProfile) {
-        val cached = pickerCatalogs[profile.casterProfileId]
+        if (showingMountpoints && pickerCatalogs == null) {
+            Toast.makeText(context, "Reading the saved sourcetable. Select again in a moment.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val cached = pickerCatalogs?.get(profile.casterProfileId)
         if (cached != null && cached.mountpointListing(profile.mountpoint.trim().removePrefix("/"),
                 System.currentTimeMillis()) == MountpointListing.NOT_LISTED
         ) {
@@ -2789,7 +2795,7 @@ fun RtkCollectorApp(
                     reorder = profileReorder(DisplayFamily.NTRIP_MOUNTPOINT),
                     title = "NTRIP mountpoints",
                     rows = profileStore.ntripMountpointProfiles().map {
-                        it.profileRow(profileStore.ntripCasterProfiles(), catalog = pickerCatalogs[it.casterProfileId])
+                        it.profileRow(profileStore.ntripCasterProfiles(), catalog = pickerCatalogs?.get(it.casterProfileId))
                             .copy(distanceLabel = pickerDistances[it.id])
                     },
                     onSelect = {},
@@ -3181,7 +3187,7 @@ fun RtkCollectorApp(
                     reorder = profileReorder(DisplayFamily.NTRIP_MOUNTPOINT, OrderViewScope.ACTIVE_MOUNTPOINTS),
                     title = "Select NTRIP mountpoint",
                     rows = savedMountpointRows(profileStore, settingsSets.firstOrNull { it.id == selectedSettingsSetId },
-                        state.isRecording, RecordingSetupBridge.current(), pickerCatalogs)
+                        state.isRecording, RecordingSetupBridge.current(), pickerCatalogs.orEmpty())
                         .map { it.copy(distanceLabel = pickerDistances[it.id]) },
                     onSelect = { id ->
                         if (startInProgress || rejectFixedOption(ActiveSetupOptionKey.NTRIP_MOUNTPOINT)) {
@@ -3695,7 +3701,7 @@ fun RtkCollectorApp(
                             hasPassword = secretStore::hasPassword,
                             usbDeviceChoices = usbDeviceChoices,
                             baseCoordinates = baseCoordinateStore.coordinates(),
-                            pickerCatalogs = pickerCatalogs,
+                            pickerCatalogs = pickerCatalogs.orEmpty(),
                         )
                         fun commitProfileEdit(values: Map<String, String>, reuse: CasterCredentialReuse? = null) {
                             confirmSharedEdit(data.title, profileUsers(target)) {
@@ -3719,10 +3725,13 @@ fun RtkCollectorApp(
                         }
                         ProfileEditorScreen(
                             data = data,
-                            readSavedPassword = if (target.kind == ProfileKind.NTRIP_CASTER ||
-                                target.kind == ProfileKind.NTRIP_CASTER_UPLOAD) {
-                                { profileStore.readSavedCasterPassword(target.id, target.kind == ProfileKind.NTRIP_CASTER_UPLOAD) }
-                            } else null,
+                            readSavedPassword = when (target.kind) {
+                                ProfileKind.NTRIP_CASTER -> casterBaseline?.first?.let { revision ->
+                                    { profileStore.readSavedCorrectionEditorPassword(revision) }
+                                }
+                                ProfileKind.NTRIP_CASTER_UPLOAD -> { { profileStore.readSavedCasterPassword(target.id, true) } }
+                                else -> null
+                            },
                             actions = buildList {
                                 if (target.kind == ProfileKind.SETTINGS_SET && !data.readOnly &&
                                     profileStore.migrationRecovery()[target.id]?.issues?.any {
@@ -3778,7 +3787,7 @@ fun RtkCollectorApp(
                                         )
                                     }
                                 }
-                                if (target.kind == ProfileKind.NTRIP_CASTER) {
+                                if (target.kind == ProfileKind.NTRIP_CASTER && casterBaseline != null) {
                                     add(
                                         ProfileEditorAction(
                                             label = RefreshNtripCasterMountpointsLabel,
@@ -3790,6 +3799,7 @@ fun RtkCollectorApp(
                                                     values = values,
                                                     profileStore = profileStore,
                                                     diagnostics = runtimeDiagnostics,
+                                                    expectedRevision = casterBaseline.first,
                                                     onSuccess = { count ->
                                                         refreshProfileUi()
                                                         Toast.makeText(context, "Fetched $count mountpoints.", Toast.LENGTH_LONG).show()
@@ -4132,7 +4142,7 @@ fun RtkCollectorApp(
                         deviceFilter = selectedDeviceFilter,
                         recording = state.isRecording,
                         live = if (selector == DashboardSelector.MOUNTPOINT && state.isRecording) RecordingSetupBridge.current() else null,
-                        pickerCatalogs = pickerCatalogs,
+                        pickerCatalogs = pickerCatalogs.orEmpty(),
                     ).let { rows ->
                         if (selector == DashboardSelector.MOUNTPOINT) rows.map { it.copy(distanceLabel = pickerDistances[it.id]) }
                         else rows
@@ -4695,7 +4705,7 @@ private fun runOnMain(context: Context, action: () -> Unit) {
 private fun RuntimeDiagnostics.recordSourcetableFailure(category: String, stage: String) {
     runCatching { record(RuntimeDiagnosticRecord(
         System.currentTimeMillis(), DiagnosticCategory.NTRIP, "WARN", "Sourcetable refresh failed.",
-        attributes = mapOf("category" to category, "stage" to stage),
+        attributes = mapOf("operation" to "sourcetable-$category", "stage" to stage),
     ), minimumLevel = DiagnosticLevel.VERBOSE) }
 }
 
@@ -4705,6 +4715,7 @@ private fun refreshNtripCasterMountpoints(
     values: Map<String, String>,
     profileStore: ProfileStores,
     diagnostics: RuntimeDiagnostics,
+    expectedRevision: CasterRevision? = null,
     onSuccess: (Int) -> Unit,
     onFailure: (String) -> Unit,
 ) {
@@ -4722,11 +4733,13 @@ private fun refreshNtripCasterMountpoints(
         profileStore.withRecoveredConfiguration {
             val existing = profileStore.ntripCasterProfiles().singleOrNull { it.id == targetId }
             val revision = profileStore.casterRevision(targetId)
-            if (existing != null && revision != null) existing to revision else null
+            if (existing != null && revision != null && (expectedRevision == null || revision == expectedRevision)) {
+                existing to revision
+            } else null
         }
     }.getOrNull()
     if (committed == null) {
-        onFailure("NTRIP caster profile no longer exists.")
+        onFailure("The caster or its password changed. Reopen its settings and try again.")
         return
     }
     val (existing, revision) = committed
@@ -4741,7 +4754,12 @@ private fun refreshNtripCasterMountpoints(
         onFailure("Save the changed caster before refreshing its mountpoints.")
         return
     }
-    val entered = credentialSubmission(values, existing.host, existing.port, existing.username, existing.transportMode.name)
+    val entered = runCatching {
+        credentialSubmission(values, existing.host, existing.port, existing.username, existing.transportMode.name)
+    }.getOrElse {
+        onFailure("Either clear the saved password or enter a replacement, not both.")
+        return
+    }
 
     Thread(
         {
@@ -5961,7 +5979,7 @@ private fun NtripCasterProfile.applyCorrectionCasterEditor(values: Map<String, S
     copy(
         name = values.required("name"),
         host = values.optional("host").orEmpty(),
-        port = values.optional("port")?.toIntOrNull() ?: 2101,
+        port = requireNotNull(values.optional("port")?.toIntOrNull()) { "NTRIP port must be 1..65535." },
         username = values.optional("username").orEmpty(),
         transportMode = values.optional("transportMode")?.let { NtripTransportMode.valueOf(it) } ?: transportMode,
         tlsVerification = NtripTlsVerification.SystemTrust,
@@ -6035,8 +6053,7 @@ private fun ProfileStores.saveProfileEditorData(
             val password = if (casterReuse != null) null else credentialSubmission(
                 values, profile.host, profile.port, profile.username, profile.transportMode.name,
             )
-            saveCorrectionCasterEdit(revision, edited, password, casterReuse)
-            return updateSettingsSetReferenceNames(settingsSets, target.kind, target.id, values.required("name"))
+            return saveCorrectionCasterEdit(revision, edited, password, casterReuse)
         }
         ProfileKind.NTRIP_CASTER_UPLOAD -> saveNtripCasterUploadProfiles(
             ntripCasterUploadProfiles().map { profile ->
@@ -8172,7 +8189,22 @@ private fun <T> List<T>.profileOptions(
     idOf: (T) -> String,
     nameOf: (T) -> String,
     order: List<String> = emptyList(),
-): List<EditableProfileOption> = map { EditableProfileOption(idOf(it), nameOf(it)) }.orderedOptions(order)
+): List<EditableProfileOption> = map { profile ->
+    val factory = when (profile) {
+        is CommandProfile -> profile.isProtected
+        is UsbBaudProfile -> profile.isProtected
+        is NtripCasterProfile -> profile.isProtected
+        is NtripMountpointProfile -> profile.isProtected
+        is NtripCasterUploadProfile -> profile.isProtected
+        is RecordingPolicyProfile -> profile.isProtected
+        is RtklibProfile -> profile.isProtected
+        is SolutionPolicyProfile -> profile.isProtected
+        is StorageProfile -> profile.isProtected
+        is RecordingSettingsSet -> profile.isProtected
+        else -> false
+    }
+    EditableProfileOption(idOf(profile), nameOf(profile), factoryProfile = factory)
+}.orderedOptions(order)
 
 private fun List<EditableProfileOption>.orderedOptions(order: List<String>): List<EditableProfileOption> {
     val byId = associateBy { it.value }

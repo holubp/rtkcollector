@@ -603,7 +603,7 @@ internal fun validateUm980OutputFrequenciesForStart(receiverFamily: String?, com
     }
 }
 
-private fun String.isUm980ReceiverFamily(): Boolean =
+internal fun String.isUm980ReceiverFamily(): Boolean =
     contains("um980", ignoreCase = true) ||
         contains("unicore", ignoreCase = true) ||
         contains("n4", ignoreCase = true)

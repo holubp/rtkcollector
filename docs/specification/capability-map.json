@@ -3869,7 +3869,8 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/MainActivity.kt",
           "requirement_ids": [
-            "SEC-SECRETS-002"
+            "SEC-SECRETS-002",
+            "SEC-NTRIP-OWNER-001"
           ]
         },
         {
@@ -3994,6 +3995,12 @@
         },
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/usb/RecordingUsbCompatibility.kt",
+          "requirement_ids": [
+            "UI-DEVICE-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/ActiveRecordingConfig.kt",
           "requirement_ids": [
             "UI-DEVICE-001"
           ]

@@ -12,6 +12,7 @@ class UsbSelectionModelsTest {
         val bridge = UsbDeviceChoice(0x10c4, 0xea60, "bridge", productName = "u-blox")
         val message = requireNotNull(listOf(native).recordingUsbMismatch(profile, "Unicore-N4"))
         assertTrue(message.contains("native u-blox"))
+        assertEquals(message, listOf(native).recordingUsbMismatch(profile, "N4"))
         assertTrue(message.contains("UM980"))
         assertTrue(message.contains("select a u-blox command profile", ignoreCase = true))
         assertEquals(HomeStatus.READY, homeStatus(false, false, true))

@@ -484,6 +484,12 @@ class ProfileStores(context: Context) {
             binding?.takeIf(String::isNotBlank)?.let(ownerSecrets::readPassword) ?: StoredNtripPassword.Missing
         }
 
+    internal fun readSavedCorrectionEditorPassword(expected: CasterRevision): StoredNtripPassword =
+        withCasterRevision(expected) { caster ->
+            caster.secretId.takeIf(String::isNotBlank)?.let(ownerSecrets::readPassword)
+                ?: StoredNtripPassword.Missing
+        } ?: StoredNtripPassword.Unreadable
+
     private fun readCasterRevisions(): Map<String, Long> =
         JSONObject(preferences.getString("casterDialRevisions", null) ?: "{}").let { values ->
             values.keys().asSequence().associateWith { key -> values.getLong(key).also { require(it >= 0L) } }
@@ -508,7 +514,7 @@ class ProfileStores(context: Context) {
         edited: NtripCasterProfile,
         submittedPassword: String?,
         consent: CasterCredentialReuse?,
-    ) {
+    ): List<RecordingSettingsSet> {
         val saved = withCasterRevision(expected) { committed -> runCatching {
             require(!committed.isProtected && edited.id == committed.id && !edited.isProtected) {
                 "The caster is not editable."
@@ -529,19 +535,41 @@ class ProfileStores(context: Context) {
                 submittedPassword
             }
             val newBinding = if (password == null) committed.secretId else "ntrip-edit-${UUID.randomUUID()}"
-            val retainedTable = edited.hasSamePasswordDestination(committed) &&
+            val retainedTable = password == null && edited.hasSamePasswordDestination(committed) &&
                 edited.protocolPolicy == committed.protocolPolicy && edited.usernameOnly == committed.usernameOnly &&
                 edited.requiresTlsVerificationChoice == committed.requiresTlsVerificationChoice
             val updated = edited.copy(
                 secretId = newBinding,
                 sourcetableMountpoints = if (retainedTable) committed.sourcetableMountpoints else emptyList(),
             ).also(NtripCasterProfile::validate)
-            if (!password.isNullOrEmpty()) {
-                ownerSecrets.putNewPasswords(mapOf(newBinding to password))
+            validatePriorProfileGraph()
+            val priorCasters = readCommittedCasters()
+            val newCasters = priorCasters.map { if (it.id == committed.id) updated else it }
+            val priorSets = storedSettingsSets()
+            fun ProfileReference?.rename(): ProfileReference? =
+                this?.takeIf { it.id == updated.id }?.copy(name = updated.name) ?: this
+            val newSets = priorSets.map { set ->
+                if (set.isProtected) set else set.copy(
+                    ntripCasterProfileRef = set.ntripCasterProfileRef.rename(),
+                    ntripCasterRestrictionRef = set.ntripCasterRestrictionRef.rename(),
+                    overrides = set.overrides.copy(ntripCasterProfileRef = set.overrides.ntripCasterProfileRef.rename()),
+                ).also(RecordingSettingsSet::validate)
             }
-            saveNtripCasterProfiles(readCommittedCasters().map { if (it.id == committed.id) updated else it })
+            val changes = linkedMapOf(
+                "ntripCasterProfiles" to profileJson(newCasters, NtripCasterProfile::toJson),
+                "casterDialRevisions" to JSONObject(casterRevisionsAfterChange(
+                    readCasterRevisions(), priorCasters, newCasters,
+                )).toString(),
+                "activeSetupSelectionRevisions" to selectionRevisionsJson(revisionsAfterGraphChange()),
+            )
+            if (newSets != priorSets) changes["settingsSets"] = profileJson(newSets, RecordingSettingsSet::toJson)
+            journal.publish(changes) {
+                if (!password.isNullOrEmpty()) ownerSecrets.putNewPasswords(mapOf(newBinding to password))
+            }
+            transientSelections.invalidate(preferences)
+            newSets
         } }
-        checkNotNull(saved) { "The caster or its password changed. Reopen its settings and try again." }.getOrThrow()
+        return checkNotNull(saved) { "The caster or its password changed. Reopen its settings and try again." }.getOrThrow()
     }
 
     private fun <T> withCasterRevision(expected: CasterRevision, action: (NtripCasterProfile) -> T): T? =

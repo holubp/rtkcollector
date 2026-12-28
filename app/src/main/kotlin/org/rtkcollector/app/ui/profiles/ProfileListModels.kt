@@ -311,4 +311,5 @@ data class EditableProfileOption(
     val label: String,
     val enabled: Boolean = true,
     val disabledExplanation: String? = null,
+    val factoryProfile: Boolean = false,
 )

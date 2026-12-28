@@ -3,12 +3,12 @@ package org.rtkcollector.app.usb
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import org.rtkcollector.app.profile.isNativeUbloxUsb
+import org.rtkcollector.app.profile.isUm980ReceiverFamily
 
 /** USB descriptors can prove a native u-blox device, but not the receiver behind a bridge. */
 internal fun recordingUsbMismatchMessage(vendorId: Int, productId: Int, commandFamily: String?): String? {
     if (!isNativeUbloxUsb(vendorId, productId)) return null
-    val family = commandFamily.orEmpty().trim()
-    if (!family.startsWith("um980", ignoreCase = true) && !family.startsWith("unicore", ignoreCase = true)) return null
+    if (!commandFamily.orEmpty().isUm980ReceiverFamily()) return null
     return "USB receiver/profile mismatch: native u-blox cannot use UM980 commands. " +
         "Select a u-blox command profile or connect the UM980 receiver."
 }

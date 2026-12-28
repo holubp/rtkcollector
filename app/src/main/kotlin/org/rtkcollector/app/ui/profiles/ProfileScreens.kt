@@ -941,8 +941,8 @@ fun ProfileEditorScreen(
                 } else if (field.editorOptions().isNotEmpty() && (field.key != "mountpoint" || !manualMountpoint)) {
                     val optionItems = field.editorOptions()
                     val expanded = field.key in expandedOptions && !field.readOnly
-                    val selectedLabel = optionItems.firstOrNull { it.value == field.value }?.label
-                        ?: field.value
+                    val selected = optionItems.firstOrNull { it.value == field.value }
+                    val selectedLabel = selected?.label ?: field.value
                     ExposedDropdownMenuBox(
                         expanded = expanded,
                         onExpandedChange = {
@@ -966,7 +966,10 @@ fun ProfileEditorScreen(
                             readOnly = true,
                             singleLine = true,
                             trailingIcon = {
-                                ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded)
+                                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                    if (selected?.factoryProfile == true) FactoryProfileBadge()
+                                    ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded)
+                                }
                             },
                             isError = field.hasError,
                         )
@@ -985,7 +988,11 @@ fun ProfileEditorScreen(
                                 DropdownMenuItem(
                                     text = {
                                         Column {
-                                            Text(option.label)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                                Text(option.label, Modifier.weight(1f, fill = false))
+                                                if (option.factoryProfile) FactoryProfileBadge()
+                                            }
                                             option.disabledExplanation?.takeIf { !option.enabled }?.let { explanation ->
                                                 Text(explanation, style = MaterialTheme.typography.labelSmall)
                                             }

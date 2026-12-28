@@ -1591,7 +1591,7 @@ class RecordingAlarmServiceTest {
             val service = controller.get()
             val base = RecordingSetupBridgeTest.snapshot()
             val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
-                config = base.config.copy(receiverProfileId = "ublox-m8p", commandReceiverFamily = "um980-n4",
+                config = base.config.copy(receiverProfileId = "ublox-m8p", commandReceiverFamily = "N4",
                     profileBaud = 230400, serialBaud = 230400, initCommands = listOf("UNLOG COM1"),
                     baudSwitchCommands = emptyList(), modeCommands = emptyList(), shutdownCommands = emptyList()))
             val dials = java.util.concurrent.atomic.AtomicInteger()

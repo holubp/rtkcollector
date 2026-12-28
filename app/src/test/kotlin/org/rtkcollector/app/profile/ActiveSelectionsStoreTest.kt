@@ -609,11 +609,64 @@ class ActiveSelectionsStoreTest {
         assertEquals(baseline, store.casterEditorBaseline(original.id)?.second)
         assertTrue(secrets.edit().putString("consent-unreadable.revision", "rotated").commit())
         val rotated = secrets.all
+        assertEquals(org.rtkcollector.app.secrets.StoredNtripPassword.Unreadable, store.readSavedCorrectionEditorPassword(revision))
+        assertEquals(null, store.resolveForDial(revision, editorPassword = "unsaved-preview"))
         assertThrows(IllegalStateException::class.java) {
             store.saveCorrectionCasterEdit(revision, changed, "", null)
         }
         assertEquals(rotated, secrets.all)
         assertEquals(baseline, store.casterEditorBaseline(original.id)?.second)
+    }
+
+    @Test
+    fun failedReferenceRenameKeepsTheOriginalCasterAndBinding() {
+        val backing = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
+        var failNextSettingsWrite = false
+        val wrappedPreferences = object : android.content.SharedPreferences by backing {
+            override fun edit(): android.content.SharedPreferences.Editor {
+                val delegate = backing.edit()
+                var writesSettings = false
+                return object : android.content.SharedPreferences.Editor by delegate {
+                    override fun putString(key: String, value: String?): android.content.SharedPreferences.Editor {
+                        if (key == "settingsSets") writesSettings = true
+                        delegate.putString(key, value)
+                        return this
+                    }
+
+                    override fun commit(): Boolean {
+                        if (writesSettings && failNextSettingsWrite) {
+                            failNextSettingsWrite = false
+                            return false
+                        }
+                        return delegate.commit()
+                    }
+                }
+            }
+        }
+        val wrappedContext = object : android.content.ContextWrapper(context) {
+            override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences =
+                if (name == "profile-manager") wrappedPreferences else super.getSharedPreferences(name, mode)
+        }
+        val store = ProfileStores(wrappedContext)
+        val caster = NtripCasterProfile("rename-caster", "Before", host = "old.invalid", username = "alice",
+            secretId = "rename-binding", sourcetableMountpoints = listOf("FIRST"))
+        val set = RecordingSettingsSet.builtInRoverNtrip().copy(id = "rename-reference", isProtected = false,
+            ntripCasterRestrictionRef = ProfileReference(caster.id, caster.name))
+        store.saveNtripCasterProfiles(listOf(caster))
+        store.saveSettingsSets(listOf(set))
+        val (revision, baseline) = requireNotNull(store.casterEditorBaseline(caster.id))
+        val newCaster = baseline.copy(name = "After", host = "new.invalid")
+        failNextSettingsWrite = true
+        assertThrows(GraphPublicationException::class.java) {
+            store.saveCorrectionCasterEdit(revision, newCaster, "", null)
+        }
+        assertEquals(revision to baseline, store.casterEditorBaseline(caster.id))
+        assertEquals(caster.name, store.settingsSets().single { it.id == set.id }.ntripCasterRestrictionRef?.name)
+        val updatedSets = store.saveCorrectionCasterEdit(revision, newCaster, "", null)
+        assertEquals("After", updatedSets.single { it.id == set.id }.ntripCasterRestrictionRef?.name)
+        val updated = requireNotNull(store.casterEditorBaseline(caster.id)).second
+        assertEquals(emptyList<String>(), updated.sourcetableMountpoints)
+        assertTrue(updated.secretId != baseline.secretId)
     }
 
     @Test

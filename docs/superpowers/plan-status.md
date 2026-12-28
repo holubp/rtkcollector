@@ -39,6 +39,12 @@ On `4d21e96`, [Actions run 52389582294](https://github.com/holubp/rtkcollector/a
 passed Kotlin and the independent visual comparison, including the corrected
 no-band station detail. It still has a draft assurance failure; no later
 commit inherits these results as release evidence.
+Astra xhigh held `7de85e1` for editor revision/failure atomicity, USB N4
+identification, station freshness and MSM decoding, typed diagnostic
+serialization, early picker taps and dropdown factory identity. Fixes are
+under integration; follow up with hosted regressions and independent review
+on the new exact code. The originally proposed capability-map digest was
+superseded by the added credential-editor mapping.
 
 ## RC20 public-release field follow-up (2026-12-28)
 

@@ -292,6 +292,16 @@
       "reason": "Required visible Stop confirmation and Cancel action backgrounds."
     },
     {
+      "pattern": "app/src/main/res/drawable/ic_factory_profile.xml",
+      "category": "implementation",
+      "reason": "Shared factory profile badge in selectors and dashboard."
+    },
+    {
+      "pattern": "app/src/main/res/drawable/ic_revert_uturn.xml",
+      "category": "implementation",
+      "reason": "Settings-set reset action glyph."
+    },
+    {
       "pattern": "app/src/main/res/color/stop_confirmation_text.xml",
       "category": "implementation",
       "reason": "Readable enabled and disabled Stop confirmation text states."
@@ -1227,6 +1237,11 @@
       "reason": "Follow-up plan and verification checkpoint; not implementation or verification evidence."
     },
     {
+      "pattern": "docs/superpowers/plans/2026-12-28-rc21-field-fixes.md",
+      "category": "documentation",
+      "reason": "RC21 plan and acceptance checkpoints; not implementation or test evidence."
+    },
+    {
       "pattern": "docs/superpowers/specs/2026-12-27-m8t-recording-and-profile-order-design.md",
       "category": "documentation",
       "reason": "RC20 planning or reference material; not implementation or verification evidence."
@@ -2008,6 +2023,18 @@
           ]
         },
         {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/ObservedStationBands.kt",
+          "requirement_ids": [
+            "ANDROID-DISCOVERY-002"
+          ]
+        },
+        {
+          "pattern": "core/correction/src/main/kotlin/org/rtkcollector/core/correction/Rtcm3MsmParser.kt",
+          "requirement_ids": [
+            "ANDROID-DISCOVERY-002"
+          ]
+        },
+        {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/ntrip/StationRefresh.kt",
           "requirement_ids": [
             "ANDROID-DISCOVERY-002"
@@ -2077,7 +2104,8 @@
             "CORR-UPLOAD-006",
             "CORR-UPLOAD-007",
             "CORR-UPLOAD-010",
-            "ANDROID-CORRECTION-005"
+            "ANDROID-CORRECTION-005",
+            "ANDROID-DISCOVERY-002"
           ]
         },
         {
@@ -3572,6 +3600,12 @@
           ]
         },
         {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/CasterCredentialReuse.kt",
+          "requirement_ids": [
+            "SEC-NTRIP-OWNER-001"
+          ]
+        },
+        {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/DisplayOrderPersistence.kt",
           "requirement_ids": [
             "SEC-IMPORT-003"
@@ -3822,7 +3856,8 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/profiles/NtripCredentialEdit.kt",
           "requirement_ids": [
-            "SEC-SECRETS-002"
+            "SEC-SECRETS-002",
+            "SEC-NTRIP-OWNER-001"
           ]
         },
         {
@@ -3929,7 +3964,8 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/RecordingForegroundService.kt",
           "requirement_ids": [
-            "ANDROID-DISCOVERY-001"
+            "ANDROID-DISCOVERY-001",
+            "UI-DEVICE-001"
           ]
         },
         {
@@ -3954,6 +3990,42 @@
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/dashboard/HomeStatusIcon.kt",
           "requirement_ids": [
             "UI-DEVICE-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/usb/RecordingUsbCompatibility.kt",
+          "requirement_ids": [
+            "UI-DEVICE-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/usb/AndroidUsbSerialTransport.kt",
+          "requirement_ids": [
+            "UI-DEVICE-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/ntrip/StationBandDisplay.kt",
+          "requirement_ids": [
+            "UI-SWITCH-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/res/drawable/ic_factory_profile.xml",
+          "requirement_ids": [
+            "UI-PROFILE-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/res/drawable/ic_revert_uturn.xml",
+          "requirement_ids": [
+            "UI-PROFILE-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/ActiveSetupResolver.kt",
+          "requirement_ids": [
+            "UI-PROFILE-001"
           ]
         },
         {
@@ -3992,7 +4064,8 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/ProfileStores.kt",
           "requirement_ids": [
-            "UI-ORDER-001"
+            "UI-ORDER-001",
+            "UI-PROFILE-001"
           ]
         },
         {
@@ -4090,7 +4163,8 @@
             "UI-SETUP-003",
             "UI-SETUP-005",
             "UI-SETUP-006",
-            "UI-SETUP-008"
+            "UI-SETUP-008",
+            "UI-PROFILE-001"
           ]
         },
         {
@@ -4124,6 +4198,7 @@
             "UI-SATMON-003",
             "UI-SATMON-004",
             "UI-SATMON-005",
+            "UI-PROFILE-001",
             "UI-SETUP-003",
             "UI-SETUP-005",
             "UI-SETUP-006",
@@ -4189,6 +4264,7 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/profiles/ProfileScreens.kt",
           "requirement_ids": [
+            "UI-PROFILE-001",
             "UI-PROFILE-003",
             "UI-ORDER-001",
             "ANDROID-DISCOVERY-001",

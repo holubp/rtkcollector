@@ -6,8 +6,7 @@ import org.rtkcollector.app.profile.NtripMountpointProfile
 import org.rtkcollector.app.profile.StationKey
 import org.rtkcollector.app.profile.CachedStations
 import org.rtkcollector.app.profile.CasterRevision
-import org.rtkcollector.app.profile.MountpointListing
-import org.rtkcollector.app.profile.mountpointListing
+import org.rtkcollector.app.profile.CorrectionChoice
 import org.rtkcollector.core.correction.StationGga
 import org.rtkcollector.core.correction.StationRow
 import org.rtkcollector.core.correction.StationService
@@ -25,10 +24,14 @@ class StationRankingTest {
         assertFalse(state.copy(selectionLocked = true).validateSelection(row, saved.id))
 
         val table = CachedStations(revision, emptyList(), 1L)
-        assertEquals(MountpointListing.NOT_LISTED, table.mountpointListing(key.mountpoint, 2L))
-        assertEquals(MountpointListing.NO_CURRENT_TABLE, table.mountpointListing(key.mountpoint, 86_400_001L))
-        val missing: CachedStations? = null
-        assertEquals(MountpointListing.NO_CURRENT_TABLE, missing.mountpointListing(key.mountpoint, 2L))
+        val listed = table.copy(rows = listOf(StationRow(key.mountpoint, "", "", null, null, emptyList(),
+            StationService.PHYSICAL, StationGga.NOT_REQUIRED, true)), fetchedAtMillis = 2L)
+        val choice = CorrectionChoice.saved(saved)
+        assertEquals(SavedStationDecision.WAIT_FOR_CACHE, savedStationDecision(choice, revision, false, null, 2L))
+        assertEquals(SavedStationDecision.CONFIRM_UNLISTED, savedStationDecision(choice, revision, true, table, 2L))
+        assertEquals(SavedStationDecision.SELECT, savedStationDecision(choice, revision, true, listed, 2L))
+        assertEquals(SavedStationDecision.SELECT, savedStationDecision(choice, revision, true, table, 86_400_001L))
+        assertEquals(SavedStationDecision.SELECT, savedStationDecision(choice, revision, true, null, 2L))
     }
 
     @Test

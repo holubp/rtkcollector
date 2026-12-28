@@ -379,6 +379,8 @@ private fun SwitchingDetails(state: SwitchingState, row: StationView, colors: Sw
             }
             if (row.plaintext) Text("Plaintext NTRIP. Credentials are transmitted without encryption.",
                 Modifier.padding(top = 8.dp), color = colors.bad, fontSize = 13.sp)
+            val checkingSaved = state.detailSavedId != null && state.loadingSavedCatalog
+            if (checkingSaved) Text("Reading the saved sourcetable", color = colors.secondary, fontSize = 12.sp)
             Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(onClick = { onAction(SwitchingAction.Dismiss) },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ntrip-source-dismiss"),
@@ -388,7 +390,7 @@ private fun SwitchingDetails(state: SwitchingState, row: StationView, colors: Sw
                 }
                 if (!current) Button(onClick = { onAction(SwitchingAction.Confirm(row, state.detailSavedId)) },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ntrip-source-confirm"),
-                    enabled = state.validateSelection(row, state.detailSavedId),
+                    enabled = !checkingSaved && state.validateSelection(row, state.detailSavedId),
                     colors = ButtonDefaults.buttonColors(containerColor = colors.action, contentColor = colors.onAction),
                     shape = RoundedCornerShape(6.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp)) {

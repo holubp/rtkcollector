@@ -2,6 +2,9 @@ package org.rtkcollector.app.ui.ntrip
 
 import org.rtkcollector.app.profile.CachedStations
 import org.rtkcollector.app.profile.CasterRevision
+import org.rtkcollector.app.profile.CorrectionChoice
+import org.rtkcollector.app.profile.MountpointListing
+import org.rtkcollector.app.profile.mountpointListing
 import org.rtkcollector.app.profile.NtripCasterProfile
 import org.rtkcollector.app.profile.NtripMountpointProfile
 import org.rtkcollector.app.profile.StationKey
@@ -62,6 +65,7 @@ internal data class SwitchingState(
     val casterOptionsSaving: Boolean = false,
     val phoneFallbackNotice: String? = null,
     val offerPrecisePhoneRetry: Boolean = false,
+    val loadingSavedCatalog: Boolean = false,
 ) {
     val currentRow get() = ranked.firstOrNull { it.key == current }
 
@@ -117,6 +121,22 @@ internal fun SwitchingState.validateSelection(row: StationView, savedId: String?
     !selectionLocked && !switching && row.key != current && row.candidate.canChoose &&
         (savedId == null && row.candidate.advertised != null && !row.candidate.hasConflictingSavedPolicies ||
             row.candidate.compatibleSaved.any { it.id == savedId })
+
+internal enum class SavedStationDecision { WAIT_FOR_CACHE, CONFIRM_UNLISTED, SELECT }
+
+internal fun savedStationDecision(
+    choice: CorrectionChoice,
+    revision: CasterRevision,
+    cacheLoaded: Boolean,
+    table: CachedStations?,
+    nowMillis: Long,
+): SavedStationDecision = when {
+    choice.savedId == null -> SavedStationDecision.SELECT
+    !cacheLoaded -> SavedStationDecision.WAIT_FOR_CACHE
+    table?.takeIf { it.key == revision }.mountpointListing(choice.key.mountpoint, nowMillis) == MountpointListing.NOT_LISTED ->
+        SavedStationDecision.CONFIRM_UNLISTED
+    else -> SavedStationDecision.SELECT
+}
 
 internal fun stationSystemsLabel(row: StationView): List<String> {
     val standard = listOf("GPS", "GAL", "GLO", "BDS")

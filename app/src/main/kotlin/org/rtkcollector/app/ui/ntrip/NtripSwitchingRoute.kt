@@ -25,8 +25,6 @@ import org.rtkcollector.app.profile.StationKey
 import org.rtkcollector.app.profile.ObservedStationBands
 import org.rtkcollector.app.profile.StationBandOwner
 import org.rtkcollector.app.profile.StationBandSnapshot
-import org.rtkcollector.app.profile.MountpointListing
-import org.rtkcollector.app.profile.mountpointListing
 import org.rtkcollector.app.recording.CorrectionHandoverPhase
 import org.rtkcollector.core.correction.NtripTransportMode
 
@@ -134,6 +132,24 @@ internal fun NtripSwitchingRoute(
         input.casters.forStationDiscovery(scope, singleCaster, restrictedCasterId)
     }
     val keys = filteredCasters.mapNotNull { input.revision[it.id] }
+    var checkedCatalogs by remember(store, keys, profileRevision) { mutableStateOf(false) }
+    fun publishTables(incoming: List<CachedStations>) {
+        tables = tables + incoming.filter { table ->
+            table.fetchedAtMillis >= (tables[table.key]?.fetchedAtMillis ?: 0L)
+        }.associateBy(CachedStations::key)
+    }
+    // Load local listing evidence before a saved selection. A dialog refresh
+    // updates profileRevision and causes a local reload, not another fetch.
+    LaunchedEffect(store, keys, profileRevision) {
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching {
+                val cache = store.stationCache()
+                keys.mapNotNull { key -> runCatching { cache.read(key) }.getOrNull() }
+            }.getOrDefault(emptyList())
+        }
+        publishTables(loaded)
+        checkedCatalogs = true
+    }
     val latestRover by rememberUpdatedState(rover)
     val latestSession by rememberUpdatedState(activeSession)
     val roverAvailable = rover.freshFor(activeSession, SystemClock.elapsedRealtime()) != null
@@ -181,13 +197,13 @@ internal fun NtripSwitchingRoute(
                 if (!alive) return@post
                 when (event) {
                     is RefreshProgress.Cached -> {
-                        tables = tables + event.tables.associateBy(CachedStations::key)
+                        publishTables(event.tables)
                         refresh = if (event.total > 0) SwitchingRefresh("Reading station lists", 0, event.total) else null
                         problems = emptyMap()
                     }
                     is RefreshProgress.Fetching -> refresh = SwitchingRefresh(event.caster, event.ordinal, event.total)
                     is RefreshProgress.Result -> {
-                        event.table?.let { tables = tables + (it.key to it) }
+                        event.table?.let { publishTables(listOf(it)) }
                         event.problem?.let {
                             val name = filteredCasters.firstOrNull { caster -> caster.id == event.key.casterId }?.name
                             problems = problems + (event.key.casterId to listOfNotNull(name, it).joinToString(": "))
@@ -256,6 +272,7 @@ internal fun NtripSwitchingRoute(
             else -> "Waiting for a fresh phone location."
         },
         offerPrecisePhoneRetry = waitingForCoarse && (preciseRetryReady || finePermission),
+        loadingSavedCatalog = !checkedCatalogs,
         message = liveMessage ?: notice ?: if (scope == SwitchingScope.CURRENT && singleCaster == null)
             "No current caster. Choose All casters or a saved mountpoint." else null)
 
@@ -337,15 +354,18 @@ internal fun NtripSwitchingRoute(
             is SwitchingAction.Confirm -> {
                 if (ui.validateSelection(action.row, action.savedId)) {
                     runCatching { resolve(action.row, action.savedId) }.onSuccess { choice ->
-                        details = null
                         val revision = action.row.revision
-                        if (choice.savedId != null && tables[revision].mountpointListing(
-                                choice.key.mountpoint, System.currentTimeMillis(),
-                            ) == MountpointListing.NOT_LISTED
-                        ) {
-                            onUnlistedSelection(choice.source, revision)
-                        } else {
-                            onSelected(choice, revision)
+                        when (savedStationDecision(choice, revision, checkedCatalogs, tables[revision], System.currentTimeMillis())) {
+                            SavedStationDecision.WAIT_FOR_CACHE ->
+                                notice = "Reading the saved sourcetable. Select again in a moment."
+                            SavedStationDecision.CONFIRM_UNLISTED -> {
+                                details = null
+                                onUnlistedSelection(choice.source, revision)
+                            }
+                            SavedStationDecision.SELECT -> {
+                                details = null
+                                onSelected(choice, revision)
+                            }
                         }
                     }.onFailure { notice = it.message }
                 }

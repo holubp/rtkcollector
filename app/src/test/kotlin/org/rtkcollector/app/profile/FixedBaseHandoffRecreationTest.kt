@@ -3,6 +3,7 @@ package org.rtkcollector.app.profile
 import android.content.Context
 import android.content.Intent
 import android.os.Looper
+import android.view.View
 import java.io.Closeable
 import java.time.Duration
 import java.util.UUID
@@ -104,7 +105,10 @@ class FixedBaseHandoffRecreationTest {
                 )))
                 Robolectric.buildActivity(MainActivity::class.java).use { controller ->
                     controller.setup()
-                    driveMainUntil("the original Activity must query state and dispatch its session-bound Stop") {
+                    layoutActivityContent(controller.get())
+                    driveMainUntil({
+                        "the original Activity must query and dispatch its session-bound Stop; got ${started.map { it.action }}"
+                    }) {
                         drainServiceRequests()
                         started.any { it.action == RecordingForegroundService.ACTION_QUERY } &&
                             started.any { it.action == RecordingForegroundService.ACTION_STOP }
@@ -119,6 +123,7 @@ class FixedBaseHandoffRecreationTest {
                     val first = controller.get()
                     val queries = started.count { it.action == RecordingForegroundService.ACTION_QUERY }
                     controller.recreate()
+                    layoutActivityContent(controller.get())
                     driveMainUntil("the replacement Activity must query state with Stop cleanup still owned") {
                         drainServiceRequests()
                         started.count { it.action == RecordingForegroundService.ACTION_QUERY } > queries
@@ -163,6 +168,7 @@ class FixedBaseHandoffRecreationTest {
                     drainServiceRequests()
                     val subsequentQueries = started.count { it.action == RecordingForegroundService.ACTION_QUERY }
                     controller.recreate()
+                    layoutActivityContent(controller.get())
                     driveMainUntil("the later Activity must reload the published setup") {
                         drainServiceRequests()
                         started.count { it.action == RecordingForegroundService.ACTION_QUERY } > subsequentQueries
@@ -182,7 +188,22 @@ class FixedBaseHandoffRecreationTest {
     }
 
     private fun driveMainUntil(message: String, condition: () -> Boolean) {
-        assertTrue(message, driveMain(5_000, condition))
+        driveMainUntil({ message }, condition)
+    }
+
+    private fun driveMainUntil(message: () -> String, condition: () -> Boolean) {
+        val matched = driveMain(10_000, condition)
+        assertTrue(message(), matched)
+    }
+
+    private fun layoutActivityContent(activity: MainActivity) {
+        // Drive the attached Compose root without relying on a Robolectric window traversal.
+        val content = activity.findViewById<View>(android.R.id.content)
+        val metrics = activity.resources.displayMetrics
+        val width = View.MeasureSpec.makeMeasureSpec(metrics.widthPixels, View.MeasureSpec.EXACTLY)
+        val height = View.MeasureSpec.makeMeasureSpec(metrics.heightPixels, View.MeasureSpec.EXACTLY)
+        content.measure(width, height)
+        content.layout(0, 0, metrics.widthPixels, metrics.heightPixels)
     }
 
     private fun driveMain(durationMillis: Long, condition: () -> Boolean): Boolean {

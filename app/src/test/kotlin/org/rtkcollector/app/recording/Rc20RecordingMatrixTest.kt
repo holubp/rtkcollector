@@ -1,6 +1,7 @@
 package org.rtkcollector.app.recording
 
 import android.content.Intent
+import android.location.LocationManager
 import android.os.Looper
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
@@ -24,6 +25,14 @@ import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
 import org.rtkcollector.app.profile.NtripCasterProfile
 import org.rtkcollector.app.profile.ActiveNtripConfig
+import org.rtkcollector.app.profile.ActiveRecordingConfig
+import org.rtkcollector.app.profile.ActiveSetupOptionKey
+import org.rtkcollector.app.profile.ActiveSetupProfileGraph
+import org.rtkcollector.app.profile.ActiveSetupSelections
+import org.rtkcollector.app.profile.M8tDefaults
+import org.rtkcollector.app.profile.SelectionChoice
+import org.rtkcollector.app.mocklocation.MockRoverEpochsTest
+import org.rtkcollector.app.mocklocation.ProcessMockGps
 import org.rtkcollector.app.profile.NtripMountpointProfile
 import org.rtkcollector.app.profile.ProfileStores
 import org.rtkcollector.core.correction.JavaNtripSocketConnector
@@ -33,12 +42,14 @@ import org.rtkcollector.core.correction.NtripSocketConnector
 import org.rtkcollector.core.correction.NtripTransportMode
 import org.rtkcollector.core.correction.Rtcm3Extractor
 import org.rtkcollector.core.session.SegmentDecision
+import org.rtkcollector.core.rtklib.*
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], shadows = [
     RecordingAlarmServiceTest.StartupUsbManagerShadow::class,
     RecordingAlarmServiceTest.StartupUsbConnectionShadow::class,
     RecordingAlarmServiceTest.StartupUsbRequestShadow::class,
+    MockGpsServiceTest.StrictGps::class,
 ])
 class Rc20RecordingMatrixTest {
     private enum class Handover { REJECT_RESTORE, ACCEPT_RETURN, STOP_WITH_PENDING_PROOF }
@@ -51,6 +62,130 @@ class Rc20RecordingMatrixTest {
 
     @Test
     fun stopWhileCandidateWaitsForProofCancelsWithoutRestorationOrRawLoss() = runHandover(Handover.STOP_WITH_PENDING_PROOF)
+
+    @Test fun m8tRawRecording() =
+        verifyM8tPreset("ublox-m8t-raw", raw = true, solver = false, mock = false, format = RtklibFileFormat.BOTH)
+
+    @Test fun m8tRawAndRtklib() =
+        verifyM8tPreset(M8tDefaults.RAW_RTKLIB_ID, raw = true, solver = true, mock = false, format = RtklibFileFormat.POS_ONLY)
+
+    @Test fun m8tRawRtklibAndMock() =
+        verifyM8tPreset("ublox-m8t-raw-rtklib-mock", raw = true, solver = true, mock = true, format = RtklibFileFormat.BOTH)
+
+    @Test fun m8tRtklibWithoutRaw() =
+        verifyM8tPreset("ublox-m8t-rtklib-no-raw", raw = false, solver = true, mock = false, format = RtklibFileFormat.NMEA_ONLY)
+
+    @Test fun m8tRtklibAndMockWithoutRaw() =
+        verifyM8tPreset("ublox-m8t-rtklib-mock-no-raw", raw = false, solver = true, mock = true, format = RtklibFileFormat.POS_ONLY)
+
+    private fun verifyM8tPreset(id: String, raw: Boolean, solver: Boolean, mock: Boolean, format: RtklibFileFormat) {
+        val correction = msm(System.currentTimeMillis())
+        val dials = AtomicInteger()
+        LoopbackCaster { socket, _ ->
+            dials.incrementAndGet()
+            send(socket, correction)
+            while (socket.getInputStream().read() != -1) Unit
+        }.use { casterSocket ->
+            ReflectionHelpers.setStaticField(ProcessMockGps::class.java, "owner", null)
+            val io = RecordingAlarmServiceTest.StartupIo("rc20-m8t").also { RecordingAlarmServiceTest.startupIo = it }
+            val helpers = RecordingAlarmServiceTest()
+            val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+            val service = controller.get()
+            val sink = M8tPresetSolver()
+            ReflectionHelpers.setField(service, "rtklibBackendFactory", { sink })
+            RecordingAlarmServiceTest.setMockAppOp(service, true)
+            val location = org.robolectric.shadow.api.Shadow.extract<MockGpsServiceTest.StrictGps>(
+                service.getSystemService(LocationManager::class.java),
+            )
+            val stores = ProfileStores(service)
+            val caster = caster("test-caster", casterSocket.port)
+            val source = NtripMountpointProfile("test-source", "Test source", caster.id, "BASE")
+            val set = M8tDefaults.sets().single { it.id == id }
+            val graph = ActiveSetupProfileGraph(stores.commandProfiles(), stores.usbBaudProfiles(),
+                listOf(caster), listOf(source), emptyList(), stores.rtklibProfiles(), stores.solutionPolicyProfiles(),
+                stores.recordingPolicyProfiles(), stores.storageProfiles())
+            val choices = if (solver) mapOf(ActiveSetupOptionKey.NTRIP_MOUNTPOINT to SelectionChoice.profile(source.id))
+                else emptyMap()
+            val config = ActiveRecordingConfig.resolve(set, ActiveSetupSelections(id, transientChoices = choices),
+                graph, set.name, { null }, currentWorkflowId = set.workflowId, rtklibFileFormat = format)
+            config.validateForStart()
+            val output = stores.recordingPolicyProfiles().single { it.id == set.recordingOutputProfileRef?.id }
+            val snapshot = RunningSetupSnapshot(UUID.randomUUID().toString(), 0, id, config, output,
+                mapOf(ActiveSetupOptionKey.NTRIP_CASTER to config.ntrip.casterProfileId,
+                    ActiveSetupOptionKey.NTRIP_MOUNTPOINT to config.ntrip.sourceProfileId), emptySet(), null)
+            fun state(): RecordingServiceState = ReflectionHelpers.getField(service, "state")
+            try {
+                stores.saveNtripCasterProfiles(listOf(caster))
+                val owner = if (solver) requireNotNull(stores.bindCorrectionDial(config.ntrip)) else null
+                helpers.startWithUsb(service, snapshot, owner, nativeUblox = true)
+                await { state().lifecycle == RecordingLifecycleState.RECORDING && (!solver || sink.correctionSeen.get()) }
+                val receiver = MockRoverEpochsTest.rawx(2300, 1.0)
+                io.incoming.add(receiver)
+                await {
+                    if (solver) {
+                        service.onStartCommand(Intent(RecordingForegroundService.ACTION_QUERY), 0, 2)
+                        val state = state()
+                        sink.roverSeen.get() && (!mock || location.published.isNotEmpty()) &&
+                            (!format.nmea || state.rtklibOutputNmeaLines > 0) &&
+                            (!format.pos || state.rtklibOutputPosLines > 0)
+                    } else state().receiverRxBytes == receiver.size.toLong()
+                }
+                assertEquals(mock, location.published.isNotEmpty())
+                if (mock) assertEquals(51.0, location.published.first().first, .001)
+                val directory = java.io.File(requireNotNull(state().sessionPath))
+                service.onStartCommand(RecordingForegroundService.fixedBaseStopIntent(service, snapshot.sessionId), 0, 3)
+                helpers.awaitStop(service)
+                assertEquals(if (solver) 1 else 0, dials.get())
+                assertEquals(solver, sink.correctionSeen.get())
+                assertEquals("FINALIZED", JSONObject(directory.resolve("session.json").readText()).getString("stopOutcome"))
+                for ((name, expected) in mapOf(
+                    "receiver-rx.raw" to raw,
+                    "correction-input.raw" to (solver && raw),
+                    "correction-segments.jsonl" to (solver && raw),
+                    "rtklib-solution.nmea" to (solver && format.nmea),
+                    "rtklib-solution.pos" to (solver && format.pos),
+                )) {
+                    assertEquals(name, expected, directory.resolve(name).isFile)
+                }
+                if (raw) assertArrayEquals(receiver, directory.resolve("receiver-rx.raw").readBytes())
+                if (solver && raw) assertArrayEquals(correction, directory.resolve("correction-input.raw").readBytes())
+                if (solver && format.nmea) assertTrue(directory.resolve("rtklib-solution.nmea").readText().contains("fixture: NMEA solution"))
+                if (solver && format.pos) assertTrue(directory.resolve("rtklib-solution.pos").readText().contains("fixture: POS solution"))
+                val transmitted = io.serialTx.toByteArray()
+                assertTrue(transmitted.isNotEmpty()) // Native init and shutdown commands are still sent.
+                assertTrue(Rtcm3Extractor(validateCrc = true).accept(transmitted).isEmpty())
+                assertArrayEquals(transmitted, directory.resolve("tx-to-receiver.raw").readBytes())
+            } finally {
+                controller.destroy()
+                helpers.awaitStop(service)
+                RecordingSetupBridge.stop(snapshot.sessionId)
+                RecordingAlarmServiceTest.startupIo = null
+            }
+        }
+    }
+
+    private class M8tPresetSolver : RtklibBackend, RtklibBackendFactory {
+        val correctionSeen = AtomicBoolean()
+        val roverSeen = AtomicBoolean()
+        @Volatile private var last: RtklibSolutionSnapshot? = null
+        override fun create() = this
+        override fun start(config: RtklibConfig) = RtklibStartResult.started()
+        override fun stop() = Unit
+        override fun snapshot() = RtklibEngineSnapshot(state = RtklibEngineState.RUNNING, latestSolution = last)
+        override fun feed(chunk: RtklibInputChunk): RtklibNativeOutputBatch {
+            if (chunk.streamKind == RtklibInputStreamKind.CORRECTION) {
+                correctionSeen.set(true)
+                return RtklibNativeOutputBatch()
+            }
+            val epoch = MockRoverEpochsTest.gpst(2300, 1_000L)
+            val solution = RtklibSolutionSnapshot(RtklibFixClass.RTK_FIXED, epoch, 51.0, 14.0, 300.0,
+                horizontalAccuracyM = .15, mockProvenance = RtklibMockProvenance(chunk.mockGeneration ?: 0L, epoch, epoch - 18_000L))
+            last = solution
+            roverSeen.set(true)
+            return RtklibNativeOutputBatch(nmeaLines = listOf("fixture: NMEA solution"), posLines = listOf("fixture: POS solution"),
+                solution = solution)
+        }
+    }
 
     private fun runHandover(mode: Handover) {
         val now = System.currentTimeMillis()

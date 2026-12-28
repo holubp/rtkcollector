@@ -1290,8 +1290,8 @@ class RecordingAlarmServiceTest {
     }
 
     internal fun startWithUsb(service: RecordingForegroundService, snapshot: RunningSetupSnapshot,
-        dial: org.rtkcollector.app.profile.CasterDialSnapshot? = null) {
-        val device = testUsbDevice(service)
+        dial: org.rtkcollector.app.profile.CasterDialSnapshot? = null, nativeUblox: Boolean = false) {
+        val device = testUsbDevice(service, nativeUblox)
         val token = RecordingSetupBridge.stageStart(snapshot, dial = dial)
         service.onStartCommand(Intent(service, RecordingForegroundService::class.java)
             .setAction(RecordingForegroundService.ACTION_START)
@@ -1299,7 +1299,7 @@ class RecordingAlarmServiceTest {
             .putExtra(RecordingForegroundService.EXTRA_USB_DEVICE, device), 0, 1)
     }
 
-    private fun testUsbDevice(service: RecordingForegroundService): UsbDevice {
+    private fun testUsbDevice(service: RecordingForegroundService, nativeUblox: Boolean = false): UsbDevice {
         val input = ReflectionHelpers.callConstructor(UsbEndpoint::class.java,
             ClassParameter.from(Int::class.javaPrimitiveType, 0x81), ClassParameter.from(Int::class.javaPrimitiveType, 2),
             ClassParameter.from(Int::class.javaPrimitiveType, 64), ClassParameter.from(Int::class.javaPrimitiveType, 0))
@@ -1319,6 +1319,10 @@ class RecordingAlarmServiceTest {
             ClassParameter.from(Array<Parcelable>::class.java, arrayOf<Parcelable>(usbInterface)))
         val device = org.robolectric.shadow.api.Shadow.newInstanceOf(UsbDevice::class.java)
         ReflectionHelpers.setField(device, "mName", "/dev/bus/usb/001/001")
+        if (nativeUblox) {
+            ReflectionHelpers.setField(device, "mVendorId", 0x1546)
+            ReflectionHelpers.setField(device, "mProductId", 0x01a8)
+        }
         ReflectionHelpers.setField(device, "mConfigurations", arrayOf(configuration))
         shadowOf(service.getSystemService(Context.USB_SERVICE) as UsbManager).addOrUpdateUsbDevice(device, true)
         return device

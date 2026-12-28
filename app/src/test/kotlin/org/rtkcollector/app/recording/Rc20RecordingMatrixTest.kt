@@ -45,6 +45,7 @@ import org.rtkcollector.app.mocklocation.MockRoverEpochsTest
 import org.rtkcollector.app.mocklocation.ProcessMockGps
 import org.rtkcollector.app.profile.NtripMountpointProfile
 import org.rtkcollector.app.profile.ProfileStores
+import org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry
 import org.rtkcollector.core.correction.JavaNtripSocketConnector
 import org.rtkcollector.core.correction.NtripEndpointSecurityPolicy
 import org.rtkcollector.core.correction.NtripSocket
@@ -105,8 +106,13 @@ class Rc20RecordingMatrixTest {
         verifyM8tPreset("ublox-m8t-raw-rtklib-mock", raw = true, solver = true, mock = true,
             format = RtklibFileFormat.BOTH, switchWhileMockBlocked = true)
 
+    @Test fun pendingCloseIsNotFinalizedAndKeepsDestructiveLease() =
+        verifyM8tPreset(M8tDefaults.RAW_RTKLIB_ID, raw = true, solver = true, mock = false,
+            format = RtklibFileFormat.BOTH, saf = true, blockPosClose = true)
+
     private fun verifyM8tPreset(id: String, raw: Boolean, solver: Boolean, mock: Boolean, format: RtklibFileFormat,
-        saf: Boolean = false, allowMock: Boolean = true, failPos: Boolean = false, switchWhileMockBlocked: Boolean = false) {
+        saf: Boolean = false, allowMock: Boolean = true, failPos: Boolean = false, switchWhileMockBlocked: Boolean = false,
+        blockPosClose: Boolean = false) {
         val correction = msm(System.currentTimeMillis())
         val nextCorrection = AtomicReference<ByteArray>()
         val dials = AtomicInteger()
@@ -246,7 +252,9 @@ class Rc20RecordingMatrixTest {
                     assertEquals(RecordingLifecycleState.RECORDING, state().lifecycle)
                     prior
                 } else null
+                if (blockPosClose) io.blockCloseArtifact = "rtklib-solution.pos"
                 service.onStartCommand(RecordingForegroundService.fixedBaseStopIntent(service, snapshot.sessionId), 0, 3)
+                if (blockPosClose) assertTrue(io.entered.await(5, TimeUnit.SECONDS))
                 helpers.awaitStop(service)
                 assertEquals(if (switchWhileMockBlocked) 2 else if (solver) 1 else 0, dials.get())
                 assertEquals(if (solver) 1 else 0, sockets.maximum.get())
@@ -254,7 +262,31 @@ class Rc20RecordingMatrixTest {
                 if (blocked != null) assertEquals(1L, blocked.release.count)
                 assertEquals(solver, sink.correctionSeen.get())
                 val metadata = JSONObject(String(checkNotNull(artifact("session.json")), Charsets.UTF_8))
-                assertEquals(if (failPos) "CLOSE_FAILED" else "FINALIZED", metadata.getString("stopOutcome"))
+                assertEquals(when {
+                    failPos -> "CLOSE_FAILED"
+                    blockPosClose -> "EVIDENCE_INCOMPLETE"
+                    else -> "FINALIZED"
+                }, metadata.getString("stopOutcome"))
+                if (blockPosClose) {
+                    val location = checkNotNull(io.sessionUri)
+                    assertFalse(ActiveRecordingSessionRegistry.isActive(location))
+                    assertTrue("receiver-rx.raw" in io.closedDocuments)
+                    assertTrue("tx-to-receiver.raw" in io.closedDocuments)
+                    assertFalse("rtklib-solution.pos" in io.closedDocuments)
+                    assertThrows(IllegalArgumentException::class.java) {
+                        ActiveRecordingSessionRegistry.withDestructiveOperation(location, "archive") {
+                            fail("A pending writer must prevent archiving")
+                        }
+                    }
+                    io.release.countDown()
+                    await {
+                        "rtklib-solution.pos" in io.closedDocuments && runCatching {
+                            ActiveRecordingSessionRegistry.requireInactive(location, "archive")
+                        }.isSuccess
+                    }
+                    val reopened = JSONObject(String(checkNotNull(artifact("session.json")), Charsets.UTF_8))
+                    assertEquals("EVIDENCE_INCOMPLETE", reopened.getString("stopOutcome"))
+                }
                 if (retainedPos != null) assertArrayEquals(retainedPos, artifact("rtklib-solution.pos"))
                 for ((name, expected) in mapOf(
                     "receiver-rx.raw" to raw,
@@ -282,6 +314,7 @@ class Rc20RecordingMatrixTest {
                 assertTrue(Rtcm3Extractor(validateCrc = true).accept(transmitted).isEmpty())
                 assertArrayEquals(transmitted, artifact("tx-to-receiver.raw"))
             } finally {
+                io.release.countDown()
                 allowCorrections.countDown()
                 allowSwitchProof.countDown()
                 blocked?.release?.countDown()

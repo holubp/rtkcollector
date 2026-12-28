@@ -1343,10 +1343,12 @@ class RecordingAlarmServiceTest {
         @Volatile var failClaim = false
         val streams = java.util.concurrent.ConcurrentHashMap<String, java.io.ByteArrayOutputStream>()
         val openedDocuments = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val closedDocuments = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         @Volatile var interrupted = false
         @Volatile var failRawClose = false
         @Volatile var failOpenArtifact: String? = null
         @Volatile var failWriteArtifact: String? = null
+        @Volatile var blockCloseArtifact: String? = null
         @Volatile var canceled = false
         val lateMockEnables = java.util.concurrent.atomic.AtomicInteger()
         val mockRemoved = CountDownLatch(1)
@@ -1456,8 +1458,10 @@ class RecordingAlarmServiceTest {
                         }
 
                         override fun close() {
+                            if (name == io.blockCloseArtifact) io.block()
                             if (io.failRawClose && name == "receiver-rx.raw") throw java.nio.channels.ClosedChannelException()
                             super.close()
+                            io.closedDocuments.add(name)
                         }
                     }.also { io.streams[name] = it }
                 }

@@ -1218,7 +1218,10 @@ class RecordingAlarmServiceTest {
             val device = (service.getSystemService(Context.USB_SERVICE) as UsbManager).deviceList.values.single()
             service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
             shadowOf(Looper.getMainLooper()).idle()
-            assertTrue((field("usbRecoveryNeeded").get(service) as java.util.concurrent.atomic.AtomicBoolean).get())
+            val stopping = field("state").get(service) as RecordingServiceState
+            assertEquals(RecordingLifecycleState.STOPPING, stopping.lifecycle)
+            assertEquals(RecordingErrorSeverity.FATAL, stopping.errorSeverity)
+            assertEquals(RecordingStopReason.START_FAILURE, (field("stopContext").get(service) as RecordingStopContext).initiator)
             io.release.countDown()
             val expires = System.nanoTime() + TimeUnit.SECONDS.toNanos(7)
             fun failed() = (field("state").get(service) as RecordingServiceState).lifecycle == RecordingLifecycleState.FAILED

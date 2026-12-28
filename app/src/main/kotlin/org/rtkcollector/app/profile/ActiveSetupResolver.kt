@@ -218,7 +218,7 @@ data class ActiveSetupProfileGraph(
             if (!family.activatable) problem(ActiveSetupOptionKey.RECEIVER_COMMAND, family.reason.orEmpty())
             checked(ActiveSetupOptionKey.RECEIVER_COMMAND) {
                 val commands = (it.initScript + "\n" + it.runtimeScript).lineSequence().map(String::trim).toList()
-                validateWorkflowModeCommandsForStart(workflowId, commands)
+                validateWorkflowModeCommandsForStart(if (setup.defersUploadToFixedBase) "rover-ntrip" else workflowId, commands)
                 validateUm980OutputFrequenciesForStart(it.receiverFamily, commands)
             }
         }
@@ -385,7 +385,10 @@ object ActiveSetupResolver {
             defaultUpload,
             validationMessages = listOfNotNull(settingsSet.workflowActivationPolicyProblem()?.let {
                 ActiveSetupValidationMessage(ActiveSetupOptionKey.WORKFLOW, it)
-            }),
+            }, if (deferredCasting && upload?.enabled != true) {
+                ActiveSetupValidationMessage(ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD,
+                    "Choose an upload profile for the fixed-base handoff. This temporary recording will not upload.")
+            } else null),
             defersUploadToFixedBase = deferredCasting,
         )
         return profileGraph?.resolve(settingsSet, setup) ?: setup

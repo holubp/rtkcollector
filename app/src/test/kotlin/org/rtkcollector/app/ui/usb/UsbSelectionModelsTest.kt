@@ -6,6 +6,19 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class UsbSelectionModelsTest {
+    @Test fun `recording never chooses between identical USB adapters by list order`() {
+        val profile = org.rtkcollector.app.profile.UsbBaudProfile("usb", "USB", usbVid = 1, usbPid = 2)
+        val first = UsbDeviceChoice(1, 2, "first")
+        val second = UsbDeviceChoice(1, 2, "second")
+        val nonSerial = first.copy(deviceName = "nonserial", serialCandidate = false)
+        val choices = listOf(nonSerial, first, second)
+        assertEquals(null, choices.resolveRecordingUsb(profile))
+        assertEquals(null, choices.reversed().resolveRecordingUsb(profile))
+        assertEquals(second, choices.resolveRecordingUsb(profile.copy(usbDeviceName = second.deviceName)))
+        assertEquals(null, choices.resolveRecordingUsb(profile.copy(usbDeviceName = nonSerial.deviceName)))
+        assertEquals(first, listOf(first, nonSerial).resolveRecordingUsb(profile.copy(usbDeviceName = "old-port")))
+    }
+
     @Test fun `unknown USB pairs do not admit a proprietary probe`() {
         assertEquals(null, UsbDeviceChoice(0x1234, 0xabcd, "other").firmwarePort())
         assertEquals(null, UsbDeviceChoice(0x1546, 0x01a8, "wrong", serialCandidate = false).firmwarePort())

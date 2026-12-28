@@ -60,6 +60,9 @@ data class ActiveRecordingConfig(
         require(!defersUploadToFixedBase || !casterUpload.enabled) {
             "The temporary-base casting template cannot transmit before the fixed-base handoff."
         }
+        if (defersUploadToFixedBase) {
+            validateWorkflowModeCommandsForStart(WORKFLOW_ROVER_NTRIP, initCommands + baudSwitchCommands + modeCommands)
+        }
         validateObservationStorage()
         if (commandReceiverFamily.equals("ublox-m8t", ignoreCase = true) ||
             receiverProfileId.equals("ublox-m8t", ignoreCase = true)) {
@@ -486,11 +489,12 @@ data class ActiveNtripConfig(
             require(caster.host.isNotBlank()) { "NTRIP host is required." }
             require(mountpoint.mountpoint.isNotBlank()) { "NTRIP mountpoint is required." }
             caster.toCore(false)
-            val secret = caster.secretId.takeIf { it.isNotBlank() && caster.usesStoredPassword() }
+            val secret = caster.secretId.takeIf { it.isNotBlank() && !caster.usernameOnly }
             return ActiveNtripConfig(
                 enabled = true, host = caster.host, port = caster.port, mountpoint = mountpoint.mountpoint,
                 username = caster.username, secretRef = secret,
-                password = if (caster.usernameOnly) "" else secret?.let { readOwnerPassword(it, passwordLookup) },
+                password = if (caster.usernameOnly) "" else secret?.takeIf { caster.usesStoredPassword() }
+                    ?.let { readOwnerPassword(it, passwordLookup) },
                 stationId = mountpoint.stationId, baseLatDeg = mountpoint.baseLatDeg, baseLonDeg = mountpoint.baseLonDeg,
                 transportMode = caster.transportMode, tlsVerification = caster.tlsVerification,
                 unsafeTlsAcknowledged = caster.unsafeTlsAcknowledged,

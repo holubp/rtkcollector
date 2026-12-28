@@ -57,12 +57,14 @@ internal fun NtripSwitchingRoute(
         generateSequence(context) { (it as? ContextWrapper)?.baseContext }
             .filterIsInstance<LifecycleOwner>().firstOrNull()?.lifecycle
     }
-    val phone = remember(context) { DiscoveryPosition(AndroidPhonePositionSource(context.applicationContext)) }
+    var preciseRequested by remember { mutableStateOf(false) }
+    val phone = remember(context, preciseRequested) {
+        DiscoveryPosition(AndroidPhonePositionSource(context.applicationContext, preciseRequested))
+    }
     var visible by remember(lifecycle) { mutableStateOf(lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) == true) }
     var fallback by rememberSaveable { mutableStateOf(false) }
     var scope by rememberSaveable { mutableStateOf(SwitchingScope.CURRENT) }
     var permission by remember { mutableStateOf(canReadCoarsePhonePosition(context)) }
-    var precisePermission by remember { mutableStateOf(canReadPrecisePhonePosition(context)) }
     var preciseRetryReady by remember { mutableStateOf(false) }
     var phoneLocationOn by remember { mutableStateOf(false) }
     var askedForPermission by remember { mutableStateOf(false) }
@@ -70,14 +72,14 @@ internal fun NtripSwitchingRoute(
     val requestPrecisePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         phone.close()
         permission = canReadCoarsePhonePosition(context)
-        precisePermission = canReadPrecisePhonePosition(context)
+        preciseRequested = canReadPrecisePhonePosition(context)
     }
     DisposableEffect(lifecycle, phone) {
         val observer = LifecycleEventObserver { _, _ ->
             visible = lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) == true
             if (!visible) phone.close() else {
                 permission = canReadCoarsePhonePosition(context)
-                precisePermission = canReadPrecisePhonePosition(context)
+                if (!canReadPrecisePhonePosition(context)) preciseRequested = false
             }
         }
         lifecycle?.addObserver(observer)
@@ -120,7 +122,7 @@ internal fun NtripSwitchingRoute(
     val latestRover by rememberUpdatedState(rover)
     val latestSession by rememberUpdatedState(activeSession)
     val roverAvailable = rover.freshFor(activeSession, SystemClock.elapsedRealtime()) != null
-    val waitingForCoarse = visible && fallback && permission && !precisePermission && phoneLocationOn &&
+    val waitingForCoarse = visible && fallback && permission && !preciseRequested && phoneLocationOn &&
         !phoneFallbackBlocked && !roverAvailable && position == null
     LaunchedEffect(waitingForCoarse) {
         preciseRetryReady = false
@@ -130,7 +132,7 @@ internal fun NtripSwitchingRoute(
         }
     }
     // Restart at the availability transition, not on every high-rate publication.
-    LaunchedEffect(visible, fallback, permission, precisePermission, phoneFallbackBlocked, roverAvailable, activeSession) {
+    LaunchedEffect(visible, fallback, permission, phone, phoneFallbackBlocked, roverAvailable, activeSession) {
         do {
             val elapsed = SystemClock.elapsedRealtime()
             val roverNow = latestRover
@@ -277,11 +279,12 @@ internal fun NtripSwitchingRoute(
             is SwitchingAction.Scope -> { if (!ui.scopeLocked) { scope = action.value; details = null; cancelledRefresh = false } }
             is SwitchingAction.Fallback -> {
                 fallback = action.enabled
-                if (!fallback) { phone.close(); askedForPermission = false }
+                if (!fallback) { phone.close(); askedForPermission = false; preciseRequested = false }
             }
             SwitchingAction.RequestPrecisePhonePosition -> {
                 if (ui.offerPrecisePhoneRetry && latestRover.freshFor(latestSession, SystemClock.elapsedRealtime()) == null) {
-                    requestPrecisePermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                    if (canReadPrecisePhonePosition(context)) preciseRequested = true
+                    else requestPrecisePermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
                 }
             }
             is SwitchingAction.Details -> {

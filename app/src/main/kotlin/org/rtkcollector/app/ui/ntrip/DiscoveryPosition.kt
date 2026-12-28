@@ -12,6 +12,7 @@ import androidx.core.location.LocationListenerCompat
 import androidx.core.location.LocationManagerCompat
 import androidx.core.location.LocationRequestCompat
 import org.rtkcollector.app.mocklocation.MockGpsPhase
+import kotlin.math.round
 
 internal data class RoverDiscoveryPosition(val sessionId: String, val coordinates: StationCoordinates, val receivedMs: Long)
 internal data class PhoneDiscoveryPosition(
@@ -95,9 +96,15 @@ internal fun canReadPrecisePhonePosition(context: Context): Boolean =
     ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
 internal fun isPhoneLocationOn(context: Context): Boolean =
-    context.getSystemService(LocationManager::class.java)?.let(LocationManagerCompat::isLocationEnabled) ?: false
+    runCatching { context.getSystemService(LocationManager::class.java)?.let(LocationManagerCompat::isLocationEnabled) }
+        .getOrNull() == true
 
-internal class AndroidPhonePositionSource(private val context: Context) : PhonePositionSource {
+internal fun phoneDiscoveryCoordinates(latitude: Double, longitude: Double, precise: Boolean): StationCoordinates? =
+    stationCoordinates(latitude, longitude)?.let {
+        if (precise) it else stationCoordinates(round(latitude * 50) / 50, round(longitude * 50) / 50)
+    }
+
+internal class AndroidPhonePositionSource(private val context: Context, private val preciseRequested: Boolean) : PhonePositionSource {
     @SuppressLint("MissingPermission")
     override fun listen(update: (String, PhoneDiscoveryPosition?) -> Unit): AutoCloseable? {
         if (!canReadCoarsePhonePosition(context)) return null
@@ -105,7 +112,8 @@ internal class AndroidPhonePositionSource(private val context: Context) : PhoneP
         if (!LocationManagerCompat.isLocationEnabled(manager)) return null
         val providers = listOf(LocationManager.GPS_PROVIDER, "fused", LocationManager.NETWORK_PROVIDER)
         val request = LocationRequestCompat.Builder(1_000L)
-            .setQuality(LocationRequestCompat.QUALITY_HIGH_ACCURACY)
+            .setQuality(if (preciseRequested && canReadPrecisePhonePosition(context))
+                LocationRequestCompat.QUALITY_HIGH_ACCURACY else LocationRequestCompat.QUALITY_BALANCED_POWER_ACCURACY)
             .build()
         val main = ContextCompat.getMainExecutor(context)
         val registered = mutableListOf<LocationListenerCompat>()
@@ -129,10 +137,12 @@ internal class AndroidPhonePositionSource(private val context: Context) : PhoneP
     }
 
     @Suppress("DEPRECATION")
-    private fun Location.sample(): PhoneDiscoveryPosition? =
-        stationCoordinates(latitude, longitude)?.let {
+    private fun Location.sample(): PhoneDiscoveryPosition? {
+        val precise = preciseRequested && canReadPrecisePhonePosition(context)
+        return phoneDiscoveryCoordinates(latitude, longitude, precise)?.let {
             PhoneDiscoveryPosition(it, elapsedRealtimeNanos / 1_000_000L,
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) isMock else isFromMockProvider,
-                approximate = !canReadPrecisePhonePosition(context))
+                approximate = !precise)
         }
+    }
 }

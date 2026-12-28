@@ -4,7 +4,14 @@ import org.rtkcollector.app.profile.UsbBaudProfile
 import org.rtkcollector.app.profile.isNativeUbloxUsb
 
 internal fun List<UsbDeviceChoice>.matchingReceivers(profile: UsbBaudProfile?): List<UsbDeviceChoice> =
-    if (profile == null) emptyList() else filter { profile.matchesUsb(it.vendorId, it.productId) }
+    if (profile == null) emptyList() else filter { it.serialCandidate && profile.matchesUsb(it.vendorId, it.productId) }
+
+internal fun List<UsbDeviceChoice>.resolveRecordingUsb(profile: UsbBaudProfile): UsbDeviceChoice? {
+    val eligible = matchingReceivers(profile)
+    return eligible.singleOrNull() ?: profile.usbDeviceName?.let { name ->
+        eligible.singleOrNull { it.deviceName == name }
+    }
+}
 
 internal enum class HomeStatus(val accessibleName: String) {
     DISCONNECTED("USB receiver disconnected"),

@@ -6,6 +6,13 @@ import org.rtkcollector.app.mocklocation.MockGpsPhase
 
 class DiscoveryPositionTest {
     @Test
+    fun coarsePhoneFallbackDoesNotExposePreciseLocation() {
+        assertEquals(StationCoordinates(49.46, 15.46), phoneDiscoveryCoordinates(49.46375, 15.45125, false))
+        assertEquals(StationCoordinates(49.46375, 15.45125), phoneDiscoveryCoordinates(49.46375, 15.45125, true))
+        assertNull(phoneDiscoveryCoordinates(Double.NaN, 15.0, false))
+    }
+
+    @Test
     fun liveMockAndRetiredProviderCleanupBlockPhoneFallback() {
         assertFalse(blocksPhoneFallback(false, false, MockGpsPhase.OFF))
         assertTrue(blocksPhoneFallback(true, false, MockGpsPhase.OFF))

@@ -137,6 +137,10 @@ class BuiltInSettingsSetTest {
         assertFalse(projected.baseCasterUploadEnabled)
         assertNull(projected.ntripCasterUploadProfileRef)
         val off = ActiveSetupSelections(casting.id, uploadSelection = UploadSelection(false, SelectionChoice.none()))
+        val inactive = ActiveSetupResolver.resolve(copied,
+            draft.chooseUpload(copied, UploadSelection(false, SelectionChoice.none())))
+        assertFalse(inactive.canStart)
+        assertTrue(inactive.messages.any { it.key == ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD })
         assertTrue(off.onFreshActivation(casting).uploadSelection?.enabled == true)
     }
 

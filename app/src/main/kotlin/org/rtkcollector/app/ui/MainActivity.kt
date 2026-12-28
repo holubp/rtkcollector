@@ -292,6 +292,7 @@ import org.rtkcollector.app.ui.settings.SettingsHub
 import org.rtkcollector.app.ui.satellite.SatelliteMonitorScreen
 import org.rtkcollector.app.ui.usb.UsbDeviceChoice
 import org.rtkcollector.app.ui.usb.matchingReceivers
+import org.rtkcollector.app.ui.usb.resolveRecordingUsb
 import org.rtkcollector.app.ui.usb.firmwarePort
 import org.rtkcollector.app.ui.receiver.FirmwareScreen
 import org.rtkcollector.app.ui.usb.UsbStartAccessAction
@@ -1004,11 +1005,8 @@ fun RtkCollectorApp(
                 val request = SetupPatchRequest(java.util.UUID.randomUUID().toString(), running.sessionId,
                     running.revision, profileStore.selectionRevision(running.settingsSetId))
                 val retry: (SetupPatchRequest) -> Intent = { attempt ->
-                    val password = caster.secretId.takeIf { caster.username.isNotBlank() && it.isNotBlank() }
-                        ?.let(secretStore::getPassword)
-                    val dial = requireNotNull(profileStore.resolveForDial(casterRevision)) {
-                        "The selected correction caster changed. Select the source again."
-                    }
+                    val dial = profileStore.requireCasterDial(casterRevision)
+                    val password = dial.request().credentials?.password
                     val token = RecordingSetupBridge.stageSourceUpdate(attempt, running.settingsSetId, profile, caster, password, dial,
                         temporary = temporary)
                     Intent(context, RecordingForegroundService::class.java)
@@ -5703,7 +5701,6 @@ private fun ProfileStores.saveProfileEditorData(
             ntripCasterProfiles().map { profile ->
                 if (profile.id == target.id) {
                     require(!profile.isProtected) { "Protected NTRIP caster profiles cannot be edited." }
-                    val secretId = profile.secretId.ifBlank { "ntrip-edit-${java.util.UUID.randomUUID()}" }
                     val transportMode = values.optional("transportMode")?.let { value ->
                         runCatching { NtripTransportMode.valueOf(value) }.getOrDefault(profile.transportMode)
                     } ?: profile.transportMode
@@ -5722,7 +5719,6 @@ private fun ProfileStores.saveProfileEditorData(
                         host = host,
                         port = port,
                         username = values.optional("username").orEmpty(),
-                        secretId = secretId,
                         transportMode = transportMode,
                         tlsVerification = tlsVerification,
                         unsafeTlsAcknowledged = false,
@@ -6567,7 +6563,9 @@ private fun buildValidatedDashboardStartIntent(
     val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
     val usbDevice = usbManager.selectUsbDevice(resolvedProfiles.usbProfile)
     if (usbDevice == null) {
-        val message = if (resolvedProfiles.usbProfile.usbVid != null || resolvedProfiles.usbProfile.usbPid != null) {
+        val message = if (context.currentUsbDeviceChoices().matchingReceivers(resolvedProfiles.usbProfile).size > 1) {
+            "Cannot start: multiple USB receivers match. Choose the specific adapter in USB/baud settings."
+        } else if (resolvedProfiles.usbProfile.usbVid != null || resolvedProfiles.usbProfile.usbPid != null) {
             "Cannot start: selected USB receiver is not connected."
         } else {
             "Cannot start: no USB receiver is connected or selected."
@@ -7439,7 +7437,11 @@ private fun UsbDevice.isSerialCandidate(requireSinglePair: Boolean = false): Boo
 }
 
 private fun UsbManager.selectUsbDevice(profile: UsbBaudProfile): UsbDevice? {
-    return deviceList.values.firstOrNull { device -> profile.matchesUsb(device.vendorId, device.productId) }
+    val devices = deviceList
+    val choices = devices.values.map { device ->
+        UsbDeviceChoice(device.vendorId, device.productId, device.deviceName, serialCandidate = device.isSerialCandidate())
+    }
+    return choices.resolveRecordingUsb(profile)?.let { devices[it.deviceName] }
 }
 
 private fun UsbBaudProfile.usbDeviceChoice(): UsbDeviceChoice? {
@@ -7750,10 +7752,18 @@ private fun filteredSettingsSetRows(
         val modified = original.hasLocalOverrides || setup?.isModified == true
         val output = setup?.resolvedProfiles?.output
         val mock = output?.let { if (it.enableMockLocation) "Mock GPS: ${it.mockLocationRateHz} Hz" else "Mock GPS: Off" }
+        val workflow = setup?.option(ActiveSetupOptionKey.WORKFLOW)?.effectiveValueId?.workflowLabel()
+        val applied = listOfNotNull(workflow, mock).joinToString(" · ").takeIf(String::isNotBlank)
+        val effectiveSummary = listOfNotNull(
+            applied,
+            setup?.resolvedProfiles?.command?.name,
+            setup?.resolvedProfiles?.source?.displayMountpoint(),
+            setup?.resolvedProfiles?.storage?.name,
+        ).joinToString(" · ").ifBlank { original.summary }
         val row = original.copy(
             hasLocalOverrides = modified,
-            summary = listOfNotNull(mock, original.summary).joinToString(" · "),
-            appliedChoicesLabel = mock.takeIf { modified },
+            summary = effectiveSummary,
+            appliedChoicesLabel = applied.takeIf { modified },
         )
         if (selected != null && row.id == selected.id && !filter.matchesSettingsSet(selected)) {
             row.copy(outsideFilter = true)

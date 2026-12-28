@@ -15,18 +15,20 @@ import org.rtkcollector.core.rtklib.RtklibPostprocessMode
 import org.rtkcollector.core.rtklib.RtklibPostprocessRequest
 import org.rtkcollector.core.rtklib.RtklibPostprocessResult
 
-internal fun replayFixtureNmea(clock: String, date: String, altitude: Int = 300, satellites: String = "11"): String {
-    fun sentence(body: String): String {
-        val checksum = body.fold(0) { crc, ch -> crc xor ch.code }
-        return "\$$body*${"%02X".format(checksum)}\n"
-    }
-    return sentence("GNRMC,$clock,A,4900.0000000,N,01500.0000000,E,0.0,0.0,$date,0.0,E,R,V") +
-        sentence("GNGGA,$clock,4900.0000000,N,01500.0000000,E,4,$satellites,1.0,$altitude,M,0.0,M,0.0,0007")
+internal fun replayFixtureSentence(body: String): String {
+    val checksum = body.fold(0) { crc, ch -> crc xor ch.code }
+    return "\$$body*${"%02X".format(checksum)}\n"
 }
+
+internal fun replayFixtureNmea(clock: String, date: String, altitude: Int = 300, satellites: String = "11"): String =
+    replayFixtureSentence("GNRMC,$clock,A,4900.0000000,N,01500.0000000,E,0.0,0.0,$date,0.0,E,R,V") +
+        replayFixtureSentence("GNGGA,$clock,4900.0000000,N,01500.0000000,E,4,$satellites,1.0,$altitude,M,0.0,M,0.0,0007")
 
 private const val fixturePosHeader = "%  UTC latitude longitude height Q ns\n"
 private const val fixturePos = fixturePosHeader + "2026/12/28 00:00:00.000 49.0 15.0 300 1 11 0 0 0 0 0 0 0 5\n"
-private val fixtureNmea = replayFixtureNmea("000000.00", "281226")
+private val fixtureNmea = replayFixtureNmea("000000.00", "281226") +
+    replayFixtureSentence((listOf("GPGSA", "A", "3", "08") + List(11) { "" } + listOf("1.2", "0.9", "2.0", "1")).joinToString(",")) +
+    replayFixtureSentence("GPGSV,1,1,01,08,38,331,41,,,,,,,,,,,,,0")
 
 class RtklibSessionPostprocessorTest {
     @Test
@@ -277,6 +279,8 @@ class RtklibSessionPostprocessorTest {
                 Triple(fixtureNmea, fixturePosHeader, RtklibFileFormat.POS_ONLY),
                 Triple(fixtureNmea, fixturePosHeader + "bad POS\n", RtklibFileFormat.BOTH),
                 Triple("malformed NMEA\n", fixturePos, RtklibFileFormat.BOTH),
+                Triple(fixtureNmea + replayFixtureSentence("GPGSV,1"), fixturePos, RtklibFileFormat.NMEA_ONLY),
+                Triple(fixtureNmea + replayFixtureSentence("GPGSA,A,3"), fixturePos, RtklibFileFormat.NMEA_ONLY),
                 Triple(replayFixtureNmea("000001.00", "281226"), fixturePos, RtklibFileFormat.BOTH),
             )) {
                 val backend = object : RtklibPostprocessBackend {

@@ -32,6 +32,22 @@ class SegmentedReplayTest {
     @get:Rule val folder = TemporaryFolder()
 
     @Test
+    fun refusesAnOversizedRecordBeforeReadingTheRest() {
+        var consumed = 0
+        val unbounded = object : java.io.BufferedReader(java.io.StringReader("")) {
+            override fun read(): Int {
+                consumed++
+                return 'x'.code
+            }
+        }
+        assertThrows(IllegalStateException::class.java) { readBoundedReplayLine(unbounded) }
+        assertEquals(MAX_REPLAY_RECORD_CHARS + 1, consumed)
+        val records = java.io.BufferedReader(java.io.StringReader("one\r\ntwo\nthree\rfour"))
+        assertEquals(listOf("one", "two", "three", "four"), List(4) { readBoundedReplayLine(records) })
+        assertNull(readBoundedReplayLine(records))
+    }
+
+    @Test
     fun stagesOnlyAdmittedProbeFramesAndOneContinuousSuffix() {
         val setup = frame(1005)
         val excluded = frame(1077, 23)

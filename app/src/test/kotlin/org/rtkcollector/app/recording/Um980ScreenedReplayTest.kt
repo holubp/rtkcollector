@@ -172,6 +172,22 @@ class Um980ScreenedReplayTest {
     }
 
     @Test
+    fun `impossible satellite count stays in diagnostics but never enters screened tracks`() {
+        session()
+        TestFiles.writeString(refs, ref("00.000") + "\n" + ref("00.500"))
+        val valid = pos("00.000")
+        val impossible = pos("00.500", ns = 256)
+        val result = replay(valid, impossible, format = RtklibFileFormat.POS_ONLY)
+        assertTrue(result.success, result.message)
+        assertEquals(1L, result.screenedPoints)
+        assertTrue(TestFiles.readString(dir.resolve("$prefix.pos")).contains(impossible))
+        assertFalse(TestFiles.readString(dir.resolve("$prefix-screened.pos")).contains(impossible))
+        assertTrue(TestFiles.readString(dir.resolve("$prefix-decisions.csv")).contains("invalid_solution"))
+        assertEquals(1, DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(gpx.toFile())
+            .getElementsByTagName("trkpt").length)
+    }
+
+    @Test
     fun `screened replay reads verified packed observations and corrections without expanding the session`() {
         session()
         val metadata = dir.resolve("session.json")

@@ -492,7 +492,9 @@ private object Um980TrackScreen {
         var utc = false
         var last: Instant? = null
         var segment = false
-        for (line in input.lineSequence()) {
+        while (true) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException("RTKLIB screening cancelled.")
+            val line = readBoundedReplayLine(input) ?: break
             if (line.isBlank()) continue
             if (line.startsWith('%')) {
                 if (line.drop(1).trimStart().startsWith("UTC ")) utc = true
@@ -523,7 +525,8 @@ private object Um980TrackScreen {
             val lon = fields[3].toDouble()
             val quality = fields[5].toInt()
             val satellites = fields[6].toInt()
-            if (lat in -90.0..90.0 && lon in -180.0..180.0 && quality in 1..7 && satellites in 1..255) parsed++
+            val validPosition = lat in -90.0..90.0 && lon in -180.0..<180.0 && quality in 1..7 && satellites in 1..255
+            if (validPosition) parsed++
             val north = fields[7].toDouble()
             val east = fields[8].toDouble()
             val sd = hypot(north, east)
@@ -531,7 +534,7 @@ private object Um980TrackScreen {
             val ref = references.at(time)
             val distance = ref?.distance(lat, lon)
             val reason = when {
-                lat !in -90.0..90.0 || lon !in -180.0..180.0 || lon == 180.0 -> "invalid_solution"
+                !validPosition -> "invalid_solution"
                 quality != 1 && quality != 2 -> "not_rtk"
                 satellites < 8 -> "few_satellites"
                 age !in -1.0..1.0 -> "old_base"
@@ -547,7 +550,7 @@ private object Um980TrackScreen {
                 track.write("</trkseg>\n")
                 segment = false
             }
-            last = time
+            if (validPosition) last = time
             if (reason != "keep") continue
             if (!segment) track.write("<trkseg>\n")
             segment = true

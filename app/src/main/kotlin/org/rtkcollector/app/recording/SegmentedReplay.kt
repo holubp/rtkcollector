@@ -1,5 +1,6 @@
 package org.rtkcollector.app.recording
 
+import java.io.BufferedReader
 import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.io.Writer
@@ -20,6 +21,26 @@ import org.rtkcollector.core.session.SegmentDecision
 import org.rtkcollector.receiver.ublox.UbloxStreamParser
 import org.rtkcollector.receiver.unicore.Um980BinaryParser
 import org.rtkcollector.receiver.unicore.Um980StreamParser
+
+internal const val MAX_REPLAY_RECORD_CHARS = 8192
+
+internal fun readBoundedReplayLine(input: BufferedReader): String? {
+    val line = StringBuilder(128)
+    while (true) {
+        val next = input.read()
+        when (next) {
+            -1 -> return line.toString().takeIf { it.isNotEmpty() }
+            '\n'.code -> return line.toString()
+            '\r'.code -> {
+                input.mark(1)
+                if (input.read() != '\n'.code) input.reset()
+                return line.toString()
+            }
+        }
+        check(line.length < MAX_REPLAY_RECORD_CHARS) { "RTKLIB output record is too large." }
+        line.append(next.toChar())
+    }
+}
 
 internal object SegmentedReplay {
     private const val CHUNK = 16 * 1024
@@ -167,10 +188,10 @@ internal object SegmentedReplay {
                 group = mutableListOf()
                 gga = false
             }
-            Files.newBufferedReader(source).useLines { lines ->
-                for (line in lines) {
+            Files.newBufferedReader(source).use { input ->
+                while (true) {
                     notCancelled()
-                    check(line.length <= 8192) { "RTKLIB output record is too large." }
+                    val line = readBoundedReplayLine(input) ?: break
                     if (line.isBlank()) continue
                     if (!nmea && line.startsWith('%')) {
                         check(pending == null && headers.size < 256) { "Unexpected RTKLIB POS header." }
@@ -198,7 +219,8 @@ internal object SegmentedReplay {
                                 }
                                 gga = true
                             }
-                            "GSA", "GSV" -> check(pending != null) { "RTKLIB NMEA sentence precedes a dated epoch." }
+                            "GSA" -> check(pending != null && validGsa(fields)) { "Invalid RTKLIB NMEA GSA sentence." }
+                            "GSV" -> check(pending != null && validGsv(fields)) { "Invalid RTKLIB NMEA GSV sentence." }
                             else -> error("Unexpected RTKLIB NMEA sentence type.")
                         }
                         check(group.size < 64) { "Too many sentences in an RTKLIB NMEA epoch." }
@@ -212,6 +234,35 @@ internal object SegmentedReplay {
                 emit()
             }
         }
+
+        private fun validGsa(fields: List<String>): Boolean =
+            fields.size in 18..19 && fields[1] in setOf("A", "M") && within(fields[2], 1..3) &&
+                fields.subList(3, 15).all { it.isEmpty() || within(it, 1..999) } &&
+                fields.subList(15, 18).all { it.isEmpty() || it.toDoubleOrNull()?.let { dop -> dop.isFinite() && dop >= 0.0 } == true } &&
+                (fields.size == 18 || within(fields[18], 0..9))
+
+        private fun validGsv(fields: List<String>): Boolean {
+            if (fields.size < 4) return false
+            val total = fields[1].toIntOrNull()?.takeIf { it in 1..99 } ?: return false
+            val number = fields[2].toIntOrNull()?.takeIf { it in 1..total } ?: return false
+            val visible = fields[3].toIntOrNull()?.takeIf { it in 0..999 } ?: return false
+            if (total != maxOf(1, (visible + 3) / 4)) return false
+            val dataSize = fields.size - 4
+            if (dataSize % 4 !in 0..1 || dataSize / 4 > 4) return false
+            if (dataSize % 4 == 1 && !within(fields.last(), 0..99)) return false
+            val records = minOf(4, maxOf(0, visible - (number - 1) * 4))
+            if (records > dataSize / 4) return false
+            return (0 until dataSize / 4).all { index ->
+                val offset = 4 + index * 4
+                if (index >= records) fields.subList(offset, offset + 4).all(String::isEmpty)
+                else within(fields[offset], 1..999) &&
+                    within(fields[offset + 1], 0..90) && within(fields[offset + 2], 0..360) &&
+                    (fields[offset + 3].isEmpty() || within(fields[offset + 3], 0..99))
+            }
+        }
+
+        private fun within(value: String, allowed: IntRange): Boolean =
+            value.toIntOrNull()?.let { it in allowed } == true
 
         private fun parsePos(line: String, scale: String?): LocalDateTime {
             val fields = line.trim().split(whitespace)

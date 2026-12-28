@@ -1046,6 +1046,15 @@ Rank only eligible physical RTCM3 sources. VRS/NEAR are
 unranked and unavailable; GGA-required is unavailable, not proof of VRS.
 No new GGA or automatic selection. Unknown is not zero.
 
+Collect observed bands only from valid satellite/signal observations in the
+already-connected correction stream. Keep a bounded, timestamped summary per
+committed caster revision and exact case-sensitive physical mountpoint in
+private, non-backed-up storage. Do not mix bands across sources or revisions,
+including on switch, restore or reconnect. Persist only band summaries, not
+observations, positions or credentials. Cache failures and saturation MUST
+NOT block capture, corrections or discovery. Do not open candidate streams to
+learn frequencies.
+
 Verification:
 - Automated: incomplete HTTP/chunked tables, duplicates, malformed fields,
   cancellation, age boundary, mixed success and stale credential revisions.

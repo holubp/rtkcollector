@@ -40,6 +40,12 @@ take priority; unplugging MUST NOT imply that the service stopped.
 The idle presence icon MUST be independent of the selected setup or Device
 filter. It does not assert that a device matches the selected recording profile
 or has granted USB permission; Start MUST still validate both independently.
+Explain a definite receiver/profile mismatch on Home and reject it before
+sending commands or making startup connections. The service MUST revalidate
+the actual USB attachment before sending commands, including after permission
+or replug. Native u-blox is incompatible with UM980 commands. An adapter
+without known receiver identity is unverified, not incompatible. Do not
+probe receivers or open an extra USB reader to classify them.
 
 Verification:
 - Automated: matching, missing and busy badge state tests.
@@ -179,6 +185,9 @@ The dashboard MUST expose Android mock-location output as a compact rectangular
 icon control near the recording state chip, with a bottom-right rate label.
 Keep the target glyph centered with the lock and rate badges overlaid at their
 corners on legible translucent backgrounds.
+Show a small MOCK label in the upper-left corner without overlapping the
+centered target, lock, pending state or OFF/rate. Preserve the touch target
+and accessible name at narrow widths and enlarged text sizes.
 The control MUST show `OFF` or the selected
 publish frequency and MUST allow the user to select only supported fixed rates
 without opening a full profile editor. Event-marker placeholders MUST NOT be
@@ -773,6 +782,12 @@ Status: Normative
 
 Built-in app-distributed profiles MUST be viewable in profile screens, MUST NOT
 be directly editable, and MUST offer a copy path for user-modified variants.
+Use one consistent factory badge across Home, editable-profile pickers and
+profile menus. Base the badge on the displayed effective profile, not its
+parent settings set. Distinguish built-in, custom, locked and modified states.
+Use an accessible U-turn arrow for authorized revert against a known baseline;
+label and confirm whole-settings-set reset as such. Badge and revert
+presentation MUST NOT change active or next setup or recording state.
 
 Verification:
 - Automated: profile protection tests where practical.
@@ -944,6 +959,22 @@ Previous during handover and Disconnected on failed restoration. Otherwise
 label the selected but disconnected live source Current source. Separate
 Virtual & network services in an expandable section outside the ranking.
 Preserve plaintext tags and eligibility. No automatic roaming.
+
+Show all supported bands observed in the connected stream, otherwise the
+last observed bands with their age, otherwise bands explicitly advertised
+by the caster. Label these sources distinctly. Use constellation-specific
+band names in details when known. Do not claim that unlisted bands are
+absent, infer bands from constellation or MSM message type alone, or use
+band metadata to change station eligibility or order. When there is no
+credible band evidence, show "Not reported" in details.
+
+Use the existing row geometry for entries without band information. Keep
+band information compact on rows and allow a full breakdown in details.
+For saved mountpoints absent from the last applicable complete sourcetable,
+explain what is missing and offer Refresh and Use anyway if the mountpoint
+is otherwise valid. An absent, failed or stale table is not proof of an
+invalid mountpoint. Block selection only for an actual configuration or
+workflow incompatibility and explain how to remedy it.
 
 At 100% font use A's geometry, palette and typography with the 395 dp
 breakpoint. Require equal fully visible row counts and row heights and

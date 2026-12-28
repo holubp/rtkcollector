@@ -2,6 +2,18 @@
 
 Last reviewed: 2026-12-28
 
+## RC21 field fixes
+
+**Open.** The owner approved the revised station-band design: show observed,
+previously observed and advertised bands distinctly, with no background
+candidate-stream probes. See the [RC21 checklist](plans/2026-12-28-rc21-field-fixes.md)
+for that change and the RC20 caster, USB and UI follow-up. The independent
+Astra xhigh plan review added regression gates for stale consent, USB at
+open, incomplete RTCM observations, refresh publication and picker actions.
+The owner approved all six exact requirement digests under
+`2026-12-28-rc21-field-fixes`. Capability-map approval, implementation,
+GitHub Actions verification and publication remain pending.
+
 ## RC20 public-release field follow-up (2026-12-28)
 
 **In progress.** The owner authorized completing and publicly releasing a

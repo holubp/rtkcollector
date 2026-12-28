@@ -357,6 +357,25 @@ credential recovery merely because a normal password binding is absent. An
 explicit username-only choice can satisfy a scoped download credential gap
 while selected, but does not apply to source upload.
 
+Saving an unchanged credential owner MUST preserve its readable committed
+binding without re-entry. For a change to the same caster profile's canonical
+host, port or transport with the same account and role, offer explicit reuse
+of the saved password without re-entry. Show the exact old and new destination
+and require explicit acknowledgement of plaintext exposure when applicable.
+Bind consent to both revisions and the proposed endpoint. Save MUST NOT dial.
+Publish the binding and profile atomically; cancellation, failure or a stale
+edit MUST leave the previous binding usable. Do not reuse across accounts or
+roles. Reconcile already-upgraded profiles only from readable, provably owned
+bindings; preserve unresolved data without guessing or reviving cleared secrets.
+
+An explicit TLS or Plaintext selection MUST resolve the migration guard on
+save even when it matches the displayed hint; unrelated edits MUST NOT resolve
+it. Sourcetable failures MUST distinguish DNS resolution, timeout or refusal,
+TLS verification, authorization, incomplete or malformed responses, and
+cancellation; a complete empty response is not a failure. Record only
+redacted failure categories in diagnostics. Do not change retry behavior,
+downgrade TLS or redirect an active stream.
+
 Verification:
 - Automated: rotate two synthetic owners at enqueue, dial, active refresh,
   rollback, deletion and restore; inspect requests and redacted outputs.

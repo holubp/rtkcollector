@@ -53,7 +53,34 @@ class StationTableTest {
         assertNull(byName.getValue("badRange").latitudeDeg)
     }
 
+    @Test
+    fun `legacy carrier metadata is partial and conflicting duplicates do not advertise bands`() {
+        val text = listOf(
+            row("single", carrier = "1"),
+            row("dual", carrier = "2"),
+            row("none", carrier = "0"),
+            row("blank", carrier = ""),
+            row("malformed", carrier = "3"),
+            row("conflict", locality = "First", carrier = "1"),
+            row("conflict", locality = "Second", carrier = "2"),
+            row("conflict", carrier = "1"),
+            row("same", carrier = "2"),
+            row("same", carrier = "2"),
+        ).joinToString("\n")
+        val stations = NtripSourcetableParser.stations(text).associateBy { it.mountpoint }
+        assertEquals(StationCarrier.L1, stations.getValue("single").advertisedCarrier)
+        assertEquals(StationCarrier.L1_L2, stations.getValue("dual").advertisedCarrier)
+        assertEquals(StationCarrier.NO_PHASE, stations.getValue("none").advertisedCarrier)
+        assertNull(stations.getValue("blank").advertisedCarrier)
+        assertNull(stations.getValue("malformed").advertisedCarrier)
+        assertNull(stations.getValue("conflict").advertisedCarrier)
+        assertEquals("First", stations.getValue("conflict").locality)
+        assertEquals(StationCarrier.L1_L2, stations.getValue("same").advertisedCarrier)
+        assertTrue(stations.values.all { it.canRank })
+    }
+
     private fun row(name: String, locality: String = "Station", latitude: String = "50",
-        longitude: String = "15", gga: String = "0", networkSolution: String = "0", format: String = "RTCM 3.2") =
-        "STR;$name;$locality;$format;1077(1);2;gps+GAL+GLO;NET;CZE;$latitude;$longitude;$gga;$networkSolution;X;N;N;0;"
+        longitude: String = "15", gga: String = "0", networkSolution: String = "0", format: String = "RTCM 3.2",
+        carrier: String = "2") =
+        "STR;$name;$locality;$format;1077(1);$carrier;gps+GAL+GLO;NET;CZE;$latitude;$longitude;$gga;$networkSolution;X;N;N;0;"
 }

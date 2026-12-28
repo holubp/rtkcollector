@@ -32,6 +32,11 @@ def match(reference, native, width, height):
     ]
     if (native["contentWidth"], native["contentHeight"]) != (width, height):
         raise ValueError(f"{width}dp: unexpected native viewport")
+    for anchor in ("header", "active"):
+        expected_anchor = reference[anchor]
+        for field, value in (("top", expected_anchor["y"] - y), ("height", expected_anchor["h"])):
+            if not math.isclose(value, native[anchor][field], abs_tol=2, rel_tol=0):
+                raise ValueError(f"{width}dp {anchor} {field}: {native[anchor][field]} vs {value}")
     if [row["label"] for row in expected] != [row["label"] for row in native["rows"]]:
         raise ValueError(f"{width}dp: visible row count or ordering differs")
     for row, observed in zip(expected, native["rows"]):

@@ -50,7 +50,7 @@ class NtripSwitchingRenderTest {
             NtripSwitchingScreen(reference(), actions::add)
         }
         saveArtifact(bitmap, "ntrip-360-light.png")
-        verifyAndWriteMetrics(360, 720, "light")
+        verifyAndWriteMetrics(360, 720, "light", bitmap)
         verifyRasterCrops(bitmap, 360, "light")
         val firstSave = compose.onNodeWithContentDescription("Save SLAP01CZE0", useUnmergedTree = true)
         firstSave.assertIsDisplayed()
@@ -74,7 +74,7 @@ class NtripSwitchingRenderTest {
             NtripSwitchingScreen(reference()) { }
         }
         saveArtifact(bitmap, "ntrip-412-dark.png")
-        verifyAndWriteMetrics(412, 820, "dark")
+        verifyAndWriteMetrics(412, 820, "dark", bitmap)
         verifyRasterCrops(bitmap, 412, "dark")
         compose.onNodeWithText("Physical stations (7)").assertIsDisplayed()
         compose.onNodeWithText("Rover · 1 s ago").assertIsDisplayed()
@@ -249,7 +249,7 @@ class NtripSwitchingRenderTest {
             NtripSwitchingScreen(reference()) { }
         }
         saveArtifact(bitmap, "ntrip-$width-$mode.png")
-        verifyAndWriteMetrics(width, height, mode)
+        verifyAndWriteMetrics(width, height, mode, bitmap)
         verifyRasterCrops(bitmap, width, mode)
     }
 
@@ -286,8 +286,14 @@ class NtripSwitchingRenderTest {
             kotlin.math.abs(Color.blue(a) - Color.blue(b)) > 12 ||
             kotlin.math.abs(Color.alpha(a) - Color.alpha(b)) > 12
 
-    private fun verifyAndWriteMetrics(width: Int, height: Int, mode: String) {
+    private fun verifyAndWriteMetrics(width: Int, height: Int, mode: String, bitmap: Bitmap) {
         val content = compose.onNodeWithTag("ntrip-switching").fetchSemanticsNode().boundsInRoot
+        val back = compose.onNodeWithContentDescription("Back").fetchSemanticsNode().boundsInRoot
+        val stripColor = if (mode == "dark") 0xff13342b.toInt() else 0xffe8f5e9.toInt()
+        val leftStrip = (0 until 222).filter { bitmap.getPixel(0, it) == stripColor }
+        val rightStrip = (0 until 222).filter { bitmap.getPixel(bitmap.width - 1, it) == stripColor }
+        assertTrue("Connected strip must fill the width", leftStrip.isNotEmpty() && leftStrip == rightStrip)
+        assertEquals(leftStrip.last() - leftStrip.first() + 1, leftStrip.size)
         val rowHeight = if (width <= 395) 75.09375f else 76.71875f
         val expectedVisible = if (width <= 395) 6 else 7
         val rows = JSONArray()
@@ -301,7 +307,9 @@ class NtripSwitchingRenderTest {
                 .put("width", bounds.width.toDouble()))
         }
         File("build/reports/rc20-visual/ntrip-$width-$mode.json").writeText(JSONObject()
-            .put("contentWidth", width).put("contentHeight", height).put("rows", rows).toString())
+            .put("contentWidth", width).put("contentHeight", height).put("rows", rows)
+            .put("header", JSONObject().put("top", (back.top - content.top).toDouble()).put("height", back.height.toDouble()))
+            .put("active", JSONObject().put("top", leftStrip.first()).put("height", leftStrip.size)).toString())
         assertEquals(expectedVisible, rows.length())
         for (index in 0 until rows.length()) {
             val row = rows.getJSONObject(index)

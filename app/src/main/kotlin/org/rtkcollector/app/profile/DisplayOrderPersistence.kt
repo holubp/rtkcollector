@@ -70,13 +70,19 @@ internal class GraphWithDisplayOrders(
     private val order: DisplayOrderPersistence,
 ) : PreferenceCommitTarget {
     override fun allValues(): Map<String, *> =
-        graph.allValues().filterKeys { it !in displayOrderKeys } + runCatching { order.allValues() }.getOrDefault(emptyMap())
+        graph.allValues().filterKeys { it !in displayOrderKeys } + order.allValues()
 
     override fun value(key: String): Any? = if (key in displayOrderKeys) order.allValues()[key] else graph.value(key)
 
     override fun commit(changes: Map<String, StoredPreferenceValue?>): Boolean {
         val graphChanges = changes.filterKeys { it !in displayOrderKeys }
         val orderChanges = changes.filterKeys(displayOrderKeys::contains)
+        // Recovery can be interrupted too. Restore the separate file before the
+        // graph commit removes the durable recovery marker.
+        val journalKey = ProfileGraphJournal.JOURNAL_KEY
+        if (orderChanges.isNotEmpty() && journalKey in graphChanges && graphChanges[journalKey] == null) {
+            return order.commit(orderChanges) && graph.commit(graphChanges)
+        }
         if (graphChanges.isNotEmpty() && !graph.commit(graphChanges)) return false
         return orderChanges.isEmpty() || order.commit(orderChanges)
     }

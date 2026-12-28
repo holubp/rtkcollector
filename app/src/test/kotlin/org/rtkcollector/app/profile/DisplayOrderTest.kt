@@ -14,6 +14,23 @@ import org.junit.jupiter.api.io.TempDir
 
 class DisplayOrderTest {
     @Test
+    fun `unreadable order state prevents backup publication from taking an empty snapshot`(@TempDir root: Path) {
+        val location = root.resolve("order.json")
+        val malformed = "{".toByteArray()
+        Files.write(location, malformed)
+        val graph = object : PreferenceCommitTarget {
+            override fun allValues(): Map<String, *> = mapOf("settingsSets" to "old")
+            override fun commit(changes: Map<String, StoredPreferenceValue?>): Boolean =
+                error("Must not start publishing a graph with an unreadable prior order")
+        }
+        val journal = ProfileGraphJournal(GraphWithDisplayOrders(graph, DisplayOrderPersistence(location, { null })))
+        assertThrows(org.json.JSONException::class.java) {
+            journal.publish(mapOf("settingsSets" to "imported", DISPLAY_ORDERS_KEY to "{}")) {}
+        }
+        assertTrue(malformed.contentEquals(Files.readAllBytes(location)))
+    }
+
+    @Test
     fun `a second process death during order rollback retains the recovery marker`(@TempDir root: Path) {
         val location = root.resolve("order.json")
         val old = """{"COMMANDS":["old"]}"""

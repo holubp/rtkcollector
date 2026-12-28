@@ -193,7 +193,7 @@ internal fun NtripCasterUploadProfile.clearUnsafeAcknowledgementUnlessUnchanged(
 private fun String.normalizedProfileName(): String =
     trim().lowercase().replace(Regex("\\s+"), " ")
 
-private fun String.isUm980ReliabilityPreset(): Boolean =
+internal fun String.isUm980ReliabilityPreset(): Boolean =
     this in setOf("um980-binary-reliability-recommended", "um980-binary-reliability-max-5", "um980-binary-reliability-max-15")
 
 private fun CommandProfile.canonicalBuiltInCommandProfile(defaults: List<CommandProfile>): CommandProfile? {

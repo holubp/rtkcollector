@@ -1439,7 +1439,16 @@ class ProfileStores(context: Context) {
     private fun defaultCommandProfiles(): List<CommandProfile> =
         defaultCommandProfilesForTests()
 
-    internal fun factoryProfileIds(family: DisplayFamily): Set<String> = when (family) {
+    internal fun factoryProfileAliases(): Map<String, String> {
+        val commands = commandProfiles()
+        return M8tDefaults.factoryDependencyIds(
+            commands, usbBaudProfiles(), rtklibProfiles(), solutionPolicyProfiles(), recordingPolicyProfiles(),
+        ) + defaultCommandProfiles().filter { it.id.isUm980ReliabilityPreset() }.associate { factory ->
+            factory.id to factory.unshadow(commands, CommandProfile::id) { row, id -> row.copy(id = id) }.id
+        }
+    }
+
+    internal fun factoryProfileIds(family: DisplayFamily, aliases: Map<String, String>): Set<String> = when (family) {
         DisplayFamily.SETTINGS_SET -> defaultSettingsSets().map { it.id }
         DisplayFamily.COMMANDS -> defaultCommandProfiles().map { it.id }
         DisplayFamily.NTRIP_CASTER -> defaultNtripCasterProfiles().map { it.id }
@@ -1451,7 +1460,7 @@ class ProfileStores(context: Context) {
         DisplayFamily.SOLUTION_POLICY -> defaultSolutionPolicyProfiles().map { it.id }
         DisplayFamily.STORAGE -> defaultStorageProfiles().map { it.id }
         DisplayFamily.WORKFLOW -> emptyList()
-    }.toSet()
+    }.mapTo(linkedSetOf()) { aliases[it] ?: it }
 
     companion object {
         private val CONFIGURATION_LOCK = Any()

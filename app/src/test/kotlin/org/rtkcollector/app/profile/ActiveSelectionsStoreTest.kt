@@ -383,6 +383,9 @@ class ActiveSelectionsStoreTest {
             val commands = reopened.commandProfiles()
             assertEquals(foreign, commands.single { it.id == foreign.id })
             assertEquals(alias, commands.single { it.id == alias.id })
+            val factoryIds = reopened.factoryProfileIds(DisplayFamily.COMMANDS, reopened.factoryProfileAliases())
+            assertTrue(alias.id in factoryIds)
+            assertFalse(foreign.id in factoryIds)
             assertEquals(ProfileReference(alias.id, alias.name), sets.single { it.id == factorySets.first().id }.commandProfileRef)
             assertEquals(operator, sets.single { it.id == operator.id })
         }

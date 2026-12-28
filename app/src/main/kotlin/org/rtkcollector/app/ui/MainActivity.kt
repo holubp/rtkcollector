@@ -3208,9 +3208,10 @@ fun RtkCollectorApp(
                                 Toast.makeText(context, "Wait for recording to start before changing setup.", Toast.LENGTH_LONG).show()
                             }
                             screen = AppScreen.HOME
-                        } else {
-                        profileStore.ntripMountpointProfiles().firstOrNull { it.id == id }?.let(::selectNtripMountpoint)
-                        screen = AppScreen.HOME
+                        } else if (profileStore.ntripMountpointProfiles().firstOrNull { it.id == id }
+                                ?.let(::selectNtripMountpoint) == true
+                        ) {
+                            screen = AppScreen.HOME
                         }
                     },
                     onEdit = {},
@@ -4243,7 +4244,7 @@ fun RtkCollectorApp(
                             TextButton(onClick = {
                                 pendingUnlistedStation = null
                                 refreshNtripCasterMountpointsForProfileId(context, station.casterProfileId, profileStore,
-                                    runtimeDiagnostics, onSuccess = {
+                                    runtimeDiagnostics, expectedRevision = revision, onSuccess = {
                                         refreshProfileUi()
                                         dashboardSelector = DashboardSelector.MOUNTPOINT
                                     }, onFailure = { message ->
@@ -4817,6 +4818,7 @@ private fun refreshNtripCasterMountpointsForProfileId(
     casterProfileId: String,
     profileStore: ProfileStores,
     diagnostics: RuntimeDiagnostics,
+    expectedRevision: CasterRevision? = null,
     onSuccess: (Int) -> Unit,
     onFailure: (String) -> Unit,
 ) {
@@ -4839,6 +4841,7 @@ private fun refreshNtripCasterMountpointsForProfileId(
         ),
         profileStore = profileStore,
         diagnostics = diagnostics,
+        expectedRevision = expectedRevision,
         onSuccess = onSuccess,
         onFailure = onFailure,
     )
@@ -5454,6 +5457,8 @@ private fun ProfileStores.profileEditorData(
     pickerCatalogs: Map<String, CachedStations> = emptyMap(),
 ): ProfileEditorData {
     val presentation = displayOrders()
+    val factoryAliases by lazy { factoryProfileAliases() }
+    fun factoryIds(family: DisplayFamily) = factoryProfileIds(family, factoryAliases)
     return when (target.kind) {
         ProfileKind.SETTINGS_SET -> settingsSets.first { it.id == target.id }.let { set ->
             val visibleWorkflows = org.rtkcollector.app.profile.availableWorkflowIds(
@@ -5484,28 +5489,28 @@ private fun ProfileStores.profileEditorData(
                         label = "Command profile",
                         value = set.commandProfileRef.id,
                         optionItems = commandProfiles().profileOptions(CommandProfile::id, CommandProfile::name, presentation[DisplayFamily.COMMANDS].orEmpty(),
-                            factoryProfileIds(DisplayFamily.COMMANDS)),
+                            factoryIds(DisplayFamily.COMMANDS)),
                     ),
                     EditableProfileField(
                         key = "usbBaudProfileId",
                         label = "USB/baud profile",
                         value = set.usbBaudProfileRef.id,
                         optionItems = usbBaudProfiles().profileOptions(UsbBaudProfile::id, UsbBaudProfile::name, presentation[DisplayFamily.USB_BAUD].orEmpty(),
-                            factoryProfileIds(DisplayFamily.USB_BAUD)),
+                            factoryIds(DisplayFamily.USB_BAUD)),
                     ),
                     EditableProfileField(
                         key = "ntripCasterRestrictionId",
                         label = "Restrict correction sources to caster (optional)",
                         value = set.correctionCasterRestrictionRef()?.id.orEmpty(),
                         optionItems = nullableProfileOptions(ntripCasterProfiles().profileOptions(NtripCasterProfile::id, NtripCasterProfile::name, presentation[DisplayFamily.NTRIP_CASTER].orEmpty(),
-                            factoryProfileIds(DisplayFamily.NTRIP_CASTER))),
+                            factoryIds(DisplayFamily.NTRIP_CASTER))),
                     ),
                     EditableProfileField(
                         key = "ntripMountpointProfileId",
                         label = "NTRIP mountpoint profile",
                         value = set.ntripMountpointProfileRef?.id.orEmpty(),
                         optionItems = nullableProfileOptions(ntripMountpointProfiles().profileOptions(NtripMountpointProfile::id, NtripMountpointProfile::name, presentation[DisplayFamily.NTRIP_MOUNTPOINT].orEmpty(),
-                            factoryProfileIds(DisplayFamily.NTRIP_MOUNTPOINT))),
+                            factoryIds(DisplayFamily.NTRIP_MOUNTPOINT))),
                     ),
                     EditableProfileField(
                         key = "baseCasterUploadEnabled",
@@ -5518,35 +5523,35 @@ private fun ProfileStores.profileEditorData(
                         label = "NTRIP caster upload profile",
                         value = set.ntripCasterUploadProfileRef?.id.orEmpty(),
                         optionItems = nullableProfileOptions(ntripCasterUploadProfiles().profileOptions(NtripCasterUploadProfile::id, NtripCasterUploadProfile::name, presentation[DisplayFamily.NTRIP_CASTER_UPLOAD].orEmpty(),
-                            factoryProfileIds(DisplayFamily.NTRIP_CASTER_UPLOAD))),
+                            factoryIds(DisplayFamily.NTRIP_CASTER_UPLOAD))),
                     ),
                     EditableProfileField(
                         key = "rtklibProfileId",
                         label = "RTKLIB profile",
                         value = set.rtklibProfileRef?.id.orEmpty(),
                         optionItems = nullableProfileOptions(rtklibProfiles().profileOptions(RtklibProfile::id, RtklibProfile::name, presentation[DisplayFamily.RTKLIB].orEmpty(),
-                            factoryProfileIds(DisplayFamily.RTKLIB))),
+                            factoryIds(DisplayFamily.RTKLIB))),
                     ),
                     EditableProfileField(
                         key = "solutionPolicyProfileId",
                         label = "Solution and mock policy",
                         value = set.solutionPolicyProfileRef?.id.orEmpty(),
                         optionItems = nullableProfileOptions(solutionPolicyProfiles().profileOptions(SolutionPolicyProfile::id, SolutionPolicyProfile::name, presentation[DisplayFamily.SOLUTION_POLICY].orEmpty(),
-                            factoryProfileIds(DisplayFamily.SOLUTION_POLICY))),
+                            factoryIds(DisplayFamily.SOLUTION_POLICY))),
                     ),
                     EditableProfileField(
                         key = "recordingOutputProfileId",
                         label = "Recording output profile",
                         value = set.recordingOutputProfileRef.id,
                         optionItems = recordingPolicyProfiles().profileOptions(RecordingPolicyProfile::id, RecordingPolicyProfile::name, presentation[DisplayFamily.RECORDING_OUTPUTS].orEmpty(),
-                            factoryProfileIds(DisplayFamily.RECORDING_OUTPUTS)),
+                            factoryIds(DisplayFamily.RECORDING_OUTPUTS)),
                     ),
                     EditableProfileField(
                         key = "storageProfileId",
                         label = "Storage location profile",
                         value = set.storageProfileRef.id,
                         optionItems = storageProfiles().profileOptions(StorageProfile::id, StorageProfile::name, presentation[DisplayFamily.STORAGE].orEmpty(),
-                            factoryProfileIds(DisplayFamily.STORAGE)),
+                            factoryIds(DisplayFamily.STORAGE)),
                     ),
                     EditableProfileField(
                         key = "baseCoordinateId",
@@ -5719,7 +5724,7 @@ private fun ProfileStores.profileEditorData(
                         label = "Caster profile",
                         value = profile.casterProfileId,
                         optionItems = ntripCasterProfiles().profileOptions(NtripCasterProfile::id, NtripCasterProfile::name, presentation[DisplayFamily.NTRIP_CASTER].orEmpty(),
-                            factoryProfileIds(DisplayFamily.NTRIP_CASTER)),
+                            factoryIds(DisplayFamily.NTRIP_CASTER)),
                     ),
                     EditableProfileField(
                         key = "mountpoint",

@@ -457,6 +457,7 @@ class NtripCasterUploadControllerTest {
     @Test
     fun `statistics count only actually written uploaded chunks by message type`() {
         val enteredStreaming = CountDownLatch(1)
+        val thirdWriteFailed = CountDownLatch(1)
         val output = FailOnWriteNumberOutputStream(failOnWriteNumber = 3)
         val controller = NtripCasterUploadController(
             uploadOnce = { _, onState, writeRtcmBytes ->
@@ -465,7 +466,10 @@ class NtripCasterUploadControllerTest {
                 runCatching { writeRtcmBytes(output) }
                     .fold(
                         onSuccess = { NtripCasterUploadResult.Completed(output.totalBytesWritten.toLong()) },
-                        onFailure = { retryableFailure(it) },
+                        onFailure = {
+                            thirdWriteFailed.countDown()
+                            retryableFailure(it)
+                        },
                     )
             },
             delay = {},
@@ -490,14 +494,20 @@ class NtripCasterUploadControllerTest {
         assertTrue(controller.offer(first, messageType = 1005))
         assertTrue(controller.offer(second, messageType = 1077))
         assertTrue(controller.offer(third, messageType = 1077))
-        waitUntil { controller.snapshot().bytesUploaded == (first.size + second.size).toLong() }
-
-        val snapshot = controller.snapshot()
-        assertEquals((first.size + second.size).toLong(), snapshot.bytesUploaded)
-        assertTrue(snapshot.totalRtcmHz > 0.0)
-        assertEquals(setOf(1005, 1077), snapshot.messageRates.map { it.messageType }.toSet())
-        assertTrue(snapshot.messageRates.all { it.hz > 0.0 })
-        controller.stop()
+        try {
+            // The totals and per-type samples are independent reads while a write is completing.
+            assertTrue(thirdWriteFailed.await(2, TimeUnit.SECONDS))
+            val snapshot = controller.snapshot()
+            assertEquals((first.size + second.size).toLong(), snapshot.bytesUploaded)
+            assertTrue(snapshot.totalRtcmHz > 0.0)
+            val rates = snapshot.messageRates.associate { it.messageType to it.hz }
+            assertEquals(setOf(1005, 1077), rates.keys)
+            assertTrue(rates.values.all { it > 0.0 })
+            assertEquals(rates[1005], rates[1077])
+            assertEquals(rates.values.sum(), snapshot.totalRtcmHz, 0.000001)
+        } finally {
+            controller.stop()
+        }
     }
 
     @Test

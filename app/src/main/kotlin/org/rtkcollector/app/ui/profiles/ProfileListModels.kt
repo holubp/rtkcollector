@@ -28,6 +28,7 @@ data class ProfileListRow(
     val distanceLabel: String? = null,
     val appliedChoicesLabel: String? = null,
 ) {
+    val showFactoryBadge: Boolean get() = isProtected
     val displayName: String = name.withSettingsModificationMarker(hasLocalOverrides)
     val tone: ProfileRowTone
         get() = when {

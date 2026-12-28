@@ -10,6 +10,16 @@ import org.junit.jupiter.api.Test
 
 class ProfileListModelsTest {
     @Test
+    fun `factory badge does not depend on reset availability`() {
+        val factory = ProfileListRow("factory", "Factory", true, false)
+        val modified = factory.copy(hasLocalOverrides = true)
+        val custom = factory.copy(id = "copy", isProtected = false)
+        assertTrue(factory.showFactoryBadge)
+        assertTrue(modified.showFactoryBadge)
+        assertFalse(custom.showFactoryBadge)
+    }
+
+    @Test
     fun `protected profile row is viewable and copyable`() {
         val row = ProfileListRow(
             id = "built-in",

@@ -11,8 +11,6 @@ import android.view.KeyEvent as AndroidKeyEvent
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -38,6 +36,7 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
@@ -56,12 +55,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,6 +74,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.rtkcollector.app.secrets.StoredNtripPassword
+import org.rtkcollector.app.R
 import org.rtkcollector.app.ui.common.ProfileSingleLineTextField
 
 private val ActiveProfileBackground = Color(0xFFE8F5E9)
@@ -280,7 +279,7 @@ private fun ProfileListItem(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(row.displayName, style = MaterialTheme.typography.titleSmall)
-                    if (row.isProtected) {
+                    if (row.showFactoryBadge) {
                         BuiltInLabel()
                     }
                 }
@@ -548,7 +547,6 @@ internal fun ProfileSelectorDialog(
                     ) {
                         items(rows.inPresentationOrder(reorder?.order.orEmpty()), key = { it.id }) { row ->
                             ProfileSelectorRow(row = row, onSelect = onSelect,
-                                showBuiltIn = onResetSettings != null,
                                 onReset = if (onResetSettings != null && row.isProtected && row.hasLocalOverrides)
                                     ({ resetTarget = row }) else null)
                         }
@@ -558,10 +556,16 @@ internal fun ProfileSelectorDialog(
         },
     )
     resetTarget?.let { row ->
-        ProfileDeleteDialog(row, onConfirm = {
-            resetTarget = null
-            onResetSettings?.invoke(row.id)
-        }, onDismiss = { resetTarget = null })
+        AlertDialog(
+            onDismissRequest = { resetTarget = null },
+            title = { Text("Reset settings set?") },
+            text = { Text("Reset all local overrides for settings set ${row.name}?") },
+            confirmButton = { TextButton(onClick = {
+                resetTarget = null
+                onResetSettings?.invoke(row.id)
+            }) { Text("Reset settings set") } },
+            dismissButton = { TextButton(onClick = { resetTarget = null }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -569,7 +573,6 @@ internal fun ProfileSelectorDialog(
 private fun ProfileSelectorRow(
     row: ProfileListRow,
     onSelect: (String) -> Unit,
-    showBuiltIn: Boolean,
     onReset: (() -> Unit)?,
 ) {
     val background = if (row.isSelected) ActiveProfileBackground else MaterialTheme.colorScheme.surface
@@ -604,31 +607,13 @@ private fun ProfileSelectorRow(
             if (row.isSelected) {
                 ActiveLabel()
             }
-            if (showBuiltIn && row.isProtected) {
-                val tint = MaterialTheme.colorScheme.onSurfaceVariant
-                Canvas(Modifier.size(20.dp)
-                    .background(background.copy(alpha = 0.88f), MaterialTheme.shapes.extraSmall)
-                    .padding(3.dp).semantics { contentDescription = "Built-in settings set" }) {
-                    val line = 1.2.dp.toPx()
-                    drawRoundRect(tint, style = Stroke(line))
-                    repeat(2) { row ->
-                        val y = size.height * (.36f + row * .25f)
-                        drawLine(tint, Offset(size.width * .22f, y), Offset(size.width * .78f, y), line)
-                    }
-                }
-            }
+            if (row.showFactoryBadge) BuiltInLabel()
             if (onReset != null) {
                 IconButton(onClick = onReset, modifier = Modifier.semantics {
                     contentDescription = "Reset local overrides for ${row.name}"
                 }) {
-                    val tint = MaterialTheme.colorScheme.primary
-                    Canvas(Modifier.size(20.dp)
-                        .background(background.copy(alpha = 0.88f), MaterialTheme.shapes.extraSmall).padding(2.dp)) {
-                        val line = 1.5.dp.toPx()
-                        drawArc(tint, -130f, -290f, false, style = Stroke(line))
-                        drawLine(tint, Offset(0f, size.height * .11f), Offset(0f, size.height * .38f), line)
-                        drawLine(tint, Offset(0f, size.height * .38f), Offset(size.width * .26f, size.height * .38f), line)
-                    }
+                    Icon(painterResource(R.drawable.ic_revert_uturn), contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                 }
             }
         }

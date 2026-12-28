@@ -468,6 +468,11 @@ private fun MockGpsStatusChip(
                     drawLine(foreground, center + offset * .65f, center + offset, 1.5.dp.toPx())
                 }
             }
+            Text("MOCK", modifier = Modifier.align(Alignment.TopStart)
+                .background(badgeBackground, MaterialTheme.shapes.extraSmall),
+                color = badgeForeground,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.sp, lineHeight = 8.sp),
+                fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
             Text(if (state.enabled) "${state.rateHz} Hz" else "OFF",
                 modifier = Modifier.align(Alignment.BottomEnd)
                     .background(badgeBackground, MaterialTheme.shapes.extraSmall).padding(horizontal = 2.dp),

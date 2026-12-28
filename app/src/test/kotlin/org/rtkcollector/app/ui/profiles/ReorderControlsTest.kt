@@ -90,9 +90,10 @@ class ReorderControlsTest {
         val rows = labels.map { (id, name) -> ProfileListRow(id, name, false, false) }
         val draft = OrderDraft(DisplayFamily.COMMANDS, labels.keys.toList(), labels.keys.toList(), labels, "full", 0)
         var cancelled = false
+        var saved = false
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f, 1.8f)) {
-                ReorderControls(draft, rows, onSave = { true }, onReload = {}, onCancel = { cancelled = true })
+                ReorderControls(draft, rows, onSave = { saved = true; true }, onReload = {}, onCancel = { cancelled = true })
             }
         }
         val names = listOf("Sort A-Z", "Sort Z-A", "Cancel", "Save")
@@ -110,8 +111,9 @@ class ReorderControlsTest {
             assertEquals("$name moved while scrolling", before[index],
                 compose.onNodeWithContentDescription(name).fetchSemanticsNode().boundsInWindow)
         }
+        compose.onNodeWithContentDescription("Save").performClick()
         compose.onNodeWithContentDescription("Cancel").performClick()
-        compose.runOnIdle { assertTrue(cancelled) }
+        compose.runOnIdle { assertTrue(saved); assertTrue(cancelled) }
     }
 
     @Test

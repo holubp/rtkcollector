@@ -16,7 +16,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -46,6 +45,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
@@ -140,18 +140,30 @@ internal fun ReorderControls(
     }
     AlertDialog(
         onDismissRequest = onCancel,
-        title = { Text("Reorder") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        title = {
+            Column {
+                Text("Reorder")
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     SortOrderButton(descending = false, enabled = !saving) { ids = draft.sortedIds(false, ids) }
                     SortOrderButton(descending = true, enabled = !saving) { ids = draft.sortedIds(true, ids) }
+                    HeaderActionButton(if (saving) "Close" else "Cancel", enabled = true, confirm = false, onClick = onCancel)
+                    HeaderActionButton("Save", enabled = dragged == null && !saving, confirm = true) {
+                        val selection = ids
+                        saving = true
+                        saveScope.launch {
+                            try { failed = !onSave(selection) } finally { saving = false }
+                        }
+                    }
                 }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (failed && !saving) {
                     Text("Order could not be saved. Retry or reload the list.", color = MaterialTheme.colorScheme.error)
                     TextButton(onClick = { failed = false; onReload() }) { Text("Reload") }
                 }
-                LazyColumn(state = list, modifier = Modifier.heightIn(max = 350.dp)) {
+                LazyColumn(state = list, modifier = Modifier.heightIn(max = 350.dp).testTag("reorder-list")) {
                     items(rows.inPresentationOrder(draft.merge(ids)), key = { it.id }) { row ->
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
@@ -190,17 +202,32 @@ internal fun ReorderControls(
                 }
             }
         },
-        confirmButton = {
-            Button(enabled = dragged == null && !saving, onClick = {
-                val selection = ids
-                saving = true
-                saveScope.launch {
-                    try { failed = !onSave(selection) } finally { saving = false }
-                }
-            }) { Text("Save") }
-        },
-        dismissButton = { TextButton(onClick = onCancel) { Text(if (saving) "Close" else "Cancel") } },
+        confirmButton = {},
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HeaderActionButton(label: String, enabled: Boolean, confirm: Boolean, onClick: () -> Unit) {
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text(label) } },
+        state = rememberTooltipState(),
+    ) {
+        IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.semantics { contentDescription = label }) {
+            val color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else .38f)
+            Canvas(Modifier.size(20.dp)) {
+                val stroke = 1.8.dp.toPx()
+                if (confirm) {
+                    drawLine(color, Offset(size.width * .15f, size.height * .5f), Offset(size.width * .4f, size.height * .75f), stroke)
+                    drawLine(color, Offset(size.width * .4f, size.height * .75f), Offset(size.width * .88f, size.height * .22f), stroke)
+                } else {
+                    drawLine(color, Offset(size.width * .2f, size.height * .2f), Offset(size.width * .8f, size.height * .8f), stroke)
+                    drawLine(color, Offset(size.width * .8f, size.height * .2f), Offset(size.width * .2f, size.height * .8f), stroke)
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

@@ -68,8 +68,11 @@ internal class DisplayOrderPersistence(
         }
     }
 
-    fun commit(changes: Map<String, StoredPreferenceValue?>): Boolean =
-        prepare(changes)?.use { prepared -> runCatching { prepared.publish() }.isSuccess } ?: false
+    fun commit(changes: Map<String, StoredPreferenceValue?>): Boolean = try {
+        prepare(changes)?.use { prepared -> prepared.publish(); true } ?: false
+    } catch (_: Exception) {
+        false
+    }
 
     private companion object {
         const val MAX_BYTES = 8 * 1024 * 1024L

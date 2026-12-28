@@ -46,7 +46,9 @@ integrated, and the later picker/cache and factory-identity findings are
 closed. Astra xhigh passed full source semantics at `c6cc2fa`, scope
 `sha256:821a2a62fdc7da56eaa870f0b18e0ef2eb3cea13cf4fdefc4d6518f818f5cb54`.
 [Hosted CI for that source](https://github.com/holubp/rtkcollector/actions/runs/52397485934)
-is separate. The proposed map
+passed native tests, the test-compilation gate, both variants' debug unit
+tests and the visual comparison. This result is separate from the aggregate
+qualification of the final release candidate. The proposed map
 `sha256:d1ea08e4c38e9e06bb4aafe09ffb1289b29b69691474b04a36dea9e7a3fe637e`
 still needs owner approval. Pending receipts were rebound, not promoted;
 final assurance metadata review, exact aggregate CI, signing and public

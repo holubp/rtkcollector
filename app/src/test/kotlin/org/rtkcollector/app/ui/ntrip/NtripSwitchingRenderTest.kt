@@ -36,6 +36,8 @@ import org.rtkcollector.app.profile.NtripMountpointProfile
 import org.rtkcollector.app.profile.StationKey
 import org.rtkcollector.app.recording.CorrectionHandoverPhase
 import org.rtkcollector.app.ui.ComposeRenderFixture
+import org.rtkcollector.core.correction.SatelliteConstellation
+import org.rtkcollector.core.correction.SatelliteFrequencyBand
 import org.rtkcollector.core.correction.StationGga
 import org.rtkcollector.core.correction.StationRow
 import org.rtkcollector.core.correction.StationService
@@ -229,6 +231,38 @@ class NtripSwitchingRenderTest {
         compose.onNodeWithText("Select", substring = false).assertIsDisplayed()
         compose.onNodeWithTag("ntrip-source-confirm").performClick()
         compose.runOnIdle { assertEquals(SwitchingAction.Confirm(row, null), actions.last()) }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h820dp-mdpi")
+    fun observedBandsStayInsideTheStationRowAndKeepTheirConstellationInDetails() {
+        val original = reference()
+        val first = original.ranked.first()
+        val firstWithBands = first.copy(bands = StationBandDisplay(
+            listOf(SatelliteFrequencyBand.L1, SatelliteFrequencyBand.L5, SatelliteFrequencyBand.L7),
+            "Observed",
+            setOf(
+                SatelliteConstellation.GPS to SatelliteFrequencyBand.L1,
+                SatelliteConstellation.GPS to SatelliteFrequencyBand.L5,
+                SatelliteConstellation.GALILEO to SatelliteFrequencyBand.L7,
+            ),
+        ))
+        val ui = mutableStateOf(original.copy(ranked = listOf(firstWithBands) + original.ranked.drop(1)))
+        val fixture = ComposeRenderFixture(compose) { compose.activity.findViewById(android.R.id.content) }
+        fixture.capture("ntrip-nearby-render", 360, 820, dark = true, fontScale = 1.5f) {
+            NtripSwitchingScreen(ui.value) { action ->
+                if (action is SwitchingAction.Details) ui.value = ui.value.copy(details = action.row)
+            }
+        }
+        val label = compose.onNodeWithTag("ntrip-row-bands").assertIsDisplayed()
+        val bounds = label.fetchSemanticsNode().boundsInRoot
+        val save = compose.onNodeWithContentDescription("Saved ${first.key.mountpoint}")
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(bounds.right <= save.left)
+        compose.onNodeWithText(first.key.mountpoint, substring = false).performClick()
+        val inSheet = hasAnyAncestor(hasTestTag("ntrip-source-details"))
+        compose.onNode(hasText("L1/L5/L7 · Observed") and inSheet).assertIsDisplayed()
+        compose.onNode(hasText("GALILEO: E5b") and inSheet).assertIsDisplayed()
     }
 
     @Test

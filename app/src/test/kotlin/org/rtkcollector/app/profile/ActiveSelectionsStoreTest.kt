@@ -221,7 +221,7 @@ class ActiveSelectionsStoreTest {
         val operator = rover.copy(name = "Operator M8T", isProtected = false)
         val operatorPlain = canonical.first().copy(name = "Operator plain rover", isProtected = false)
         val dualEngine = RecordingSettingsSet.builtInDefaults().single { it.id == RecordingSettingsSet.UM980_DUAL_ENGINE_ROVER_ID }
-        val operatorDual = dualEngine.copyProfile("operator-dual-engine", "Operator dual-engine rover")
+        val operatorDual = dualEngine.copySet("operator-dual-engine", "Operator dual-engine rover")
         val native = M8tDefaults.usbProfile
         val ftdi = UsbBaudProfile(native.id, "Operator FTDI", usbVid = 0x0403, usbPid = 0x6001)
         val occupiedUsbAlias = ftdi.copy(id = "${native.id}-factory")
@@ -352,7 +352,7 @@ class ActiveSelectionsStoreTest {
         val old = current.map { it.copy(runtimeScript = "# Older factory script\n${it.runtimeScript}") }
         val custom = old.first().copyProfile("operator-m8t-script", "Operator M8T script")
         val factorySets = M8tDefaults.sets()
-        val operator = factorySets.first().copyProfile("operator-m8t-set", "Operator M8T set")
+        val operator = factorySets.first().copySet("operator-m8t-set", "Operator M8T set")
             .copy(commandProfileRef = ProfileReference(custom.id, custom.name))
         store.saveCommandProfiles(old + custom)
         store.saveSettingsSets(factorySets + operator)

@@ -153,6 +153,18 @@ object RtklibSessionPostprocessor {
             check(!(format.pos || screened) || (Files.isRegularFile(temporaryPos) && Files.size(temporaryPos) > 0)) {
                 "RTKLIB postprocess produced no POS output."
             }
+            if (indexed == null) {
+                val nmea = if (format.nmea) SegmentedReplay.Merger(DiscardedSolution, nmea = true) else null
+                val pos = if (format.pos && !screened) SegmentedReplay.Merger(DiscardedSolution, nmea = false) else null
+                if (pos != null && nmea != null) {
+                    appendMatchingEpochs(pos, temporaryPos, nmea, temporaryNmea, scratchOutput(".epochs"))
+                } else {
+                    pos?.append(temporaryPos)
+                    nmea?.append(temporaryNmea)
+                }
+                check(pos == null || pos.epochs > 0L) { "RTKLIB postprocess produced no valid POS solution epochs." }
+                check(nmea == null || nmea.epochs > 0L) { "RTKLIB postprocess produced no valid NMEA solution epochs." }
+            }
             if (!screened) {
                 report("Saving outputs")
                 requireNotCancelled()
@@ -193,6 +205,31 @@ object RtklibSessionPostprocessor {
         if (!success || summary == null) this else copy(
             processedSegments = summary.processedSegments, segmentGaps = summary.segmentGaps,
         )
+
+    private object DiscardedSolution : Writer() {
+        override fun write(cbuf: CharArray, off: Int, len: Int) = Unit
+        override fun flush() = Unit
+        override fun close() = Unit
+    }
+
+    private fun appendMatchingEpochs(
+        pos: SegmentedReplay.Merger, posFile: Path, nmea: SegmentedReplay.Merger, nmeaFile: Path,
+        epochs: Path, onFirstPosEpoch: (() -> Unit)? = null,
+    ) {
+        java.io.DataOutputStream(Files.newOutputStream(epochs).buffered()).use { clock ->
+            pos.append(posFile, onEpoch = clock::writeLong, onFirstEpoch = onFirstPosEpoch)
+        }
+        java.io.DataInputStream(Files.newInputStream(epochs).buffered()).use { clock ->
+            nmea.append(nmeaFile, onEpoch = { epoch ->
+                val posEpoch = try { clock.readLong() } catch (_: java.io.EOFException) {
+                    error("RTKLIB returned more NMEA than POS epochs.")
+                }
+                // NMEA rounds to 0.01 s, POS to 0.001 s.
+                check(epoch - posEpoch in -5L..5L) { "RTKLIB POS and NMEA epochs do not correspond." }
+            })
+            check(clock.read() < 0) { "RTKLIB returned more POS than NMEA epochs." }
+        }
+    }
 
     private fun replaySegments(
         directory: Path,
@@ -260,20 +297,8 @@ object RtklibSessionPostprocessor {
                         val priorPos = posMerge?.epochs
                         val priorNmea = nmeaMerge?.epochs
                         if (posMerge != null && nmeaMerge != null) {
-                            java.io.DataOutputStream(Files.newOutputStream(segmentEpochs).buffered()).use { clock ->
-                                posMerge.append(segmentPos, onEpoch = clock::writeLong) {
-                                    segmentStarts += Math.addExact(posMerge.epochs, 1L)
-                                }
-                            }
-                            java.io.DataInputStream(Files.newInputStream(segmentEpochs).buffered()).use { clock ->
-                                nmeaMerge.append(segmentNmea, onEpoch = { epoch ->
-                                    val posEpoch = try { clock.readLong() } catch (_: java.io.EOFException) {
-                                        error("RTKLIB returned more NMEA than POS epochs.")
-                                    }
-                                    // NMEA rounds to 0.01 s, POS to 0.001 s.
-                                    check(epoch - posEpoch in -5L..5L) { "RTKLIB POS and NMEA epochs do not correspond." }
-                                })
-                                check(clock.read() < 0) { "RTKLIB returned more POS than NMEA epochs." }
+                            appendMatchingEpochs(posMerge, segmentPos, nmeaMerge, segmentNmea, segmentEpochs) {
+                                segmentStarts += Math.addExact(posMerge.epochs, 1L)
                             }
                         } else {
                             posMerge?.let { merger ->
@@ -463,6 +488,7 @@ private object Um980TrackScreen {
         log.write("UTC,Q,ns,age_s,sdH_m,receiver,receiver_age_s,horizontal_difference_m,decision\n")
         var count = 0L
         var candidates = 0L
+        var parsed = 0L
         var utc = false
         var last: Instant? = null
         var segment = false
@@ -497,6 +523,7 @@ private object Um980TrackScreen {
             val lon = fields[3].toDouble()
             val quality = fields[5].toInt()
             val satellites = fields[6].toInt()
+            if (lat in -90.0..90.0 && lon in -180.0..180.0 && quality in 1..7 && satellites in 1..255) parsed++
             val north = fields[7].toDouble()
             val east = fields[8].toDouble()
             val sd = hypot(north, east)
@@ -531,7 +558,7 @@ private object Um980TrackScreen {
             kept.write("$line\n")
             count++
         }
-        require(candidates > 0) { "RTKLIB returned no position epochs." }
+        require(parsed > 0) { "RTKLIB returned no valid position epochs." }
         if (segment) track.write("</trkseg>\n")
         track.write("</trk></gpx>\n")
         return count

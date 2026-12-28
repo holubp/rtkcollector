@@ -151,6 +151,15 @@ class SegmentedReplayTest {
                         if (id == 3L && corrupt == "navigation-nul") {
                             return RtklibPostprocessResult.failed("RTKLIB could not read complete converted RINEX navigation")
                         }
+                        if (id == 3L && corrupt == "bad-satellites") {
+                            Files.write(request.outputPos, (posHeader + "2026/12/28 00:00:18.000 49.0 15.0 300.0 2 10 0 0 0 0 0 0 0 5\n").toByteArray())
+                            Files.write(request.outputNmea, replayFixtureNmea("000000.00", "281226", satellites = "xx").toByteArray())
+                            return RtklibPostprocessResult.success()
+                        }
+                        if (id == 1L && corrupt == "empty-first") {
+                            Files.write(request.outputPos, posHeader.toByteArray())
+                            return RtklibPostprocessResult.success()
+                        }
                         if (id == 3L) return RtklibPostprocessResult.failed("No paired base observations").copy(insufficientData = true)
                         if (failLast && id == 4L) return RtklibPostprocessResult.failed("Segment solver fault")
                         if (request.writePos) Files.write(request.outputPos, (posHeader + when {
@@ -186,6 +195,17 @@ class SegmentedReplayTest {
             assertEquals("previous pos", output.toFile().readText())
             assertEquals("previous nmea", nmea.toFile().readText())
         }
+        invoked.clear()
+        val satelliteFailure = run(failLast = false, format = RtklibFileFormat.BOTH, corrupt = "bad-satellites")
+        assertFalse(satelliteFailure.success)
+        assertEquals(listOf(1L, 3L), invoked)
+        assertEquals("previous pos", output.toFile().readText())
+        assertEquals("previous nmea", nmea.toFile().readText())
+        invoked.clear()
+        val laterOnly = run(failLast = false, corrupt = "empty-first")
+        assertTrue(laterOnly.message, laterOnly.success)
+        assertEquals(1, laterOnly.processedSegments)
+        assertEquals(posHeader + restored, output.toFile().readText())
         invoked.clear()
         val done = run(failLast = false)
         assertTrue(done.message, done.success)
@@ -243,6 +263,7 @@ class SegmentedReplayTest {
         val work = folder.newFolder("native-capture").toPath()
         val session = work.resolve("session")
         val exportedPos = "rtklib-postprocessed-combined.pos"
+        val exportedNmea = "rtklib-postprocessed-combined.nmea"
         val executable = fixture.resolve("build/rtkcollector_rtklib").toAbsolutePath()
         assertTrue("native solver executable unavailable", Files.isExecutable(executable))
         val excluded = frame(1074, 17)
@@ -292,15 +313,21 @@ class SegmentedReplayTest {
             }
             assertEquals(log.readText().takeLast(4_000), 0, worker.exitValue())
             val solutions = solutionRows(result)
-            assertTrue("segment did not produce precise native solution: ${result.fileName}", solutions.any { row ->
-                row.trim().split(Regex("\\s+")).getOrNull(5) in setOf("1", "2")
-            })
+            if (result.fileName.toString().endsWith(".pos")) {
+                assertTrue("segment did not produce precise native solution: ${result.fileName}", solutions.any { row ->
+                    row.trim().split(Regex("\\s+")).getOrNull(5) in setOf("1", "2")
+                })
+            }
             return solutions
         }
 
-        val independent = roverBySpan.indices.flatMap { index ->
-            solve(Files.write(work.resolve("expected-$index.ubx"), roverBySpan[index]),
-                Files.write(work.resolve("expected-$index.rtcm3"), baseBySpan[index]), work.resolve("expected-$index.pos"))
+        val independentPos = mutableListOf<String>()
+        val independentNmea = mutableListOf<String>()
+        for (index in roverBySpan.indices) {
+            val rover = Files.write(work.resolve("expected-$index.ubx"), roverBySpan[index])
+            val base = Files.write(work.resolve("expected-$index.rtcm3"), baseBySpan[index])
+            independentPos += solve(rover, base, work.resolve("expected-$index.pos"))
+            independentNmea += solve(rover, base, work.resolve("expected-$index.nmea"))
         }
         val seen = mutableListOf<Long>()
         val backend = object : RtklibPostprocessBackend {
@@ -309,16 +336,17 @@ class SegmentedReplayTest {
                 val index = id.toInt() - 1
                 assertEquals("UBX_RXM_RAWX_SFRBX", request.roverFormat)
                 assertEquals(1, request.frequencyCount)
-                assertTrue(request.writePos && !request.writeNmea)
+                assertTrue(request.writePos && request.writeNmea)
                 assertArrayEquals(roverBySpan[index], Files.readAllBytes(request.receiverRxRaw))
                 assertArrayEquals(baseBySpan[index], Files.readAllBytes(request.correctionRtcm3))
                 solve(request.receiverRxRaw, request.correctionRtcm3, request.outputPos)
+                solve(request.receiverRxRaw, request.correctionRtcm3, request.outputNmea)
                 seen += id
                 return RtklibPostprocessResult.success()
             }
         }
         fun regen(path: Path) = RtklibSessionPostprocessor.postprocessFilesystemSession(
-            path, RtklibPostprocessMode.FORWARD_BACKWARD, backend, RtklibFileFormat.POS_ONLY)
+            path, RtklibPostprocessMode.FORWARD_BACKWARD, backend, RtklibFileFormat.BOTH)
         val originalIndex = requireNotNull(verifyIndexedCorrection(session)).spans
         fun checkReplay(path: Path) {
             assertArrayEquals(publicRover, Files.readAllBytes(path.resolve("receiver-rx.raw")))
@@ -329,7 +357,8 @@ class SegmentedReplayTest {
             assertTrue(result.message, result.success)
             assertEquals(emptyList<Any>(), result.segmentGaps)
             assertEquals(listOf(1L, 2L, 3L), seen)
-            assertEquals(independent, solutionRows(path.resolve(exportedPos)))
+            assertEquals(independentPos, solutionRows(path.resolve(exportedPos)))
+            assertEquals(independentNmea, solutionRows(path.resolve(exportedNmea)))
         }
         checkReplay(session)
         val packed = SessionArchiveManager.archiveSession(session)
@@ -339,22 +368,17 @@ class SegmentedReplayTest {
         Files.write(restored.resolve("correction-input.raw"), receivedCorrections.toByteArray().copyOf(receivedCorrections.size() - 1))
         assertFalse(regen(restored).success)
         assertTrue("corrupt authoritative input invoked native solver", seen.isEmpty())
-        assertEquals(independent, solutionRows(restored.resolve(exportedPos)))
+        assertEquals(independentPos, solutionRows(restored.resolve(exportedPos)))
+        assertEquals(independentNmea, solutionRows(restored.resolve(exportedNmea)))
         Files.write(fixture.resolve("android-replay-verified.txt"),
-            "A/B/A captured, packed and regenerated: ${independent.size} native POS epochs\n".toByteArray(Charsets.US_ASCII))
+            "A/B/A captured, packed and regenerated: ${independentPos.size} native POS epochs, ${independentNmea.size} NMEA records\n"
+                .toByteArray(Charsets.US_ASCII))
     }
 
     private fun solutionRows(path: Path): List<String> = Files.readAllLines(path)
         .filter { it.isNotBlank() && !it.startsWith('%') }
 
-    private fun group(clock: String, date: String, altitude: Int): String {
-        fun sentence(body: String): String {
-            val crc = body.fold(0) { checksum, ch -> checksum xor ch.code }
-            return "\$$body*${"%02X".format(crc)}\n"
-        }
-        return sentence("GNRMC,$clock,A,4900.0000000,N,01500.0000000,E,0.0,0.0,$date,0.0,E,R,V") +
-            sentence("GNGGA,$clock,4900.0000000,N,01500.0000000,E,4,11,1.0,$altitude,M,0.0,M,0.0,0007")
-    }
+    private fun group(clock: String, date: String, altitude: Int): String = replayFixtureNmea(clock, date, altitude)
 
     private fun referenceFrame(east: Int): ByteArray {
         val fields = listOf(12 to 1005L, 12 to 7L, 6 to 0L, 4 to 0L, 38 to 63_781_370_000L,

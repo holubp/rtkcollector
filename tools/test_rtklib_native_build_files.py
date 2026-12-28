@@ -370,8 +370,9 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
             std::vector<std::string> inputs{r.observation, b.observation};
             inputs.insert(inputs.end(), r.navigation.begin(), r.navigation.end());
             inputs.insert(inputs.end(), b.navigation.begin(), b.navigation.end());
+            const auto format = pos.size() >= 5 && pos.compare(pos.size() - 5, 5, ".nmea") == 0 ? SOLF_NMEA : SOLF_LLH;
             return run_postpos_output(inputs, "ROVER_KINEMATIC_RTK", 1, SOLTYPE_COMBINED,
-                                      SOLF_LLH, pos, error);
+                                      format, pos, error);
         }
         static void check_independent_base_solves() {
             obs_t measurements{};
@@ -702,7 +703,7 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
                 return 0;
             }
             if (argc != 1) {
-                fprintf(stderr, "usage: %s [solve-staged rover.ubx base.rtcm3 output.pos]\n", argv[0]);
+                fprintf(stderr, "usage: %s [solve-staged rover.ubx base.rtcm3 output.pos-or-nmea]\n", argv[0]);
                 return 2;
             }
             check_progress();

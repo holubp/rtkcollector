@@ -142,6 +142,7 @@ internal object SegmentedReplay {
 
         fun append(source: Path, onEpoch: ((Long) -> Unit)? = null, onFirstEpoch: (() -> Unit)? = null) {
             var group = mutableListOf<String>()
+            val headers = mutableListOf<String>()
             var pending: LocalDateTime? = null
             var gga = false
             var scale: String? = null
@@ -157,6 +158,7 @@ internal object SegmentedReplay {
                 check(last == null || epoch >= last) { "RTKLIB segment epochs are out of chronological order." }
                 if (epoch != last) {
                     if (!emitted) onFirstEpoch?.invoke()
+                    if (epochs == 0L) headers.forEach { output.write(it); output.write("\n") }
                     group.forEach { output.write(it); output.write("\n") }
                     epochs++
                     previous = epoch
@@ -171,11 +173,12 @@ internal object SegmentedReplay {
                     check(line.length <= 8192) { "RTKLIB output record is too large." }
                     if (line.isBlank()) continue
                     if (!nmea && line.startsWith('%')) {
+                        check(pending == null && headers.size < 256) { "Unexpected RTKLIB POS header." }
                         posHeader.find(line)?.groupValues?.get(1)?.let { declared ->
                             check(scale == null || scale == declared) { "Mixed RTKLIB POS time scales." }
                             scale = declared
                         }
-                        if (epochs == 0L) { output.write(line); output.write("\n") }
+                        headers.add(line)
                         continue
                     }
                     if (nmea) {
@@ -189,6 +192,7 @@ internal object SegmentedReplay {
                                 val epoch = checkNotNull(pending) { "GGA precedes a dated RTKLIB RMC record." }
                                 check(!gga && fields.size >= 15 && parseTime(fields[1]) == epoch.toLocalTime() &&
                                     validCoordinates(fields, 2) && fields[6].toIntOrNull()?.let { it in 1..8 } == true &&
+                                    fields[7].toIntOrNull()?.let { it in 1..255 } == true &&
                                     fields[9].toDoubleOrNull()?.isFinite() == true && fields[10] == "M") {
                                     "Invalid RTKLIB NMEA GGA position."
                                 }

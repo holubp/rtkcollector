@@ -44,7 +44,10 @@ class Um980ScreenedReplayTest {
         dir, mode, object : RtklibPostprocessBackend {
             override fun postprocess(request: RtklibPostprocessRequest): RtklibPostprocessResult {
                 this@Um980ScreenedReplayTest.request = request
-                if (request.writeNmea) TestFiles.writeString(request.outputNmea, "complete nmea")
+                if (request.writeNmea) TestFiles.writeString(request.outputNmea, rows.joinToString("") { row ->
+                    val clock = row.split(' ')[1].replace(":", "").take(9)
+                    replayFixtureNmea(clock, "211126")
+                })
                 if (request.writePos) TestFiles.writeString(request.outputPos, "%  UTC   latitude(deg)\n" + rows.joinToString("\n"))
                 return RtklibPostprocessResult.success()
             }
@@ -84,7 +87,8 @@ class Um980ScreenedReplayTest {
         assertEquals("previous", TestFiles.readString(original))
         assertEquals("unchanged", TestFiles.readString(dir.resolve("receiver-rx.raw")))
         assertTrue(TestFiles.readString(dir.resolve("$prefix.pos")).contains(bad))
-        assertEquals("complete nmea", TestFiles.readString(dir.resolve("$prefix.nmea")))
+        assertEquals(times.joinToString("") { replayFixtureNmea("1300${it.take(5)}", "211126") },
+            TestFiles.readString(dir.resolve("$prefix.nmea")))
         val xml = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(gpx.toFile())
         assertEquals(3, xml.getElementsByTagName("trkseg").length)
         assertEquals(4, xml.getElementsByTagName("trkpt").length)
@@ -120,7 +124,8 @@ class Um980ScreenedReplayTest {
         assertEquals(1L, replay(pos("00.000")).screenedPoints)
         verify()
         val previous = Files.readAllBytes(gpx)
-        assertFalse(replay().success) // header only
+        assertFalse(replay(format = RtklibFileFormat.POS_ONLY).success) // header only
+        assertFalse(replay("invalid position record", format = RtklibFileFormat.POS_ONLY).success)
         verify()
         assertContentEquals(previous, Files.readAllBytes(gpx))
         assertEquals(0L, replay(pos("00.000", lon = "16.005")).screenedPoints)

@@ -15,6 +15,19 @@ import org.rtkcollector.core.rtklib.RtklibPostprocessMode
 import org.rtkcollector.core.rtklib.RtklibPostprocessRequest
 import org.rtkcollector.core.rtklib.RtklibPostprocessResult
 
+internal fun replayFixtureNmea(clock: String, date: String, altitude: Int = 300, satellites: String = "11"): String {
+    fun sentence(body: String): String {
+        val checksum = body.fold(0) { crc, ch -> crc xor ch.code }
+        return "\$$body*${"%02X".format(checksum)}\n"
+    }
+    return sentence("GNRMC,$clock,A,4900.0000000,N,01500.0000000,E,0.0,0.0,$date,0.0,E,R,V") +
+        sentence("GNGGA,$clock,4900.0000000,N,01500.0000000,E,4,$satellites,1.0,$altitude,M,0.0,M,0.0,0007")
+}
+
+private const val fixturePosHeader = "%  UTC latitude longitude height Q ns\n"
+private const val fixturePos = fixturePosHeader + "2026/12/28 00:00:00.000 49.0 15.0 300 1 11 0 0 0 0 0 0 0 5\n"
+private val fixtureNmea = replayFixtureNmea("000000.00", "281226")
+
 class RtklibSessionPostprocessorTest {
     @Test
     fun `publish only owned formats for both rover families and both replay modes`() {
@@ -35,15 +48,15 @@ class RtklibSessionPostprocessorTest {
                         override fun postprocess(request: RtklibPostprocessRequest): RtklibPostprocessResult {
                             assertEquals(format.nmea, request.writeNmea)
                             assertEquals(format.pos, request.writePos)
-                            if (request.writeNmea) TestFiles.writeString(request.outputNmea, "new NMEA")
-                            if (request.writePos) TestFiles.writeString(request.outputPos, "new POS")
+                            if (request.writeNmea) TestFiles.writeString(request.outputNmea, fixtureNmea)
+                            if (request.writePos) TestFiles.writeString(request.outputPos, fixturePos)
                             return RtklibPostprocessResult.success()
                         }
                     }
                     val outcome = RtklibSessionPostprocessor.postprocessFilesystemSession(session, mode, backend, format)
                     assertTrue(outcome.success, outcome.message)
-                    assertEquals(if (format.nmea) "new NMEA" else "old NMEA", TestFiles.readString(nmea))
-                    assertEquals(if (format.pos) "new POS" else "old POS", TestFiles.readString(pos))
+                    assertEquals(if (format.nmea) fixtureNmea else "old NMEA", TestFiles.readString(nmea))
+                    assertEquals(if (format.pos) fixturePos else "old POS", TestFiles.readString(pos))
                     assertFalse(Files.list(session).use { paths ->
                         paths.anyMatch { it.fileName.toString().let { name ->
                             name.endsWith(".tmp") || name.endsWith(".bak") || name.startsWith(".rtklib-private-")
@@ -255,6 +268,36 @@ class RtklibSessionPostprocessorTest {
     }
 
     @Test
+    fun `successful legacy backend must produce complete matching epochs before replacing prior outputs`() {
+        val session = ubloxRtklibSession()
+        try {
+            val nmea = TestFiles.writeString(session.resolve("rtklib-postprocessed-forward.nmea"), fixtureNmea)
+            val pos = TestFiles.writeString(session.resolve("rtklib-postprocessed-forward.pos"), fixturePos)
+            for ((newNmea, newPos, format) in listOf(
+                Triple(fixtureNmea, fixturePosHeader, RtklibFileFormat.POS_ONLY),
+                Triple(fixtureNmea, fixturePosHeader + "bad POS\n", RtklibFileFormat.BOTH),
+                Triple("malformed NMEA\n", fixturePos, RtklibFileFormat.BOTH),
+                Triple(replayFixtureNmea("000001.00", "281226"), fixturePos, RtklibFileFormat.BOTH),
+            )) {
+                val backend = object : RtklibPostprocessBackend {
+                    override fun postprocess(request: RtklibPostprocessRequest): RtklibPostprocessResult {
+                        if (request.writeNmea) TestFiles.writeString(request.outputNmea, newNmea)
+                        if (request.writePos) TestFiles.writeString(request.outputPos, newPos)
+                        return RtklibPostprocessResult.success()
+                    }
+                }
+                val result = RtklibSessionPostprocessor.postprocessFilesystemSession(
+                    session, RtklibPostprocessMode.FORWARD, backend, format)
+                assertFalse(result.success)
+                assertEquals(fixturePos, TestFiles.readString(pos))
+                assertEquals(fixtureNmea, TestFiles.readString(nmea))
+            }
+        } finally {
+            session.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun `postprocess reports malformed session metadata as structured failure`() {
         val session = ubloxRtklibSession()
         TestFiles.writeString(session.resolve("session.json"), "{")
@@ -298,8 +341,8 @@ class RtklibSessionPostprocessorTest {
                 update(3, 61)
                 update(4, 92)
             }
-            TestFiles.writeString(request.outputNmea, "\$GPGGA,postprocessed\n")
-            TestFiles.writeString(request.outputPos, "postprocessed pos\n")
+            if (request.writeNmea) TestFiles.writeString(request.outputNmea, fixtureNmea)
+            if (request.writePos) TestFiles.writeString(request.outputPos, fixturePos)
             return RtklibPostprocessResult.success()
         }
     }

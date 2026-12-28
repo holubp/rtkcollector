@@ -6,6 +6,8 @@ import java.io.Writer
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.LocalDateTime
+import java.time.LocalDate
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.ResolverStyle
 import java.util.Locale
@@ -138,13 +140,17 @@ internal object SegmentedReplay {
         var epochs: Long = 0
             private set
 
-        fun append(source: Path, onFirstEpoch: (() -> Unit)? = null) {
+        fun append(source: Path, onEpoch: ((Long) -> Unit)? = null, onFirstEpoch: (() -> Unit)? = null) {
             var group = mutableListOf<String>()
             var pending: LocalDateTime? = null
+            var gga = false
+            var scale: String? = null
             var emitted = false
             var previousInSpan: LocalDateTime? = null
             fun emit() {
                 val epoch = pending ?: return
+                check(!nmea || gga) { "RTKLIB NMEA epoch has no matching GGA position." }
+                onEpoch?.invoke(epoch.toInstant(ZoneOffset.UTC).toEpochMilli())
                 val last = previous
                 check(previousInSpan?.let { epoch > it } != false) { "RTKLIB emitted duplicate or unordered epochs within a segment." }
                 previousInSpan = epoch
@@ -157,6 +163,7 @@ internal object SegmentedReplay {
                     emitted = true
                 }
                 group = mutableListOf()
+                gga = false
             }
             Files.newBufferedReader(source).useLines { lines ->
                 for (line in lines) {
@@ -164,44 +171,121 @@ internal object SegmentedReplay {
                     check(line.length <= 8192) { "RTKLIB output record is too large." }
                     if (line.isBlank()) continue
                     if (!nmea && line.startsWith('%')) {
+                        posHeader.find(line)?.groupValues?.get(1)?.let { declared ->
+                            check(scale == null || scale == declared) { "Mixed RTKLIB POS time scales." }
+                            scale = declared
+                        }
                         if (epochs == 0L) { output.write(line); output.write("\n") }
                         continue
                     }
-                    if (nmea && !(line.startsWith('$') && line.getOrNull(6) == ',' &&
-                            line.substring(3, 6) == "RMC")) {
-                        check(pending != null && group.size < 64 && line.startsWith('$')) {
-                            "RTKLIB NMEA sentence has no bounded dated epoch."
+                    if (nmea) {
+                        val fields = checkedSentence(line)
+                        when (fields[0].takeLast(3)) {
+                            "RMC" -> {
+                                emit()
+                                pending = parseRmc(fields)
+                            }
+                            "GGA" -> {
+                                val epoch = checkNotNull(pending) { "GGA precedes a dated RTKLIB RMC record." }
+                                check(!gga && fields.size >= 15 && parseTime(fields[1]) == epoch.toLocalTime() &&
+                                    validCoordinates(fields, 2) && fields[6].toIntOrNull()?.let { it in 1..8 } == true &&
+                                    fields[9].toDoubleOrNull()?.isFinite() == true && fields[10] == "M") {
+                                    "Invalid RTKLIB NMEA GGA position."
+                                }
+                                gga = true
+                            }
+                            "GSA", "GSV" -> check(pending != null) { "RTKLIB NMEA sentence precedes a dated epoch." }
+                            else -> error("Unexpected RTKLIB NMEA sentence type.")
                         }
+                        check(group.size < 64) { "Too many sentences in an RTKLIB NMEA epoch." }
                         group.add(line)
                         continue
                     }
                     emit()
-                    pending = if (nmea) parseRmc(line) else LocalDateTime.parse(line.trim().take(23), posClock)
+                    pending = parsePos(line, scale)
                     group.add(line)
                 }
                 emit()
             }
         }
 
-        private fun parseRmc(line: String): LocalDateTime {
-            val fields = line.split(',')
-            val date = fields.getOrNull(9).orEmpty()
-            val time = fields.getOrNull(1).orEmpty()
-            check(date.length == 6 && date.all(Char::isDigit) && time.length in 6..16) {
-                "RTKLIB NMEA record has no usable date and time."
+        private fun parsePos(line: String, scale: String?): LocalDateTime {
+            val fields = line.trim().split(whitespace)
+            check(fields.size == 15 && fields[2].toDoubleOrNull()?.let { it in -90.0..90.0 } == true &&
+                fields[3].toDoubleOrNull()?.let { it in -180.0..180.0 } == true &&
+                fields[5].toIntOrNull()?.let { it in 1..7 } == true &&
+                fields[6].toIntOrNull()?.let { it in 1..255 } == true &&
+                (listOf(fields[4]) + fields.drop(7)).all { it.toDoubleOrNull()?.isFinite() == true }) {
+                "Incomplete or invalid RTKLIB POS position."
             }
-            val parts = time.split('.', limit = 2)
-            check(parts[0].length == 6 && parts[0].all(Char::isDigit) &&
-                parts.getOrNull(1)?.all(Char::isDigit) != false) { "Invalid RTKLIB NMEA epoch." }
+            val epoch = LocalDateTime.parse("${fields[0]} ${fields[1]}", posClock)
+            return when (scale) {
+                "UTC" -> epoch
+                "GPST" -> gpsToUtc(epoch)
+                else -> error("RTKLIB POS does not declare GPST or UTC.")
+            }
+        }
+
+        private fun parseRmc(fields: List<String>): LocalDateTime {
+            val date = fields.getOrNull(9).orEmpty()
+            check(fields.size >= 13 && fields[2] == "A" && validCoordinates(fields, 3) &&
+                date.length == 6 && date.all(Char::isDigit)) {
+                "Invalid RTKLIB NMEA RMC position."
+            }
             val year = date.substring(4).toInt().let { if (it >= 80) 1900 + it else 2000 + it }
-            return LocalDateTime.of(year, date.substring(2, 4).toInt(), date.take(2).toInt(),
-                time.take(2).toInt(), time.substring(2, 4).toInt(), time.substring(4, 6).toInt(),
-                (parts.getOrNull(1) ?: "").padEnd(9, '0').take(9).toInt())
+            return LocalDate.of(year, date.substring(2, 4).toInt(), date.take(2).toInt()).atTime(parseTime(fields[1]))
+        }
+
+        private fun checkedSentence(line: String): List<String> {
+            val star = line.lastIndexOf('*')
+            check(star == line.length - 3 && star > 6 && line.startsWith('$') && line[6] == ',') {
+                "Truncated RTKLIB NMEA sentence."
+            }
+            val body = line.substring(1, star)
+            val checksum = body.fold(0) { crc, char -> crc xor char.code }
+            check(body.all { it.code in 32..126 } && checksum == line.substring(star + 1).toIntOrNull(16)) {
+                "RTKLIB NMEA checksum mismatch."
+            }
+            return body.split(',')
+        }
+
+        private fun validCoordinates(fields: List<String>, at: Int): Boolean {
+            fun degrees(value: String, maximum: Int): Boolean {
+                val encoded = value.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: return false
+                val deg = (encoded / 100).toInt()
+                val minutes = encoded - deg * 100
+                return deg <= maximum && minutes in 0.0..<60.0 && (deg < maximum || minutes == 0.0)
+            }
+            return degrees(fields[at], 90) && fields[at + 1] in setOf("N", "S") &&
+                degrees(fields[at + 2], 180) && fields[at + 3] in setOf("E", "W")
+        }
+
+        private fun parseTime(time: String): java.time.LocalTime {
+            check(nmeaClock.matches(time)) { "Invalid RTKLIB NMEA clock." }
+            return java.time.LocalTime.of(time.take(2).toInt(), time.substring(2, 4).toInt(),
+                time.substring(4, 6).toInt(), time.takeLast(2).toInt() * 10_000_000)
         }
     }
 
+    private val posHeader = Regex("^%\\s+(GPST|UTC)\\s+latitude(?:\\(deg\\))?\\s")
+    private val whitespace = Regex("\\s+")
+    private val nmeaClock = Regex("[0-9]{6}\\.[0-9]{2}")
     private val posClock = DateTimeFormatter.ofPattern("uuuu/MM/dd HH:mm:ss.SSS", Locale.ROOT)
         .withResolverStyle(ResolverStyle.STRICT)
+
+    // Effective UTC dates in the RTKLIB-EX snapshot's built-in GPS leap table.
+    private val leapUtc = listOf("1981-07-01", "1982-07-01", "1983-07-01", "1985-07-01", "1988-01-01",
+        "1990-01-01", "1991-01-01", "1992-07-01", "1993-07-01", "1994-07-01", "1996-01-01", "1997-07-01",
+        "1999-01-01", "2006-01-01", "2009-01-01", "2012-07-01", "2015-07-01", "2017-01-01")
+        .map { LocalDate.parse(it).atStartOfDay() }
+
+    private fun gpsToUtc(gpst: LocalDateTime): LocalDateTime {
+        for (index in leapUtc.indices.reversed()) {
+            val utc = gpst.minusSeconds(index + 1L)
+            if (utc >= leapUtc[index]) return utc
+        }
+        return gpst
+    }
 
     /** Parse across read boundaries, then assign measurements by the full wire-frame extent. */
     fun scanRover(raw: Path, format: String, onFrame: (RoverFrame) -> Unit) {

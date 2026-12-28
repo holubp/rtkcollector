@@ -227,6 +227,7 @@ object RtklibSessionPostprocessor {
                     val base = scratch.resolve("base.rtcm3")
                     val segmentNmea = scratch.resolve("segment.nmea")
                     val segmentPos = scratch.resolve("segment.pos")
+                    val segmentEpochs = scratch.resolve("segment-epochs.bin")
                     for ((index, span) in admitted.withIndex()) {
                         if (Thread.currentThread().isInterrupted) throw InterruptedException("RTKLIB regeneration cancelled.")
                         val rover = staged.observations[index]
@@ -258,10 +259,28 @@ object RtklibSessionPostprocessor {
                             (result.message ?: "RTKLIB failed."))
                         val priorPos = posMerge?.epochs
                         val priorNmea = nmeaMerge?.epochs
-                        posMerge?.let { merger ->
-                            merger.append(segmentPos) { segmentStarts += Math.addExact(merger.epochs, 1L) }
+                        if (posMerge != null && nmeaMerge != null) {
+                            java.io.DataOutputStream(Files.newOutputStream(segmentEpochs).buffered()).use { clock ->
+                                posMerge.append(segmentPos, onEpoch = clock::writeLong) {
+                                    segmentStarts += Math.addExact(posMerge.epochs, 1L)
+                                }
+                            }
+                            java.io.DataInputStream(Files.newInputStream(segmentEpochs).buffered()).use { clock ->
+                                nmeaMerge.append(segmentNmea, onEpoch = { epoch ->
+                                    val posEpoch = try { clock.readLong() } catch (_: java.io.EOFException) {
+                                        error("RTKLIB returned more NMEA than POS epochs.")
+                                    }
+                                    // NMEA rounds to 0.01 s, POS to 0.001 s.
+                                    check(epoch - posEpoch in -5L..5L) { "RTKLIB POS and NMEA epochs do not correspond." }
+                                })
+                                check(clock.read() < 0) { "RTKLIB returned more POS than NMEA epochs." }
+                            }
+                        } else {
+                            posMerge?.let { merger ->
+                                merger.append(segmentPos) { segmentStarts += Math.addExact(merger.epochs, 1L) }
+                            }
+                            nmeaMerge?.append(segmentNmea)
                         }
-                        nmeaMerge?.append(segmentNmea)
                         if (posMerge?.epochs == priorPos && nmeaMerge?.epochs == priorNmea) {
                             gaps += RtklibSegmentGap(span.generation, "No additional solution epochs")
                         } else {

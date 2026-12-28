@@ -67,15 +67,13 @@ class SegmentedReplayTest {
 
     @Test
     fun mergesDatedGroupsAcrossMidnightAndKeepsFirstOwnerOfSharedEpoch() {
-        fun group(clock: String, date: String, marker: String) =
-            "\$GNRMC,$clock,A,,,,,,,$date,,,A*00\n\$GNGGA,$clock,$marker*00\n"
-        val early = group("235959.95", "271226", "a")
-        val midnight = group("000000.00", "281226", "a")
-        val next = group("000000.05", "281226", "b")
+        val early = group("235959.95", "271226", 300)
+        val midnight = group("000000.00", "281226", 300)
+        val next = group("000000.05", "281226", 400)
         val first = folder.newFile().toPath()
         val second = folder.newFile().toPath()
         Files.write(first, (early + midnight).toByteArray())
-        Files.write(second, (group("000000.00", "281226", "b") + next).toByteArray())
+        Files.write(second, (group("000000.00", "281226", 400) + next).toByteArray())
         val out = StringWriter()
         val merger = SegmentedReplay.Merger(out, nmea = true)
         merger.append(first)
@@ -133,11 +131,12 @@ class SegmentedReplayTest {
         Files.write(output, "previous pos".toByteArray())
         val invoked = mutableListOf<Long>()
         val posHeader = "%  GPST latitude longitude height Q ns\n"
-        val a = "2026/12/27 23:59:59.950 49.0 15.0 300.0 1 11\n"
-        val restored = "2026/12/28 00:00:00.050 49.0 15.0 300.0 2 10\n"
-        val aNmea = "\$GNRMC,235959.95,A,,,,,,,271226,,,A*00\n\$GNGGA,235959.95,A*00\n"
-        val restoredNmea = "\$GNRMC,000000.05,A,,,,,,,281226,,,A*00\n\$GNGGA,000000.05,A*00\n"
-        fun run(failLast: Boolean, path: Path = directory, format: RtklibFileFormat = RtklibFileFormat.POS_ONLY): RtklibPostprocessResult =
+        val a = "2026/12/28 00:00:17.949 49.0 15.0 300.0 1 11 0 0 0 0 0 0 0 5\n"
+        val restored = "2026/12/28 00:00:18.050 49.0 15.0 300.0 2 10 0 0 0 0 0 0 0 5\n"
+        val aNmea = group("235959.95", "271226", 300)
+        val restoredNmea = group("000000.05", "281226", 300)
+        fun run(failLast: Boolean, path: Path = directory, format: RtklibFileFormat = RtklibFileFormat.POS_ONLY,
+            corrupt: String? = null): RtklibPostprocessResult =
             RtklibSessionPostprocessor.postprocessFilesystemSession(path, RtklibPostprocessMode.FORWARD_BACKWARD,
                 object : RtklibPostprocessBackend {
                     override fun postprocess(request: RtklibPostprocessRequest): RtklibPostprocessResult {
@@ -147,8 +146,17 @@ class SegmentedReplayTest {
                         assertArrayEquals(measurements[(id - 1).toInt()] + navigation, Files.readAllBytes(request.receiverRxRaw))
                         if (id == 3L) return RtklibPostprocessResult.failed("No paired base observations").copy(insufficientData = true)
                         if (failLast && id == 4L) return RtklibPostprocessResult.failed("Segment solver fault")
-                        if (request.writePos) Files.write(request.outputPos, (posHeader + if (id == 1L) a else restored).toByteArray())
-                        if (request.writeNmea) Files.write(request.outputNmea, (if (id == 1L) aNmea else restoredNmea).toByteArray())
+                        if (request.writePos) Files.write(request.outputPos, (posHeader + when {
+                            id == 1L -> a
+                            corrupt == "truncated-pos" -> restored.take(23) + "\n"
+                            else -> restored
+                        }).toByteArray())
+                        if (request.writeNmea) Files.write(request.outputNmea, (when {
+                            id == 1L -> aNmea
+                            corrupt == "epoch-mismatch" -> group("000000.15", "281226", 300)
+                            corrupt == "missing-gga" -> restoredNmea.lineSequence().first() + "\n"
+                            else -> restoredNmea
+                        }).toByteArray())
                         return RtklibPostprocessResult.success()
                     }
                 }, format)
@@ -156,6 +164,14 @@ class SegmentedReplayTest {
         assertFalse(run(failLast = true).success)
         assertEquals(listOf(1L, 3L, 4L), invoked)
         assertEquals("previous pos", String(Files.readAllBytes(output)))
+        for (defect in listOf("truncated-pos", "epoch-mismatch", "missing-gga")) {
+            invoked.clear()
+            val failure = run(failLast = false, format = RtklibFileFormat.BOTH, corrupt = defect)
+            assertFalse(defect, failure.success)
+            assertEquals(listOf(1L, 3L, 4L), invoked)
+            assertEquals("previous pos", output.toFile().readText())
+            assertEquals("previous nmea", nmea.toFile().readText())
+        }
         invoked.clear()
         val done = run(failLast = false)
         assertTrue(done.message, done.success)
@@ -185,6 +201,15 @@ class SegmentedReplayTest {
         assertTrue(invoked.isEmpty())
         assertEquals(posHeader + a + restored, reopened.resolve(output.fileName).toFile().readText())
         assertEquals(aNmea + restoredNmea, reopened.resolve(nmea.fileName).toFile().readText())
+    }
+
+    private fun group(clock: String, date: String, altitude: Int): String {
+        fun sentence(body: String): String {
+            val crc = body.fold(0) { checksum, ch -> checksum xor ch.code }
+            return "\$$body*${"%02X".format(crc)}\n"
+        }
+        return sentence("GNRMC,$clock,A,4900.0000000,N,01500.0000000,E,0.0,0.0,$date,0.0,E,R,V") +
+            sentence("GNGGA,$clock,4900.0000000,N,01500.0000000,E,4,11,1.0,$altitude,M,0.0,M,0.0,0007")
     }
 
     private fun referenceFrame(east: Int): ByteArray {

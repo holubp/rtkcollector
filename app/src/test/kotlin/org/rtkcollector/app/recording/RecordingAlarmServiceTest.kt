@@ -1059,7 +1059,9 @@ class RecordingAlarmServiceTest {
                 profileBaud = 230400, serialBaud = 230400, initCommands = listOf("UNLOG COM1"),
                 baudSwitchCommands = emptyList(), modeCommands = emptyList(), shutdownCommands = emptyList()))
         fun state() = field("state").get(service) as RecordingServiceState
-        val payload = byteArrayOf(11, 12, 13)
+        val payload = byteArrayOf(0xd3.toByte(), 0, 2, 0x43, 0x20, 0, 0, 0)
+        val crc = org.rtkcollector.core.correction.Rtcm3Extractor.crc24q(payload, payload.size - 3)
+        repeat(3) { payload[payload.size - 3 + it] = (crc shr (16 - 8 * it)).toByte() }
         fun await(label: String, condition: () -> Boolean) {
             val expires = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
             while (!condition() && System.nanoTime() < expires) Thread.sleep(10)
@@ -1068,10 +1070,13 @@ class RecordingAlarmServiceTest {
         try {
             startWithUsb(service, snapshot)
             assertTrue(io.entered.await(5, TimeUnit.SECONDS))
+            // A configured uploader object can already exist during initialization.
+            field("casterUploadController").set(service, org.rtkcollector.core.correction.NtripCasterUploadController())
             io.incoming.add(payload)
             await("raw RX waited for the initial TX audit") {
                 io.streams["receiver-rx.raw"]?.toByteArray()?.contentEquals(payload) == true
             }
+            await("startup RTCM was not classified locally") { state().rtcmFrames > 0 }
             assertEquals(RecordingLifecycleState.STARTING, state().lifecycle)
             service.onStartCommand(confirmedStopForTest(service), 0, 3)
             await("raw close failure hidden by pending startup") { state().errorSeverity == RecordingErrorSeverity.FATAL }
@@ -1081,6 +1086,8 @@ class RecordingAlarmServiceTest {
             io.release.countDown()
             awaitStop(service)
             assertArrayEquals(payload, io.streams.getValue("receiver-rx.raw").toByteArray())
+            assertArrayEquals(payload, io.streams.getValue("rtcm-extracted.rtcm3").toByteArray())
+            assertEquals(0, io.streams["base-caster-upload.rtcm3"]?.size() ?: 0)
             assertEquals(0, io.serialTx.size())
         } finally {
             io.release.countDown(); controller.destroy(); awaitStop(service)

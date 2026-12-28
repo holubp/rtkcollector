@@ -5354,6 +5354,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val frequencyTracker = Um980MessageFrequencyTracker()
         val ubloxFrequencyTracker = UbloxMessageFrequencyTracker()
         var rtcmExtractor = Rtcm3Extractor(validateCrc = true)
+        var rtcmReadOrigin: Any? = null
         return AdvisoryFanout(
             eventSink = eventSink,
             discardPartialFrames = {
@@ -5623,10 +5624,19 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     }
                 },
                 AdvisoryConsumer("rtcm3-extractor") { bytes ->
+                    val origin = mockRead.context.origin
+                    if (rtcmReadOrigin !== origin) {
+                        rtcmReadOrigin = origin
+                        rtcmExtractor = Rtcm3Extractor(validateCrc = true)
+                    }
+                    val uploader = casterUploadController
+                    fun ownsUpload() = uploader != null && uploader === casterUploadController && running.get() &&
+                        origin != null && origin === receiverRead && !usbRecoveryNeeded.get() &&
+                        state.lifecycle == RecordingLifecycleState.RECORDING
                     rtcmExtractor.accept(bytes).forEach { frame ->
                         val baseUploadQueued = routeBaseCasterUploadFrame(
                             frame = frame,
-                            uploaderActive = casterUploadController != null,
+                            uploaderActive = ownsUpload(),
                             appendDroppedEvent = { invalid ->
                                 diagnostics.record("base-caster-upload-frame-dropped", "Invalid RTCM frame withheld.",
                                     critical = true,
@@ -5636,7 +5646,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                             },
                             enqueueAuditedUpload = { frameBytes, messageType ->
                                 solutions.offerBytes(SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3, frameBytes) { audited ->
-                                    casterUploadController?.offer(audited, messageType)
+                                    if (ownsUpload()) uploader?.offer(audited, messageType)
                                 }.also { queued ->
                                     if (!queued) diagnostics.record("base-caster-upload-audit-overflow",
                                         "RTCM frame withheld because its upload audit could not accept it.", "DEGRADED")

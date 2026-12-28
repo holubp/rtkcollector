@@ -194,6 +194,41 @@ class ActiveSelectionsStoreTest {
     }
 
     @Test
+    fun failedStationCacheRenamePreservesAskEveryTimeAnswerAndRevision() {
+        assertTrue(context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE).edit().clear().commit())
+        val store = ProfileStores(context)
+        val set = RecordingSettingsSet.builtInRoverNtrip().copy(id = "cache-failure-set", isProtected = false,
+            optionPolicies = SettingsSetOptionPolicies.defaults().withPolicy(ActiveSetupOptionKey.NTRIP_MOUNTPOINT,
+                SettingsSetOptionPolicy.ASK_EVERY_TIME))
+        val caster = NtripCasterProfile("rename-failure-caster", "Failed cache test", host = "example.invalid")
+        val mountpoint = NtripMountpointProfile("cache-draft", "Pending", caster.id, "BASE")
+        store.saveSettingsSets(store.settingsSets() + set)
+        store.saveNtripCasterProfiles(store.ntripCasterProfiles() + caster)
+        store.saveNtripMountpointProfiles(store.ntripMountpointProfiles() + mountpoint)
+        val next = store.activeSelections(set).choose(set, ActiveSetupOptionKey.NTRIP_MOUNTPOINT,
+            SelectionChoice.profile(mountpoint.id))
+        val selectionRevision = store.saveActiveSelections(next)
+        val key = requireNotNull(store.casterRevision(caster.id))
+        val path = java.nio.file.Files.createTempDirectory("blocked-station-cache")
+        val cache = StationCache(path) { expected, action -> store.ifCurrentCaster(expected, action) == true }
+        try {
+            assertTrue(cache.replaceIfCurrent(key, emptyList(), 100L))
+            val target = path.toFile().listFiles().orEmpty().single()
+            assertTrue(target.delete())
+            assertTrue(target.mkdir())
+            val unchanged = target.resolve("existing").apply { writeText("keep") }
+            assertFalse(cache.replaceIfCurrent(key, emptyList(), 200L))
+            assertEquals("keep", unchanged.readText())
+            assertEquals(null, cache.read(key))
+            assertEquals(key, store.casterRevision(caster.id))
+            assertEquals(selectionRevision, store.selectionRevision(set.id))
+            assertEquals(next, store.activeSelections(set))
+        } finally {
+            path.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun liveMountpointOrderUsesTheRecordingCasterAndCannotOutliveThatScope() {
         assertTrue(context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE).edit().clear().commit())
         val store = ProfileStores(context)

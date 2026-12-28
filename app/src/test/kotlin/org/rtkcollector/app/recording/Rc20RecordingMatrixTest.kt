@@ -39,6 +39,7 @@ import org.rtkcollector.app.profile.M8tDefaults
 import org.rtkcollector.app.profile.OrderViewScope
 import org.rtkcollector.app.profile.ProfileReference
 import org.rtkcollector.app.profile.RecordingSettingsSet
+import org.rtkcollector.app.profile.StationCache
 import org.rtkcollector.app.profile.StationKey
 import org.rtkcollector.app.profile.SelectionChoice
 import org.rtkcollector.app.mocklocation.MockRoverEpochsTest
@@ -576,6 +577,18 @@ class Rc20RecordingMatrixTest {
                             Thread(save, "pending-order-sync").apply { isDaemon = true; start() }
                             try {
                                 assertTrue(stagedOrder.await(5, TimeUnit.SECONDS))
+                                // Exercise a failed cache rename through the real caster authority while B is pending.
+                                val cacheDir = java.nio.file.Files.createTempDirectory("pending-switch-cache")
+                                try {
+                                    val cache = StationCache(cacheDir) { key, action -> store.ifCurrentCaster(key, action) == true }
+                                    val casterRevision = requireNotNull(store.casterRevision(casterB.id))
+                                    assertTrue(cache.replaceIfCurrent(casterRevision, emptyList(), 100L))
+                                    val blockedTarget = cacheDir.toFile().listFiles().orEmpty().single()
+                                    assertTrue(blockedTarget.delete())
+                                    assertTrue(blockedTarget.mkdir())
+                                    blockedTarget.resolve("occupied").writeText("keep")
+                                    assertFalse(cache.replaceIfCurrent(casterRevision, emptyList(), 200L))
+                                } finally { cacheDir.toFile().deleteRecursively() }
                                 assertEquals(priorChoice, store.activeSelections(liveSet))
                                 assertEquals(request.selectionRevision, store.selectionRevision(liveSet.id))
                                 assertNull(RecordingSetupBridge.result(request.requestId))

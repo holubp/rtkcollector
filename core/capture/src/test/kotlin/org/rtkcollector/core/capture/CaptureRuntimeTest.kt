@@ -13,6 +13,40 @@ import java.util.concurrent.atomic.AtomicReference
 
 class CaptureRuntimeTest {
     @Test
+    fun `replacement RX is retained while its initialization audit is blocked`() {
+        val first = byteArrayOf(1, 2, 3)
+        val second = byteArrayOf(4, 5)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val failure = AtomicReference<Throwable>()
+        val serial = FakeSerialTransport(reads = queueOf(first, second))
+        val recorder = MemoryRecorder()
+        val admitted = mutableListOf<RxAdmission>()
+        val runtime = CaptureRuntime(serial, recorder, MemoryEvents(),
+            rxAdmission = RoverAdmission(), physicalReadGeneration = 3,
+            admittedAdvisoryFanout = { _, span, _, _ -> admitted.add(span) },
+            appendTxAudit = { entered.countDown(); check(release.await(5, TimeUnit.SECONDS)) })
+        runtime.open()
+        val writer = Thread {
+            runCatching { runtime.sendToReceiver(byteArrayOf(9)) }.onFailure(failure::set)
+        }.apply { isDaemon = true; start() }
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            assertEquals(first.size, runtime.readProvisionalOnce(64))
+            assertArrayEquals(first, recorder.receiverBytes())
+            assertTrue(admitted.isEmpty())
+        } finally {
+            release.countDown()
+            writer.join(5_000)
+        }
+        failure.get()?.let { throw it }
+        assertFalse(writer.isAlive)
+        assertEquals(second.size, runtime.readOnce(64))
+        assertEquals(first.size.toLong(), admitted.single().rxStart)
+        assertArrayEquals(first + second, recorder.receiverBytes())
+    }
+
+    @Test
     fun `retired transmit owner keeps the attempt audit but does not touch the wire`() {
         val serial = FakeSerialTransport()
         val attempted = ByteArray(3) { (it + 1).toByte() }

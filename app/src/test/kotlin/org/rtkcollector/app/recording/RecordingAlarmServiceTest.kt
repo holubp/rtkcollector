@@ -801,6 +801,7 @@ class RecordingAlarmServiceTest {
             val first = java.util.concurrent.atomic.AtomicBoolean(true)
             val interrupted = java.util.concurrent.atomic.AtomicBoolean()
             val closes = java.util.concurrent.atomic.AtomicInteger()
+            val rawClosed = CountDownLatch(1)
             val failure = java.util.concurrent.atomic.AtomicReference<Throwable>()
             fun block() {
                 if (!first.getAndSet(false)) return
@@ -823,6 +824,10 @@ class RecordingAlarmServiceTest {
                 override fun closeNonEventStreams(): org.rtkcollector.core.session.SessionWriterCloseReport {
                     assertFalse("writer still in flight", inWriter.get()); closes.incrementAndGet()
                     return delegate.closeNonEventStreams()
+                }
+                override fun closeRaw(): org.rtkcollector.core.session.SessionWriterCloseReport {
+                    if (phase != "correction-append") assertFalse("raw still in use", inWriter.get())
+                    return delegate.closeRaw().also { rawClosed.countDown() }
                 }
             }
             val recorder = RecordingForegroundService.SessionRawRecorder(
@@ -877,6 +882,10 @@ class RecordingAlarmServiceTest {
                 service.onStartCommand(confirmedStopForTest(service), 0, 1)
                 Thread.sleep(100)
                 assertEquals(0, closes.get()); assertTrue(inWriter.get()); assertFalse(interrupted.get())
+                if (phase == "correction-append") {
+                    assertTrue("raw close depends on stalled corrections", rawClosed.await(5, TimeUnit.SECONDS))
+                    assertEquals(0, closes.get())
+                } else assertEquals(1L, rawClosed.count)
                 release.countDown(); awaitStop(service); worker?.join(5_000)
                 assertNull(failure.get()); assertFalse(interrupted.get()); assertEquals(1, closes.get())
                 val artifact = if (phase == "correction-append") "correction-input.raw" else "receiver-rx.raw"

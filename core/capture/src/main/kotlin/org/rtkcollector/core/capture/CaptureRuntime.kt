@@ -35,10 +35,13 @@ class CaptureRuntime(
     /** Use the caller's pre-read stamp when it also attributes health events to this read. */
     fun readOnce(maxBytes: Int, stamp: Long): Int = readReceiverBytesOnce(maxBytes, stamp).size
 
+    /** Retain bytes while the new connection is not yet eligible for live outputs. */
+    fun readProvisionalOnce(maxBytes: Int): Int = readReceiverBytesOnce(maxBytes, 0L, publishAdvisory = false).size
+
     fun readReceiverBytesOnce(maxBytes: Int): ByteArray =
         readReceiverBytesOnce(maxBytes, if (stampedAdvisoryFanout != null || rxAdmission != null) advisoryReadStamp() else 0L)
 
-    private fun readReceiverBytesOnce(maxBytes: Int, stamp: Long): ByteArray {
+    private fun readReceiverBytesOnce(maxBytes: Int, stamp: Long, publishAdvisory: Boolean = true): ByteArray {
         require(maxBytes > 0) { "maxBytes must be positive" }
         val bytes = transport.readAvailable(maxBytes)
         if (bytes.isEmpty()) {
@@ -48,6 +51,7 @@ class CaptureRuntime(
         val admission = rxAdmission?.admit(bytes.size, physicalReadGeneration ?: stamp)
         val receivedMillis = if (stampedAdvisoryFanout != null || admittedAdvisoryFanout != null) elapsedMillis() else 0L
         if (recordObservations) recorder.appendReceiverBytes(bytes)
+        if (!publishAdvisory) return bytes
         runAdvisory("advisory-fanout-error") {
             when {
                 admittedAdvisoryFanout != null ->

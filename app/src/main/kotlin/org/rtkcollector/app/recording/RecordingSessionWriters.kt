@@ -52,6 +52,7 @@ internal interface RecordingSessionWriters : Closeable {
     fun flush()
     fun finish(): SessionWriterCloseReport = SessionWriterCloseReport()
     fun flushRaw()
+    fun closeRaw(): SessionWriterCloseReport
     fun claimSolutionStreams(files: Set<SessionArtifactFile>)
     fun prepareSolution(file: SessionArtifactFile) = Unit
     fun flushSolution(file: SessionArtifactFile)
@@ -174,6 +175,7 @@ internal class PathRecordingSessionWriters private constructor(
     }
     override fun flush() = delegate.flush()
     override fun flushRaw() = delegate.flushReceiverRx()
+    override fun closeRaw() = delegate.closeReceiverRx()
     override fun claimSolutionStreams(files: Set<SessionArtifactFile>) = delegate.claimSolutionStreams(files)
     override fun flushSolution(file: SessionArtifactFile) = delegate.flushSolution(file)
     override fun prepareSolution(file: SessionArtifactFile) = delegate.prepareSolution(file)
@@ -239,6 +241,8 @@ internal class SafRecordingSessionWriters(
     private val totalBytes = AtomicLong(0)
     private var finalCloseReport: SessionWriterCloseReport? = null
     private var eventCloseReport: SessionWriterCloseReport? = null
+    @Volatile private var rawCloseReport: SessionWriterCloseReport? = null
+    private val rawCloseLock = Any()
     private val solutionStreams = mapOf(
         SessionArtifactFile.RECEIVER_SOLUTION_NMEA to receiverSolutionNmea,
         SessionArtifactFile.RECEIVER_SOLUTION_JSONL to receiverSolution,
@@ -384,7 +388,14 @@ internal class SafRecordingSessionWriters(
     }
 
     override fun flushRaw() {
-        receiverRx.flush()
+        if (rawCloseReport == null) receiverRx.flush()
+    }
+
+    override fun closeRaw(): SessionWriterCloseReport = synchronized(rawCloseLock) {
+        rawCloseReport ?: SessionWriterCloseReport(buildList {
+            closeStream(receiverRx, SessionArtifactFile.RECEIVER_RX_RAW, SessionWriterIssueCategory.RAW_RX,
+                SessionWriterIssueSeverity.FATAL, this)
+        }).also { rawCloseReport = it }
     }
 
     @Synchronized
@@ -395,14 +406,7 @@ internal class SafRecordingSessionWriters(
     @Synchronized
     override fun closeNonEventStreams(): SessionWriterCloseReport {
         finalCloseReport?.let { return it }
-        val issues = mutableListOf<SessionWriterIssue>()
-        closeStream(
-            stream = receiverRx,
-            artifact = SessionArtifactFile.RECEIVER_RX_RAW,
-            category = SessionWriterIssueCategory.RAW_RX,
-            severity = SessionWriterIssueSeverity.FATAL,
-            issues = issues,
-        )
+        val issues = closeRaw().issues.toMutableList()
         closeStream(
             stream = txToReceiver,
             artifact = SessionArtifactFile.TX_TO_RECEIVER_RAW,

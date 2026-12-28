@@ -30,6 +30,8 @@ class SessionWriters private constructor(
 ) : Closeable {
     private var finalCloseReport: SessionWriterCloseReport? = null
     private var eventCloseReport: SessionWriterCloseReport? = null
+    @Volatile private var rawCloseReport: SessionWriterCloseReport? = null
+    private val rawCloseLock = Any()
 
     fun writeSessionJson(json: String) {
         writeAtomicText(
@@ -154,7 +156,13 @@ class SessionWriters private constructor(
     }
 
     fun flushReceiverRx() {
-        receiverRx.flush()
+        if (rawCloseReport == null) receiverRx.flush()
+    }
+
+    fun closeReceiverRx(): SessionWriterCloseReport = synchronized(rawCloseLock) {
+        rawCloseReport ?: SessionWriterCloseReport(buildList {
+            finaliseStream(writerTargets().first { it.artifact == SessionArtifactFile.RECEIVER_RX_RAW }, this)
+        }).also { rawCloseReport = it }
     }
 
     @Synchronized
@@ -165,9 +173,10 @@ class SessionWriters private constructor(
     @Synchronized
     fun closeNonEventStreams(): SessionWriterCloseReport {
         finalCloseReport?.let { return it }
-        val issues = mutableListOf<SessionWriterIssue>()
+        val issues = closeReceiverRx().issues.toMutableList()
         writerTargets().filter {
-            it.artifact != SessionArtifactFile.EVENTS_JSONL && !solutionOwnership.owns(it.artifact)
+            it.artifact != SessionArtifactFile.EVENTS_JSONL && it.artifact != SessionArtifactFile.RECEIVER_RX_RAW &&
+                !solutionOwnership.owns(it.artifact)
         }.forEach { target ->
             finaliseStream(target, issues)
         }

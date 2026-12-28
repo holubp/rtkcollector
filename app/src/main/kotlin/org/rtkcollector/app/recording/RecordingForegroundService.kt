@@ -363,6 +363,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     @Volatile private var runtime: CaptureRuntime? = null
     @Volatile private var transport: AndroidUsbSerialTransport? = null
     @Volatile private var reconnectTransport: AndroidUsbSerialTransport? = null
+    @Volatile private var provisionalUsbRx: CaptureRuntime? = null
+    private val usbReconnectLock = Any()
+    @Volatile private var usbReconnectThread: Thread? = null
     private var writers: RecordingSessionWriters? = null
     @Volatile private var liveSolutionWriters: LiveSolutionWriters? = null
     @Volatile private var solutionRecordingHealth: SolutionRecordingHealth? = null
@@ -550,6 +553,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             usbConsent.detached(device.deviceId)
             if (running.get() && usbIdentity.matches(device.deviceId)) {
                 usbReadFence.detached {
+                    provisionalUsbRx = null
                     invalidateReceiverRead()
                     usbRecoveryNeeded.set(true)
                     alarmReceiverLost.set(true)
@@ -1725,12 +1729,18 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         while (running.get()) {
             if (usbRecoveryNeeded.get()) {
                 try {
-                    synchronized(runtimeLock) { recorder.flushRawIfDue(SystemClock.elapsedRealtime()) }
+                    synchronized(runtimeLock) {
+                        provisionalUsbRx?.readProvisionalOnce(READ_BUFFER_BYTES)
+                        recorder.flushRawIfDue(SystemClock.elapsedRealtime())
+                    }
                 } catch (failure: Throwable) {
                     if (!stopForFatalRawStorageFailure(failure)) handleCaptureReadOrRawFlushFailure(failure, recorder)
                     continue
                 }
-                if (!tryReconnectUsb(recorder) && running.get()) sessionCancellation.awaitDelay(1_000)
+                if (provisionalUsbRx == null && running.get() && usbRecoveryNeeded.get()) {
+                    tryReconnectUsb(recorder)
+                    sessionCancellation.awaitDelay(50)
+                }
                 continue
             }
             val readRevision = usbReadFence.beforeRead()
@@ -1738,12 +1748,15 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             var observedTag = 0L
             val bytesRead = try {
                 synchronized(runtimeLock) {
+                    if (usbRecoveryNeeded.get()) return@synchronized 0
                     observedRead = receiverRead
                     observedTag = observedRead?.readTag() ?: 0L
                     runtime?.readOnce(READ_BUFFER_BYTES, observedTag) ?: 0
                 }
             } catch (failure: Throwable) {
-                handleCaptureReadOrRawFlushFailure(failure, recorder)
+                if (failure is RawRecordingStorageException || observedRead === receiverRead && !usbRecoveryNeeded.get()) {
+                    handleCaptureReadOrRawFlushFailure(failure, recorder)
+                }
                 continue
             }
             val nowMillis = SystemClock.elapsedRealtime()
@@ -1757,7 +1770,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
             if (!running.get()) return
             runCatching {
-                val receiverHealthEvents = recordingHealthMonitor.recordReceiverRead(bytesRead, nowMillis)
+                var receiverHealthEvents = emptyList<RecordingHealthEvent>()
                 var receiverProtocolHealthEvents = emptyList<RecordingHealthEvent>()
                 val correctionHealthEvents = recordingHealthMonitor.checkCorrections(
                     nowMillis = nowMillis,
@@ -1770,7 +1783,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     } || receiverProtocolHealthEvents.any {
                         it is RecordingHealthEvent.ReceiverProtocolStalled && recordingHealthMonitor.isCurrent(it)
                     }
-                val published = usbReadFence.publish(readRevision, { !usbRecoveryNeeded.get() }) {
+                val published = usbReadFence.publish(readRevision, {
+                    observedRead != null && observedRead === receiverRead && !usbRecoveryNeeded.get()
+                }) {
+                    receiverHealthEvents = recordingHealthMonitor.recordReceiverRead(bytesRead, nowMillis)
                     receiverProtocolHealthEvents = recordingHealthMonitor.checkReceiverProtocol(
                         nowMillis = observedRead?.processedThroughMillis ?: 0L,
                         protocolFramesExpected = shouldExpectReceiverProtocolFrames(),
@@ -1873,6 +1889,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun markUsbReadLoss() {
         usbReadFence.detached {
+            provisionalUsbRx = null
             invalidateReceiverRead()
             alarmReceiverLost.set(true)
             usbRecoveryNeeded.set(true)
@@ -1934,7 +1951,32 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         runCatching { broadcastState() }
     }
 
-    private fun tryReconnectUsb(recorder: SessionRawRecorder): Boolean {
+    private fun tryReconnectUsb(recorder: SessionRawRecorder): Boolean = synchronized(usbReconnectLock) {
+        if (!running.get() || usbReconnectThread != null) return@synchronized false
+        val lease = usbIdentity.current() ?: return@synchronized false
+        if (!usbIdentity.claimAttempt(lease, SystemClock.elapsedRealtime())) return@synchronized false
+        val worker = Thread({
+            try {
+                reopenUsb(recorder, lease)
+            } finally {
+                usbIdentity.finishAttempt(lease, SystemClock.elapsedRealtime())
+                synchronized(usbReconnectLock) {
+                    if (usbReconnectThread === Thread.currentThread()) usbReconnectThread = null
+                }
+            }
+        }, "rtkcollector-usb-reconnect").apply { isDaemon = true }
+        usbReconnectThread = worker
+        try {
+            worker.start()
+            true
+        } catch (failure: Throwable) {
+            usbReconnectThread = null
+            usbIdentity.finishAttempt(lease, SystemClock.elapsedRealtime())
+            throw failure
+        }
+    }
+
+    private fun reopenUsb(recorder: SessionRawRecorder, lease: UsbConnectionLease): Boolean {
         return runUsbReconnectAttempt(running::get, { error ->
             if (!stopForFatalRawStorageFailure(error) && running.get()) {
                 recordSessionEvent("usb-reconnect-failed", error.message ?: error.javaClass.simpleName)
@@ -1942,9 +1984,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     { "USB reconnect failed: ${error.message ?: error.javaClass.simpleName}" })
             }
         }, attempt@{
-            val lease = usbIdentity.current() ?: return@attempt false
-            if (!usbIdentity.claimAttempt(lease, SystemClock.elapsedRealtime())) return@attempt false
-            try {
             val vid = activeUsbVid ?: return@attempt false
             val pid = activeUsbPid ?: return@attempt false
             val eventSink = activeEventSink ?: return@attempt false
@@ -1986,6 +2025,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         // A pending stall may have recovered on the old port while
                         // checking access. Fence it before actually replacing it.
                         invalidateReceiverRead()
+                        usbRecoveryNeeded.set(true)
                         resumedRead = ReceiverAdvisoryRead(mockSession?.newReadStamp(), physicalReadGenerations.incrementAndGet())
                     }) { "USB changed before reopening." }
                     transport?.close()
@@ -2010,10 +2050,21 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                             },
                             elapsedMillis = SystemClock::elapsedRealtime,
                             appendTxAudit = { recorder.appendReconnectedTx(readStamp.physicalGeneration, it) })
-                        val current = { running.get() && usbIdentity.isCurrent(lease) && reconnectTransport === usbTransport }
+                        val current = {
+                            running.get() && usbIdentity.isCurrent(lease) && reconnectTransport === usbTransport &&
+                                usbReadFence.beforeRead() == reconnectRevision
+                        }
                         captureRuntime.open()
-                        check(current()) { "Recording stopped during USB reconnect." }
-                        executeBaudTransition(plan, captureRuntime, usbTransport, current)
+                        check(usbReadFence.publish(reconnectRevision, current) {
+                            provisionalUsbRx = captureRuntime
+                        }) { "Recording stopped during USB reconnect." }
+                        executeBaudTransition(plan, captureRuntime, usbTransport, current,
+                            drainTransition = {
+                                // The capture worker alone drains RX while initialization owns TX.
+                                if (!sessionCancellation.awaitDelay(PROFILE_DRAIN_MILLIS) || !current()) {
+                                    throw ReceiverOperationCancelledException()
+                                }
+                            })
                         check(current()) { "Recording stopped during USB reconnect." }
                         usbReadFence.publish(reconnectRevision, running::get) {
                             promoted = usbIdentity.promote(lease, device.deviceId) {
@@ -2022,6 +2073,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                 runtime = captureRuntime
                                 readStamp.promote()
                                 receiverRead = readStamp
+                                provisionalUsbRx = null
                                 val reopenedAt = SystemClock.elapsedRealtime()
                                 recordingHealthMonitor.receiverReopened(reopenedAt)
                                 receiverAlarmRecovery.reopened(plan.steps.any { it is Um980BaudStep.SendCommands },
@@ -2031,6 +2083,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         }
                         check(promoted) { "Recording stopped during USB promotion." }
                     } finally {
+                        usbReadFence.publish(reconnectRevision) { provisionalUsbRx = null }
                         if (!promoted) usbTransport.close()
                         if (reconnectTransport === usbTransport) reconnectTransport = null
                     }
@@ -2043,7 +2096,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             usbRecoveryStatus("awaiting-rx", "Receiver reopened; waiting for receiver bytes.")
             broadcastState()
             true
-            } finally { usbIdentity.finishAttempt(lease, SystemClock.elapsedRealtime()) }
         })
     }
 
@@ -3542,6 +3594,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             writers == null &&
             transport == null &&
             reconnectTransport == null &&
+            usbReconnectThread == null &&
             captureThread == null &&
             persistentWriteThread == null &&
             ntripReconnectThread == null &&
@@ -3587,8 +3640,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 runCatching { broadcastState() }
             }
         }
-        // Drain prior NTRIP admission off the service callback, after running was fenced false.
-        synchronized(ntripReconnectThreadLock) { synchronized(ntripOperationLock) { Unit } }
         recordSessionEvent("shutdown-started", "Stopping recording producers.")
         runCatching { broadcastState() }
         var shutdownTx: ShutdownCommandProducer? = null
@@ -3621,11 +3672,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
         }
         if (shutdownStopped) recordSessionEvent("shutdown-commands-finished", "Receiver shutdown command phase finished.")
+        val captureStopped = tryStopCapture(CAPTURE_SHUTDOWN_WAIT_MILLIS)
+        val usbReconnectStopped = tryStopUsbReconnect(CAPTURE_SHUTDOWN_WAIT_MILLIS)
+        // Drain pre-Stop NTRIP admission only after giving the primary RX stream its own close barrier.
+        synchronized(ntripReconnectThreadLock) { synchronized(ntripOperationLock) { Unit } }
         val ntripReconnectStopped = tryStopNtripReconnect(NTRIP_RECONNECT_SHUTDOWN_WAIT_MILLIS)
         val activeNtripController = ntripController
         val ntripStopped = activeNtripController == null ||
             tryStopNtrip(activeNtripController, NTRIP_SHUTDOWN_WAIT_MILLIS)
-        val captureStopped = tryStopCapture(CAPTURE_SHUTDOWN_WAIT_MILLIS)
         val persistentWriteStopped = tryStopPersistentWrite(PERSISTENT_WRITE_SHUTDOWN_WAIT_MILLIS)
         val activeRtklibWorker = rtklibWorker
         val rtklibStopped = activeRtklibWorker == null ||
@@ -3641,6 +3695,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             !ntripReconnectStopped ||
             !ntripStopped ||
             !captureStopped ||
+            !usbReconnectStopped ||
             !persistentWriteStopped ||
             !rtklibStopped ||
             !casterUploadStopped ||
@@ -3651,6 +3706,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 if (!ntripReconnectStopped) add("NTRIP reconnect coordinator")
                 if (!ntripStopped) add("NTRIP correction intake")
                 if (!captureStopped) add("USB capture")
+                if (!usbReconnectStopped) add("USB reinitialization")
                 if (!persistentWriteStopped) add("persistent receiver configuration")
                 if (!rtklibStopped) add("RTKLIB processing")
                 if (!casterUploadStopped) add("caster upload")
@@ -3678,6 +3734,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     var reconnectCoordinatorStopped = ntripReconnectStopped
                     var correctionIntakeStopped = ntripStopped
                     var captureWorkerStopped = captureStopped
+                    var usbRecoveryWorkerStopped = usbReconnectStopped
                     var persistentStopped = persistentWriteStopped
                     var rtklibWorkerStopped = rtklibStopped
                     var casterStopped = casterUploadStopped
@@ -3687,6 +3744,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         !reconnectCoordinatorStopped ||
                         !correctionIntakeStopped ||
                         !captureWorkerStopped ||
+                        !usbRecoveryWorkerStopped ||
                         !persistentStopped ||
                         !rtklibWorkerStopped ||
                         !casterStopped ||
@@ -3709,6 +3767,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         }
                         if (!captureWorkerStopped) {
                             captureWorkerStopped = tryStopCapture(CAPTURE_SHUTDOWN_RETRY_MILLIS)
+                        }
+                        if (!usbRecoveryWorkerStopped) {
+                            usbRecoveryWorkerStopped = tryStopUsbReconnect(CAPTURE_SHUTDOWN_RETRY_MILLIS)
                         }
                         if (!persistentStopped) {
                             persistentStopped = tryStopPersistentWrite(
@@ -3752,13 +3813,16 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun tryStopCapture(timeoutMillis: Long): Boolean = retireAfterCaptureBarrier(
         retire = { retireUsbConnectionsForStop(timeoutMillis) },
         awaitProducer = await@{
-            val thread = synchronized(captureThreadLock) { captureThread } ?: return@await true
-            if (thread === Thread.currentThread()) return@await false
-            try { thread.join(timeoutMillis) } catch (_: InterruptedException) {
-                Thread.interrupted(); return@await false
+            val thread = synchronized(captureThreadLock) { captureThread }
+            if (thread != null) {
+                if (thread === Thread.currentThread()) return@await false
+                try { thread.join(timeoutMillis) } catch (_: InterruptedException) {
+                    Thread.interrupted(); return@await false
+                }
+                if (thread.isAlive) return@await false
+                synchronized(captureThreadLock) { if (captureThread === thread) captureThread = null }
             }
-            if (thread.isAlive) return@await false
-            synchronized(captureThreadLock) { if (captureThread === thread) captureThread = null }
+            writers?.closeRaw()
             true
         },
     )
@@ -3778,6 +3842,18 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
         return retired
     }
+
+    private fun tryStopUsbReconnect(timeoutMillis: Long): Boolean = retireAfterCaptureBarrier(
+        retire = { retireUsbConnectionsForStop(timeoutMillis) },
+        awaitProducer = await@{
+            val thread = synchronized(usbReconnectLock) { usbReconnectThread } ?: return@await true
+            if (thread === Thread.currentThread()) return@await false
+            try { thread.join(timeoutMillis) } catch (_: InterruptedException) {
+                Thread.interrupted(); return@await false
+            }
+            !thread.isAlive
+        },
+    )
 
     private fun tryStopNtripReconnect(timeoutMillis: Long): Boolean {
         val thread = synchronized(ntripReconnectThreadLock) { ntripReconnectThread } ?: return true
@@ -3864,8 +3940,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val essential = sessionDiagnostics
         essential?.record("shutdown-producers-stopped", "All recording producers have released session writers.",
             correlationId = stopContext.correlationId, critical = true)
-        // Raw flush and transport teardown must not depend on the event writer.
-        synchronized(runtimeLock) { runCatching { runtime?.close() } }
         if (essential != null) {
             if (essentialStopSealed.compareAndSet(false, true)) {
                 casterUploadSnapshot?.let { snapshot ->
@@ -3978,6 +4052,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         ubloxFrequencyDisplay = null
         transport = null
         reconnectTransport = null
+        provisionalUsbRx = null
         writers = null
         advisoryFanout = null
         activeSessionMetadata = null
@@ -4103,6 +4178,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         captureRuntime: CaptureRuntime,
         usbTransport: AndroidUsbSerialTransport,
         current: () -> Boolean = { running.get() && runtime === captureRuntime },
+        drainTransition: () -> Unit = { drainAfterProfile(captureRuntime, current) },
         onStage: (String) -> Unit = {},
     ) {
         receiverTx.forConnection(captureRuntime).run(current) {
@@ -4122,7 +4198,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     }
                     Um980BaudStep.DrainTransitionalRx -> {
                         onStage("rx-drain")
-                        drainAfterProfile(captureRuntime, current)
+                        drainTransition()
                     }
                 }
             }

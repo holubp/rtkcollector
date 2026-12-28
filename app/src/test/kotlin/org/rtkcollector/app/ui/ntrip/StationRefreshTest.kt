@@ -29,8 +29,29 @@ import org.rtkcollector.core.correction.NtripSocket
 import org.rtkcollector.core.correction.NtripSocketConnector
 import org.rtkcollector.core.correction.NtripSourcetableParser
 import org.rtkcollector.core.correction.NtripTransportMode
+import org.rtkcollector.core.correction.SourcetableFailureKind
 
 class StationRefreshTest {
+    @Test
+    fun `failure is typed and retains cache while complete empty replaces it`(@TempDir directory: Path) {
+        val key = CasterRevision("A", 0)
+        val cache = StationCache(directory) { _, replace -> replace() }
+        assertTrue(cache.replaceIfCurrent(key, NtripSourcetableParser.stations(row("old")), 100))
+        var wire = "STR;broken\r\nENDSOURCETABLE\r\n"
+        val refresh = StationRefresh(cache, { owner(it) }, { true }, connector = {
+            object : NtripSocketConnector {
+                override fun connect(policy: NtripEndpointSecurityPolicy): NtripSocket = socket(wire)
+            }
+        })
+        val failed = runRefresh(refresh, key)
+        assertEquals(SourcetableFailureKind.MALFORMED, failed.failureKind)
+        assertEquals(listOf("old"), cache.read(key)?.rows?.map { it.mountpoint })
+        wire = "ENDSOURCETABLE\r\n"
+        val empty = runRefresh(refresh, key)
+        assertNull(empty.failureKind)
+        assertTrue(checkNotNull(cache.read(key)).rows.isEmpty())
+        assertTrue(checkNotNull(empty.table).rows.isEmpty())
+    }
     @Test
     fun `cancelled same revision install never publishes even when cleanup fails`(@TempDir directory: Path) {
         val key = CasterRevision("A", 0)

@@ -32,7 +32,7 @@ class NtripTlsSocketConnectorTest {
                     val firstLine = socket.getInputStream().bufferedReader(Charsets.US_ASCII).readLine()
                     request.complete(firstLine)
                     socket.getOutputStream().write(
-                        "SOURCETABLE 200 OK\r\nSTR;BASE;RTCM 3.2\r\nENDSOURCETABLE\r\n"
+                        "SOURCETABLE 200 OK\r\nSTR;BASE;Loc;RTCM 3.2;;2;GPS;NET;CZE;50;15;0;0;\r\nENDSOURCETABLE\r\n"
                             .toByteArray(Charsets.US_ASCII),
                     )
                 }

@@ -130,7 +130,29 @@ data class NtripSourcetableRequest(
 data class NtripSourcetableResult(
     val mountpoints: List<String>,
     val rawText: String,
-)
+    val stations: List<StationRow> = NtripSourcetableParser.stations(rawText),
+) {
+    override fun toString(): String = "NtripSourcetableResult(redacted)"
+}
+
+enum class SourcetableFailureKind(val userMessage: String) {
+    DNS("Could not resolve the caster address."),
+    TIMEOUT("The sourcetable request timed out."),
+    REFUSED("The caster refused the connection."),
+    TLS("TLS negotiation or verification failed."),
+    AUTHENTICATION("The caster rejected the credentials."),
+    AUTHORIZATION("The caster denied access to the sourcetable."),
+    MALFORMED("The caster returned a malformed sourcetable."),
+    INCOMPLETE("The sourcetable response was incomplete."),
+    CANCELLED("The sourcetable request was cancelled."),
+    STALE_OWNER("The caster changed or its credentials are unavailable."),
+    OTHER("The sourcetable request failed."),
+}
+
+enum class SourcetableFailureStage { CONNECT, READ }
+
+class SourcetableException(val kind: SourcetableFailureKind, val stage: SourcetableFailureStage) :
+    IOException(kind.userMessage)
 
 object NtripSourcetableParser {
     fun stations(sourcetableText: String): List<StationRow> =
@@ -160,41 +182,71 @@ class NtripSourcetableClient(
     }
 
     fun fetch(): NtripSourcetableResult {
+        var stage = SourcetableFailureStage.CONNECT
         try {
             check(!cancelled.get()) { "Sourcetable request cancelled" }
             return connector.connect(request.policy).use { socket ->
                 check(active.compareAndSet(null, socket)) { "Sourcetable request already running" }
                 try {
                     check(!cancelled.get()) { "Sourcetable request cancelled" }
+                    stage = SourcetableFailureStage.READ
                     socket.output.write(request.render().toByteArray(Charsets.US_ASCII))
                     socket.output.flush()
                     val rawText = readTable(BufferedInputStream(BoundedSourcetableInput(socket.input)))
                     check(!cancelled.get()) { "Sourcetable request cancelled" }
-                    NtripSourcetableResult(NtripSourcetableParser.mountpoints(rawText), rawText)
+                    if (rawText.lineSequence().count { it.isTableEnd() } != 1) {
+                        throw SourcetableException(SourcetableFailureKind.MALFORMED, stage)
+                    }
+                    if (rawText.lineSequence().filter { it.isNotBlank() }.any { line ->
+                            !line.isTableEnd() && !line.startsWith("STR;") &&
+                                !line.startsWith("CAS;") && !line.startsWith("NET;")
+                        }) throw SourcetableException(SourcetableFailureKind.MALFORMED, stage)
+                    val lines = rawText.lineSequence().filter { it.startsWith("STR;", ignoreCase = true) }.toList()
+                    if (lines.any { NtripSourcetableParser.stations(it).size != 1 }) {
+                        throw SourcetableException(SourcetableFailureKind.MALFORMED, stage)
+                    }
+                    val stations = NtripSourcetableParser.stations(rawText)
+                    NtripSourcetableResult(stations.map { it.mountpoint }, rawText, stations)
                 } finally {
                     active.compareAndSet(socket, null)
                 }
             }
         } catch (exception: Exception) {
-            throw IOException(
-                if (cancelled.get()) "NTRIP sourcetable request cancelled"
-                else ntripTlsFailureMessage(exception) ?: "NTRIP sourcetable fetch failed or was incomplete",
-                exception,
-            )
+            if (cancelled.get()) throw SourcetableException(SourcetableFailureKind.CANCELLED, stage)
+            if (exception is SourcetableException) throw exception
+            val causes = generateSequence<Throwable>(exception) { it.cause }.take(8).toList()
+            val kind = when {
+                causes.any { it is javax.net.ssl.SSLException || it is java.security.cert.CertificateException } -> SourcetableFailureKind.TLS
+                causes.any { it is java.net.UnknownHostException } -> SourcetableFailureKind.DNS
+                causes.any { it is java.net.SocketTimeoutException } -> SourcetableFailureKind.TIMEOUT
+                causes.any { it is java.net.ConnectException } -> SourcetableFailureKind.REFUSED
+                exception is java.io.EOFException -> SourcetableFailureKind.INCOMPLETE
+                exception is InvalidNtripFraming -> SourcetableFailureKind.MALFORMED
+                else -> SourcetableFailureKind.OTHER
+            }
+            throw SourcetableException(kind, stage)
         }
     }
 
     private fun readTable(input: InputStream): String {
         val status = input.tableLine(MAX_HEADER_BYTES)?.trim()?.split(Regex("[ \\t]+")).orEmpty()
         val classic = status.firstOrNull().equals("SOURCETABLE", ignoreCase = true)
-        check(status.getOrNull(1) == "200" && (classic || status.first() in setOf("HTTP/1.0", "HTTP/1.1"))) {
-            "Caster did not return a successful sourcetable status"
+        if (status.isEmpty()) throw SourcetableException(SourcetableFailureKind.INCOMPLETE, SourcetableFailureStage.READ)
+        if (classic || status.firstOrNull() in setOf("HTTP/1.0", "HTTP/1.1")) {
+            when (status.getOrNull(1)) {
+                "401" -> throw SourcetableException(SourcetableFailureKind.AUTHENTICATION, SourcetableFailureStage.READ)
+                "403" -> throw SourcetableException(SourcetableFailureKind.AUTHORIZATION, SourcetableFailureStage.READ)
+            }
+        }
+        if (status.getOrNull(1) != "200" || !(classic || status.first() in setOf("HTTP/1.0", "HTTP/1.1"))) {
+            throw InvalidNtripFraming("Caster did not return a successful sourcetable status")
         }
         val framing = mutableMapOf<String, String>()
         var headerBytes = status.sumOf(String::length) + status.size + 2
         var firstRow: String? = null
         while (true) {
-            val line = input.tableLine(MAX_HEADER_BYTES - headerBytes) ?: error("Incomplete sourcetable headers")
+            val line = input.tableLine(MAX_HEADER_BYTES - headerBytes)
+                ?: throw java.io.EOFException("Incomplete sourcetable headers")
             if (line.isEmpty()) break
             // Some Rev1 casters place the first table row directly after the status line.
             if (classic && (line.substringBefore(';').uppercase(java.util.Locale.ROOT) in setOf("STR", "CAS", "NET") ||
@@ -203,11 +255,11 @@ class NtripSourcetableClient(
                 break
             }
             val separator = line.indexOf(':')
-            check(separator > 0) { "Invalid sourcetable header" }
+            if (separator <= 0) throw InvalidNtripFraming("Invalid sourcetable header")
             val name = line.substring(0, separator).trim().lowercase(java.util.Locale.ROOT)
             if (name == "content-length" || name == "transfer-encoding") {
-                check(framing.put(name, line.substring(separator + 1).trim()) == null) {
-                    "Duplicate sourcetable framing header"
+                if (framing.put(name, line.substring(separator + 1).trim()) != null) {
+                    throw InvalidNtripFraming("Duplicate sourcetable framing header")
                 }
             }
             headerBytes += line.length + 2
@@ -217,8 +269,8 @@ class NtripSourcetableClient(
         val length = framing["content-length"]
         val body = when {
             transfer != null -> {
-                check(firstRow == null && length == null && transfer.equals("chunked", ignoreCase = true)) {
-                    "Unsupported sourcetable transfer encoding"
+                if (firstRow != null || length != null || !transfer.equals("chunked", ignoreCase = true)) {
+                    throw InvalidNtripFraming("Unsupported sourcetable transfer encoding")
                 }
                 val output = ByteArrayOutputStream()
                 streamNtripChunks(input, cancelled::get, requireTerminator = true) { output.write(it) }
@@ -226,13 +278,13 @@ class NtripSourcetableClient(
             }
             length != null -> {
                 val count = length.toIntOrNull()?.takeIf { it in 0..MAX_SOURCETABLE_BYTES && length.all(Char::isDigit) }
-                    ?: error("Invalid sourcetable content length")
-                check(firstRow == null) { "Invalid framed sourcetable" }
+                    ?: throw InvalidNtripFraming("Invalid sourcetable content length")
+                if (firstRow != null) throw InvalidNtripFraming("Invalid framed sourcetable")
                 val bytes = ByteArray(count)
                 var index = 0
                 while (index < bytes.size) {
                     val read = input.read(bytes, index, bytes.size - index)
-                    check(read > 0) { "Sourcetable ended before declared content length" }
+                    if (read <= 0) throw java.io.EOFException("Sourcetable ended before declared content length")
                     index += read
                 }
                 bytes.toString(Charsets.ISO_8859_1)
@@ -246,8 +298,8 @@ class NtripSourcetableClient(
                 }
             }
         }
-        check(body.lineSequence().lastOrNull { it.isNotBlank() }?.isTableEnd() == true) {
-            "Sourcetable terminator is missing"
+        if (body.lineSequence().lastOrNull { it.isNotBlank() }?.isTableEnd() != true) {
+            throw java.io.EOFException("Sourcetable terminator is missing")
         }
         return body
     }
@@ -263,10 +315,11 @@ class NtripSourcetableClient(
             while (true) {
                 val byte = read()
                 if (byte < 0 && bytes.size() == 0) return null
-                if (byte < 0 || byte == '\n'.code) {
+                if (byte < 0) throw java.io.EOFException("Sourcetable line ended unexpectedly")
+                if (byte == '\n'.code) {
                     return bytes.toString(Charsets.ISO_8859_1.name()).removeSuffix("\r")
                 }
-                check(bytes.size() < limit) { "Sourcetable line exceeds the limit" }
+                if (bytes.size() >= limit) throw InvalidNtripFraming("Sourcetable line exceeds the limit")
                 bytes.write(byte)
             }
         }
@@ -275,13 +328,13 @@ class NtripSourcetableClient(
             private var remaining = MAX_SOURCETABLE_BYTES
 
             override fun read(): Int {
-                check(remaining > 0) { "Sourcetable exceeds 1 MiB" }
+                if (remaining <= 0) throw InvalidNtripFraming("Sourcetable exceeds 1 MiB")
                 return input.read().also { if (it >= 0) remaining-- }
             }
 
             override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
                 if (length == 0) return 0
-                check(remaining > 0) { "Sourcetable exceeds 1 MiB" }
+                if (remaining <= 0) throw InvalidNtripFraming("Sourcetable exceeds 1 MiB")
                 return input.read(bytes, offset, minOf(remaining, length)).also { if (it > 0) remaining -= it }
             }
         }
@@ -839,6 +892,8 @@ class NtripClient(
     }
 }
 
+private class InvalidNtripFraming(message: String) : IllegalStateException(message)
+
 private fun streamNtripChunks(
     input: InputStream,
     cancelled: () -> Boolean,
@@ -849,15 +904,12 @@ private fun streamNtripChunks(
     var bytesRead = 0L
     while (!cancelled()) {
         val sizeLine = input.readAsciiLine(MAX_CHUNK_METADATA_LINE_BYTES)
-        ?: if (requireTerminator) error("NTRIP chunk body ended before its terminator") else break
+            ?: if (requireTerminator) throw java.io.EOFException("NTRIP chunk body ended before its terminator") else break
         val sizeText = sizeLine
             .substringBefore(';')
             .trim()
-        require(sizeText.isNotEmpty() && sizeText.all { it.digitToIntOrNull(radix = 16) != null }) {
-            "Invalid chunk size in NTRIP stream"
-        }
-        val chunkSize = sizeText.toLongOrNull(radix = 16)
-            ?: error("Invalid chunk size in NTRIP stream")
+        val chunkSize = sizeText.takeIf { it.isNotEmpty() && it.all { c -> c.digitToIntOrNull(16) != null } }
+            ?.toLongOrNull(radix = 16) ?: throw InvalidNtripFraming("Invalid chunk size in NTRIP stream")
         if (chunkSize == 0L) {
             input.discardChunkTrailers()
             break
@@ -877,10 +929,10 @@ private fun InputStream.readAsciiLine(maxBytes: Int): String? {
         val next = read()
         if (next == -1) {
             if (line.size() == 0 && previous == -1) return null
-            error("NTRIP chunk metadata line ended unexpectedly")
+            throw java.io.EOFException("NTRIP chunk metadata line ended unexpectedly")
         }
         bytesRead++
-        if (bytesRead > maxBytes) error("NTRIP chunk metadata line exceeds the configured limit")
+        if (bytesRead > maxBytes) throw InvalidNtripFraming("NTRIP chunk metadata line exceeds the configured limit")
         if (previous == '\r'.code && next == '\n'.code) {
             val bytes = line.toByteArray()
             return bytes.copyOf(bytes.size - 1).toString(Charsets.US_ASCII)
@@ -894,10 +946,10 @@ private fun InputStream.discardChunkTrailers() {
     var totalBytes = 0
     while (true) {
         val line = readAsciiLine(MAX_CHUNK_METADATA_LINE_BYTES)
-            ?: error("NTRIP chunk trailers ended unexpectedly")
+            ?: throw java.io.EOFException("NTRIP chunk trailers ended unexpectedly")
         totalBytes += line.toByteArray(Charsets.US_ASCII).size + 2
         if (totalBytes > MAX_CHUNK_TRAILERS_BYTES) {
-            error("NTRIP chunk trailers exceed the configured limit")
+            throw InvalidNtripFraming("NTRIP chunk trailers exceed the configured limit")
         }
         if (line.isEmpty()) return
     }
@@ -914,11 +966,11 @@ private fun InputStream.readChunkPayload(
     while (remaining > 0 && !cancelled()) {
         var count = read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
         if (count == -1) {
-            error("NTRIP chunk payload ended unexpectedly")
+            throw java.io.EOFException("NTRIP chunk payload ended unexpectedly")
         }
         if (count == 0) {
             val next = read()
-            if (next == -1) error("NTRIP chunk payload ended unexpectedly")
+            if (next == -1) throw java.io.EOFException("NTRIP chunk payload ended unexpectedly")
             buffer[0] = next.toByte()
             count = 1
         }
@@ -931,8 +983,11 @@ private fun InputStream.readChunkPayload(
 
 private fun InputStream.expectCrLf() {
     val cr = read()
+    if (cr < 0) throw java.io.EOFException("NTRIP chunk terminator ended unexpectedly")
+    if (cr != '\r'.code) throw InvalidNtripFraming("NTRIP chunk was not terminated with CR/LF.")
     val lf = read()
-    require(cr == '\r'.code && lf == '\n'.code) { "NTRIP chunk was not terminated with CR/LF." }
+    if (lf < 0) throw java.io.EOFException("NTRIP chunk terminator ended unexpectedly")
+    if (lf != '\n'.code) throw InvalidNtripFraming("NTRIP chunk was not terminated with CR/LF.")
 }
 
 private const val MAX_CHUNK_METADATA_LINE_BYTES = 8 * 1024

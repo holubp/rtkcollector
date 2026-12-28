@@ -206,13 +206,58 @@ class NtripClientTest {
     }
 
     @Test
+    fun `sourcetable returns validated rows and reports safe typed failures`() {
+        val request = NtripSourcetableRequest(host = "caster.example", port = 2101)
+        fun response(body: String) = NtripSourcetableClient(request,
+            FakeNtripSocketConnector(FakeNtripSocket(body.toByteArray())))
+        val row = "STR;BASE;Loc;RTCM 3.2;1077(1);2;GPS;NET;CZE;50;15;0;0;X;N;N;0;\r\n"
+        val prefix = "SOURCETABLE 200 OK\r\n\r\n"
+        val good = response(prefix + row + "ENDSOURCETABLE\r\n").fetch()
+        assertEquals(listOf("BASE"), good.stations.map { it.mountpoint })
+        assertFalse(good.toString().contains("BASE"))
+        assertTrue(response(prefix + "ENDSOURCETABLE\r\n").fetch().stations.isEmpty())
+        val cases = listOf(
+            "HTTP/1.1 401 secret\r\n\r\n" to SourcetableFailureKind.AUTHENTICATION,
+            "HTTP/1.1 403 secret\r\n\r\n" to SourcetableFailureKind.AUTHORIZATION,
+            prefix + row to SourcetableFailureKind.INCOMPLETE,
+            prefix + "ENDSOURCETABLE" to SourcetableFailureKind.INCOMPLETE,
+            prefix + row + "STR;broken\r\nENDSOURCETABLE\r\n" to SourcetableFailureKind.MALFORMED,
+            "HTTP/1.1 200 OK\r\nContent-Length: 42\r\nTransfer-Encoding: chunked\r\n\r\n" to SourcetableFailureKind.MALFORMED,
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n" to SourcetableFailureKind.INCOMPLETE,
+        )
+        cases.forEach { (wire, expected) ->
+            val failure = assertThrows(SourcetableException::class.java) { response(wire).fetch() }
+            assertEquals(expected, failure.kind)
+            assertTrue(!failure.toString().contains("secret"))
+        }
+        listOf(
+            java.net.UnknownHostException("secret") to SourcetableFailureKind.DNS,
+            java.net.SocketTimeoutException("secret") to SourcetableFailureKind.TIMEOUT,
+            java.net.ConnectException("secret") to SourcetableFailureKind.REFUSED,
+            javax.net.ssl.SSLException("secret") to SourcetableFailureKind.TLS,
+            IOException("secret") to SourcetableFailureKind.OTHER,
+        ).forEach { (exception, expected) ->
+            val connector = object : NtripSocketConnector {
+                override fun connect(policy: NtripEndpointSecurityPolicy): NtripSocket = throw exception
+            }
+            val failure = assertThrows(SourcetableException::class.java) { NtripSourcetableClient(request, connector).fetch() }
+            assertEquals(expected, failure.kind)
+            assertEquals(null, failure.cause)
+            assertTrue(!failure.toString().contains("secret"))
+        }
+        val cancelled = response(prefix + "ENDSOURCETABLE\r\n").apply { cancel() }
+        assertEquals(SourcetableFailureKind.CANCELLED,
+            assertThrows(SourcetableException::class.java) { cancelled.fetch() }.kind)
+    }
+
+    @Test
     fun `sourcetable client fetches and parses mountpoints`() {
         val socket = FakeNtripSocket(
             inputBytes = (
                 "SOURCETABLE 200 OK\r\n" +
                     "\r\n" +
-                    "STR;MOUNT_A;Example A;RTCM 3.2\r\n" +
-                    "STR;MOUNT_B;Example B;RTCM 3.3\r\n" +
+                    "STR;MOUNT_A;Example A;RTCM 3.2;;2;GPS;NET;CZE;50;14;0;0;\r\n" +
+                    "STR;MOUNT_B;Example B;RTCM 3.3;;2;GPS;NET;CZE;50;14;0;0;\r\n" +
                     "ENDSOURCETABLE\r\n"
                 ).toByteArray(),
         )
@@ -253,7 +298,7 @@ class NtripClientTest {
 
     @Test
     fun `sourcetable reads a successful chunked table even when rows cross chunks`() {
-        val body = "STR;BASE;Example;RTCM 3.2\r\nENDSOURCETABLE\r\n"
+        val body = "STR;BASE;Example;RTCM 3.2;;2;GPS;NET;CZE;50;14;0;0;\r\nENDSOURCETABLE\r\n"
         val chunks = body.chunked(5).joinToString("") { "${it.length.toString(16)}\r\n$it\r\n" }
         val response = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n$chunks"
         fun fetch(ending: String): NtripSourcetableResult {

@@ -2,7 +2,6 @@ package org.rtkcollector.app.ui.ntrip
 
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import javax.net.ssl.SSLException
 import org.rtkcollector.app.profile.CachedStations
 import org.rtkcollector.app.profile.CasterDialSnapshot
 import org.rtkcollector.app.profile.CasterDialUnavailable
@@ -11,13 +10,16 @@ import org.rtkcollector.app.profile.StationCache
 import org.rtkcollector.core.correction.JavaNtripSocketConnector
 import org.rtkcollector.core.correction.NtripSocketConnector
 import org.rtkcollector.core.correction.NtripSourcetableClient
-import org.rtkcollector.core.correction.NtripSourcetableParser
+import org.rtkcollector.core.correction.SourcetableException
+import org.rtkcollector.core.correction.SourcetableFailureKind
+import org.rtkcollector.core.correction.SourcetableFailureStage
 
 internal sealed interface RefreshProgress {
     data class Cached(val tables: List<CachedStations>, val total: Int) : RefreshProgress
     data class Fetching(val key: CasterRevision, val caster: String, val ordinal: Int, val total: Int) : RefreshProgress
     data class Result(
         val key: CasterRevision, val table: CachedStations?, val ordinal: Int, val total: Int, val problem: String?,
+        val failureKind: SourcetableFailureKind? = null, val failureStage: SourcetableFailureStage? = null,
     ) : RefreshProgress
     data object Finished : RefreshProgress
 }
@@ -48,7 +50,8 @@ internal class StationRefresh(
                 try {
                     val snapshot = resolve(key)
                     if (snapshot == null) {
-                        emit(RefreshProgress.Result(key, null, ordinal, todo.size, "Caster changed or its credentials are unavailable."))
+                        emit(RefreshProgress.Result(key, null, ordinal, todo.size,
+                            SourcetableFailureKind.STALE_OWNER.userMessage, SourcetableFailureKind.STALE_OWNER))
                         continue
                     }
                     emit(RefreshProgress.Fetching(key, snapshot.displayName, ordinal, todo.size))
@@ -56,26 +59,27 @@ internal class StationRefresh(
                     active.set(client)
                     try {
                         if (stopped.get()) break
-                        val table = client.fetch().rawText
-                        val rows = NtripSourcetableParser.stations(table)
-                        check(rows.isNotEmpty() || table.lineSequence().none { it.startsWith("STR;") }) {
-                            "No well-formed station rows"
-                        }
+                        val rows = client.fetch().stations
                         val received = wallMillis()
                         if (cache.replaceIfCurrent(key, rows, received) { !stopped.get() }) {
                             emit(RefreshProgress.Result(key, CachedStations(key, rows, received), ordinal, todo.size, null))
                         } else {
-                            emit(RefreshProgress.Result(key, null, ordinal, todo.size, "Caster changed or its station cache could not be saved."))
+                            val kind = if (!isCurrent(key)) SourcetableFailureKind.STALE_OWNER else SourcetableFailureKind.OTHER
+                            emit(RefreshProgress.Result(key, null, ordinal, todo.size, kind.userMessage, kind))
                         }
                     } finally {
                         active.compareAndSet(client, null)
                     }
                 } catch (failure: CasterDialUnavailable) {
-                    emit(RefreshProgress.Result(key, null, ordinal, todo.size, failure.userMessage))
-                } catch (failure: Exception) {
-                    val tls = generateSequence<Throwable>(failure) { it.cause }.take(8).any { it is SSLException }
                     emit(RefreshProgress.Result(key, null, ordinal, todo.size,
-                        if (tls) "TLS negotiation failed." else "Could not read a complete sourcetable."))
+                        failure.userMessage, SourcetableFailureKind.STALE_OWNER))
+                } catch (failure: SourcetableException) {
+                    val kind = if (!isCurrent(key)) SourcetableFailureKind.STALE_OWNER else failure.kind
+                    emit(RefreshProgress.Result(key, null, ordinal, todo.size,
+                        kind.userMessage, kind, failure.stage))
+                } catch (_: Exception) {
+                    emit(RefreshProgress.Result(key, null, ordinal, todo.size,
+                        SourcetableFailureKind.OTHER.userMessage, SourcetableFailureKind.OTHER))
                 }
             }
             emit(RefreshProgress.Finished)

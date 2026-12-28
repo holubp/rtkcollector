@@ -1,6 +1,7 @@
 package org.rtkcollector.app.recording
 
 import android.content.Intent
+import android.content.Context
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Looper
@@ -60,7 +61,7 @@ import org.rtkcollector.core.rtklib.*
     MockGpsServiceTest.StrictGps::class,
 ])
 class Rc20RecordingMatrixTest {
-    private enum class Handover { REJECT_RESTORE, ACCEPT_RETURN, STOP_WITH_PENDING_PROOF }
+    private enum class Handover { REJECT_RESTORE, ACCEPT_RETURN, STOP_WITH_PENDING_PROOF, ROTATED_ROLLBACK }
 
     @Test
     fun rejectedSwitchAndRestorationKeepRawCaptureAndOnePhysicalSocket() = runHandover(Handover.REJECT_RESTORE)
@@ -70,6 +71,9 @@ class Rc20RecordingMatrixTest {
 
     @Test
     fun stopWhileCandidateWaitsForProofCancelsWithoutRestorationOrRawLoss() = runHandover(Handover.STOP_WITH_PENDING_PROOF)
+
+    @Test
+    fun rotatedOwnerNeverDialsStaleEndpointOnRollback() = runHandover(Handover.ROTATED_ROLLBACK)
 
     @Test fun m8tRawRecording() =
         verifyM8tPreset("ublox-m8t-raw", raw = true, solver = false, mock = false, format = RtklibFileFormat.BOTH)
@@ -259,7 +263,10 @@ class Rc20RecordingMatrixTest {
         val dialed = java.util.concurrent.LinkedBlockingQueue<String>()
         val firstBaseDials = AtomicInteger()
         val restored = AtomicReference<ByteArray>()
-        LoopbackCaster { socket, request ->
+        val rotate = mode == Handover.ROTATED_ROLLBACK
+        val passwordA = "test-only-A".takeIf { rotate }
+        val passwordB = "test-only-B".takeIf { rotate }
+        LoopbackCaster(expectedAuthorization = expectedAuth("user-a", passwordA)) { socket, request ->
             dialed.add(request.split(' ').take(2).joinToString(" "))
             val payload = if (firstBaseDials.incrementAndGet() == 1) fresh
                 else msm(maxOf(now + 1, System.currentTimeMillis())).also(restored::set)
@@ -267,7 +274,7 @@ class Rc20RecordingMatrixTest {
             // Hold the old socket until the client closes it. Restoration uses a new socket to this caster.
             while (socket.getInputStream().read() != -1) Unit
         }.use { a ->
-            LoopbackCaster { socket, request ->
+            LoopbackCaster(expectedAuthorization = expectedAuth("user-b", passwordB)) { socket, request ->
                 dialed.add(request.split(' ').take(2).joinToString(" "))
                 send(socket, rejected)
                 rejectedSent.countDown()
@@ -286,8 +293,12 @@ class Rc20RecordingMatrixTest {
                 ReflectionHelpers.setField(service, "ntripConnector", sockets)
                 val store = ProfileStores(service)
                 val base = RecordingSetupBridgeTest.snapshot()
-                val casterA = caster("caster", a.port)
-                val casterB = caster("candidate", b.port)
+                val casterA = caster("caster", a.port).let {
+                    if (rotate) it.copy(username = "user-a", secretId = "test-owner-a") else it
+                }
+                val casterB = caster("candidate", b.port).let {
+                    if (rotate) it.copy(username = "user-b", secretId = "test-owner-b") else it
+                }
                 val old = NtripMountpointProfile("old-source", "Old", casterA.id, "OLD")
                 val next = NtripMountpointProfile("test-source-b", "Candidate", casterB.id, "NEXT")
                 val liveSet = RecordingSettingsSet.builtInRoverNtrip().copy(id = base.settingsSetId,
@@ -295,7 +306,7 @@ class Rc20RecordingMatrixTest {
                     ntripCasterProfileRef = null,
                     ntripMountpointProfileRef = ProfileReference(old.id, old.name))
                 val snapshot = base.copy(sessionId = UUID.randomUUID().toString(),
-                    config = base.config.copy(ntrip = ActiveNtripConfig.fromProfiles(casterA, old) { null },
+                    config = base.config.copy(ntrip = ActiveNtripConfig.fromProfiles(casterA, old) { passwordA },
                         initCommands = emptyList(), baudSwitchCommands = emptyList(), modeCommands = emptyList(),
                         shutdownCommands = emptyList()))
                 val expectedRx = ByteArrayOutputStream()
@@ -310,29 +321,36 @@ class Rc20RecordingMatrixTest {
                     store.saveNtripCasterProfiles(store.ntripCasterProfiles().filterNot {
                         it.id == casterA.id || it.id == casterB.id
                     } + listOf(casterA, casterB))
+                    val secretPrefs = service.getSharedPreferences("ntrip-secrets", Context.MODE_PRIVATE)
+                    if (rotate) {
+                        assertTrue(secretPrefs.edit().putString("${casterA.secretId}.revision", "test-a-1")
+                            .putString("${casterB.secretId}.revision", "test-b-1").commit())
+                    }
                     if (mode == Handover.ACCEPT_RETURN) {
                         store.saveNtripMountpointProfiles(store.ntripMountpointProfiles() + listOf(old, next))
                         store.saveSettingsSets(store.settingsSets() + liveSet)
                     }
                     val revisionA = requireNotNull(store.casterRevision(casterA.id)) { "Missing source A caster revision" }
-                    val ownerA = requireNotNull(store.resolveForDial(revisionA)) { "Cannot resolve source A caster" }
+                    val ownerA = requireNotNull(store.resolveForDial(revisionA, editorPassword = passwordA)) { "Cannot resolve source A caster" }
                     check(ownerA.matches(snapshot.config.ntrip)) { "Source A caster does not match the test start config" }
                     helpers.startWithUsb(service, snapshot, ownerA)
                     await { state().lifecycle == RecordingLifecycleState.RECORDING && state().correctionsActive &&
                         state().correctionInputBytes == fresh.size.toLong() }
                     receiveOnUsb(0x11)
                     fun requestSource(id: String, revision: Long, source: NtripMountpointProfile,
-                        caster: NtripCasterProfile, owner: org.rtkcollector.app.profile.CasterDialSnapshot): SetupPatchRequest {
+                        caster: NtripCasterProfile, owner: org.rtkcollector.app.profile.CasterDialSnapshot,
+                        password: String? = null): SetupPatchRequest {
                         val request = SetupPatchRequest(id, snapshot.sessionId, revision,
                             store.selectionRevision(snapshot.settingsSetId))
                         val token = RecordingSetupBridge.stageSourceUpdate(request, snapshot.settingsSetId,
-                            source, caster, null, owner)
+                            source, caster, password, owner)
                         service.onStartCommand(Intent(RecordingForegroundService.ACTION_UPDATE_NTRIP)
                             .putExtra(RecordingForegroundService.EXTRA_SETUP_TOKEN, token), 0, 2)
                         return request
                     }
-                    val ownerB = requireNotNull(store.resolveForDial(requireNotNull(store.casterRevision(casterB.id))))
-                    val request = requestSource("test-change", 0, next, casterB, ownerB)
+                    val ownerB = requireNotNull(store.resolveForDial(requireNotNull(store.casterRevision(casterB.id)),
+                        editorPassword = passwordB))
+                    val request = requestSource("test-change", 0, next, casterB, ownerB, passwordB)
                     await { rejectedSent.count == 0L && state().ntripSwitchPending }
                     assertEquals(CorrectionHandoverPhase.CHECKING, state().ntripHandoverPhase)
                     assertFalse(state().correctionsActive)
@@ -385,9 +403,20 @@ class Rc20RecordingMatrixTest {
                             assertNull(RecordingSetupBridge.result(request.requestId))
                             assertEquals(fresh.size, io.serialTx.size())
                         }
+                        Handover.ROTATED_ROLLBACK -> {
+                            assertTrue(secretPrefs.edit().putString("${casterA.secretId}.revision", "test-a-2").commit())
+                            assertNull(store.resolveForDial(revisionA, editorPassword = passwordA))
+                            releaseRejected.countDown()
+                            await { RecordingSetupBridge.result(request.requestId)?.accepted == false &&
+                                state().ntripHandoverPhase == CorrectionHandoverPhase.DISCONNECTED &&
+                                ReflectionHelpers.getField<Thread?>(service, "ntripReconnectThread") == null }
+                            assertFalse(state().correctionsActive)
+                            assertEquals(0L, RecordingSetupBridge.current()?.revision)
+                            assertEquals(old.id, RecordingSetupBridge.current()?.profileIds?.get(ActiveSetupOptionKey.NTRIP_MOUNTPOINT))
+                        }
                     }
                     if (mode != Handover.STOP_WITH_PENDING_PROOF) {
-                        assertNull(state().ntripHandoverPhase)
+                        if (!rotate) assertNull(state().ntripHandoverPhase)
                         receiveOnUsb(0x44)
                     }
                     val session = java.nio.file.Paths.get(requireNotNull(state().sessionPath))
@@ -422,12 +451,23 @@ class Rc20RecordingMatrixTest {
                             assertEquals(SegmentDecision.Cancel, evidence.spans[1].decision)
                             assertEquals(listOf("GET /OLD", "GET /NEXT"), dialed.toList())
                         }
+                        Handover.ROTATED_ROLLBACK -> {
+                            assertEquals(listOf(1L), admitted)
+                            assertEquals(SegmentDecision.Reject, evidence.spans[1].decision)
+                            assertEquals(listOf("GET /OLD", "GET /NEXT"), dialed.toList())
+                            assertEquals(1, firstBaseDials.get())
+                        }
                     }
-                    if (mode != Handover.STOP_WITH_PENDING_PROOF) {
+                    if (mode == Handover.REJECT_RESTORE || mode == Handover.ACCEPT_RETURN) {
                         assertEquals(listOf("GET /OLD", "GET /NEXT", "GET /OLD"), dialed.toList())
                         assertEquals(evidence.spans.first().sourceRef, evidence.spans.last().sourceRef)
                     }
-                    val metadata = JSONObject(session.resolve("session.json").toFile().readText())
+                    val text = session.resolve("session.json").toFile().readText()
+                    if (rotate) {
+                        assertFalse(text.contains(requireNotNull(passwordA)))
+                        assertFalse(text.contains(requireNotNull(passwordB)))
+                    }
+                    val metadata = JSONObject(text)
                     assertEquals("FINALIZED", metadata.getString("stopOutcome"))
                 } finally {
                     releaseRejected.countDown()
@@ -469,7 +509,8 @@ class Rc20RecordingMatrixTest {
         }
     }
 
-    private class LoopbackCaster(private val respond: (Socket, String) -> Unit) : AutoCloseable {
+    private class LoopbackCaster(private val expectedAuthorization: String? = null,
+        private val respond: (Socket, String) -> Unit) : AutoCloseable {
         private val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
         private val active = AtomicReference<Socket?>()
         private val failure = AtomicReference<Throwable?>()
@@ -483,7 +524,12 @@ class Rc20RecordingMatrixTest {
                         val reader = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
                         val request = requireNotNull(reader.readLine())
                         var line = reader.readLine()
-                        while (!line.isNullOrEmpty()) line = reader.readLine()
+                        val authorization = mutableListOf<String>()
+                        while (!line.isNullOrEmpty()) {
+                            if (line.startsWith("Authorization:", ignoreCase = true)) authorization.add(line)
+                            line = reader.readLine()
+                        }
+                        check(authorization == listOfNotNull(expectedAuthorization)) { "Incorrect caster authentication binding." }
                         respond(socket, request)
                     }
                     active.set(null)
@@ -500,6 +546,10 @@ class Rc20RecordingMatrixTest {
             assertFalse("Loopback caster remained alive", worker.isAlive)
             failure.get()?.let { throw AssertionError("Loopback caster failed", it) }
         }
+    }
+
+    private fun expectedAuth(user: String, password: String?): String? = password?.let {
+        "Authorization: Basic " + java.util.Base64.getEncoder().encodeToString("$user:$it".toByteArray(Charsets.UTF_8))
     }
 
     private fun send(socket: Socket, payload: ByteArray) {

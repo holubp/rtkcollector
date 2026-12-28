@@ -69,13 +69,13 @@ internal class DisplayOrderPersistence(
     }
 
     fun commit(changes: Map<String, StoredPreferenceValue?>): Boolean = try {
-        prepare(changes)?.use(::publishIfCurrent) ?: false
+        prepare(changes)?.use { publishIfCurrent(it) } ?: false
     } catch (_: Exception) {
         false
     }
 
-    fun publishIfCurrent(prepared: Prepared): Boolean = synchronized(PUBLICATION_LOCK) {
-        if (allValues() != prepared.previous) return false
+    fun publishIfCurrent(prepared: Prepared, scopeCurrent: () -> Boolean = { true }): Boolean = synchronized(PUBLICATION_LOCK) {
+        if (allValues() != prepared.previous || !scopeCurrent()) return false
         prepared.publish()
         true
     }
@@ -92,6 +92,7 @@ private val displayOrderKeys = setOf(DISPLAY_ORDERS_KEY, DISPLAY_ORDER_REVISIONS
 internal class GraphWithDisplayOrders(
     private val graph: PreferenceCommitTarget,
     private val order: DisplayOrderPersistence,
+    private val invalidateOrderScope: () -> Unit = {},
 ) : PreferenceCommitTarget {
     override fun allValues(): Map<String, *> =
         graph.allValues().filterKeys { it !in displayOrderKeys } + order.allValues()
@@ -104,6 +105,7 @@ internal class GraphWithDisplayOrders(
     override fun commit(changes: Map<String, StoredPreferenceValue?>): Boolean {
         val graphChanges = changes.filterKeys { it !in displayOrderKeys }
         val orderChanges = changes.filterKeys(displayOrderKeys::contains)
+        if (graphChanges.keys.any { it.endsWith("Profiles") || it in orderScopePreferenceKeys }) invalidateOrderScope()
         // Recovery can be interrupted too. Restore the separate file before the
         // graph commit removes the durable recovery marker.
         val journalKey = ProfileGraphJournal.JOURNAL_KEY
@@ -114,3 +116,5 @@ internal class GraphWithDisplayOrders(
         return orderChanges.isEmpty() || order.commit(orderChanges)
     }
 }
+
+private val orderScopePreferenceKeys = setOf("settingsSets", "selectedSettingsSetId", "selectedDeviceFilter")

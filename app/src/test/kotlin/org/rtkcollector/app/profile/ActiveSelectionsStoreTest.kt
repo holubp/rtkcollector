@@ -213,12 +213,17 @@ class ActiveSelectionsStoreTest {
         val selectionRevision = store.saveActiveSelections(next)
         val key = requireNotNull(store.casterRevision(caster.id))
         val path = java.nio.file.Files.createTempDirectory("blocked-station-cache")
-        val cache = StationCache(path) { expected, action -> store.ifCurrentCaster(expected, action) == true }
+        var blockedTarget: java.nio.file.Path? = null
+        val cache = StationCache(path, install = { from, to ->
+            java.nio.file.Files.move(from, blockedTarget ?: to, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        }) { expected, action -> store.ifCurrentCaster(expected, action) == true }
         try {
             assertTrue(cache.replaceIfCurrent(key, emptyList(), 100L))
             val target = path.toFile().listFiles().orEmpty().single()
             assertTrue(target.delete())
             assertTrue(target.mkdir())
+            blockedTarget = target.toPath()
             val unchanged = target.resolve("existing").apply { writeText("keep") }
             assertFalse(cache.replaceIfCurrent(key, emptyList(), 200L))
             assertEquals("keep", unchanged.readText())
@@ -228,6 +233,50 @@ class ActiveSelectionsStoreTest {
             assertEquals(next, store.activeSelections(set))
         } finally {
             path.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun orderWaitingForStorageCannotPublishAfterDeviceScopeChanges() {
+        assertTrue(context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE).edit().clear().commit())
+        val store = ProfileStores(context)
+        store.saveSelectedDeviceFilter(ProfileDeviceFilter.ANY)
+        val draft = requireNotNull(store.displayOrderDraft(DisplayFamily.COMMANDS, OrderViewScope.DEVICE))
+        assertTrue(draft.movable.size >= 2)
+        val original = store.displayOrders()
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val temp = java.nio.file.Files.createTempDirectory("order-publication-lock")
+        val unrelatedFile = DisplayOrderPersistence(temp.resolve("other.json"), legacyOrder = { null },
+            replace = { from, to ->
+                entered.countDown()
+                check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                java.nio.file.Files.move(from, to, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            })
+        val hold = java.util.concurrent.FutureTask {
+            unrelatedFile.commit(mapOf(DISPLAY_ORDERS_KEY to StoredPreferenceValue.StringValue("{}")))
+        }
+        val save = java.util.concurrent.FutureTask { store.saveDisplayOrder(draft, draft.movable.reversed()) }
+        val worker = Thread(save, "scoped-reorder").apply { isDaemon = true }
+        Thread(hold, "unrelated-order-write").apply { isDaemon = true; start() }
+        try {
+            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            worker.start()
+            val expires = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(4)
+            fun awaitingOrderLock() = worker.state == Thread.State.BLOCKED &&
+                worker.stackTrace.any { it.methodName == "publishIfCurrent" }
+            while (!awaitingOrderLock() && System.nanoTime() < expires) Thread.sleep(5)
+            assertTrue(awaitingOrderLock())
+            store.saveSelectedDeviceFilter(ProfileDeviceFilter.UM980)
+            release.countDown()
+            assertTrue(hold.get(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertFalse(save.get(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(original, store.displayOrders())
+        } finally {
+            release.countDown()
+            worker.join(5_000)
+            runCatching { hold.get(5, java.util.concurrent.TimeUnit.SECONDS) }
+            temp.toFile().deleteRecursively()
         }
     }
 

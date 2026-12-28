@@ -575,20 +575,22 @@ class Rc20RecordingMatrixTest {
                             assertTrue(order.movable.size >= 2)
                             val save = java.util.concurrent.FutureTask { store.saveDisplayOrder(order, order.movable.reversed()) }
                             Thread(save, "pending-order-sync").apply { isDaemon = true; start() }
+                            val cacheDir = java.nio.file.Files.createTempDirectory("pending-switch-cache")
+                            val movingCache = CountDownLatch(1)
+                            val releaseCache = CountDownLatch(1)
+                            val cache = StationCache(cacheDir, install = { _, _ ->
+                                movingCache.countDown()
+                                check(releaseCache.await(12, TimeUnit.SECONDS))
+                                throw java.io.IOException("Test deferred cache rename failed.")
+                            }) { key, action -> store.ifCurrentCaster(key, action) == true }
+                            val casterRevision = requireNotNull(store.casterRevision(casterB.id))
+                            val refresh = java.util.concurrent.FutureTask {
+                                cache.replaceIfCurrent(casterRevision, emptyList(), 200L)
+                            }
+                            Thread(refresh, "pending-cache-rename").apply { isDaemon = true; start() }
                             try {
                                 assertTrue(stagedOrder.await(5, TimeUnit.SECONDS))
-                                // Exercise a failed cache rename through the real caster authority while B is pending.
-                                val cacheDir = java.nio.file.Files.createTempDirectory("pending-switch-cache")
-                                try {
-                                    val cache = StationCache(cacheDir) { key, action -> store.ifCurrentCaster(key, action) == true }
-                                    val casterRevision = requireNotNull(store.casterRevision(casterB.id))
-                                    assertTrue(cache.replaceIfCurrent(casterRevision, emptyList(), 100L))
-                                    val blockedTarget = cacheDir.toFile().listFiles().orEmpty().single()
-                                    assertTrue(blockedTarget.delete())
-                                    assertTrue(blockedTarget.mkdir())
-                                    blockedTarget.resolve("occupied").writeText("keep")
-                                    assertFalse(cache.replaceIfCurrent(casterRevision, emptyList(), 200L))
-                                } finally { cacheDir.toFile().deleteRecursively() }
+                                assertTrue(movingCache.await(5, TimeUnit.SECONDS))
                                 assertEquals(priorChoice, store.activeSelections(liveSet))
                                 assertEquals(request.selectionRevision, store.selectionRevision(liveSet.id))
                                 assertNull(RecordingSetupBridge.result(request.requestId))
@@ -596,8 +598,12 @@ class Rc20RecordingMatrixTest {
                                 await { RecordingSetupBridge.result(request.requestId)?.correctionGeneration == 2L &&
                                     io.serialTx.size() == fresh.size * 2 }
                                 assertFalse(save.isDone)
+                                assertFalse(refresh.isDone)
                             } finally {
                                 releaseOrder.countDown()
+                                releaseCache.countDown()
+                                try { assertFalse(refresh.get(5, TimeUnit.SECONDS)) }
+                                finally { cacheDir.toFile().deleteRecursively() }
                             }
                             assertFalse(save.get(5, TimeUnit.SECONDS))
                             assertEquals(1, attempts.get())

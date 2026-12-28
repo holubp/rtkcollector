@@ -38,7 +38,7 @@ class ProfileStores(context: Context) {
         NamespacedPreferenceCommitTarget(
             SharedPreferencesCommitTarget(preferences),
             SharedPreferencesCommitTarget(coordinatePreferences),
-        ), orderPersistence), preferences,
+        ), orderPersistence, invalidateOrderScope = { ORDER_SCOPE_GENERATION.incrementAndGet() }), preferences,
     )
 
     fun requireConfigurationRecovered() = synchronized(CONFIGURATION_LOCK) {
@@ -104,11 +104,16 @@ class ProfileStores(context: Context) {
         return runCatching {
             orderPersistence.prepare(updates)?.use { staged ->
                 if (staged.previous != original || live != liveOwner()) return@use false
-                val valid = withRecoveredConfiguration {
-                    currentOrderDraft(storedProfileGraphSnapshot(), draft.family, draft.scope,
-                        readDisplayOrders(original), readDisplayOrderRevisions(original), live) == draft
+                val scopeGeneration = withRecoveredConfiguration {
+                    if (currentOrderDraft(storedProfileGraphSnapshot(), draft.family, draft.scope,
+                            readDisplayOrders(original), readDisplayOrderRevisions(original), live) == draft) {
+                        ORDER_SCOPE_GENERATION.get()
+                    } else null
+                } ?: return@use false
+                // Recheck the scope after any wait for order storage, without taking graph authority.
+                orderPersistence.publishIfCurrent(staged) {
+                    ORDER_SCOPE_GENERATION.get() == scopeGeneration && live == liveOwner()
                 }
-                valid && orderPersistence.publishIfCurrent(staged)
             } ?: false
         }.getOrDefault(false)
     }
@@ -1203,6 +1208,7 @@ class ProfileStores(context: Context) {
 
     companion object {
         private val CONFIGURATION_LOCK = Any()
+        private val ORDER_SCOPE_GENERATION = java.util.concurrent.atomic.AtomicLong()
         private val transientSelections = ActiveSelectionsMemory()
         internal fun defaultCommandProfilesForTests(): List<CommandProfile> = listOf(
             CommandProfile(

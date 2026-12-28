@@ -6,6 +6,7 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 import org.rtkcollector.core.correction.StationGga
@@ -20,11 +21,17 @@ internal data class CachedStations(val key: CasterRevision, val rows: List<Stati
 internal class StationCache(
     private val directory: Path,
     private val sync: (FileOutputStream) -> Unit = { it.fd.sync() },
+    private val install: (Path, Path) -> Unit = { from, to ->
+        Files.move(from, to, StandardCopyOption.ATOMIC_MOVE)
+    },
     private val ifCurrent: (CasterRevision, () -> Boolean) -> Boolean,
 ) {
+    private fun cacheLock(key: CasterRevision): Any =
+        CACHE_LOCKS[(31 * directory.hashCode() + key.casterId.hashCode()) and (CACHE_LOCKS.size - 1)]
+
     fun read(key: CasterRevision): CachedStations? {
         if (!ifCurrent(key) { true }) return null
-        val result = runCatching { readBounded(key) }.getOrNull() ?: return null
+        val result = synchronized(cacheLock(key)) { runCatching { readBounded(key) }.getOrNull() } ?: return null
         return result.takeIf { ifCurrent(key) { true } }
     }
 
@@ -42,19 +49,24 @@ internal class StationCache(
         if (!allowed() || !ifCurrent(key) { true }) return false
         return runCatching {
             Files.createDirectories(directory)
-            val destination = fileFor(key)
+            val destination = directory.resolve("${cacheNamespace(key)}.${UUID.randomUUID()}.json")
             val temp = Files.createTempFile(directory, ".stations-", ".tmp")
             try {
                 FileOutputStream(temp.toFile()).use { stream ->
                     stream.write(bytes)
                     sync(stream)
                 }
-                ifCurrent(key) {
-                    if (!allowed()) false else {
-                        runCatching {
-                            Files.move(temp, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-                        }.isSuccess
+                synchronized(cacheLock(key)) {
+                    if (!allowed() || !ifCurrent(key) { true }) return@synchronized false
+                    // This cache is not dial authority. Publication can wait on storage without
+                    // holding either profiles or credentials, and cannot replace another revision.
+                    install(temp, destination)
+                    if (!allowed() || !ifCurrent(key) { true }) {
+                        Files.deleteIfExists(destination)
+                        return@synchronized false
                     }
+                    runCatching { removeOlderSnapshots(key, destination) }
+                    true
                 }
             } finally {
                 runCatching { Files.deleteIfExists(temp) }
@@ -63,7 +75,8 @@ internal class StationCache(
     }
 
     private fun readBounded(key: CasterRevision): CachedStations? {
-        val file = fileFor(key)
+        val file = revisionSnapshots(key).maxByOrNull { Files.getLastModifiedTime(it, NOFOLLOW_LINKS) }
+            ?: directory.resolve("${ownerPrefix(key)}.json")
         if (!Files.isRegularFile(file, NOFOLLOW_LINKS) || Files.size(file) > MAX_BYTES) return null
         val json = JSONObject(String(Files.readAllBytes(file), Charsets.UTF_8))
         if (json.getInt("version") != 1 || json.getString("casterId") != key.casterId ||
@@ -77,13 +90,29 @@ internal class StationCache(
         return CachedStations(key, stations, fetchedAt)
     }
 
-    private fun fileFor(key: CasterRevision): Path {
-        // Only the non-secret profile ID determines the cache filename.
-        val digest = MessageDigest.getInstance("SHA-256").digest(key.casterId.toByteArray(Charsets.UTF_8))
-        return directory.resolve(digest.joinToString("") { "%02x".format(it.toInt() and 0xff) } + ".json")
+    private fun ownerPrefix(key: CasterRevision): String = digest(key.casterId)
+    private fun cacheNamespace(key: CasterRevision): String =
+        ownerPrefix(key) + "." + digest("${key.revision}:${key.credentialRevision.orEmpty()}")
+
+    private fun digest(value: String): String = MessageDigest.getInstance("SHA-256")
+        .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+    private fun revisionSnapshots(key: CasterRevision): List<Path> =
+        if (!Files.isDirectory(directory)) emptyList()
+        else Files.newDirectoryStream(directory, "${cacheNamespace(key)}.*.json").use { files ->
+            files.filter { Files.isRegularFile(it, NOFOLLOW_LINKS) }
+        }
+
+    private fun removeOlderSnapshots(key: CasterRevision, current: Path) {
+        Files.newDirectoryStream(directory, "${ownerPrefix(key)}.*.json").use { files ->
+            files.filter { it != current && Files.isRegularFile(it, NOFOLLOW_LINKS) }
+                .forEach { Files.deleteIfExists(it) }
+        }
+        Files.deleteIfExists(directory.resolve("${ownerPrefix(key)}.json"))
     }
 
     private companion object {
+        val CACHE_LOCKS = Array(32) { Any() }
         const val MAX_BYTES = 2 * 1024 * 1024L
         const val MAX_ROWS = 16_384
     }

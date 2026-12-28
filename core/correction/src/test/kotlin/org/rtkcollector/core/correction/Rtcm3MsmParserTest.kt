@@ -7,6 +7,28 @@ import org.junit.jupiter.api.Test
 
 class Rtcm3MsmParserTest {
     @Test
+    fun `strict evidence rejects mask products above RTKLIB limit`() {
+        fun frame(count: Int): Rtcm3Frame {
+            val builder = RtcmMsmTestFrameBuilder(1074, 321)
+            (1..count).forEach { builder.satellite(it) }
+            (1..8).forEach { builder.signal(it) }
+            builder.cell(1, 2, 42.0)
+            return builder.build()
+        }
+        assertEquals(setOf(SatelliteConstellation.GPS to SatelliteFrequencyBand.L1),
+            Rtcm3MsmParser.observedBands(frame(8)))
+        assertTrueNoBands(frame(9))
+    }
+
+    @Test
+    fun `msm6 monitor reads cn0 after 18 satellite bits`() {
+        val frame = RtcmMsmTestFrameBuilder(1076, 321)
+            .satellite(1).satellite(2).signal(2)
+            .cell(1, 2, 42.0).cell(2, 2, 37.5).build()
+        assertEquals(listOf(42.0, 37.5), Rtcm3MsmParser.parse(frame).signals.map { it.base.cn0DbHz })
+    }
+
+    @Test
     fun `band evidence needs a verified frame and complete measurement cells`() {
         val builder = RtcmMsmTestFrameBuilder(messageType = 1077, stationId = 321)
             .satellite(12).signal(2).signal(22)

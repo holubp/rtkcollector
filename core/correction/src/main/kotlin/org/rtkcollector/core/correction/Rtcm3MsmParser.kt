@@ -60,7 +60,7 @@ object Rtcm3MsmParser {
             val layout = ObservationLayout.forKind(type % 10) ?: return emptySet()
             val station = bits.unsigned(12).toInt()
             if (expectedStationId != null && station != expectedStationId) return emptySet()
-            val (satellites, cells) = readCells(bits)
+            val (satellites, cells) = readCells(bits, strict = true)
             if (cells.isEmpty()) return emptySet()
             val required = satellites.size * layout.satelliteBits +
                 cells.size * (layout.pseudorangeBits + layout.phaseBits + layout.otherCellBits)
@@ -92,11 +92,12 @@ object Rtcm3MsmParser {
         return BooleanArray(count) { bits.unsigned(width) != invalid }
     }
 
-    private fun readCells(bits: RtcmBitReader): Pair<List<Int>, List<Pair<Int, Int>>> {
+    private fun readCells(bits: RtcmBitReader, strict: Boolean = false): Pair<List<Int>, List<Pair<Int, Int>>> {
         // Epoch, continuation, station issue, clocks and smoothing precede the masks.
         bits.skip(30 + 1 + 3 + 7 + 2 + 2 + 1 + 3)
         val satellites = readMask(bits, 64)
         val signals = readMask(bits, 32)
+        require(!strict || satellites.size * signals.size <= 64)
         return satellites to satellites.flatMap { satellite ->
             signals.mapNotNull { signal ->
                 if (bits.unsigned(1) == 1L) satellite to signal else null
@@ -156,7 +157,7 @@ object Rtcm3MsmParser {
                     cn0Bits = 6,
                 )
                 6 -> MsmLayout(
-                    satelliteBits = 22,
+                    satelliteBits = 18,
                     cellBitsBeforeCn0 = 20 + 24 + 10 + 1,
                     cn0Bits = 10,
                 )

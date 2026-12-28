@@ -76,17 +76,23 @@ internal class ObservedStationBands private constructor(context: Context) {
             var checkedStream: StationBandStream? = null
             var checkAt = 0L
             var physical = false
+            var fetchedAt = 0L
             for (event in queue) {
                 runCatching {
                     if (mutableSnapshot.value.active !== event.stream) return@runCatching
-                    if (checkedStream !== event.stream || event.atMillis - checkAt !in 0L until 5_000L) {
-                        checkedStream = event.stream
-                        checkAt = event.atMillis
-                        physical = store.stationCache().read(event.stream.owner.caster)?.rows
+                    val now = System.currentTimeMillis()
+                    if (checkedStream !== event.stream || now - checkAt !in 0L until 5_000L) {
+                        physical = false
+                        checkedStream = null
+                        val table = store.stationCache().read(event.stream.owner.caster)
+                        physical = table?.takeIf { it.freshAt(now) }?.rows
                             ?.firstOrNull { it.mountpoint == event.stream.owner.mountpoint }
                             ?.let { it.service == StationService.PHYSICAL && it.gga == StationGga.NOT_REQUIRED && it.isRtcm3 } == true
+                        fetchedAt = table?.fetchedAtMillis ?: 0L
+                        checkedStream = event.stream
+                        checkAt = now
                     }
-                    if (!physical) return@runCatching
+                    if (!physical || !CachedStations(event.stream.owner.caster, emptyList(), fetchedAt).freshAt(now)) return@runCatching
                     val decoded = Rtcm3MsmParser.observedBands(event.frame, event.stream.expectedStationId)
                     if (decoded.isEmpty()) return@runCatching
                     mutableSnapshot.update { it.record(event.stream, event.atMillis, decoded) }
@@ -96,11 +102,14 @@ internal class ObservedStationBands private constructor(context: Context) {
                     if (previous == null || latest.bands != previous.bands ||
                         latest.atMillis - previous.atMillis >= 30_000L
                     ) {
-                        if (store.ifCurrentCaster(event.stream.owner.caster) { true } != true) return@runCatching
-                        write(seen)
-                        lastWritten = seen
+                        if (store.ifCurrentCaster(event.stream.owner.caster) { true } != true) {
+                            physical = false
+                            checkedStream = null
+                            return@runCatching
+                        }
+                        lastWritten = write(seen)
                     }
-                }
+                }.onFailure { physical = false; checkedStream = null }
             }
         }
     }
@@ -152,16 +161,14 @@ internal class ObservedStationBands private constructor(context: Context) {
         }
     }
 
-    private fun write(seen: Map<StationBandOwner, ObservedBandSummary>) {
-        val entries = JSONArray()
-        seen.forEach { (key, summary) ->
-            entries.put(JSONObject().put("caster", key.caster.casterId).put("revision", key.caster.revision)
-                .put("credentialRevision", key.caster.credentialRevision ?: JSONObject.NULL)
-                .put("mountpoint", key.mountpoint).put("at", summary.atMillis)
-                .put("bands", JSONArray(summary.bands.map { "${it.first.name}/${it.second.name}" })))
+    private fun write(seen: Map<StationBandOwner, ObservedBandSummary>): Map<StationBandOwner, ObservedBandSummary> {
+        val retained = seen.entries.sortedByDescending { it.value.atMillis }.associate { it.key to it.value }.toMutableMap()
+        var bytes = encode(retained)
+        while (bytes.size > MAX_FILE_BYTES && retained.isNotEmpty()) {
+            retained.remove(retained.keys.last())
+            bytes = encode(retained)
         }
-        val bytes = JSONObject().put("version", 1).put("stations", entries).toString().toByteArray(Charsets.UTF_8)
-        if (bytes.size > MAX_FILE_BYTES) return
+        check(bytes.size <= MAX_FILE_BYTES)
         val output = file.startWrite()
         try {
             output.write(bytes)
@@ -170,6 +177,18 @@ internal class ObservedStationBands private constructor(context: Context) {
             file.failWrite(output)
             throw failure
         }
+        return retained
+    }
+
+    private fun encode(seen: Map<StationBandOwner, ObservedBandSummary>): ByteArray {
+        val entries = JSONArray()
+        seen.forEach { (key, summary) ->
+            entries.put(JSONObject().put("caster", key.caster.casterId).put("revision", key.caster.revision)
+                .put("credentialRevision", key.caster.credentialRevision ?: JSONObject.NULL)
+                .put("mountpoint", key.mountpoint).put("at", summary.atMillis)
+                .put("bands", JSONArray(summary.bands.map { "${it.first.name}/${it.second.name}" })))
+        }
+        return JSONObject().put("version", 1).put("stations", entries).toString().toByteArray(Charsets.UTF_8)
     }
 
     companion object {

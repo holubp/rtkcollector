@@ -456,7 +456,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private val persistentWriteThreadLock = Any()
     @Volatile private var persistentWriteThread: Thread? = null
     private val runtimeLock = Any()
-    private val receiverTx = ReceiverTxGate()
+    private val receiverTx = ReceiverTxOwners<CaptureRuntime>()
+    private val receiverReply = java.util.concurrent.atomic.AtomicReference<ReceiverReplyTap?>()
     private val usbIdentity = UsbReconnectIdentity()
     private val usbReadFence = ReceiverReadRecoveryFence()
     private val physicalReadGenerations = java.util.concurrent.atomic.AtomicLong()
@@ -1556,6 +1557,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 transport = usbTransport,
                 recorder = recorder,
                 eventSink = eventSink,
+                advisoryReceiverBytes = { bytes -> receiverReply.get()?.observe(firstRead.physicalGeneration, bytes) },
                 advisoryReadStamp = firstRead::readTag,
                 rxAdmission = recorder.admission,
                 physicalReadGeneration = firstRead.physicalGeneration,
@@ -1965,8 +1967,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 return@attempt false
             }
             usbRecoveryStatus("opening", "USB access available; reopening and initializing receiver.")
-            synchronized(runtimeLock) {
-                receiverTx.run({ running.get() && usbIdentity.isCurrent(lease) }) {
+            run {
+                    if (!running.get() || !usbIdentity.isCurrent(lease)) return@attempt false
                     val plan = checkNotNull(activeBaudPlan) { "Receiver initialization plan unavailable." }
                     lateinit var resumedRead: ReceiverAdvisoryRead
                     check(usbReadFence.publish(reconnectRevision, running::get) {
@@ -1986,6 +1988,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     try {
                         val readStamp = resumedRead
                         val captureRuntime = CaptureRuntime(usbTransport, recorder, eventSink,
+                            advisoryReceiverBytes = { bytes -> receiverReply.get()?.observe(readStamp.physicalGeneration, bytes) },
                             advisoryReadStamp = readStamp::readTag,
                             rxAdmission = recorder.admission,
                             physicalReadGeneration = readStamp.physicalGeneration,
@@ -1994,7 +1997,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                 fanout.accept(bytes, tag, readStamp.origin(), received,
                                     continuityOrigin = readStamp, admission = admission)
                             },
-                            elapsedMillis = SystemClock::elapsedRealtime)
+                            elapsedMillis = SystemClock::elapsedRealtime,
+                            appendTxAudit = { recorder.appendReconnectedTx(readStamp.physicalGeneration, it) })
                         val current = { running.get() && usbIdentity.isCurrent(lease) && reconnectTransport === usbTransport }
                         captureRuntime.open()
                         check(current()) { "Recording stopped during USB reconnect." }
@@ -2019,9 +2023,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         if (!promoted) usbTransport.close()
                         if (reconnectTransport === usbTransport) reconnectTransport = null
                     }
-                }
             }
             check(running.get() && usbIdentity.isCurrent(lease)) { "Recording stopped during USB reconnect." }
+            sessionDiagnostics?.record("receiver-tx-generation", "Receiver reinitialization uses an independent TX audit.",
+                fields = mapOf("generation" to receiverRead?.physicalGeneration))
             recordSessionEvent("usb-reconnect-succeeded", "USB receiver reconnected and receiver profile was re-applied.")
             state = state.awaitReceiverBytesAfterReconnect(alarmProtocolLost.get())
             usbRecoveryStatus("awaiting-rx", "Receiver reopened; waiting for receiver bytes.")
@@ -2169,7 +2174,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 runCatching {
                     val expected = runtime ?: error("USB runtime is not available.")
                     val ownsTx = { current() && !usbRecoveryNeeded.get() && runtime === expected }
-                    receiverTx.run(ownsTx) {
+                    receiverTx.forConnection(expected).run(ownsTx) {
                         expected.sendToReceiver(bytes, ownsTx)
                     }
                 }
@@ -3356,18 +3361,22 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         runCatching {
             diagnostics?.record("persistent-receiver-write-started", "Writing persistent receiver configuration.",
                 fields = mapOf("label" to label, "commandCount" to commands.size))
-            synchronized(runtimeLock) {
-                receiverTx.run({ running.get() && runtime === captureRuntime && transport === usbTransport }) {
-                    if (targetBaud == null) {
-                        sendPersistentCommandLines(captureRuntime, commands)
-                    } else {
-                        val plan = Um980PersistentBaudPlan.build(currentHostBaud = activeSerialBaud, targetBaud = targetBaud)
-                        executePersistentBaudPlan(plan, captureRuntime, usbTransport)
+            receiverTx.forConnection(captureRuntime).run({
+                running.get() && !usbRecoveryNeeded.get() && runtime === captureRuntime && transport === usbTransport
+            }) {
+                if (targetBaud == null) {
+                    sendPersistentCommandLines(captureRuntime, commands)
+                } else {
+                    val plan = Um980PersistentBaudPlan.build(currentHostBaud = activeSerialBaud, targetBaud = targetBaud)
+                    executePersistentBaudPlan(plan, captureRuntime, usbTransport)
+                    check(usbReadFence.publish(usbReadFence.beforeRead(), {
+                        running.get() && runtime === captureRuntime && !usbRecoveryNeeded.get()
+                    }) {
                         activeSerialBaud = targetBaud
                         activeTargetBaud = targetBaud
                         activeProfileBaud = targetBaud
                         activeBaudPlan = activeBaudPlan?.afterPersistentBaud(targetBaud)
-                    }
+                    }) { "Receiver operation canceled." }
                 }
             }
             diagnostics?.record("persistent-receiver-write-succeeded", "Receiver configuration written.",
@@ -3404,9 +3413,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         usbTransport: AndroidUsbSerialTransport,
     ) {
         plan.steps.forEach { step ->
-            check(running.get() && runtime === captureRuntime) { "Recording stopped or receiver connection replaced." }
+            check(running.get() && runtime === captureRuntime && !usbRecoveryNeeded.get()) {
+                "Recording stopped or receiver connection replaced."
+            }
             when (step) {
-                is Um980PersistentBaudStep.SendCommands -> sendCommandLines(captureRuntime, step.commands)
+                is Um980PersistentBaudStep.SendCommands -> sendPersistentCommandLines(captureRuntime, step.commands)
                 Um980PersistentBaudStep.PauseAfterDeviceBaudCommands -> check(sessionCancellation.awaitDelay(500)) {
                     "Receiver operation canceled."
                 }
@@ -3415,54 +3426,46 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     activeSerialBaud = step.baud
                 }
                 Um980PersistentBaudStep.VerifyReceiverAtTargetBaud -> verifyActiveReceiverConnection(captureRuntime)
-                Um980PersistentBaudStep.ExpectSaveConfigOk -> waitForActiveCommandOk(captureRuntime, "SAVECONFIG")
+                Um980PersistentBaudStep.ExpectSaveConfigOk -> Unit // Checked by the command's reply tap.
             }
         }
     }
 
     private fun sendPersistentCommandLines(captureRuntime: CaptureRuntime, commands: List<String>) {
         commands.forEach { command ->
-            sendCommandLines(captureRuntime, listOf(command))
             if (command.trim().equals("SAVECONFIG", ignoreCase = true)) {
-                waitForActiveCommandOk(captureRuntime, "SAVECONFIG")
-            }
+                require(awaitActiveReply(captureRuntime, SAVE_CONFIG_OK_TIMEOUT_MILLIS, ::isUm980CommandOkResponse) { arm ->
+                    sendCommandLines(captureRuntime, listOf(command), beforeWire = arm)
+                }) { "SAVECONFIG was not acknowledged by receiver." }
+            } else sendCommandLines(captureRuntime, listOf(command))
         }
     }
 
     private fun verifyActiveReceiverConnection(captureRuntime: CaptureRuntime) {
-        if (awaitActiveReply(captureRuntime, 300, ::isPlausibleUm980MaintenanceResponse)) return
         val current = { running.get() && runtime === captureRuntime && !usbRecoveryNeeded.get() }
-        receiverTx.run(current) {
-            captureRuntime.sendToReceiver(um980VersionProbeBytes(), current)
-        }
-        require(awaitActiveReply(captureRuntime, 1_200, ::isPlausibleUm980MaintenanceResponse)) {
+        require(awaitActiveReply(captureRuntime, 1_500, ::isPlausibleUm980MaintenanceResponse) { arm ->
+            captureRuntime.sendToReceiver(um980VersionProbeBytes(), current, beforeWire = arm)
+        }) {
             "Receiver did not respond after host baud reconfiguration."
         }
     }
 
-    private fun waitForActiveCommandOk(captureRuntime: CaptureRuntime, commandLabel: String) {
-        require(awaitActiveReply(captureRuntime, SAVE_CONFIG_OK_TIMEOUT_MILLIS, ::isUm980CommandOkResponse)) {
-            "$commandLabel was not acknowledged by receiver."
-        }
-    }
-
     private fun awaitActiveReply(captureRuntime: CaptureRuntime, timeoutMillis: Long,
-        matches: (ByteArray) -> Boolean): Boolean = try {
-        awaitUm980Reply(timeoutMillis, read = {
-            check(running.get() && runtime === captureRuntime) { "Receiver operation canceled." }
-            val bytes = try {
-                captureRuntime.readReceiverBytesOnce(READ_BUFFER_BYTES)
-            } catch (failure: Throwable) {
-                // This probe also owns an active read under runtimeLock. Let the capture
-                // worker reopen a lost connection after the command operation releases it.
-                if (running.get() && failure !is RawRecordingStorageException) markUsbReadLoss()
-                else usbReadFence.detached { invalidateReceiverRead() }
-                throw failure
+        matches: (ByteArray) -> Boolean, transmit: (() -> Unit) -> Unit): Boolean {
+        val read = checkNotNull(receiverRead) { "No active receiver for command reply." }
+        val current = { running.get() && runtime === captureRuntime && receiverRead === read && !usbRecoveryNeeded.get() }
+        val tap = ReceiverReplyTap(read.physicalGeneration)
+        return try {
+            transmit {
+                check(current() && receiverReply.compareAndSet(null, tap)) { "Receiver command reply is no longer available." }
             }
-            bytes.also { flushActiveRawIfDue() }
-        }, matches = matches, waitForInput = { sessionCancellation.awaitDelay(50) })
-    } finally {
-        flushActiveRawNow()
+            awaitUm980Reply(timeoutMillis, read = {
+                check(current()) { "Receiver operation canceled." }
+                tap.read()
+            }, matches = matches, waitForInput = { sessionCancellation.awaitDelay(50) })
+        } finally {
+            receiverReply.compareAndSet(tap, null)
+        }
     }
 
     private fun stopRecording(sendShutdown: Boolean, reason: RecordingStopReason) {
@@ -3570,7 +3573,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             runCatching {
                 runtime?.let { captureRuntime ->
                     val producer = ShutdownCommandProducer { allowed ->
-                        check(receiverTx.tryShutdown(100) {
+                        check(receiverTx.forConnection(captureRuntime).tryShutdown(100) {
                             sendCommandLines(captureRuntime, shutdownCommands, CompilePhase.STOP) {
                                 allowed() && runtime === captureRuntime
                             }
@@ -4051,16 +4054,19 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         captureRuntime: CaptureRuntime,
         commands: List<String>,
         phase: CompilePhase = CompilePhase.START,
-        current: () -> Boolean = { (phase == CompilePhase.STOP || running.get()) && runtime === captureRuntime },
+        beforeWire: (() -> Unit)? = null,
+        current: () -> Boolean = {
+            (phase == CompilePhase.STOP || running.get() && !usbRecoveryNeeded.get()) && runtime === captureRuntime
+        },
     ) {
         if (commands.isEmpty()) return
         val script = commands.joinToString("\n")
         val compiled = compileReceiverCommands(phase, activeReceiverFamily, script)
         val budget = if (phase == CompilePhase.STOP) ShutdownCommandBudget(SystemClock.elapsedRealtime()) else null
         compiled.forEach { command ->
-            receiverTx.run(current) {
+            receiverTx.forConnection(captureRuntime).run(current) {
                 budget?.requireTime(SystemClock.elapsedRealtime())
-                captureRuntime.sendToReceiver(command.payload, current)
+                captureRuntime.sendToReceiver(command.payload, current, beforeWire)
                 if (phase == CompilePhase.STOP) Thread.sleep(100)
                 else if (!sessionCancellation.awaitDelay(100) || !current()) throw ReceiverOperationCancelledException()
             }
@@ -4074,7 +4080,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         current: () -> Boolean = { running.get() && runtime === captureRuntime },
         onStage: (String) -> Unit = {},
     ) {
-        receiverTx.run(current) {
+        receiverTx.forConnection(captureRuntime).run(current) {
             plan.steps.forEach { step ->
                 if (!current()) throw ReceiverOperationCancelledException()
                 when (step) {
@@ -5629,8 +5635,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         private var lastRawFlushElapsedRealtimeMillis: Long = initialFlushElapsedRealtimeMillis
         var receiverRxBytes: Long = 0
             private set
-        var txToReceiverBytes: Long = 0
-            private set
+        private val savedTxBytes = java.util.concurrent.atomic.AtomicLong()
+        val txToReceiverBytes: Long get() = savedTxBytes.get()
         var correctionInputBytes: Long = 0
             private set
         @Volatile var correctionBytesReceived: Long = 0
@@ -5651,7 +5657,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
         override fun appendTransmittedBytes(bytes: ByteArray) {
             writers.appendTxToReceiver(bytes)
-            txToReceiverBytes += bytes.size
+            savedTxBytes.addAndGet(bytes.size.toLong())
+        }
+
+        fun appendReconnectedTx(generation: Long, bytes: ByteArray) {
+            writers.appendReconnectedTx(generation, bytes)
+            savedTxBytes.addAndGet(bytes.size.toLong())
         }
 
         override fun appendCorrectionInputBytes(bytes: ByteArray) {

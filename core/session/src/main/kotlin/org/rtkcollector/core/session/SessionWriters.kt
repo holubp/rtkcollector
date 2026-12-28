@@ -50,6 +50,11 @@ class SessionWriters private constructor(
         txToReceiver.write(bytes)
     }
 
+    fun appendReconnectedTx(generation: Long, bytes: ByteArray) {
+        val file = sessionDirectory.resolve(receiverTxGenerationFile(generation))
+        FileOutputStream(file.toFile(), true).use { it.write(bytes) }
+    }
+
     fun appendCorrectionInput(bytes: ByteArray) {
         correctionInput.write(bytes)
         correctionInputRtcm3.writeBestEffort(bytes)
@@ -197,9 +202,7 @@ class SessionWriters private constructor(
             sessionDirectory: Path,
             filePlan: SessionFilePlan = SessionFilePlan.raw(),
         ): SessionWriters {
-            return openAppendForRecovery(sessionDirectory, filePlan) { path ->
-                path.appendStream(unbufferedTx = SessionArtifactFile.RECEIVER_RX_RAW !in filePlan)
-            }
+            return openAppendForRecovery(sessionDirectory, filePlan) { path -> path.appendStream() }
         }
 
         internal fun openAppendForRecovery(
@@ -324,6 +327,11 @@ val independentlyOwnedSolutionFiles: Set<SessionArtifactFile> = setOf(
 val independentlyOwnedBinaryFiles: Set<SessionArtifactFile> = setOf(
     SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3, SessionArtifactFile.RTCM_EXTRACTED_RTCM3,
 )
+
+fun receiverTxGenerationFile(generation: Long): String {
+    require(generation > 0) { "A reconnected TX artifact requires a physical generation." }
+    return "tx-to-receiver-generation-$generation.raw"
+}
 
 /** An unselected destination never opens storage and must not accept a record. */
 object UnselectedSolutionStream : OutputStream() {
@@ -457,12 +465,12 @@ fun exportSessionMetadata(metadata: SessionMetadata): String {
     }
 }
 
-private fun Path.appendStream(unbufferedTx: Boolean): OutputStream {
+private fun Path.appendStream(): OutputStream {
     // Android 10 Files streams close their underlying channel on thread interruption.
     val stream = FileOutputStream(toFile(), true)
     val name = fileName.toString()
     return if (name == SessionArtifactFile.RECEIVER_RX_RAW.fileName ||
-        unbufferedTx && name == SessionArtifactFile.TX_TO_RECEIVER_RAW.fileName) stream
+        name == SessionArtifactFile.TX_TO_RECEIVER_RAW.fileName) stream
         else SessionBufferedOutput(stream)
 }
 

@@ -674,6 +674,38 @@ class MockGpsServiceTest {
         f.assertRaw()
     }
 
+    @Test fun blockedTxAuditCannotHoldRawOrReplacementInitialization() = Fixture(enabled = false, baudTransition = true).use { f ->
+        f.start()
+        val original = requireNotNull(f.runtime)
+        val recorder = ReflectionHelpers.getField<RawRecorder>(original, "recorder")
+        val audit = Barrier()
+        val command = "CONFIG COM2 230400"
+        ReflectionHelpers.setField(original, "recorder", object : RawRecorder by recorder {
+            override fun appendTransmittedBytes(bytes: ByteArray) {
+                audit.block()
+                recorder.appendTransmittedBytes(bytes)
+            }
+        })
+        try {
+            f.service.onStartCommand(Intent(RecordingForegroundService.ACTION_WRITE_PERSISTENT_RECEIVER_CONFIG)
+                .putStringArrayListExtra(RecordingForegroundService.EXTRA_PERSISTENT_COMMANDS, arrayListOf(command)), 0, 15)
+            f.awaitWorker("old TX audit is blocked") { audit.entered.count == 0L }
+            val before = f.enqueue(fix(19, "07.038"))
+            f.await("raw original connection advanced with TX audit blocked") { f.state.receiverRxBytes == before }
+            val device = f.service.getSystemService(UsbManager::class.java).deviceList.values.single()
+            f.service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
+            f.await("replacement reconfigured itself without the old audit") { f.runtime !== original }
+            val after = f.enqueue(fix(20, "07.138"))
+            f.await("new connection raw advances before old TX audit returns") { f.state.receiverRxBytes == after }
+            assertTrue(f.reconnectedTx().contains("CONFIG COM1 921600"))
+            assertFalse(f.reconnectedTx().contains(command))
+            audit.release.countDown()
+            f.stop()
+            f.assertRaw()
+            assertTrue(f.artifact("tx-to-receiver.raw").contains(command))
+        } finally { audit.release.countDown() }
+    }
+
     @Test fun queuedOldFramesAndGapCannotChangeReplacementProtocolHealth() = Fixture().use { f ->
         f.start()
         f.sendFixAndAwait(19, "07.038", "before queue backlog")
@@ -1085,6 +1117,9 @@ class MockGpsServiceTest {
         fun sendRover(second: Int) = send(MockRoverEpochsTest.rawx(2300, second.toDouble()))
         fun artifact(name: String) = java.io.File(raw.parentFile, name).readText()
         fun artifactBytes(name: String) = java.io.File(raw.parentFile, name).readBytes()
+        fun reconnectedTx(): String = raw.parentFile?.listFiles()?.filter {
+            it.name.startsWith("tx-to-receiver-generation-") && it.name.endsWith(".raw")
+        }.orEmpty().joinToString("") { it.readText() }
 
         fun elapse(millis: Long) {
             repeat((millis / 50).toInt()) {

@@ -62,13 +62,14 @@ class CaptureRuntime(
         return bytes
     }
 
-    fun sendToReceiver(bytes: ByteArray, current: () -> Boolean = { true }) {
+    fun sendToReceiver(bytes: ByteArray, current: () -> Boolean = { true }, beforeWire: (() -> Unit)? = null) {
         if (bytes.isEmpty()) {
             return
         }
         check(current()) { "Receiver TX no longer owns its connection." }
         if (appendTxAudit == null) recorder.appendTransmittedBytes(bytes) else appendTxAudit.invoke(bytes)
         check(current()) { "Receiver TX ownership changed while recording the attempted bytes." }
+        beforeWire?.invoke()
         transport.write(bytes)
     }
 

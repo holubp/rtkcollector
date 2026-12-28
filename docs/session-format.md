@@ -12,6 +12,7 @@ session/
   session.json
   receiver-rx.raw
   tx-to-receiver.raw
+  tx-to-receiver-generation-N.raw  attempted TX on a reopened physical USB connection, when present
   correction-input.raw
   correction-input.rtcm3
   correction-input.rtcm3.sha256 optional, verified mirror of correction-input.raw
@@ -194,8 +195,12 @@ Experimental V1 writes `receiver-rx.raw`, `tx-to-receiver.raw`,
 `correction-input.raw`, `correction-input.rtcm3`, `events.jsonl`,
 `quality-live.jsonl` and selected derived solution sidecars as separate
 append-only artifacts. Receiver RX is the authoritative raw capture. Receiver TX
-includes init commands, shutdown commands and RTCM correction bytes that were
-sent to the receiver. Correction input records the NTRIP byte stream before
+audits attempted init commands, shutdown commands and RTCM correction bytes
+before the USB write; an audited attempt does not prove delivery. The initial
+connection uses `tx-to-receiver.raw`; later physical connections append to
+`tx-to-receiver-generation-N.raw` in physical generation order. Keep all TX
+parts with the recording. Separate parts allow reinitialization without waiting
+for an old connection's audit to finish. Correction input records the NTRIP byte stream before
 receiver injection; `correction-input.rtcm3` is a same-byte RTCM3-named copy for
 downstream tools that expect an RTCM3 extension. The canonical correction input
 is `correction-input.raw`; the `.rtcm3` mirror is best-effort where storage

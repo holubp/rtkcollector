@@ -26,7 +26,7 @@ class CaptureRuntimeTest {
         }, MemoryEvents(), appendTxAudit = { bytes -> audit.add(bytes); current = false })
         runtime.open()
         org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException::class.java) {
-            runtime.sendToReceiver(attempted) { current }
+            runtime.sendToReceiver(attempted, current = { current })
         }
         assertArrayEquals(attempted, audit.single())
         assertTrue(serial.writtenBytes().isEmpty())

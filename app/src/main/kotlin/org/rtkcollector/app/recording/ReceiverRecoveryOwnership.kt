@@ -160,6 +160,28 @@ class ReceiverTxGate {
     }
 }
 
+/** Look up a gate without waiting for any physical receiver's TX, including its audit sink. */
+internal class ReceiverTxOwners<T : Any> {
+    private val gates = java.util.WeakHashMap<T, ReceiverTxGate>()
+    fun forConnection(connection: T): ReceiverTxGate =
+        synchronized(gates) { gates.getOrPut(connection, ::ReceiverTxGate) }
+}
+
+/** Bounded tap for a single command's reply; only the normal RX owner reads the wire. */
+internal class ReceiverReplyTap(val generation: Long) {
+    private val chunks = java.util.concurrent.ArrayBlockingQueue<ByteArray>(32)
+    private val lost = AtomicBoolean()
+
+    fun observe(owner: Long, bytes: ByteArray) {
+        if (owner == generation && !chunks.offer(bytes)) lost.set(true)
+    }
+
+    fun read(): ByteArray {
+        check(!lost.get()) { "Receiver reply could not be verified after incoming data overflow." }
+        return chunks.poll() ?: byteArrayOf()
+    }
+}
+
 /** Accept/fence synchronously, but never execute blocking teardown on the service callback. */
 class RecordingStopDispatcher(private val retryDelayMillis: Long = 1_000) {
     init { require(retryDelayMillis in 1..10_000) }

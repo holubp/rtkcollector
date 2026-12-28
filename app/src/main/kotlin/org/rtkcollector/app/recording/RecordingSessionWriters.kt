@@ -24,6 +24,7 @@ import org.rtkcollector.core.session.SessionFilePlan
 import org.rtkcollector.core.session.independentlyOwnedSolutionFiles
 import org.rtkcollector.core.session.independentlyOwnedBinaryFiles
 import org.rtkcollector.core.session.SessionDeferredOutput
+import org.rtkcollector.core.session.receiverTxGenerationFile
 import org.rtkcollector.core.session.StreamFingerprint
 import org.rtkcollector.core.session.fingerprintCorrectionInput
 
@@ -33,6 +34,7 @@ internal interface RecordingSessionWriters : Closeable {
     fun appendReceiverRx(bytes: ByteArray)
     fun retainedRoverFingerprint(): StreamFingerprint = error("Retained rover fingerprint is not available.")
     fun appendTxToReceiver(bytes: ByteArray)
+    fun appendReconnectedTx(generation: Long, bytes: ByteArray)
     fun appendCorrectionInput(bytes: ByteArray)
     fun appendCorrectionBoundary(record: String): Unit = error("Correction index storage is not enabled.")
     fun appendBaseCasterUploadRtcm(bytes: ByteArray)
@@ -96,6 +98,11 @@ internal class PathRecordingSessionWriters private constructor(
     override fun appendTxToReceiver(bytes: ByteArray) {
         delegate.appendTxToReceiver(bytes)
         count(bytes.size.toLong())
+    }
+
+    override fun appendReconnectedTx(generation: Long, bytes: ByteArray) {
+        delegate.appendReconnectedTx(generation, bytes)
+        count(bytes.size)
     }
 
     override fun appendCorrectionInput(bytes: ByteArray) {
@@ -280,6 +287,14 @@ internal class SafRecordingSessionWriters(
 
     override fun appendTxToReceiver(bytes: ByteArray) {
         txToReceiver.write(bytes)
+        count(bytes.size)
+    }
+
+    override fun appendReconnectedTx(generation: Long, bytes: ByteArray) {
+        val name = receiverTxGenerationFile(generation)
+        val uri = files[name] ?: createFile(name, fileMimeType(name))
+        val output = resolver.openOutputStream(uri, "wa") ?: error("Unable to append receiver TX audit.")
+        output.use { it.write(bytes) }
         count(bytes.size)
     }
 
@@ -510,7 +525,7 @@ internal class SafRecordingSessionWriters(
                 catch (failure: Throwable) { throw SessionWriterOpenException(artifact.fileName, "open", failure) }
                 // Never retain an accepted RX tail or re-send a partial write on close.
                 val unbuffered = artifact == SessionArtifactFile.RECEIVER_RX_RAW ||
-                    artifact == SessionArtifactFile.TX_TO_RECEIVER_RAW && SessionArtifactFile.RECEIVER_RX_RAW !in filePlan
+                    artifact == SessionArtifactFile.TX_TO_RECEIVER_RAW
                 return if (unbuffered) output else SessionBufferedOutput(output)
             }
 

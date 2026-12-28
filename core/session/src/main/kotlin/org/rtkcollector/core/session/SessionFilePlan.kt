@@ -9,6 +9,7 @@ class SessionFilePlan(files: Set<SessionArtifactFile>, private val deferAdvisory
     fun isDeferred(file: SessionArtifactFile): Boolean =
         deferAdvisory && (file in independentlyOwnedSolutionFiles || file in independentlyOwnedBinaryFiles ||
             file == SessionArtifactFile.CORRECTION_SEGMENTS_JSONL ||
+            file == SessionArtifactFile.TX_TO_RECEIVER_RAW ||
             file == SessionArtifactFile.CORRECTION_INPUT_RAW && SessionArtifactFile.CORRECTION_SEGMENTS_JSONL in files)
 
     companion object {

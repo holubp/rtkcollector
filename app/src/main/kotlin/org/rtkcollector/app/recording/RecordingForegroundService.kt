@@ -359,6 +359,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private val ntripOperationLock = Any()
     private val ntripReconnectThreadLock = Any()
     @Volatile private var captureThread: Thread? = null
+    @Volatile private var startupUsbRx: CaptureRuntime? = null
+    private val rawReaderOwnsStorage = AtomicBoolean(false)
     @Volatile private var ntripReconnectThread: Thread? = null
     private var activeSessionLocation: String? = null
     @Volatile private var runtime: CaptureRuntime? = null
@@ -1075,6 +1077,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
         retainedStorageFailureReport = SessionWriterCloseReport()
         earlyRawCloseFailure.set(false)
+        rawReaderOwnsStorage.set(false)
         synchronized(coordinateAveragingController) {
             coordinateAveragingController.beginSession(System.currentTimeMillis())
             updateCoordinateAverageState(null)
@@ -1609,7 +1612,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             )
             activeBaudPlan = baudPlan
             requireStartup(lease)
-            executeBaudTransition(baudPlan, captureRuntime, usbTransport,
+            if (!startCaptureReader(lease, recorder, captureRuntime)) return
+            val currentInitialization = {
+                running.get() && startupOwner.isCurrent(lease) && runtime === captureRuntime &&
+                    !usbRecoveryNeeded.get() && usbReadFence.beforeRead() == firstReadRevision
+            }
+            executeBaudTransition(baudPlan, captureRuntime, usbTransport, currentInitialization,
+                drainTransition = { awaitCaptureDrain(currentInitialization) },
                 onStage = { startupStage(lease, it) })
             if (!startupOwner.publish(lease) {
                 activeSerialBaud = serialBaud
@@ -1649,7 +1658,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 ?: intent.getStringExtra(EXTRA_COMMAND_PROFILE_ID)
                 ?: intent.getStringExtra(EXTRA_RECEIVER_PROFILE_ID)
                 ?: "n/a"
-            if (!startupOwner.publish(lease) { state = state.copy(
+            if (!startupOwner.publish(lease) {
+                recordingHealthMonitor.reset(SystemClock.elapsedRealtime())
+                startupUsbRx = null
+                state = state.copy(
                 running = true,
                 lifecycle = RecordingLifecycleState.RECORDING,
                 workflowLabel = intent.getStringExtra(EXTRA_WORKFLOW_NAME) ?: intent.getStringExtra(EXTRA_WORKFLOW_ID) ?: "n/a",
@@ -1680,25 +1692,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             activeNtripSendToReceiver = intent.getBooleanExtra(EXTRA_NTRIP_SEND_TO_RECEIVER, true)
             broadcastState()
 
-            val startedCaptureThread = Thread(
-                {
-                    try {
-                        runCaptureLoopWhileActive(running::get) { captureLoop(recorder) }
-                    } finally {
-                        synchronized(captureThreadLock) {
-                            if (captureThread === Thread.currentThread()) {
-                                captureThread = null
-                            }
-                        }
-                    }
-                },
-                "rtkcollector-capture",
-            )
-            if (!startupOwner.publish(lease) {
-                synchronized(captureThreadLock) { captureThread = startedCaptureThread }
-                recordingHealthMonitor.reset(SystemClock.elapsedRealtime())
-                startedCaptureThread.start()
-            }) return
             essentialLog.record("capture-started", "Receiver capture worker started.", critical = true)
             startupStage(lease, "capture-started")
             maybeStartNtrip(intent, recorder, lease)
@@ -1737,8 +1730,39 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             stopRecording(sendShutdown = false, reason = RecordingStopReason.START_FAILURE)
     }
 
+    private fun startCaptureReader(lease: RecordingStartupLease, recorder: SessionRawRecorder,
+        initial: CaptureRuntime): Boolean {
+        val worker = Thread({
+            try {
+                runCaptureLoopWhileActive(running::get) { captureLoop(recorder) }
+            } finally {
+                synchronized(captureThreadLock) {
+                    if (captureThread === Thread.currentThread()) captureThread = null
+                }
+            }
+        }, "rtkcollector-capture")
+        return startupOwner.publish(lease) {
+            startupUsbRx = initial
+            synchronized(captureThreadLock) { captureThread = worker }
+            rawReaderOwnsStorage.set(true)
+            worker.start()
+        }
+    }
+
     private fun captureLoop(recorder: SessionRawRecorder) {
         while (running.get()) {
+            val starting = startupUsbRx
+            if (starting != null) {
+                try {
+                    synchronized(runtimeLock) {
+                        starting.readProvisionalOnce(READ_BUFFER_BYTES)
+                        recorder.flushRawIfDue(SystemClock.elapsedRealtime())
+                    }
+                } catch (failure: Throwable) {
+                    if (!stopForFatalRawStorageFailure(failure)) sessionCancellation.awaitDelay(100)
+                }
+                continue
+            }
             if (usbRecoveryNeeded.get()) {
                 try {
                     synchronized(runtimeLock) {
@@ -2096,12 +2120,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                     }
                                 }) {
                                     executeBaudTransition(plan, captureRuntime, usbTransport, current,
-                                        drainTransition = {
-                                            // The capture worker alone drains RX while initialization owns TX.
-                                            if (!sessionCancellation.awaitDelay(PROFILE_DRAIN_MILLIS) || !current()) {
-                                                throw ReceiverOperationCancelledException()
-                                            }
-                                        })
+                                        drainTransition = { awaitCaptureDrain(current) })
                                     usbReadFence.publish(reconnectRevision, current) {
                                         promoted = usbIdentity.promote(lease, device.deviceId) {
                                             activeSerialBaud = activeTargetBaud
@@ -3677,6 +3696,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             // Cancel USB, not files; startup must release ownership before producer teardown.
             runCatching { transport?.close() }
             runCatching { reconnectTransport?.close() }
+            if (rawReaderOwnsStorage.get()) tryStopCapture(CAPTURE_SHUTDOWN_WAIT_MILLIS)
             while (!startupOwner.awaitStopped(1_000)) {
                 startupOwner.currentLease?.let { lease -> startupOwner.retainForCleanup(lease) {
                     state = if (state.errorSeverity == RecordingErrorSeverity.FATAL)
@@ -4112,6 +4132,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         transport = null
         reconnectTransport = null
         provisionalUsbRx = null
+        startupUsbRx = null
         writers = null
         advisoryFanout = null
         activeSessionMetadata = null
@@ -4237,7 +4258,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         captureRuntime: CaptureRuntime,
         usbTransport: AndroidUsbSerialTransport,
         current: () -> Boolean = { running.get() && runtime === captureRuntime },
-        drainTransition: () -> Unit = { drainAfterProfile(captureRuntime, current) },
+        drainTransition: () -> Unit,
         onStage: (String) -> Unit = {},
     ) {
         receiverTx.forConnection(captureRuntime).run(current) {
@@ -4395,22 +4416,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
     }
 
-    private fun drainAfterProfile(captureRuntime: CaptureRuntime, current: () -> Boolean) {
-        val deadline = SystemClock.elapsedRealtime() + PROFILE_DRAIN_MILLIS
-        while (SystemClock.elapsedRealtime() < deadline) {
-            if (!current()) throw ReceiverOperationCancelledException()
-            captureRuntime.readOnce(READ_BUFFER_BYTES)
-            flushActiveRawIfDue()
+    private fun awaitCaptureDrain(current: () -> Boolean) {
+        // The sole RX reader drains throughout initialization; the baud owner only waits.
+        if (!sessionCancellation.awaitDelay(PROFILE_DRAIN_MILLIS) || !current()) {
+            throw ReceiverOperationCancelledException()
         }
-        flushActiveRawNow()
-    }
-
-    private fun flushActiveRawIfDue() {
-        activeRecorder?.flushRawIfDue(SystemClock.elapsedRealtime())
-    }
-
-    private fun flushActiveRawNow() {
-        activeRecorder?.flushRawNow(SystemClock.elapsedRealtime())
     }
 
     private fun openSessionWriters(intent: Intent, storage: ObservationStorage, indexedCorrections: Boolean,

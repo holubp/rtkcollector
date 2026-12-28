@@ -121,10 +121,14 @@ class Rc20RecordingMatrixTest {
         verifyM8tPreset(M8tDefaults.RAW_RTKLIB_ID, raw = true, solver = true, mock = false,
             format = RtklibFileFormat.BOTH, saf = true, blockCorrectionMirrorOpen = true)
 
+    @Test fun pendingSafIndexOpenBlocksCorrectionAdmissionButNotRawStartup() =
+        verifyM8tPreset(M8tDefaults.RAW_RTKLIB_ID, raw = true, solver = true, mock = false,
+            format = RtklibFileFormat.BOTH, saf = true, blockCorrectionIndexOpen = true)
+
     private fun verifyM8tPreset(id: String, raw: Boolean, solver: Boolean, mock: Boolean, format: RtklibFileFormat,
         saf: Boolean = false, allowMock: Boolean = true, failPos: Boolean = false, switchWhileMockBlocked: Boolean = false,
         blockPosClose: Boolean = false, blockExtractedRtcmOpen: Boolean = false,
-        blockCorrectionMirrorOpen: Boolean = false) {
+        blockCorrectionMirrorOpen: Boolean = false, blockCorrectionIndexOpen: Boolean = false) {
         val correction = msm(System.currentTimeMillis())
         val excludedCorrection = msm(System.currentTimeMillis() - 45_000L)
         val nextCorrection = AtomicReference<ByteArray>()
@@ -158,7 +162,7 @@ class Rc20RecordingMatrixTest {
                 blockCorrectionMirrorOpen -> mirrorFile
                 else -> null
             }
-            if (blockedOpen != null) io.blockOpenArtifact = blockedOpen
+            io.blockOpenArtifact = blockedOpen ?: "correction-segments.jsonl".takeIf { blockCorrectionIndexOpen }
             val helpers = RecordingAlarmServiceTest()
             val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
             val service = controller.get()
@@ -204,7 +208,20 @@ class Rc20RecordingMatrixTest {
                 stores.saveNtripCasterProfiles(listOf(caster))
                 val owner = if (solver) requireNotNull(stores.bindCorrectionDial(config.ntrip)) else null
                 helpers.startWithUsb(service, snapshot, owner, nativeUblox = true)
-                await { state().lifecycle == RecordingLifecycleState.RECORDING && (!solver || dials.get() == 1) }
+                await {
+                    state().lifecycle == RecordingLifecycleState.RECORDING &&
+                        (!solver || blockCorrectionIndexOpen || dials.get() == 1)
+                }
+                val earlyRx = if (blockCorrectionIndexOpen) byteArrayOf(23, 24, 25) else byteArrayOf()
+                if (blockCorrectionIndexOpen) {
+                    assertTrue(io.entered.await(5, TimeUnit.SECONDS))
+                    io.incoming.add(earlyRx)
+                    await { state().receiverRxBytes == earlyRx.size.toLong() }
+                    assertArrayEquals(earlyRx, io.streams.getValue("receiver-rx.raw").toByteArray())
+                    assertEquals(0, dials.get())
+                    assertFalse(sink.correctionSeen.get())
+                    io.release.countDown()
+                }
                 service.onStartCommand(Intent(RecordingForegroundService.ACTION_QUERY), 0, 2)
                 assertFalse(state().solutionSavingFailed)
                 assertFalse(sink.correctionSeen.get())
@@ -212,8 +229,9 @@ class Rc20RecordingMatrixTest {
                 await { state().lifecycle == RecordingLifecycleState.RECORDING && (!solver || sink.correctionSeen.get()) }
                 val receiverRtcm = if (blockExtractedRtcmOpen) msm(System.currentTimeMillis()) else byteArrayOf()
                 if (blockedOpen != null) assertTrue(io.entered.await(5, TimeUnit.SECONDS))
-                val receiver = receiverRtcm + MockRoverEpochsTest.rawx(2300, 1.0)
-                receiver.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
+                val remainingRx = receiverRtcm + MockRoverEpochsTest.rawx(2300, 1.0)
+                val receiver = earlyRx + remainingRx
+                remainingRx.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
                 await(explain = {
                     "Receiver progress: ${state()}, solver rover=${sink.roverSeen.get()}, " +
                         "mock publishes=${location.published.size}, blocked writer released=${io.release.count == 0L}"

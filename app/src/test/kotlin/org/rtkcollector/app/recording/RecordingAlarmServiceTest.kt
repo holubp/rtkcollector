@@ -1018,7 +1018,9 @@ class RecordingAlarmServiceTest {
                     .setAction(RecordingForegroundService.ACTION_QUERY), 0, 2)
                 service.onStartCommand(confirmedStopForTest(service), 0, 3)
                 assertTrue("Android callback blocked in $phase", System.nanoTime() - started < TimeUnit.SECONDS.toNanos(2))
-                assertTrue((field("startupOwner").get(service) as RecordingStartupOwner).isBusy)
+                if (phase == "rx-drain") {
+                    assertTrue((field("captureThread").get(service) as? Thread)?.isAlive == true)
+                } else assertTrue((field("startupOwner").get(service) as RecordingStartupOwner).isBusy)
                 io.release.countDown()
                 awaitStop(service)
                 assertFalse(io.interrupted)
@@ -1035,6 +1037,54 @@ class RecordingAlarmServiceTest {
                 RecordingSetupBridge.stop(snapshot.sessionId)
                 startupIo = null
             }
+        }
+    }
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class, StartupDocumentsShadow::class])
+    fun `initial TX audit cannot block raw RX or hide its close failure behind Stop cleanup`() {
+        val io = StartupIo("initial-audit").apply {
+            blockOpenArtifact = "tx-to-receiver.raw"
+            failRawClose = true
+        }
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val tree = Uri.parse("content://recording-test/tree/root")
+        service.contentResolver.takePersistableUriPermission(tree,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+        val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            config = base.config.copy(storage = base.config.storage.copy(kind = "SAF_TREE", treeUri = tree.toString()),
+                profileBaud = 230400, serialBaud = 230400, initCommands = listOf("UNLOG COM1"),
+                baudSwitchCommands = emptyList(), modeCommands = emptyList(), shutdownCommands = emptyList()))
+        fun state() = field("state").get(service) as RecordingServiceState
+        val payload = byteArrayOf(11, 12, 13)
+        fun await(label: String, condition: () -> Boolean) {
+            val expires = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (!condition() && System.nanoTime() < expires) Thread.sleep(10)
+            assertTrue("$label: ${state().lastError}", condition())
+        }
+        try {
+            startWithUsb(service, snapshot)
+            assertTrue(io.entered.await(5, TimeUnit.SECONDS))
+            io.incoming.add(payload)
+            await("raw RX waited for the initial TX audit") {
+                io.streams["receiver-rx.raw"]?.toByteArray()?.contentEquals(payload) == true
+            }
+            assertEquals(RecordingLifecycleState.STARTING, state().lifecycle)
+            service.onStartCommand(confirmedStopForTest(service), 0, 3)
+            await("raw close failure hidden by pending startup") { state().errorSeverity == RecordingErrorSeverity.FATAL }
+            assertEquals(RecordingErrorCategory.STORAGE, state().errorCategory)
+            assertEquals(1L, io.release.count)
+            assertTrue((field("startupOwner").get(service) as RecordingStartupOwner).isBusy)
+            io.release.countDown()
+            awaitStop(service)
+            assertArrayEquals(payload, io.streams.getValue("receiver-rx.raw").toByteArray())
+            assertEquals(0, io.serialTx.size())
+        } finally {
+            io.release.countDown(); controller.destroy(); awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId); startupIo = null
         }
     }
 
@@ -1176,7 +1226,7 @@ class RecordingAlarmServiceTest {
     @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class, StartupDocumentsShadow::class])
     fun `real storage failure returned after Stop still preserves partial cleanup failure`() {
-        val io = StartupIo("storage-open").apply { failRawClose = true; failOpenArtifact = "tx-to-receiver.raw" }
+        val io = StartupIo("storage-open").apply { failRawClose = true; failOpenArtifact = "events.jsonl" }
         startupIo = io
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
         val service = controller.get()
@@ -1201,7 +1251,7 @@ class RecordingAlarmServiceTest {
             val cleanup = report.issues.single { it.operation == "close" }
             assertEquals("receiver-rx.raw", cleanup.artifact)
             assertEquals("java.nio.channels.ClosedChannelException", cleanup.exceptionClass)
-            assertTrue(report.issues.any { it.artifact == "tx-to-receiver.raw" && it.operation == "open" })
+            assertTrue(report.issues.any { it.artifact == "events.jsonl" && it.operation == "open" })
             val stop = field("stopContext").get(service) as RecordingStopContext
             assertEquals(RecordingStopReason.USER, stop.initiator)
             assertTrue(stop.contributors.contains(RecordingStopReason.WRITER_CLOSE_FAILURE))

@@ -12,6 +12,13 @@ import org.rtkcollector.core.session.SegmentDecision
 import org.rtkcollector.core.session.StreamFingerprint
 import org.rtkcollector.core.session.StreamFingerprintAccumulator
 
+internal data class OmittedCorrectionTransition(
+    val generation: Long,
+    val sourceRef: String,
+    val phase: String,
+    val cursor: InputCursor,
+)
+
 /** Owned by correction intake. The USB reader never acquires this monitor or calls a writer here. */
 internal class IndexedCorrectionIngress(
     private val rover: RoverAdmission,
@@ -19,8 +26,9 @@ internal class IndexedCorrectionIngress(
     private val appendCorrection: (ByteArray) -> Unit,
     private val appendBoundary: (String) -> Unit,
     private val observeCorrection: (Int) -> Unit = {},
+    private val observeOmittedTransition: (OmittedCorrectionTransition) -> Unit = {},
 ) {
-    private data class Dial(val generation: Long, val decided: Boolean = false)
+    private data class Dial(val generation: Long, val sourceRef: String, val decisionAt: InputCursor? = null)
     private class RoverDispatch(val generation: Long) {
         val pending = ArrayDeque<RtklibInputChunk>()
         var bytes = 0
@@ -64,7 +72,7 @@ internal class IndexedCorrectionIngress(
         val generation = Math.addExact(nextGeneration, 1)
         nextGeneration = generation
         protect { index?.begin(generation, sourceRef, cursor()) }
-        dial = Dial(generation)
+        dial = Dial(generation, sourceRef).also { reportOmission(it, "begin", cursor()) }
         return generation
     }
 
@@ -83,13 +91,20 @@ internal class IndexedCorrectionIngress(
 
     @Synchronized
     fun decide(generation: Long, decision: SegmentDecision, publish: Boolean = true) {
-        check(!poisoned && !sealed && dial == Dial(generation)) { "Correction decision no longer owns the connection." }
+        val active = dial?.takeIf { it.generation == generation && it.decisionAt == null }
+        check(!poisoned && !sealed && active != null) { "Correction decision no longer owns the connection." }
         val attaches = decision is SegmentDecision.Admit
         if (attaches) synchronized(roverDispatchLock) { roverDispatch = RoverDispatch(generation) }
         val rx = if (attaches) rover.transition(null, generation) else rover.observedEnd()
         try {
-            protect { index?.decide(generation, decision, InputCursor(rx, correctionEnd)) }
-            dial = Dial(generation, decided = true)
+            val at = InputCursor(rx, correctionEnd)
+            protect { index?.decide(generation, decision, at) }
+            dial = active.copy(decisionAt = at)
+            if (!attaches || publish) reportOmission(active, when (decision) {
+                is SegmentDecision.Admit -> "admit"
+                SegmentDecision.Reject -> "reject"
+                SegmentDecision.Cancel -> "cancel"
+            }, at)
             if (attaches) {
                 attached = generation
                 if (publish) admitted = generation
@@ -106,7 +121,11 @@ internal class IndexedCorrectionIngress(
     @Synchronized
     fun publish(generation: Long) {
         check(attached == generation && !poisoned && !sealed) { "Correction connection no longer owns admission." }
+        if (admitted == generation) return
         admitted = generation
+        dial?.takeIf { it.generation == generation }?.let { active ->
+            active.decisionAt?.let { reportOmission(active, "admit", it) }
+        }
     }
 
     @Synchronized
@@ -123,9 +142,12 @@ internal class IndexedCorrectionIngress(
             if (!poisoned) protect {
                 val at = InputCursor(detached, correctionEnd)
                 if (abandonedAdmission) index?.cancelUnpublishedAdmission(generation, at)
-                else if (!current.decided) index?.decide(generation,
+                else if (current.decisionAt == null) index?.decide(generation,
                     if (cancelled) SegmentDecision.Cancel else SegmentDecision.Reject, at)
                 index?.end(generation, at)
+                if (abandonedAdmission || current.decisionAt == null)
+                    reportOmission(current, if (abandonedAdmission || cancelled) "cancel" else "reject", at)
+                reportOmission(current, "end", at)
             }
         } finally {
             dial = null
@@ -183,6 +205,10 @@ internal class IndexedCorrectionIngress(
     }
 
     private fun cursor(): InputCursor = InputCursor(rover.observedEnd(), correctionEnd)
+
+    private fun reportOmission(dial: Dial, phase: String, at: InputCursor) {
+        if (!retainInputs) observeOmittedTransition(OmittedCorrectionTransition(dial.generation, dial.sourceRef, phase, at))
+    }
 
     private inline fun <T> protect(action: () -> T): T = try {
         action()

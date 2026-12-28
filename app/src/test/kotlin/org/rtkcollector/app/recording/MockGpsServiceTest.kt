@@ -410,12 +410,13 @@ class MockGpsServiceTest {
                     assertEquals(0L, f.state.receiverRxBytes)
                     ShadowSystemClock.advanceBy(Duration.ofMillis(5001))
                     gate.release.countDown()
-                    f.await("raw and ordinary outputs survived storage delay") {
+                    f.await("raw and ordinary native outputs survived storage delay") {
                         f.state.receiverRxBytes == expected && if (native) f.worker.snapshot().outputPosLines == 1L
-                        else f.hasCandidate("07.038")
+                        else true
                     }
                     f.elapse(500)
                     assertEquals("old input never reached GPS (native=$native)", before, f.gps.published.size)
+                    if (!native) assertFalse("old receipt must not make a fresh primary candidate", f.hasCandidate("07.038"))
                     if (native) {
                         f.sendRover(2)
                         f.await("fresh rover input published") { f.gps.published.size == before + 1 }
@@ -706,8 +707,9 @@ class MockGpsServiceTest {
             assertTrue(reopenedAt > oldThrough)
             pause.release.countDown()
             f.await("pre-reopen frames and gap finished advisory processing") {
-                f.hasCandidate("07.138") && fanout.processedThroughMillis >= oldThrough
+                fanout.processedThroughMillis >= oldThrough
             }
+            assertFalse("retired frames must not become current again", f.hasCandidate("07.138"))
             assertTrue("old valid frame must not recover protocol", protocolLost.get() && health.isCurrent(stalled))
             assertEquals("old frames and gap must not reset the clock", reopenedAt,
                 ReflectionHelpers.getField<Long>(health, "lastReceiverProtocolFrameAtMillis"))

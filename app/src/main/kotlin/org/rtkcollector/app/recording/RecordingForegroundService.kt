@@ -1454,7 +1454,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 recordCorrectionInput = savesObservations && intent.getBooleanExtra(EXTRA_RECORD_NTRIP_CORRECTION_INPUT, true),
                 initialFlushElapsedRealtimeMillis = SystemClock.elapsedRealtime(),
             )
-            if (snapshot.config.ntrip.enabled) recorder.enableCorrectionIngress()
+            if (snapshot.config.ntrip.enabled) recorder.enableCorrectionIngress(essentialLog)
             activeRecorder = recorder
             lateinit var solutions: LiveSolutionWriters
             if (!startupOwner.retainForCleanup(lease) {
@@ -5660,12 +5660,18 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
         }
 
-        fun enableCorrectionIngress() {
+        fun enableCorrectionIngress(diagnostics: SessionDiagnostics? = null) {
             check(correctionIngress == null)
             correctionIngress = IndexedCorrectionIngress(admission, recordCorrectionInput, { bytes ->
                 writers.appendCorrectionInput(bytes)
                 correctionInputBytes += bytes.size
-            }, writers::appendCorrectionBoundary, observeCorrection = { correctionBytesReceived += it })
+            }, writers::appendCorrectionBoundary, observeCorrection = { correctionBytesReceived += it },
+                observeOmittedTransition = { transition ->
+                    diagnostics?.record("correction-dial", "Correction inputs not retained.", critical = true,
+                        fields = mapOf("generation" to transition.generation, "phase" to transition.phase,
+                            "ownerId" to transition.sourceRef, "rxEnd" to transition.cursor.rxEnd,
+                            "correctionEnd" to transition.cursor.correctionEnd))
+                })
         }
 
         fun finishCorrectionIntegrity(): CorrectionInputIntegrity? {
@@ -6206,10 +6212,11 @@ private class MockAdvisoryRead(private val session: RecordingMockSession?) {
         if (::context.isInitialized) {
             inputStart += context.byteCount
             if (read.generation != context.generation || read.gapBefore) receipts.clear()
-            if (read.origin !== context.origin || read.gapBefore) receiverClockReceipts.clear()
+            if (read.admission?.usbGeneration != context.admission?.usbGeneration || read.gapBefore)
+                receiverClockReceipts.clear()
         }
         context = read
-        if (read.admission != null && read.origin is ReceiverAdvisoryRead) {
+        if (read.admission != null) {
             if (receiverClockReceipts.size == 128) receiverClockReceipts.removeFirst()
             receiverClockReceipts.addLast(Receipt(inputStart, read.receivedMillis))
         }

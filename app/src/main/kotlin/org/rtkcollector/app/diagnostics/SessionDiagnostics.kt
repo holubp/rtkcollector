@@ -149,6 +149,6 @@ internal class SessionDiagnostics(
             "rtcmHz", "stopReason", "url", "lastError", "controlId", "ownerId", "requestId",
             "kind", "sourceTimestampMillis", "host", "mountpoint", "casterProfileId", "sourceProfileId",
             "configurationRevision", "usernamePresent", "label", "commandCount", "frameBase64",
-            "frameBytes", "messageType", "reason") + FAILURE_DIAGNOSTIC_KEYS
+            "frameBytes", "messageType", "reason", "generation", "phase", "rxEnd", "correctionEnd") + FAILURE_DIAGNOSTIC_KEYS
     }
 }

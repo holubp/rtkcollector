@@ -16,6 +16,30 @@ import org.rtkcollector.core.session.StreamFingerprintAccumulator
 
 class IndexedCorrectionIngressTest {
     @Test
+    fun omittedInputsRetainRedactedDialTransitionsWithoutPayloadOrReplayIndex() {
+        val rover = RoverAdmission()
+        val transitions = mutableListOf<OmittedCorrectionTransition>()
+        val intake = IndexedCorrectionIngress(rover, false, { error("must not save correction bytes") },
+            { error("must not save a replay index") }, observeOmittedTransition = { transitions.add(it) })
+        val rejected = intake.begin("opaque-a")
+        intake.end(rejected)
+        val accepted = intake.begin("opaque-b")
+        intake.payload(accepted, byteArrayOf(2, 4))
+        rover.admit(8, 1)
+        intake.decide(accepted, SegmentDecision.Admit(emptyList(), 2), publish = false)
+        rover.admit(3, 1)
+        intake.publish(accepted)
+        intake.end(accepted)
+        assertNull(intake.finish(StreamFingerprintAccumulator().finish()))
+        assertEquals(listOf("begin", "reject", "end", "begin", "admit", "end"), transitions.map { it.phase })
+        assertEquals(listOf(rejected, rejected, rejected, accepted, accepted, accepted), transitions.map { it.generation })
+        assertEquals("opaque-b", transitions[4].sourceRef)
+        assertEquals(8L, transitions[4].cursor.rxEnd)
+        assertEquals(2L, transitions[4].cursor.correctionEnd)
+        assertEquals(11L, transitions.last().cursor.rxEnd)
+    }
+
+    @Test
     fun queuedReadCannotCrossSourceBoundaryAndDoesNotWaitForJournal() {
         val rover = RoverAdmission()
         val writing = CountDownLatch(1)

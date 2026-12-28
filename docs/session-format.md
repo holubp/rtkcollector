@@ -213,6 +213,10 @@ earlier and later verified connections remain usable. The final metadata
 binds the authoritative RX, correction, and index sizes and SHA-256 digests.
 The mirror cannot substitute for an unverified correction input, and a torn or
 changed index must not lead to replay as one combined base.
+When correction inputs are intentionally omitted, session events retain only
+the dial generation, opaque source reference, begin/decision/end and observed
+byte counters. They contain no correction payload, probe frames or credentials
+and cannot be used as a replay index.
 
 `receiver-solution.nmea` and
 solution JSONL files are advisory exports derived from the RX stream and may be

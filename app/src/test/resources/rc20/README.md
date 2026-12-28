@@ -6,8 +6,15 @@ paired visual artifact 18010398253. They were inspected against the matching
 approved browser images at both sizes and in both themes. They contain no
 field data. The test compares four pixel crops covering the title and active
 strip, source controls, station text and distances, and the independent save
-rail. It does not use these images as a baseline for the station details
-sheet, virtual-services footer, or other workflow states.
+rail. These four list images do not verify the virtual-services footer
+or other workflow states.
+
+The separate unsaved-station details image is from run 52199476983,
+artifact 18012645636, commit `b29efa28e6b6aa339c2e34caed99b07263c4fceb`.
+The 360 dp light PNG was inspected against the browser's unsaved-station
+sheet. Its raster crops verify the title and distance, aligned metadata and
+Save, and distinct Cancel and Switch now controls. Separate semantic
+assertions check accessibility and click targets.
 
 The separate browser/native geometry gate covers row ordering, fully visible
 row count and 2 dp alignment. Regenerate candidate images in Actions and

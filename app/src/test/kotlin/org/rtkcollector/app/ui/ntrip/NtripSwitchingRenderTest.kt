@@ -136,6 +136,11 @@ class NtripSwitchingRenderTest {
         assertTrue(pixels.count { it == 0xffffffff.toInt() } > 100)
         assertTrue(pixels.count { it == 0xff1767ae.toInt() } > 100)
         saveArtifact(sheet, "ntrip-details-unsaved-360-light.png")
+        verifyRasterCrops(sheet, "ntrip-details-unsaved-360-light", listOf(
+            Rect(12, 12, 348, 132), // Title, distance and comparison
+            Rect(12, 132, 348, 285), // Metadata and Save action
+            Rect(12, 292, 348, 347), // Visually distinct Cancel and Switch
+        ))
         save.performClick()
         dismiss.performClick()
         compose.runOnIdle {
@@ -193,18 +198,21 @@ class NtripSwitchingRenderTest {
     }
 
     private fun verifyRasterCrops(bitmap: Bitmap, width: Int, theme: String) {
-        val name = "/rc20/ntrip-$width-$theme.png"
-        val baseline = checkNotNull(javaClass.getResourceAsStream(name)) { "Missing reviewed baseline $name" }
-            .use { checkNotNull(BitmapFactory.decodeStream(it)) { "Invalid baseline $name" } }
-        assertEquals(baseline.width, bitmap.width)
-        assertEquals(baseline.height, bitmap.height)
         val split = width - if (width <= 395) 55 else 62
-        val crops = listOf(
+        verifyRasterCrops(bitmap, "ntrip-$width-$theme", listOf(
             Rect(0, 0, width, 107), // Header and connected strip
             Rect(0, 107, width, 222), // Caster scope and position
             Rect(0, 256, split, 405), // Station content and distance
             Rect(split, 256, width, 405), // Independent Save rail
-        )
+        ))
+    }
+
+    private fun verifyRasterCrops(bitmap: Bitmap, key: String, crops: List<Rect>) {
+        val name = "/rc20/$key.png"
+        val baseline = checkNotNull(javaClass.getResourceAsStream(name)) { "Missing reviewed baseline $name" }
+            .use { checkNotNull(BitmapFactory.decodeStream(it)) { "Invalid baseline $name" } }
+        assertEquals(baseline.width, bitmap.width)
+        assertEquals(baseline.height, bitmap.height)
         for (crop in crops) {
             val expected = IntArray(crop.width() * crop.height())
             val actual = IntArray(expected.size)

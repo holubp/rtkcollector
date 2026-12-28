@@ -73,6 +73,10 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            // Robolectric resolves Android runtimes separately from Gradle's mavenCentral().
+            it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+        }
     }
 
     if (rtklibNativeBuildAvailable) {

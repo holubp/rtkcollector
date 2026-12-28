@@ -24,6 +24,7 @@ internal class StationCache(
     private val install: (Path, Path) -> Unit = { from, to ->
         Files.move(from, to, StandardCopyOption.ATOMIC_MOVE)
     },
+    private val discard: (Path) -> Unit = { Files.deleteIfExists(it) },
     private val ifCurrent: (CasterRevision, () -> Boolean) -> Boolean,
 ) {
     private fun cacheLock(key: CasterRevision): Any =
@@ -60,13 +61,20 @@ internal class StationCache(
                     if (!allowed() || !ifCurrent(key) { true }) return@synchronized false
                     // This cache is not dial authority. Publication can wait on storage without
                     // holding either profiles or credentials, and cannot replace another revision.
-                    install(temp, destination)
-                    if (!allowed() || !ifCurrent(key) { true }) {
-                        Files.deleteIfExists(destination)
-                        return@synchronized false
+                    val pointer = Files.createTempFile(directory, ".stations-ref-", ".tmp")
+                    var committed = false
+                    try {
+                        Files.write(pointer, destination.fileName.toString().toByteArray(Charsets.US_ASCII))
+                        install(temp, destination)
+                        if (!allowed() || !ifCurrent(key) { true }) return@synchronized false
+                        Files.move(pointer, reference(key), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                        committed = true
+                        runCatching { removeOlderSnapshots(key, destination) }
+                        true
+                    } finally {
+                        runCatching { Files.deleteIfExists(pointer) }
+                        if (!committed) runCatching { discard(destination) }
                     }
-                    runCatching { removeOlderSnapshots(key, destination) }
-                    true
                 }
             } finally {
                 runCatching { Files.deleteIfExists(temp) }
@@ -75,8 +83,16 @@ internal class StationCache(
     }
 
     private fun readBounded(key: CasterRevision): CachedStations? {
-        val file = revisionSnapshots(key).maxByOrNull { Files.getLastModifiedTime(it, NOFOLLOW_LINKS) }
-            ?: directory.resolve("${ownerPrefix(key)}.json")
+        val pointer = reference(key)
+        val file = if (Files.notExists(pointer, NOFOLLOW_LINKS)) {
+            directory.resolve("${ownerPrefix(key)}.json")
+        } else {
+            if (!Files.isRegularFile(pointer, NOFOLLOW_LINKS) || Files.size(pointer) != REFERENCE_BYTES.toLong()) return null
+            val name = String(Files.readAllBytes(pointer), Charsets.US_ASCII)
+            val prefix = "${cacheNamespace(key)}."
+            if (!name.startsWith(prefix) || !SNAPSHOT_SUFFIX.matches(name.removePrefix(prefix))) return null
+            directory.resolve(name)
+        }
         if (!Files.isRegularFile(file, NOFOLLOW_LINKS) || Files.size(file) > MAX_BYTES) return null
         val json = JSONObject(String(Files.readAllBytes(file), Charsets.UTF_8))
         if (json.getInt("version") != 1 || json.getString("casterId") != key.casterId ||
@@ -97,15 +113,15 @@ internal class StationCache(
     private fun digest(value: String): String = MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
-    private fun revisionSnapshots(key: CasterRevision): List<Path> =
-        if (!Files.isDirectory(directory)) emptyList()
-        else Files.newDirectoryStream(directory, "${cacheNamespace(key)}.*.json").use { files ->
-            files.filter { Files.isRegularFile(it, NOFOLLOW_LINKS) }
-        }
+    private fun reference(key: CasterRevision): Path = directory.resolve("${cacheNamespace(key)}.current")
 
     private fun removeOlderSnapshots(key: CasterRevision, current: Path) {
         Files.newDirectoryStream(directory, "${ownerPrefix(key)}.*.json").use { files ->
             files.filter { it != current && Files.isRegularFile(it, NOFOLLOW_LINKS) }
+                .forEach { Files.deleteIfExists(it) }
+        }
+        Files.newDirectoryStream(directory, "${ownerPrefix(key)}.*.current").use { files ->
+            files.filter { it != reference(key) && Files.isRegularFile(it, NOFOLLOW_LINKS) }
                 .forEach { Files.deleteIfExists(it) }
         }
         Files.deleteIfExists(directory.resolve("${ownerPrefix(key)}.json"))
@@ -115,6 +131,8 @@ internal class StationCache(
         val CACHE_LOCKS = Array(32) { Any() }
         const val MAX_BYTES = 2 * 1024 * 1024L
         const val MAX_ROWS = 16_384
+        const val REFERENCE_BYTES = 64 + 1 + 64 + 1 + 36 + 5
+        val SNAPSHOT_SUFFIX = Regex("[a-f0-9-]{36}\\.json")
     }
 }
 

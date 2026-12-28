@@ -5,6 +5,8 @@ data class Rtcm3Frame(
     val payloadLength: Int,
     val messageType: Int?,
     val crcValid: Boolean?,
+    /** Start relative to this call's input; negative when the prefix was retained. */
+    val startInInput: Int = 0,
 ) {
     override fun equals(other: Any?): Boolean =
         other is Rtcm3Frame &&
@@ -26,12 +28,14 @@ class Rtcm3Extractor(private val validateCrc: Boolean = true) {
     private val buffer = ArrayDeque<Byte>()
 
     fun accept(bytes: ByteArray): List<Rtcm3Frame> {
+        var startInInput = -buffer.size
         bytes.forEach(buffer::addLast)
         val frames = mutableListOf<Rtcm3Frame>()
 
         while (true) {
             while (buffer.isNotEmpty() && buffer.first() != RTCM3_PREAMBLE) {
                 buffer.removeFirst()
+                startInInput++
             }
             if (buffer.size < RTCM3_MIN_FRAME_BYTES) {
                 return frames
@@ -51,7 +55,9 @@ class Rtcm3Extractor(private val validateCrc: Boolean = true) {
                 payloadLength = payloadLength,
                 messageType = messageType(frameBytes, payloadLength),
                 crcValid = crcStatus(frameBytes),
+                startInInput = startInInput,
             )
+            startInInput += frameLength
         }
     }
 

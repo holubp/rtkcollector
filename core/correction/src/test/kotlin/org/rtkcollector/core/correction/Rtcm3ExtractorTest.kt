@@ -20,9 +20,10 @@ class Rtcm3ExtractorTest {
         val extractor = Rtcm3Extractor(validateCrc = false)
 
         assertTrue(extractor.accept(byteArrayOf(0xd3.toByte(), 0x00)).isEmpty())
-        val frames = extractor.accept(byteArrayOf(0x00, 0x00, 0x00, 0x00))
+        val frames = extractor.accept(byteArrayOf(0x00, 0x00, 0x00, 0x00, 0x55,
+            0xd3.toByte(), 0, 0, 0, 0, 0))
 
-        assertEquals(1, frames.size)
+        assertEquals(listOf(-2, 5), frames.map { it.startInInput })
     }
 
     @Test

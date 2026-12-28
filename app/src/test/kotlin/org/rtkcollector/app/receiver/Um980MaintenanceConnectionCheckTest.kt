@@ -43,6 +43,14 @@ class Um980MaintenanceConnectionCheckTest {
         val chunks = listOf(input.copyOf(12), input.copyOfRange(12, binary.size + 8),
             input.copyOfRange(binary.size + 8, input.size)).iterator()
         assertTrue(awaitUm980Reply(100, chunks::next, um980SaveConfigReplyMatcher(), overlapBytes = 0))
+        val split = listOf(binary.copyOf(24), binary.copyOfRange(24, binary.size), ack).iterator()
+        val port = Um980MaintenanceReplyStream(split::next)
+        port.read()
+        val fence = port.rxEnd
+        port.read()
+        assertFalse(port.acknowledgedSaveSince(fence))
+        port.read()
+        assertTrue(port.acknowledgedSaveSince(fence))
     }
 
     @Test fun `split version response after unrelated acknowledgments is recognized`() {

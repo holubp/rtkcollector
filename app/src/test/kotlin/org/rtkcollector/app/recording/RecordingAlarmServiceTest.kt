@@ -1112,6 +1112,57 @@ class RecordingAlarmServiceTest {
     }
 
     @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class, StartupDocumentsShadow::class])
+    fun `startup RTCM is captured and extracted across promotion without authorizing upload`() {
+        val io = StartupIo("initial-audit").apply { blockOpenArtifact = "tx-to-receiver.raw" }
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val tree = Uri.parse("content://recording-test/tree/root")
+        service.contentResolver.takePersistableUriPermission(tree,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+        val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            config = base.config.copy(storage = base.config.storage.copy(kind = "SAF_TREE", treeUri = tree.toString()),
+                profileBaud = 230400, serialBaud = 230400, initCommands = listOf("UNLOG COM1"),
+                baudSwitchCommands = emptyList(), modeCommands = emptyList(), shutdownCommands = emptyList()))
+        fun state() = field("state").get(service) as RecordingServiceState
+        fun frame(marker: Byte): ByteArray = byteArrayOf(0xd3.toByte(), 0, 3, 0x43, 0x20, marker, 0, 0, 0).apply {
+            val crc = org.rtkcollector.core.correction.Rtcm3Extractor.crc24q(this, size - 3)
+            repeat(3) { this[size - 3 + it] = (crc shr (16 - 8 * it)).toByte() }
+        }
+        fun await(label: String, condition: () -> Boolean) {
+            val expires = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (!condition() && System.nanoTime() < expires) Thread.sleep(10)
+            assertTrue("$label: ${state().lastError}", condition())
+        }
+        val early = frame(1)
+        val split = frame(2)
+        val live = frame(3)
+        try {
+            startWithUsb(service, snapshot)
+            assertTrue(io.entered.await(5, TimeUnit.SECONDS))
+            field("casterUploadController").set(service, org.rtkcollector.core.correction.NtripCasterUploadController())
+            io.blockRawWrite = true
+            io.incoming.add(early + split.copyOf(2))
+            assertTrue(io.rawWriteEntered.await(5, TimeUnit.SECONDS))
+            io.release.countDown()
+            await("receiver did not promote while raw append was open") { state().lifecycle == RecordingLifecycleState.RECORDING }
+            io.rawWriteRelease.countDown()
+            io.incoming.add(split.copyOfRange(2, split.size) + live)
+            await("not all RTCM frames were processed") { state().rtcmFrames == 3 }
+            service.onStartCommand(confirmedStopForTest(service), 0, 3)
+            awaitStop(service)
+            assertArrayEquals(early + split + live, io.streams.getValue("receiver-rx.raw").toByteArray())
+            assertArrayEquals(early + split + live, io.streams.getValue("rtcm-extracted.rtcm3").toByteArray())
+            assertArrayEquals(live, io.streams.getValue("base-caster-upload.rtcm3").toByteArray())
+        } finally {
+            io.rawWriteRelease.countDown(); io.release.countDown(); controller.destroy(); awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId); startupIo = null
+        }
+    }
+
+    @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
     fun `detach during initial baud transition finalizes the failed start without pressing Stop`() {
         val io = StartupIo("CONFIG")

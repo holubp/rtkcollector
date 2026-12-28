@@ -187,7 +187,7 @@ import org.rtkcollector.app.profile.workflowIdForActiveSetup
 import org.rtkcollector.core.solution.SolutionSourcePolicy
 import org.rtkcollector.app.receiver.PersistentReceiverWriteRoute
 import org.rtkcollector.app.receiver.isPlausibleUm980MaintenanceResponse
-import org.rtkcollector.app.receiver.um980SaveConfigReplyMatcher
+import org.rtkcollector.app.receiver.Um980MaintenanceReplyStream
 import org.rtkcollector.app.receiver.persistentBaudCommands
 import org.rtkcollector.app.receiver.persistentReceiverCommands
 import org.rtkcollector.app.receiver.persistentReceiverWriteRoute
@@ -6957,14 +6957,16 @@ private fun writePersistentCommandsViaMaintenanceConnection(
                     UsbSerialOpenOptions(baudRate = usbProfile.profileBaud))
                 ownedTransport = transport
                 transport.open()
-                verifyMaintenanceReceiverConnection(transport)
+                val replies = Um980MaintenanceReplyStream { transport.readAvailable(4096) }
+                verifyMaintenanceReceiverConnection(transport, replies)
                 if (targetBaud == null) {
-                    sendPersistentMaintenanceCommands(transport, commands)
+                    sendPersistentMaintenanceCommands(transport, commands, replies)
                 } else {
                     executePersistentBaudPlanOnMaintenanceTransport(
                         transport = transport,
                         currentHostBaud = usbProfile.profileBaud,
                         targetBaud = targetBaud,
+                        replies = replies,
                     )
                 }
             }
@@ -6997,18 +6999,25 @@ private fun executePersistentBaudPlanOnMaintenanceTransport(
     transport: AndroidUsbSerialTransport,
     currentHostBaud: Int,
     targetBaud: Int,
+    replies: Um980MaintenanceReplyStream,
 ) {
     val plan = Um980PersistentBaudPlan.build(
         currentHostBaud = currentHostBaud,
         targetBaud = targetBaud,
     )
+    var saveFence: Long? = null
     plan.steps.forEach { step ->
         when (step) {
-            is Um980PersistentBaudStep.SendCommands -> sendMaintenanceCommandLines(transport, step.commands)
+            is Um980PersistentBaudStep.SendCommands -> {
+                saveFence = sendMaintenanceCommandLines(transport, step.commands, replies) ?: saveFence
+            }
             Um980PersistentBaudStep.PauseAfterDeviceBaudCommands -> Thread.sleep(500)
-            is Um980PersistentBaudStep.ReconfigureHostBaud -> transport.reconfigureBaud(step.baud)
-            Um980PersistentBaudStep.VerifyReceiverAtTargetBaud -> verifyMaintenanceReceiverConnection(transport)
-            Um980PersistentBaudStep.ExpectSaveConfigOk -> waitForMaintenanceCommandOk(transport, "SAVECONFIG")
+            is Um980PersistentBaudStep.ReconfigureHostBaud -> {
+                transport.reconfigureBaud(step.baud)
+                replies.discardPartialFrame()
+            }
+            Um980PersistentBaudStep.VerifyReceiverAtTargetBaud -> verifyMaintenanceReceiverConnection(transport, replies)
+            Um980PersistentBaudStep.ExpectSaveConfigOk -> waitForMaintenanceCommandOk(replies, requireNotNull(saveFence))
         }
     }
 }
@@ -7016,11 +7025,11 @@ private fun executePersistentBaudPlanOnMaintenanceTransport(
 private fun sendPersistentMaintenanceCommands(
     transport: AndroidUsbSerialTransport,
     commands: List<String>,
+    replies: Um980MaintenanceReplyStream,
 ) {
     commands.forEach { command ->
-        sendMaintenanceCommandLines(transport, listOf(command))
-        if (command.trim().equals("SAVECONFIG", ignoreCase = true)) {
-            waitForMaintenanceCommandOk(transport, "SAVECONFIG")
+        sendMaintenanceCommandLines(transport, listOf(command), replies)?.let { fence ->
+            waitForMaintenanceCommandOk(replies, fence)
         }
     }
 }
@@ -7028,25 +7037,29 @@ private fun sendPersistentMaintenanceCommands(
 private fun sendMaintenanceCommandLines(
     transport: AndroidUsbSerialTransport,
     commands: List<String>,
-) {
+    replies: Um980MaintenanceReplyStream,
+): Long? {
+    var saveFence: Long? = null
     commands.forEach { command ->
+        if (command.trim().equals("SAVECONFIG", ignoreCase = true)) saveFence = replies.rxEnd
         transport.write("$command\r\n".toByteArray(Charsets.US_ASCII))
         Thread.sleep(PERSISTENT_RECEIVER_COMMAND_DELAY_MILLIS)
     }
+    return saveFence
 }
 
 private fun waitForMaintenanceCommandOk(
-    transport: AndroidUsbSerialTransport,
-    commandLabel: String,
+    replies: Um980MaintenanceReplyStream,
+    fence: Long,
 ) {
     require(awaitUm980Reply(PERSISTENT_RECEIVER_SAVE_OK_TIMEOUT_MILLIS,
-        { transport.readAvailable(4096) }, um980SaveConfigReplyMatcher(), overlapBytes = 0)) {
-        "$commandLabel was not acknowledged by receiver."
+        replies::read, { replies.acknowledgedSaveSince(fence) }, overlapBytes = 0)) {
+        "SAVECONFIG was not acknowledged by receiver."
     }
 }
 
-private fun verifyMaintenanceReceiverConnection(transport: AndroidUsbSerialTransport) {
-    val read = { transport.readAvailable(4096) }
+private fun verifyMaintenanceReceiverConnection(transport: AndroidUsbSerialTransport, replies: Um980MaintenanceReplyStream) {
+    val read = replies::read
     if (awaitUm980Reply(300, read, ::isPlausibleUm980MaintenanceResponse)) return
     transport.write(um980VersionProbeBytes())
     require(awaitUm980Reply(1_200, read, ::isPlausibleUm980MaintenanceResponse)) {

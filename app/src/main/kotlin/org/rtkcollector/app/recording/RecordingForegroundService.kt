@@ -54,7 +54,9 @@ import org.rtkcollector.app.profile.storageValue
 import org.rtkcollector.app.profile.validateUm980OutputFrequenciesForStart
 import org.rtkcollector.app.profile.validateWorkflowModeCommandsForStart
 import org.rtkcollector.app.receiver.isPlausibleUm980MaintenanceResponse
-import org.rtkcollector.app.receiver.um980SaveConfigReplyMatcher
+import org.rtkcollector.app.receiver.isUm980SaveConfigRecord
+import org.rtkcollector.app.receiver.isUm980SaveConfigOkResponse
+import org.rtkcollector.app.receiver.um980ReplyStreamParser
 import org.rtkcollector.app.receiver.um980VersionProbeBytes
 import org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry
 import org.rtkcollector.app.sessions.SessionWriterLease
@@ -159,7 +161,6 @@ import org.rtkcollector.receiver.unicore.Um980ObsvmaParser
 import org.rtkcollector.receiver.unicore.Um980PersistentBaudPlan
 import org.rtkcollector.receiver.unicore.Um980PersistentBaudStep
 import org.rtkcollector.receiver.unicore.Um980RuntimeCommandValidator
-import org.rtkcollector.receiver.unicore.Um980StreamParser
 import org.rtkcollector.receiver.unicore.Um980Telemetry
 import org.rtkcollector.receiver.unicore.pppStatusLabel
 import org.rtkcollector.receiver.unicore.toBestnavCandidate
@@ -1572,6 +1573,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     elapsedMillis = SystemClock::elapsedRealtime,
                     onGap = { advisoryDelegate.discardPartialFrames() },
                     onChunk = { read ->
+                        if (read.gapBefore) receiverReply.get()?.framingLost()
                         mockRead.beginChunk(read)
                         publishReceiverHealth(read.origin) {
                             if (read.gapBefore) recordingHealthMonitor.breakProtocolContinuity(read.receivedMillis)
@@ -1592,9 +1594,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 rxAdmission = recorder.admission,
                 physicalReadGeneration = firstRead.physicalGeneration,
                 recordObservations = savesObservations,
-                admittedAdvisoryFanout = { bytes, admission, tag, received ->
+                advisoryOriginBeforeRead = firstRead::origin,
+                admittedAdvisoryFanout = { bytes, admission, tag, received, origin ->
                     receiverReply.get()?.observe(admission, bytes)
-                    asyncAdvisoryFanout.accept(bytes, tag, firstRead.origin(), received,
+                    asyncAdvisoryFanout.accept(bytes, tag, origin, received,
                         continuityOrigin = firstRead, admission = admission)
                 },
                 elapsedMillis = SystemClock::elapsedRealtime,
@@ -2098,9 +2101,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                             rxAdmission = recorder.admission,
                             physicalReadGeneration = readStamp.physicalGeneration,
                             recordObservations = recorder.savesObservations,
-                            admittedAdvisoryFanout = { bytes, admission, tag, received ->
+                            advisoryOriginBeforeRead = readStamp::origin,
+                            admittedAdvisoryFanout = { bytes, admission, tag, received, origin ->
                                 receiverReply.get()?.observe(admission, bytes)
-                                fanout.accept(bytes, tag, readStamp.origin(), received,
+                                fanout.accept(bytes, tag, origin, received,
                                     continuityOrigin = readStamp, admission = admission)
                             },
                             elapsedMillis = SystemClock::elapsedRealtime,
@@ -3577,7 +3581,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         commands.forEach { command ->
             if (command.trim().equals("SAVECONFIG", ignoreCase = true)) {
                 require(awaitActiveReply(captureRuntime, SAVE_CONFIG_OK_TIMEOUT_MILLIS,
-                    um980SaveConfigReplyMatcher(), overlapBytes = 0) { arm ->
+                    ::isUm980SaveConfigOkResponse, framedOnly = true) { arm ->
                     sendCommandLines(captureRuntime, listOf(command), beforeWire = arm)
                 }) { "SAVECONFIG was not acknowledged by receiver." }
             } else sendCommandLines(captureRuntime, listOf(command))
@@ -3594,14 +3598,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     private fun awaitActiveReply(captureRuntime: CaptureRuntime, timeoutMillis: Long,
-        matches: (ByteArray) -> Boolean, overlapBytes: Int = 128, transmit: (() -> Unit) -> Unit): Boolean {
+        matches: (ByteArray) -> Boolean, framedOnly: Boolean = false, transmit: (() -> Unit) -> Unit): Boolean {
         val read = checkNotNull(receiverRead) { "No active receiver for command reply." }
         val current = { running.get() && runtime === captureRuntime && receiverRead === read && !usbRecoveryNeeded.get() }
         val recorder = checkNotNull(activeRecorder)
         var tap: ReceiverReplyTap? = null
         return try {
             transmit {
-                val armed = ReceiverReplyTap(read.physicalGeneration, recorder.admission.observedEnd())
+                val armed = ReceiverReplyTap(read.physicalGeneration, recorder.admission.observedEnd(), framedOnly)
                 check(current() && receiverReply.compareAndSet(null, armed)) { "Receiver command reply is no longer available." }
                 tap = armed
             }
@@ -3609,7 +3613,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             awaitUm980Reply(timeoutMillis, read = {
                 check(current()) { "Receiver operation canceled." }
                 armed.read()
-            }, matches = matches, waitForInput = { sessionCancellation.awaitDelay(50) }, overlapBytes = overlapBytes)
+            }, matches = matches, waitForInput = { sessionCancellation.awaitDelay(50) },
+                overlapBytes = if (framedOnly) 0 else 128)
         } finally {
             tap?.let { receiverReply.compareAndSet(it, null) }
         }
@@ -5356,15 +5361,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         var nmeaExporter = NmeaSentenceExtractor()
         var solutionParser = Um980AsciiSolutionParser()
         var obsvmaParser = Um980ObsvmaParser()
-        var streamParser = Um980StreamParser()
+        var streamParser = um980ReplyStreamParser()
         val frequencyTracker = Um980MessageFrequencyTracker()
         val ubloxFrequencyTracker = UbloxMessageFrequencyTracker()
         var rtcmExtractor = Rtcm3Extractor(validateCrc = true)
-        var rtcmReadOrigin: Any? = null
         return AdvisoryFanout(
             eventSink = eventSink,
             discardPartialFrames = {
-                streamParser = Um980StreamParser()
+                streamParser = um980ReplyStreamParser()
                 ubloxStreamParser = UbloxStreamParser()
                 sharedNmeaGgaParser = NmeaGgaParser()
                 ggaParser = NmeaGgaParser()
@@ -5403,6 +5407,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         return@AdvisoryConsumer
                     }
                     streamParser.accept(bytes).forEach { record ->
+                        val read = mockRead.context.admission
+                        if (read != null && record.kind == "nmea" && isUm980SaveConfigRecord(record.text)) {
+                            receiverReply.get()?.observeFrame(read.usbGeneration,
+                                read.rxStart + record.startInInput, record.bytes)
+                        }
                         val validProtocolFrame = when (record.kind) {
                             "nmea" -> org.rtkcollector.receiver.unicore.ReceiverProtocolHealth.isValidNmea(record.bytes)
                             "unicore_ascii" -> org.rtkcollector.receiver.unicore.ReceiverProtocolHealth.isValidUnicoreAscii(record.bytes)
@@ -5631,10 +5640,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 },
                 AdvisoryConsumer("rtcm3-extractor") { bytes ->
                     val origin = mockRead.context.origin
-                    if (rtcmReadOrigin !== origin) {
-                        rtcmReadOrigin = origin
-                        rtcmExtractor = Rtcm3Extractor(validateCrc = true)
-                    }
                     val uploader = casterUploadController
                     fun ownsUpload() = uploader != null && uploader === casterUploadController && running.get() &&
                         origin != null && origin === receiverRead && !usbRecoveryNeeded.get() &&
@@ -5642,7 +5647,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     rtcmExtractor.accept(bytes).forEach { frame ->
                         val baseUploadQueued = routeBaseCasterUploadFrame(
                             frame = frame,
-                            uploaderActive = ownsUpload(),
+                            uploaderActive = ownsUpload() && mockRead.frameStartedOnPromotedReceiver(frame.startInInput),
                             appendDroppedEvent = { invalid ->
                                 diagnostics.record("base-caster-upload-frame-dropped", "Invalid RTCM frame withheld.",
                                     critical = true,
@@ -6412,7 +6417,7 @@ internal class RecordingMockSession(
 
 /** Advisory-worker-only context; set by AsyncAdvisoryFanout before processing a chunk. */
 private class MockAdvisoryRead(private val session: RecordingMockSession?) {
-    private data class Receipt(val start: Long, val receivedMs: Long)
+    private data class Receipt(val start: Long, val receivedMs: Long, val promoted: Boolean = false)
     private val receipts = ArrayDeque<Receipt>()
     private val receiverClockReceipts = ArrayDeque<Receipt>()
     private var inputStart = 0L
@@ -6433,7 +6438,7 @@ private class MockAdvisoryRead(private val session: RecordingMockSession?) {
         context = read
         if (read.admission != null) {
             if (receiverClockReceipts.size == 128) receiverClockReceipts.removeFirst()
-            receiverClockReceipts.addLast(Receipt(inputStart, read.receivedMillis))
+            receiverClockReceipts.addLast(Receipt(inputStart, read.receivedMillis, read.origin is ReceiverAdvisoryRead))
         }
         if (generation == 0L || session?.accepted?.enabled != true) {
             receipts.clear()
@@ -6452,6 +6457,9 @@ private class MockAdvisoryRead(private val session: RecordingMockSession?) {
             receiverClockReceipts.lastOrNull()?.takeIf { it.start == inputStart }?.receivedMs
         else receiverClockReceipts.lastOrNull { it.start <= start }?.receivedMs
     }
+
+    fun frameStartedOnPromotedReceiver(startInInput: Int): Boolean =
+        receiverClockReceipts.lastOrNull { it.start <= inputStart + startInInput }?.promoted == true
 
     inline fun offer(candidate: SolutionCandidate, sourceTime: () -> MockDeviceTime?) {
         val active = session ?: return

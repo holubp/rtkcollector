@@ -24,7 +24,7 @@ class CaptureRuntimeTest {
         val admitted = mutableListOf<RxAdmission>()
         val runtime = CaptureRuntime(serial, recorder, MemoryEvents(),
             rxAdmission = RoverAdmission(), physicalReadGeneration = 3,
-            admittedAdvisoryFanout = { _, span, _, _ -> admitted.add(span) },
+            admittedAdvisoryFanout = { _, span, _, _, _ -> admitted.add(span) },
             appendTxAudit = { entered.countDown(); check(release.await(5, TimeUnit.SECONDS)) })
         runtime.open()
         val writer = Thread {
@@ -81,7 +81,7 @@ class CaptureRuntimeTest {
         val observed = mutableListOf<Pair<RxAdmission, ByteArray>>()
         val advisoryTags = mutableListOf<Long>()
         val runtime = CaptureRuntime(transport, recorder, MemoryEvents(), rxAdmission = RoverAdmission(),
-            recordObservations = false, physicalReadGeneration = 11L, admittedAdvisoryFanout = { bytes, stamp, tag, _ ->
+            recordObservations = false, physicalReadGeneration = 11L, admittedAdvisoryFanout = { bytes, stamp, tag, _, _ ->
                 observed += stamp to bytes
                 advisoryTags += tag
             })
@@ -101,6 +101,10 @@ class CaptureRuntimeTest {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val observed = mutableListOf<RxAdmission>()
+        val origins = mutableListOf<Any?>()
+        val startingOrigin = Any()
+        val liveOrigin = Any()
+        val currentOrigin = AtomicReference(startingOrigin)
         val raw = mutableListOf<Byte>()
         val failure = AtomicReference<Throwable?>()
         val blocking = object : RawRecorder {
@@ -119,9 +123,11 @@ class CaptureRuntimeTest {
         val gap = byteArrayOf(4, 5)
         val second = byteArrayOf(6, 7, 8)
         val runtime = CaptureRuntime(FakeSerialTransport(reads = queueOf(first, gap, second)),
-            blocking, MemoryEvents(), rxAdmission = admission, admittedAdvisoryFanout = { bytes, stamp, _, _ ->
+            blocking, MemoryEvents(), rxAdmission = admission, advisoryOriginBeforeRead = currentOrigin::get,
+            admittedAdvisoryFanout = { bytes, stamp, _, _, origin ->
                 assertArrayEquals(bytes, raw.takeLast(bytes.size).toByteArray(), "append runs before delivery")
                 observed += stamp
+                origins += origin
             })
         runtime.open()
         val reader = Thread {
@@ -130,6 +136,7 @@ class CaptureRuntimeTest {
         try {
             assertTrue(entered.await(5, TimeUnit.SECONDS))
             assertEquals(3L, admission.transition(20L, null))
+            currentOrigin.set(liveOrigin)
         } finally {
             release.countDown()
             reader.join(5_000)
@@ -140,6 +147,7 @@ class CaptureRuntimeTest {
         assertEquals(5L, admission.transition(null, 21L))
         runtime.readOnce(32, 8L)
         assertEquals(listOf(RxAdmission(0, 3, 7, 20), RxAdmission(3, 5, 7, null), RxAdmission(5, 8, 8, 21)), observed)
+        assertEquals(listOf(startingOrigin, liveOrigin, liveOrigin), origins)
         assertArrayEquals(first + gap + second, raw.toByteArray())
     }
 

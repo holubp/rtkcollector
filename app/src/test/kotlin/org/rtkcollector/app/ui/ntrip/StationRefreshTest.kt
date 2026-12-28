@@ -32,6 +32,24 @@ import org.rtkcollector.core.correction.NtripTransportMode
 
 class StationRefreshTest {
     @Test
+    fun `cancelled same revision install never publishes even when cleanup fails`(@TempDir directory: Path) {
+        val key = CasterRevision("A", 0)
+        var allowed = true
+        var cancelOnInstall = false
+        val cache = StationCache(directory, install = { from, to ->
+            java.nio.file.Files.move(from, to)
+            if (cancelOnInstall) allowed = false
+        }, discard = { throw java.io.IOException("held snapshot") }) { _, action -> action() }
+        assertTrue(cache.replaceIfCurrent(key, NtripSourcetableParser.stations(row("old")), 100))
+        cancelOnInstall = true
+        assertFalse(cache.replaceIfCurrent(key, NtripSourcetableParser.stations(row("cancelled")), 200) { allowed })
+        assertEquals(2L, java.nio.file.Files.list(directory).use { paths ->
+            paths.filter { it.fileName.toString().endsWith(".json") }.count()
+        })
+        assertEquals(listOf("old"), cache.read(key)?.rows?.map { it.mountpoint })
+    }
+
+    @Test
     fun `cache sync does not hold owner authorization and a rotated revision is not published`(@TempDir directory: Path) {
         val old = CasterRevision("A", 0)
         val new = CasterRevision("A", 1)

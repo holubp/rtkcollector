@@ -434,6 +434,20 @@ class ReceiverRecoveryOwnershipTest {
         assertTrue(data.contentEquals(tap.read()))
     }
 
+    @Test fun `save reply must be framed entirely after the fence on the current port`() {
+        val tap = ReceiverReplyTap(7L, 10L, framedOnly = true)
+        val data = byteArrayOf(1, 2, 3)
+        tap.observe(org.rtkcollector.core.capture.RxAdmission(10, 13, 7, null), data)
+        tap.observeFrame(7L, 9L, data)
+        tap.observeFrame(6L, 10L, data)
+        assertTrue(tap.read().isEmpty())
+        tap.observeFrame(7L, 10L, data)
+        assertTrue(data.contentEquals(tap.read()))
+        tap.framingLost()
+        tap.observeFrame(7L, 13L, data)
+        assertTrue(runCatching { tap.read() }.isFailure)
+    }
+
     @Test fun `whole baud transition excludes correction and normal retirement waits for TX`() {
         val gate = ReceiverTxGate()
         val between = CountDownLatch(1); val resume = CountDownLatch(1)

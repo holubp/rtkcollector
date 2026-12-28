@@ -50,16 +50,40 @@ private val saveConfigOk = Regex(
     RegexOption.IGNORE_CASE,
 )
 
-internal fun um980SaveConfigReplyMatcher(): (ByteArray) -> Boolean {
-    val parser = Um980StreamParser { frame ->
+internal fun um980ReplyStreamParser() = Um980StreamParser { frame ->
         val tail = frame.size - 3
         val expected = ((frame[tail].toInt() and 0xff) shl 16) or
             ((frame[tail + 1].toInt() and 0xff) shl 8) or (frame[tail + 2].toInt() and 0xff)
         expected == Rtcm3Extractor.crc24q(frame, tail)
-    }
+}
+
+internal fun isUm980SaveConfigRecord(text: String?): Boolean = text?.let(saveConfigOk::matches) == true
+
+internal fun um980SaveConfigReplyMatcher(): (ByteArray) -> Boolean {
+    val parser = um980ReplyStreamParser()
     return { chunk ->
-        parser.accept(chunk).any { it.kind == "nmea" && it.text?.let(saveConfigOk::matches) == true }
+        parser.accept(chunk).any { it.kind == "nmea" && isUm980SaveConfigRecord(it.text) }
     }
 }
 
 fun isUm980SaveConfigOkResponse(bytes: ByteArray): Boolean = um980SaveConfigReplyMatcher()(bytes)
+
+/** Covers all reads on one idle maintenance connection, including earlier version probes. */
+internal class Um980MaintenanceReplyStream(private val source: () -> ByteArray) {
+    private var parser = um980ReplyStreamParser()
+    private var saveReplyAt = -1L
+    var rxEnd = 0L
+        private set
+
+    fun read(): ByteArray {
+        val chunk = source()
+        parser.accept(chunk).forEach {
+            if (it.kind == "nmea" && isUm980SaveConfigRecord(it.text)) saveReplyAt = rxEnd + it.startInInput
+        }
+        rxEnd += chunk.size
+        return chunk
+    }
+
+    fun discardPartialFrame() { parser = um980ReplyStreamParser() }
+    fun acknowledgedSaveSince(rxStart: Long): Boolean = saveReplyAt >= rxStart
+}

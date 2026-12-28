@@ -13,10 +13,11 @@ class CaptureRuntime(
     private val stampedAdvisoryFanout: ((ByteArray, Long, Long) -> Unit)? = null,
     private val elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000L },
     private val rxAdmission: RoverAdmission? = null,
-    private val admittedAdvisoryFanout: ((ByteArray, RxAdmission, Long, Long) -> Unit)? = null,
+    private val admittedAdvisoryFanout: ((ByteArray, RxAdmission, Long, Long, Any?) -> Unit)? = null,
     private val recordObservations: Boolean = true,
     private val physicalReadGeneration: Long? = null,
     private val appendTxAudit: ((ByteArray) -> Unit)? = null,
+    private val advisoryOriginBeforeRead: () -> Any? = { null },
 ) {
     init {
         require(admittedAdvisoryFanout == null || rxAdmission != null)
@@ -43,6 +44,7 @@ class CaptureRuntime(
 
     private fun readReceiverBytesOnce(maxBytes: Int, stamp: Long, publishAdvisory: Boolean = true): ByteArray {
         require(maxBytes > 0) { "maxBytes must be positive" }
+        val origin = if (publishAdvisory) advisoryOriginBeforeRead() else null
         val bytes = transport.readAvailable(maxBytes)
         if (bytes.isEmpty()) {
             return bytes
@@ -55,7 +57,7 @@ class CaptureRuntime(
         runAdvisory("advisory-fanout-error") {
             when {
                 admittedAdvisoryFanout != null ->
-                    admittedAdvisoryFanout.invoke(bytes, checkNotNull(admission), stamp, receivedMillis)
+                    admittedAdvisoryFanout.invoke(bytes, checkNotNull(admission), stamp, receivedMillis, origin)
                 stampedAdvisoryFanout != null -> stampedAdvisoryFanout.invoke(bytes, stamp, receivedMillis)
                 else -> advisoryFanout?.accept(bytes)
             }

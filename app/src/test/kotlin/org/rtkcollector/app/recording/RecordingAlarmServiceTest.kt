@@ -1671,7 +1671,16 @@ class RecordingAlarmServiceTest {
         fun await(label: String, condition: () -> Boolean) {
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
             while (!condition() && System.nanoTime() < deadline) { main.idle(); Thread.sleep(10) }
-            assertTrue("$label: ${state()}, ${alarms()}", condition())
+            if (!condition()) {
+                val usbThreads = Thread.getAllStackTraces().entries
+                    .filter { it.key.name in setOf("rtkcollector-capture", "rtkcollector-usb-reconnect") }
+                    .joinToString("\n") { (worker, stack) ->
+                        "${worker.name}: ${worker.state}\n${stack.take(18).joinToString("\n")}"
+                    }
+                org.junit.Assert.fail("$label: opens=${io.successfulOpens.get()} closes=${io.closes.get()} " +
+                    "wireBytes=${io.serialTx.size()} savedTX=${state().txToReceiverBytes}, " +
+                    "state=${state().lastError}, ${alarms()}\n$usbThreads")
+            }
         }
         fun advance(ms: Long) = main.idleFor(java.time.Duration.ofMillis(ms))
         fun inject(bytes: ByteArray) {

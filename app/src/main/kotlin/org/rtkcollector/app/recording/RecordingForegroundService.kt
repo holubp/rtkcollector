@@ -1992,6 +1992,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun reopenUsb(recorder: SessionRawRecorder, lease: UsbConnectionLease): Boolean {
         return runUsbReconnectAttempt(running::get, { error ->
             if (!stopForFatalRawStorageFailure(error) && running.get()) {
+                if (usbRecoveryNeeded.get()) usbRecoveryStatus("retry-after-failure",
+                    "USB reinitialization failed; retrying. ${error.message ?: error.javaClass.simpleName}")
                 recordSessionEvent("usb-reconnect-failed", error.message ?: error.javaClass.simpleName)
                 recordRuntimeDiagnostic(DiagnosticCategory.USB, RecordingErrorSeverity.DEGRADED.name,
                     { "USB reconnect failed: ${error.message ?: error.javaClass.simpleName}" })

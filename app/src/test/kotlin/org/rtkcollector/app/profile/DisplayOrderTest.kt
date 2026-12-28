@@ -14,6 +14,48 @@ import org.junit.jupiter.api.io.TempDir
 
 class DisplayOrderTest {
     @Test
+    fun `a second process death during order rollback retains the recovery marker`(@TempDir root: Path) {
+        val location = root.resolve("order.json")
+        val old = """{"COMMANDS":["old"]}"""
+        val imported = """{"COMMANDS":["imported"]}"""
+        val durable = mutableMapOf("settingsSets" to "old")
+        class Death : Error()
+        var dieBeforeFinalize = true
+        var dieBeforeOrderRollback = false
+        fun graph() = object : PreferenceCommitTarget {
+            override fun allValues(): Map<String, *> = durable.toMap()
+            override fun commit(changes: Map<String, StoredPreferenceValue?>): Boolean {
+                if (dieBeforeFinalize && changes.keys == setOf(ProfileGraphJournal.JOURNAL_KEY) &&
+                    changes[ProfileGraphJournal.JOURNAL_KEY] == null) throw Death()
+                for ((key, value) in changes) {
+                    if (value == null) durable.remove(key)
+                    else durable[key] = (value as StoredPreferenceValue.StringValue).value
+                }
+                return true
+            }
+        }
+        fun orders() = DisplayOrderPersistence(location, { old }) { from, to ->
+            if (dieBeforeOrderRollback) throw Death()
+            Files.move(from, to, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        }
+        fun journal() = ProfileGraphJournal(GraphWithDisplayOrders(graph(), orders()))
+        assertThrows(Death::class.java) {
+            journal().publish(mapOf("settingsSets" to "imported", DISPLAY_ORDERS_KEY to imported)) {}
+        }
+        assertEquals(imported, orders().allValues()[DISPLAY_ORDERS_KEY])
+        assertTrue(ProfileGraphJournal.JOURNAL_KEY in durable)
+        dieBeforeFinalize = false
+        dieBeforeOrderRollback = true
+        assertThrows(Death::class.java) { journal().requireRecovered() }
+        assertTrue(ProfileGraphJournal.JOURNAL_KEY in durable)
+        dieBeforeOrderRollback = false
+        assertTrue(journal().requireRecovered())
+        assertEquals("old", durable["settingsSets"])
+        assertEquals(old, orders().allValues()[DISPLAY_ORDERS_KEY])
+        assertFalse(ProfileGraphJournal.JOURNAL_KEY in durable)
+    }
+
+    @Test
     fun `failed atomic order publication leaves the restart view unchanged and never touches the graph`(@TempDir root: Path) {
         val location = root.resolve("order.json")
         val legacy = """{"COMMANDS":["second","first"]}"""

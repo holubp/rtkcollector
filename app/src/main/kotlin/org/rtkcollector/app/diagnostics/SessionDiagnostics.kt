@@ -117,7 +117,9 @@ internal class SessionDiagnostics(
                     event.fields.forEach { (key, value) ->
                         json.put(key, when (value) {
                             null -> JSONObject.NULL
-                            is String -> redactDiagnosticText(value).take(1024)
+                            is String -> if (key == "frameBase64" && event.code == "base-caster-upload-frame-dropped" &&
+                                value.length <= 1_372 && RTCM_BASE64.matches(value)) value
+                                else redactDiagnosticText(value).take(1024)
                             is Number, is Boolean -> value
                             else -> "<unsupported>"
                         })
@@ -142,9 +144,11 @@ internal class SessionDiagnostics(
     }
 
     companion object {
+        private val RTCM_BASE64 = Regex("[A-Za-z0-9+/]+={0,2}")
         private val SAFE_EVENT_FIELDS = setOf("state", "uploadedBytes", "droppedBytes", "bitrateKbps",
             "rtcmHz", "stopReason", "url", "lastError", "controlId", "ownerId", "requestId",
             "kind", "sourceTimestampMillis", "host", "mountpoint", "casterProfileId", "sourceProfileId",
-            "configurationRevision", "usernamePresent", "label", "commandCount") + FAILURE_DIAGNOSTIC_KEYS
+            "configurationRevision", "usernamePresent", "label", "commandCount", "frameBase64",
+            "frameBytes", "messageType", "reason") + FAILURE_DIAGNOSTIC_KEYS
     }
 }

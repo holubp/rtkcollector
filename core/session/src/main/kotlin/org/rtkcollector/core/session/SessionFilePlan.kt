@@ -1,10 +1,13 @@
 package org.rtkcollector.core.session
 
 /** Streams allowed to open. Atomic metadata and session indexes are owned separately. */
-class SessionFilePlan(files: Set<SessionArtifactFile>) {
+class SessionFilePlan(files: Set<SessionArtifactFile>, private val deferAdvisory: Boolean = false) {
     private val files = files.toSet()
 
     operator fun contains(file: SessionArtifactFile): Boolean = file in files
+    fun deferAdvisoryOpens(): SessionFilePlan = SessionFilePlan(files, deferAdvisory = true)
+    fun isDeferred(file: SessionArtifactFile): Boolean =
+        deferAdvisory && (file in independentlyOwnedSolutionFiles || file in independentlyOwnedBinaryFiles)
 
     companion object {
         fun raw(

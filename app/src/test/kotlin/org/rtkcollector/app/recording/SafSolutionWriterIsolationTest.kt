@@ -15,10 +15,54 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.rtkcollector.core.session.SessionArtifactFile
+import org.rtkcollector.core.session.SessionDeferredOutput
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29])
 class SafSolutionWriterIsolationTest {
+    @Test
+    fun rawContinuesAndClosesWhilePosOpenIsBlocked() {
+        val blocking = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val raw = ProbeStream()
+        val pos = SessionDeferredOutput {
+            blocking.countDown()
+            check(release.await(10, TimeUnit.SECONDS))
+            throw IOException("Injected POS open failure")
+        }
+        val writers = SafRecordingSessionWriters(
+            resolver = RuntimeEnvironment.getApplication().contentResolver,
+            sessionUri = Uri.parse("content://fixture/session"), files = mutableMapOf(),
+            receiverRx = raw, txToReceiver = ProbeStream(), correctionInput = ProbeStream(),
+            correctionInputRtcm3 = null, baseCasterUploadRtcm3 = ProbeStream(), events = ProbeStream(),
+            qualityLive = ProbeStream(), receiverSolutionNmea = ProbeStream(), receiverSolution = ProbeStream(),
+            receiverPppSolution = ProbeStream(), rtklibSolutionNmea = ProbeStream(), rtklibSolutionPos = pos,
+            rtklibStatus = ProbeStream(), extractedRtcm = ProbeStream(),
+        )
+        val file = SessionArtifactFile.RTKLIB_SOLUTION_POS
+        writers.claimSolutionStreams(setOf(file))
+        val owners = LiveSolutionWriters(setOf(file), append = writers::appendOwnedSolution,
+            flush = writers::flushSolution, close = writers::closeSolution, prepare = writers::prepareSolution)
+        try {
+            owners.start()
+            assertTrue(blocking.await(3, TimeUnit.SECONDS))
+            writers.appendReceiverRx(byteArrayOf(2, 4))
+            val stop = closeRecordingSessionWriters(writers, null, timeoutMillis = 0, solutions = owners)
+            assertEquals("EVIDENCE_INCOMPLETE", stop.outcome)
+            assertEquals(setOf(file), stop.pendingSolutions)
+            assertEquals(1, raw.closes)
+            assertContentEquals(byteArrayOf(2, 4), raw.toByteArray())
+            release.countDown()
+            val late = owners.awaitFinish(3_000)
+            assertTrue(late.pending.isEmpty())
+            assertEquals("open", late.report.issues.single().operation)
+        } finally {
+            release.countDown()
+            owners.beginFinish()
+            owners.awaitFinish(3_000)
+        }
+    }
+
     @Test
     fun stopDoesNotWaitForPosToCloseRawEvenWhenLatePosCloseFails() {
         val blocking = CountDownLatch(1)

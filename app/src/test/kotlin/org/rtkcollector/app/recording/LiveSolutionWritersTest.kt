@@ -11,6 +11,38 @@ import org.rtkcollector.core.session.SessionWriterCloseReport
 
 class LiveSolutionWritersTest {
     @Test
+    fun `blocked or failed upload audit never holds the solver writer or sends unaudited bytes`() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val posAdvanced = CountDownLatch(1)
+        val upload = SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3
+        val owners = LiveSolutionWriters(setOf(upload, POS), append = { _, _ -> posAdvanced.countDown() },
+            flush = {}, close = { SessionWriterCloseReport() }, appendBytes = { _, _ ->
+                entered.countDown()
+                check(release.await(10, TimeUnit.SECONDS))
+                throw java.io.IOException("Injected sidecar write failure")
+            })
+        val sent = java.util.concurrent.atomic.AtomicBoolean()
+        try {
+            assertTrue(owners.offerBytes(upload, byteArrayOf(1, 2, 3)) { sent.set(true) })
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            assertTrue(owners.offer(POS, "next rover epoch"))
+            assertTrue(posAdvanced.await(3, TimeUnit.SECONDS))
+            assertFalse(sent.get())
+            release.countDown()
+            owners.beginFinish()
+            val final = owners.awaitFinish(3_000)
+            assertTrue(final.pending.isEmpty())
+            assertEquals(upload.fileName, final.report.issues.single().artifact)
+            assertFalse(sent.get())
+        } finally {
+            release.countDown()
+            owners.beginFinish()
+            owners.awaitFinish(3_000)
+        }
+    }
+
+    @Test
     fun `idle flush deadline starts on the first dirty write and never slides`() {
         val scheduler = ManualOwnerScheduler()
         val writes = mutableListOf<String>()

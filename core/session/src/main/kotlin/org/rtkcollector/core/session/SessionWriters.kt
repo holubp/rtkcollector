@@ -80,6 +80,8 @@ class SessionWriters private constructor(
         SessionArtifactFile.RTKLIB_SOLUTION_POS to rtklibSolutionPos,
         SessionArtifactFile.RTKLIB_STATUS_JSONL to rtklibStatus,
         SessionArtifactFile.QUALITY_LIVE_JSONL to qualityLive,
+        SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3 to baseCasterUploadRtcm3,
+        SessionArtifactFile.RTCM_EXTRACTED_RTCM3 to extractedRtcm,
     ))
 
     @Synchronized
@@ -89,6 +91,7 @@ class SessionWriters private constructor(
     }
 
     fun flushSolution(file: SessionArtifactFile) = solutionOwnership.flush(file)
+    fun prepareSolution(file: SessionArtifactFile) = solutionOwnership.prepare(file)
     fun closeSolution(file: SessionArtifactFile): SessionWriterCloseReport = solutionOwnership.close(file)
 
     fun appendQualityLiveJson(json: String) {
@@ -138,11 +141,11 @@ class SessionWriters private constructor(
         correctionInput.flush()
         correctionInputRtcm3.flushBestEffort()
         correctionIndex?.flush()
-        baseCasterUploadRtcm3.flush()
+        if (!solutionOwnership.owns(SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3)) baseCasterUploadRtcm3.flush()
         events.flush()
         writerTargets().filter { it.artifact in independentlyOwnedSolutionFiles && !solutionOwnership.owns(it.artifact) }
             .forEach { target -> synchronized(target.stream) { target.stream.flush() } }
-        extractedRtcm.flush()
+        if (!solutionOwnership.owns(SessionArtifactFile.RTCM_EXTRACTED_RTCM3)) extractedRtcm.flush()
     }
 
     fun flushReceiverRx() {
@@ -206,9 +209,11 @@ class SessionWriters private constructor(
         ): SessionWriters {
             Files.createDirectories(sessionDirectory)
             val openedStreams = mutableListOf<OpenedSessionWriterTarget>()
-            fun openRequired(artifact: SessionArtifactFile): OutputStream =
+            fun openStream(artifact: SessionArtifactFile): OutputStream =
                 try { streamFactory(sessionDirectory.resolve(artifact.fileName)) }
                 catch (failure: Throwable) { throw SessionWriterOpenException(artifact.fileName, "open", failure) }
+            fun openRequired(artifact: SessionArtifactFile): OutputStream =
+                (if (filePlan.isDeferred(artifact)) SessionDeferredOutput { openStream(artifact) } else openStream(artifact))
                 .also { stream ->
                     openedStreams += OpenedSessionWriterTarget(artifact, stream)
                 }
@@ -314,6 +319,10 @@ val independentlyOwnedSolutionFiles: Set<SessionArtifactFile> = setOf(
     SessionArtifactFile.RECEIVER_SOLUTION_JSONL, SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL,
     SessionArtifactFile.RTKLIB_SOLUTION_NMEA, SessionArtifactFile.RTKLIB_SOLUTION_POS,
     SessionArtifactFile.RTKLIB_STATUS_JSONL,
+)
+
+val independentlyOwnedBinaryFiles: Set<SessionArtifactFile> = setOf(
+    SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3, SessionArtifactFile.RTCM_EXTRACTED_RTCM3,
 )
 
 /** An unselected destination never opens storage and must not accept a record. */

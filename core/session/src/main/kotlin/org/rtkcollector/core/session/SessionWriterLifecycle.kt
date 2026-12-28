@@ -77,6 +77,11 @@ class SessionSolutionOwnership(private val streams: Map<SessionArtifactFile, jav
 
     fun owns(file: SessionArtifactFile): Boolean = claimed?.contains(file) == true
 
+    fun prepare(file: SessionArtifactFile) {
+        check(owns(file) && !reports.containsKey(file)) { "Session artifact is not open for its owner." }
+        (streams.getValue(file) as? SessionDeferredOutput)?.prepare()
+    }
+
     fun flush(file: SessionArtifactFile) {
         check(owns(file) && !reports.containsKey(file)) { "Solution file is not open for its owner." }
         streams.getValue(file).flush()

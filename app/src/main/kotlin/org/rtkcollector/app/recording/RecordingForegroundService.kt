@@ -331,20 +331,15 @@ internal fun uploadNtripRequestFromIntent(intent: Intent, allowInsecure: Boolean
 internal fun routeBaseCasterUploadFrame(
     frame: Rtcm3Frame,
     uploaderActive: Boolean,
-    timestampMillis: Long,
-    appendAudit: (ByteArray) -> Unit,
-    appendDroppedEvent: (String) -> Unit,
-    offerUpload: (ByteArray, Int?) -> Boolean,
+    appendDroppedEvent: (Rtcm3Frame) -> Unit,
+    enqueueAuditedUpload: (ByteArray, Int?) -> Boolean,
 ): Boolean? {
     if (!uploaderActive) return null
     if (frame.crcValid != true) {
-        appendDroppedEvent(
-            """{"type":"base-caster-upload-frame-dropped","reason":"invalid-rtcm-crc","messageType":${frame.messageType ?: "null"},"frameBytes":${frame.bytes.size},"frameBase64":"${Base64.getEncoder().encodeToString(frame.bytes)}","timestampMillis":$timestampMillis}""",
-        )
+        appendDroppedEvent(frame)
         return false
     }
-    appendAudit(frame.bytes)
-    return offerUpload(frame.bytes, frame.messageType)
+    return enqueueAuditedUpload(frame.bytes, frame.messageType)
 }
 
 class RecordingForegroundService : Service(), AlarmForegroundHost {
@@ -1478,10 +1473,19 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         flush = sessionWriters::flushSolution,
                         close = sessionWriters::closeSolution,
                         onAllClosed = outputLease::close,
+                        prepare = sessionWriters::prepareSolution,
+                        appendBytes = { file, bytes ->
+                            when (file) {
+                                SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3 -> sessionWriters.appendBaseCasterUploadRtcm(bytes)
+                                SessionArtifactFile.RTCM_EXTRACTED_RTCM3 -> sessionWriters.appendExtractedRtcm(bytes)
+                                else -> error("Not an independently owned RTCM artifact.")
+                            }
+                        },
                     )
                     sessionWriters.claimSolutionStreams(selected)
                     solutionRecordingHealth = SolutionRecordingHealth(solutionOnly = !savesObservations)
                     liveSolutionWriters = solutions
+                    solutions.start()
                 } catch (failure: Throwable) {
                     outputLease.close()
                     throw failure
@@ -1514,8 +1518,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             val mockRead = MockAdvisoryRead(mock)
             val advisoryDelegate = buildAdvisoryFanout(
                     recorder = recorder,
-                    sessionWriters = sessionWriters,
                     solutions = solutions,
+                    diagnostics = essentialLog,
                     eventSink = eventSink,
                     exportNmea = intent.getBooleanExtra(EXTRA_EXPORT_NMEA, true),
                     nmeaExportOptions = Um980NmeaExportOptions(
@@ -4259,8 +4263,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         onSessionCreated: (String) -> Unit): OpenedRecordingSession {
         val sessionName = createSessionName()
         val solutionFiles = sessionSolutionFiles(intent, storage == ObservationStorage.RAW)
-        val filePlan = if (storage == ObservationStorage.RAW) SessionFilePlan.raw(solutionFiles, indexedCorrections)
-            else SessionFilePlan.solutionOnly(solutionFiles)
+        val filePlan = (if (storage == ObservationStorage.RAW) SessionFilePlan.raw(solutionFiles, indexedCorrections)
+            else SessionFilePlan.solutionOnly(solutionFiles)).deferAdvisoryOpens()
         return if (intent.getStringExtra(EXTRA_STORAGE_KIND) == "SAF_TREE") {
             val treeUriText = intent.getStringExtra(EXTRA_STORAGE_TREE_URI)
                 ?.takeIf { it.isNotBlank() }
@@ -4291,6 +4295,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun sessionSolutionFiles(intent: Intent, savesObservations: Boolean): Set<SessionArtifactFile> = buildSet {
         add(SessionArtifactFile.QUALITY_LIVE_JSONL)
+        if (savesObservations) {
+            add(SessionArtifactFile.RTCM_EXTRACTED_RTCM3)
+            add(SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3)
+        }
         if (intent.getBooleanExtra(EXTRA_EXPORT_NMEA, true)) add(SessionArtifactFile.RECEIVER_SOLUTION_NMEA)
         if (intent.getBooleanExtra(EXTRA_EXPORT_JSON_SOLUTION, true)) {
             add(SessionArtifactFile.RECEIVER_SOLUTION_JSONL)
@@ -5136,8 +5144,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun buildAdvisoryFanout(
         recorder: SessionRawRecorder,
-        sessionWriters: RecordingSessionWriters,
         solutions: LiveSolutionWriters,
+        diagnostics: SessionDiagnostics,
         eventSink: CaptureEventSink,
         exportNmea: Boolean,
         nmeaExportOptions: Um980NmeaExportOptions,
@@ -5425,20 +5433,29 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 },
                 AdvisoryConsumer("rtcm3-extractor") { bytes ->
                     rtcmExtractor.accept(bytes).forEach { frame ->
-                        val baseUploadOffered = routeBaseCasterUploadFrame(
+                        val baseUploadQueued = routeBaseCasterUploadFrame(
                             frame = frame,
                             uploaderActive = casterUploadController != null,
-                            timestampMillis = System.currentTimeMillis(),
-                            appendAudit = sessionWriters::appendBaseCasterUploadRtcm,
-                            appendDroppedEvent = sessionWriters::appendEventJson,
-                            offerUpload = { frameBytes, messageType ->
-                                casterUploadController?.offer(frameBytes, messageType) ?: false
+                            appendDroppedEvent = { invalid ->
+                                diagnostics.record("base-caster-upload-frame-dropped", "Invalid RTCM frame withheld.",
+                                    critical = true,
+                                    fields = mapOf("reason" to "invalid-rtcm-crc", "messageType" to invalid.messageType,
+                                        "frameBytes" to invalid.bytes.size,
+                                        "frameBase64" to Base64.getEncoder().encodeToString(invalid.bytes)))
+                            },
+                            enqueueAuditedUpload = { frameBytes, messageType ->
+                                solutions.offerBytes(SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3, frameBytes) { audited ->
+                                    casterUploadController?.offer(audited, messageType)
+                                }.also { queued ->
+                                    if (!queued) diagnostics.record("base-caster-upload-audit-overflow",
+                                        "RTCM frame withheld because its upload audit could not accept it.", "DEGRADED")
+                                }
                             },
                         )
                         if (frame.crcValid != true) return@forEach
-                        if (savesObservations) sessionWriters.appendExtractedRtcm(frame.bytes)
+                        if (savesObservations) solutions.offerBytes(SessionArtifactFile.RTCM_EXTRACTED_RTCM3, frame.bytes)
                         solutions.offer(SessionArtifactFile.QUALITY_LIVE_JSONL,
-                            """{"type":"rtcm3-frame","payloadLength":${frame.payloadLength},"messageType":${frame.messageType ?: "null"},"crcValid":${frame.crcValid ?: "null"},"baseCasterUploadOffered":${baseUploadOffered ?: "null"}}""",
+                            """{"type":"rtcm3-frame","payloadLength":${frame.payloadLength},"messageType":${frame.messageType ?: "null"},"crcValid":${frame.crcValid ?: "null"},"baseCasterUploadAuditQueued":${baseUploadQueued ?: "null"}}""",
                         )
                         recordSatelliteMonitorRtcmMsm(frame)
                         val referenceStation = Rtcm3ReferenceStationParser.parse(frame)

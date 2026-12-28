@@ -22,6 +22,8 @@ import org.rtkcollector.core.session.SessionSolutionOwnership
 import org.rtkcollector.core.session.UnselectedSolutionStream
 import org.rtkcollector.core.session.SessionFilePlan
 import org.rtkcollector.core.session.independentlyOwnedSolutionFiles
+import org.rtkcollector.core.session.independentlyOwnedBinaryFiles
+import org.rtkcollector.core.session.SessionDeferredOutput
 import org.rtkcollector.core.session.StreamFingerprint
 import org.rtkcollector.core.session.fingerprintCorrectionInput
 
@@ -49,6 +51,7 @@ internal interface RecordingSessionWriters : Closeable {
     fun finish(): SessionWriterCloseReport = SessionWriterCloseReport()
     fun flushRaw()
     fun claimSolutionStreams(files: Set<SessionArtifactFile>)
+    fun prepareSolution(file: SessionArtifactFile) = Unit
     fun flushSolution(file: SessionArtifactFile)
     fun closeSolution(file: SessionArtifactFile): SessionWriterCloseReport
     fun closeAll(): SessionWriterCloseReport
@@ -166,6 +169,7 @@ internal class PathRecordingSessionWriters private constructor(
     override fun flushRaw() = delegate.flushReceiverRx()
     override fun claimSolutionStreams(files: Set<SessionArtifactFile>) = delegate.claimSolutionStreams(files)
     override fun flushSolution(file: SessionArtifactFile) = delegate.flushSolution(file)
+    override fun prepareSolution(file: SessionArtifactFile) = delegate.prepareSolution(file)
     override fun closeSolution(file: SessionArtifactFile) = delegate.closeSolution(file)
     override fun closeAll(): SessionWriterCloseReport = delegate.closeAll()
     override fun closeNonEventStreams(): SessionWriterCloseReport = delegate.closeNonEventStreams()
@@ -237,7 +241,11 @@ internal class SafRecordingSessionWriters(
         SessionArtifactFile.RTKLIB_STATUS_JSONL to rtklibStatus,
         SessionArtifactFile.QUALITY_LIVE_JSONL to qualityLive,
     )
-    private val solutionOwnership = SessionSolutionOwnership(solutionStreams)
+    private val binarySidecars = mapOf(
+        SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3 to baseCasterUploadRtcm3,
+        SessionArtifactFile.RTCM_EXTRACTED_RTCM3 to extractedRtcm,
+    )
+    private val solutionOwnership = SessionSolutionOwnership(solutionStreams + binarySidecars)
 
     @Synchronized
     override fun claimSolutionStreams(files: Set<SessionArtifactFile>) {
@@ -246,6 +254,7 @@ internal class SafRecordingSessionWriters(
     }
 
     override fun flushSolution(file: SessionArtifactFile) = solutionOwnership.flush(file)
+    override fun prepareSolution(file: SessionArtifactFile) = solutionOwnership.prepare(file)
     override fun closeSolution(file: SessionArtifactFile) = solutionOwnership.close(file)
 
 
@@ -353,12 +362,10 @@ internal class SafRecordingSessionWriters(
         correctionInput.flush()
         correctionInputRtcm3.flushBestEffort()
         correctionIndex?.flush()
-        baseCasterUploadRtcm3.flush()
         events.flush()
-        solutionStreams.forEach { (artifact, stream) ->
+        (solutionStreams + binarySidecars).forEach { (artifact, stream) ->
             if (!solutionOwnership.owns(artifact)) synchronized(stream) { stream.flush() }
         }
-        extractedRtcm.flush()
     }
 
     override fun flushRaw() {
@@ -409,23 +416,10 @@ internal class SafRecordingSessionWriters(
             severity = SessionWriterIssueSeverity.DEGRADED,
             issues = issues,
         )
-        closeStream(
-            stream = baseCasterUploadRtcm3,
-            artifact = SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3,
-            category = SessionWriterIssueCategory.BINARY_SIDECAR,
-            severity = SessionWriterIssueSeverity.DEGRADED,
-            issues = issues,
-        )
-        closeStream(
-            stream = extractedRtcm,
-            artifact = SessionArtifactFile.RTCM_EXTRACTED_RTCM3,
-            category = SessionWriterIssueCategory.BINARY_SIDECAR,
-            severity = SessionWriterIssueSeverity.DEGRADED,
-            issues = issues,
-        )
-        solutionStreams.forEach { (artifact, stream) ->
+        (solutionStreams + binarySidecars).forEach { (artifact, stream) ->
             if (!solutionOwnership.owns(artifact)) closeStream(
-                stream, artifact, SessionWriterIssueCategory.LINE_SIDECAR, SessionWriterIssueSeverity.DEGRADED, issues,
+                stream, artifact, if (artifact in independentlyOwnedBinaryFiles) SessionWriterIssueCategory.BINARY_SIDECAR
+                    else SessionWriterIssueCategory.LINE_SIDECAR, SessionWriterIssueSeverity.DEGRADED, issues,
             )
         }
         return SessionWriterCloseReport(issues).also { finalCloseReport = it }
@@ -501,14 +495,14 @@ internal class SafRecordingSessionWriters(
             ) ?: error("Unable to create SAF session folder.")
             onSessionCreated(sessionUri)
 
-            val files = mutableMapOf<String, Uri>()
+            val files = java.util.concurrent.ConcurrentHashMap<String, Uri>()
             fun create(fileName: String): Uri =
                 DocumentsContract.createDocument(resolver, sessionUri, fileMimeType(fileName), fileName)
                     ?.also { files[fileName] = it }
                     ?: error("Unable to create SAF file: $fileName")
 
             val openedStreams = mutableListOf<OpenedSafStream>()
-            fun appendStream(artifact: SessionArtifactFile): OutputStream {
+            fun openStream(artifact: SessionArtifactFile): OutputStream {
                 val uri = try { create(artifact.fileName) }
                     catch (failure: Throwable) { throw SessionWriterOpenException(artifact.fileName, "create", failure) }
                 val output = try { resolver.openOutputStream(uri, "wa")
@@ -517,7 +511,12 @@ internal class SafRecordingSessionWriters(
                 // Never retain an accepted RX tail or re-send a partial write on close.
                 val unbuffered = artifact == SessionArtifactFile.RECEIVER_RX_RAW ||
                     artifact == SessionArtifactFile.TX_TO_RECEIVER_RAW && SessionArtifactFile.RECEIVER_RX_RAW !in filePlan
-                val stream = if (unbuffered) output else SessionBufferedOutput(output)
+                return if (unbuffered) output else SessionBufferedOutput(output)
+            }
+
+            fun appendStream(artifact: SessionArtifactFile): OutputStream {
+                val stream = if (filePlan.isDeferred(artifact)) SessionDeferredOutput { openStream(artifact) }
+                    else openStream(artifact)
                 openedStreams += OpenedSafStream(artifact, stream)
                 return stream
             }

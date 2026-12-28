@@ -9,6 +9,7 @@ import org.rtkcollector.core.session.SessionWriterCloseReport
 import org.rtkcollector.core.session.SessionWriterIssue
 import org.rtkcollector.core.session.SessionWriterIssueCategory
 import org.rtkcollector.core.session.SessionWriterIssueSeverity
+import org.rtkcollector.core.session.independentlyOwnedBinaryFiles
 
 internal interface SolutionOwnerScheduler : AutoCloseable {
     /** Enqueue only: never invoke the callback on the scheduling thread. */
@@ -35,6 +36,8 @@ internal class LiveSolutionWriters(
     private val flush: (SessionArtifactFile) -> Unit,
     private val close: (SessionArtifactFile) -> SessionWriterCloseReport,
     private val onAllClosed: () -> Unit = {},
+    private val prepare: ((SessionArtifactFile) -> Unit)? = null,
+    private val appendBytes: ((SessionArtifactFile, ByteArray) -> Unit)? = null,
 ) {
     private val remainingOwners = AtomicInteger(files.size)
     private val owners = files.associateWith { Owner(it, schedulerFor(it)) }
@@ -44,6 +47,10 @@ internal class LiveSolutionWriters(
     }
 
     fun offer(file: SessionArtifactFile, line: String): Boolean = owners[file]?.offer(line) == true
+    fun offerBytes(file: SessionArtifactFile, bytes: ByteArray, afterAppend: ((ByteArray) -> Unit)? = null): Boolean =
+        file in independentlyOwnedBinaryFiles && owners[file]?.offer(bytes, afterAppend) == true
+
+    fun start() { owners.values.forEach(Owner::start) }
     fun health(): Map<SessionArtifactFile, SolutionWriterHealth> = owners.mapValues { it.value.health() }
 
     fun beginFinish() {
@@ -70,12 +77,12 @@ internal class LiveSolutionWriters(
         )
     }
 
-    private data class Line(val text: String, val size: Int)
+    private data class Record(val size: Int, val write: () -> Unit)
 
     private inner class Owner(val file: SessionArtifactFile, val scheduler: SolutionOwnerScheduler) {
         val closed = CountDownLatch(1)
         private val monitor = Any()
-        private val queue = ArrayDeque<Line>()
+        private val queue = ArrayDeque<Record>()
         private val failures = mutableListOf<SessionWriterIssue>()
         private var pendingBytes = 0
         private var accepted = 0L
@@ -84,6 +91,7 @@ internal class LiveSolutionWriters(
         private var sealed = false
         private var closing = false
         private var busy = false
+        private var prepared = false
         private var serial = 0L
         private var scheduled: AutoCloseable? = null
         private var wakeAt: Long? = null
@@ -106,21 +114,33 @@ internal class LiveSolutionWriters(
             val record = if (line.endsWith('\n')) line else line + "\n"
             val charset = if (file.fileName.endsWith(".jsonl")) Charsets.UTF_8 else Charsets.US_ASCII
             val bytes = record.toByteArray(charset).size
-            return synchronized(monitor) {
-                if (sealed || bytes > MAX_BYTES - pendingBytes || queue.size >= MAX_LINES) {
-                    dropped++
-                    return@synchronized false
-                }
-                queue.addLast(Line(record, bytes))
-                pendingBytes += bytes
-                accepted++
-                if (!wakeLocked(nowMs())) {
-                    accepted--
-                    return@synchronized false
-                }
-                true
+            return enqueue(bytes) { Record(bytes) { append(file, record) } }
+        }
+
+        fun offer(bytes: ByteArray, afterAppend: ((ByteArray) -> Unit)?): Boolean = enqueue(bytes.size) {
+            val copy = bytes.copyOf()
+            Record(copy.size) {
+                checkNotNull(appendBytes)(file, copy)
+                afterAppend?.invoke(copy)
             }
         }
+
+        private fun enqueue(size: Int, record: () -> Record): Boolean = synchronized(monitor) {
+            if (sealed || size <= 0 || size > MAX_BYTES - pendingBytes || queue.size >= MAX_LINES) {
+                dropped++
+                return@synchronized false
+            }
+            queue.addLast(record())
+            pendingBytes += size
+            accepted++
+            if (!wakeLocked(nowMs())) {
+                accepted--
+                return@synchronized false
+            }
+            true
+        }
+
+        fun start() = synchronized(monitor) { if (!sealed) wakeLocked(nowMs()); Unit }
 
         fun seal() = synchronized(monitor) {
             sealed = true
@@ -160,8 +180,12 @@ internal class LiveSolutionWriters(
                 wakeImmediate = false
                 busy = true
             }
-            var operation = "append"
+            var operation = "open"
             try {
+                if (!prepared) {
+                    prepare?.invoke(file)
+                    prepared = true
+                }
                 while (true) {
                     val next = synchronized(monitor) { queue.removeFirstOrNull() }
                     if (next != null) {
@@ -169,7 +193,7 @@ internal class LiveSolutionWriters(
                         if (dirtyBytes != 0 && (nowMs() >= deadline || dirtyBytes + next.size > MAX_BYTES)) flushDirty()
                         if (dirtyBytes == 0) deadline = nowMs() + FLUSH_MILLIS
                         operation = "append"
-                        append(file, next.text)
+                        next.write()
                         synchronized(monitor) {
                             pendingBytes -= next.size
                             written++
@@ -210,7 +234,7 @@ internal class LiveSolutionWriters(
         }
 
         private fun failLocked(operation: String, failure: Throwable) {
-            val inFlight = pendingBytes > queue.sumOf(Line::size)
+            val inFlight = pendingBytes > queue.sumOf(Record::size)
             dropped += queue.size + if (inFlight) 1 else 0
             queue.clear()
             pendingBytes = 0
@@ -239,7 +263,8 @@ internal class LiveSolutionWriters(
         }
 
         private fun issue(operation: String, error: Throwable) = SessionWriterIssue.fromFailure(
-            file.fileName, SessionWriterIssueCategory.LINE_SIDECAR, SessionWriterIssueSeverity.DEGRADED, operation, error,
+            file.fileName, if (file in independentlyOwnedBinaryFiles) SessionWriterIssueCategory.BINARY_SIDECAR
+                else SessionWriterIssueCategory.LINE_SIDECAR, SessionWriterIssueSeverity.DEGRADED, operation, error,
         )
     }
 

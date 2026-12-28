@@ -122,13 +122,13 @@ internal class IndexedCorrectionIngress(
         try {
             if (!poisoned) protect {
                 val at = InputCursor(detached, correctionEnd)
-                if (!current.decided) index?.decide(generation,
+                if (abandonedAdmission) index?.cancelUnpublishedAdmission(generation, at)
+                else if (!current.decided) index?.decide(generation,
                     if (cancelled) SegmentDecision.Cancel else SegmentDecision.Reject, at)
                 index?.end(generation, at)
             }
         } finally {
             dial = null
-            if (abandonedAdmission) indexInvalid = true
         }
     }
 
@@ -174,13 +174,11 @@ internal class IndexedCorrectionIngress(
     @Synchronized
     fun readyForConnection(): Boolean = dial == null && !poisoned && !sealed
 
-    private var indexInvalid = false
-
     @Synchronized
     fun finish(roverFingerprint: StreamFingerprint): CorrectionInputIntegrity? {
         check(dial == null && admitted == null) { "Correction connection still owns recording inputs." }
         sealed = true
-        if (!retainInputs || poisoned || indexInvalid) return null
+        if (!retainInputs || poisoned) return null
         return CorrectionInputIntegrity(roverFingerprint, correctionHash.finish(), indexHash.finish())
     }
 

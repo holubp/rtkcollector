@@ -87,6 +87,7 @@ class CorrectionSegmentIndex(
 ) {
     private var sequence = 0L
     private var indexBytes = 0L
+    private var connections = 0
     private var lastGeneration = 0L
     private var lastEnd = InputCursor(0, 0)
     private var active: Attempt? = null
@@ -99,11 +100,13 @@ class CorrectionSegmentIndex(
     @Synchronized
     fun begin(generation: Long, sourceRef: String, cursor: InputCursor) {
         require(active == null && generation > lastGeneration) { "Correction connection generation is not new." }
+        require(connections < MAX_SPANS) { "Correction index exceeds its connection limit." }
         require(sourceRef.matches(OPAQUE_SOURCE)) { "Correction source reference must be opaque." }
         require(cursor.follows(lastEnd) && cursor.correctionEnd == lastEnd.correctionEnd) {
             "Correction bytes cannot occur between physical connections."
         }
         publish("begin", generation, cursor) { put("source", sourceRef) }
+        connections++
         active = Attempt(generation, sourceRef, cursor)
     }
 
@@ -127,6 +130,17 @@ class CorrectionSegmentIndex(
             }
         }
         active = current.copy(decision = frozen, decisionAt = cursor)
+    }
+
+    /** The planned admission never reached the receiver or solver. */
+    @Synchronized
+    fun cancelUnpublishedAdmission(generation: Long, cursor: InputCursor) {
+        val current = requireNotNull(active?.takeIf { it.generation == generation && it.decision is SegmentDecision.Admit }) {
+            "Correction connection has no admission to cancel."
+        }
+        require(cursor.follows(checkNotNull(current.decisionAt))) { "Cancellation precedes admission." }
+        publish("cancel-unpublished", generation, cursor)
+        active = current.copy(decision = SegmentDecision.Cancel, decisionAt = cursor)
     }
 
     @Synchronized
@@ -154,7 +168,7 @@ class CorrectionSegmentIndex(
             .put("generation", generation).put("rxEnd", cursor.rxEnd).put("correctionEnd", cursor.correctionEnd).apply(fields)
         val line = record.canonicalValue() + "\n"
         val nextBytes = indexBytes + line.length
-        require(next <= MAX_SPANS * 3L && nextBytes <= MAX_CORRECTION_INDEX_BYTES && line.length <= MAX_LINE_BYTES) {
+        require(next <= MAX_RECORDS && nextBytes <= MAX_CORRECTION_INDEX_BYTES && line.length <= MAX_LINE_BYTES) {
             "Correction index exceeds its verification limits."
         }
         append(line)
@@ -173,7 +187,7 @@ fun readCorrectionSpans(input: InputStream): List<CorrectionSpan> {
     while (true) {
         val line = reader.indexLine() ?: break
         indexBytes += line.length + 1
-        require(++records <= MAX_SPANS * 3L && indexBytes <= MAX_CORRECTION_INDEX_BYTES) {
+        require(++records <= MAX_RECORDS && indexBytes <= MAX_CORRECTION_INDEX_BYTES) {
             "Correction index exceeds its verification limits."
         }
         val record = try {
@@ -212,6 +226,10 @@ fun readCorrectionSpans(input: InputStream): List<CorrectionSpan> {
                 }
                 index.decide(generation, state, cursor)
             }
+            "cancel-unpublished" -> {
+                record.requireFields()
+                index.cancelUnpublishedAdmission(generation, cursor)
+            }
             "end" -> {
                 record.requireFields()
                 completed += index.finish(generation, cursor)
@@ -225,6 +243,7 @@ fun readCorrectionSpans(input: InputStream): List<CorrectionSpan> {
 
 private const val MAX_RANGES = 8_192
 private const val MAX_SPANS = 32_768
+private const val MAX_RECORDS = MAX_SPANS * 4L
 private const val MAX_LINE_BYTES = 786_432
 const val MAX_CORRECTION_INDEX_BYTES = 16L * 1024 * 1024
 private val OPAQUE_SOURCE = Regex("[A-Za-z0-9._-]{1,128}")

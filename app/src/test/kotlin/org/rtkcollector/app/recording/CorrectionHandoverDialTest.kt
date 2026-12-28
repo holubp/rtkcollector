@@ -10,6 +10,7 @@ import org.rtkcollector.core.correction.NtripConnectionState
 import org.rtkcollector.core.correction.Rtcm3Extractor
 import org.rtkcollector.core.session.StreamFingerprintAccumulator
 import org.rtkcollector.core.session.SegmentDecision
+import org.rtkcollector.core.session.readCorrectionSpans
 
 class CorrectionHandoverDialTest {
     private val now = Instant.parse("2026-12-27T09:00:00Z").toEpochMilli()
@@ -60,9 +61,20 @@ class CorrectionHandoverDialTest {
         var routed = false
         val raw = ByteArrayOutputStream()
         val rover = RoverAdmission()
+        val index = StringBuilder()
         val ingress = IndexedCorrectionIngress(rover, true, { raw.write(it) }, { row ->
-            if (row.contains("\"outcome\":\"admit\"")) running = false
+            index.append(row)
+            if (row.contains("\"generation\":2,") && row.contains("\"outcome\":\"admit\"")) running = false
         })
+        fun acceptedA(bytes: ByteArray) {
+            val a = ingress.begin("base-a")
+            val start = ingress.correctionOffset()
+            ingress.decide(a, SegmentDecision.Admit(emptyList(), start))
+            ingress.payload(a, bytes)
+            ingress.end(a)
+        }
+        val firstA = msm(epoch - 1000)
+        acceptedA(firstA)
         val dial = CorrectionHandoverDial(
             "base-b", ingress, { 10L }, { now }, { null }, { true }, { running }, { true }, 15_000L,
             commit = { _, _ -> committed = true; true }, retire = {},
@@ -80,8 +92,19 @@ class CorrectionHandoverDialTest {
         assertFalse(committed)
         assertFalse(routed)
         assertNull(rover.admit(8, 1).correctionGeneration)
-        assertArrayEquals(payload, raw.toByteArray())
-        assertNull(ingress.finish(StreamFingerprintAccumulator().finish()))
+        running = true
+        val restoredA = msm(epoch + 1000)
+        acceptedA(restoredA)
+        assertArrayEquals(firstA + payload + restoredA, raw.toByteArray())
+        val integrity = checkNotNull(ingress.finish(StreamFingerprintAccumulator().finish()))
+        assertEquals(raw.size().toLong(), integrity.correction.lengthBytes)
+        val spans = readCorrectionSpans(index.toString().byteInputStream())
+        assertEquals(listOf("base-a", "base-b", "base-a"), spans.map { it.sourceRef })
+        assertTrue(spans[0].decision is SegmentDecision.Admit)
+        assertEquals(SegmentDecision.Cancel, spans[1].decision)
+        assertTrue(spans[2].decision is SegmentDecision.Admit)
+        assertEquals(firstA.size.toLong(), spans[1].begin.correctionEnd)
+        assertEquals((firstA.size + payload.size).toLong(), spans[2].begin.correctionEnd)
     }
 
     @Test

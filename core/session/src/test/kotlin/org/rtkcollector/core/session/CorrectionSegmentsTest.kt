@@ -9,6 +9,30 @@ import org.junit.jupiter.api.Test
 
 class CorrectionSegmentsTest {
     @Test
+    fun `cancelling an unpublished admission cannot rewrite any other decision or generation`() {
+        val records = StringBuilder()
+        val index = CorrectionSegmentIndex { records.append(it) }
+        val begin = InputCursor(15, 0)
+        val admitted = InputCursor(30, 25)
+        index.begin(1, "source", begin)
+        assertThrows(IllegalArgumentException::class.java) { index.cancelUnpublishedAdmission(1, admitted) }
+        index.decide(1, SegmentDecision.Admit(listOf(FrameRange(0, 25)), 25), admitted)
+        assertThrows(IllegalArgumentException::class.java) { index.cancelUnpublishedAdmission(2, admitted) }
+        assertThrows(IllegalArgumentException::class.java) { index.cancelUnpublishedAdmission(1, begin) }
+        val cancelled = InputCursor(35, 25)
+        index.cancelUnpublishedAdmission(1, cancelled)
+        assertThrows(IllegalArgumentException::class.java) { index.cancelUnpublishedAdmission(1, cancelled) }
+        index.end(1, cancelled)
+        val span = decode(records.toString()).single()
+        assertEquals(SegmentDecision.Cancel, span.decision)
+        assertEquals(cancelled, span.decisionAt)
+        assertThrows(IllegalArgumentException::class.java) {
+            decode(records.toString().replace("\"event\":\"cancel-unpublished\",\"generation\":1",
+                "\"event\":\"cancel-unpublished\",\"generation\":2"))
+        }
+    }
+
+    @Test
     fun `physical retries and restoration retain every generation and exact admission boundaries`() {
         val bytes = ByteArrayOutputStream()
         val index = CorrectionSegmentIndex { record -> bytes.write(record.toByteArray(Charsets.US_ASCII)) }

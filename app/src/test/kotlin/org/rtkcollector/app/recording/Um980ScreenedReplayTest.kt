@@ -44,10 +44,15 @@ class Um980ScreenedReplayTest {
         dir, mode, object : RtklibPostprocessBackend {
             override fun postprocess(request: RtklibPostprocessRequest): RtklibPostprocessResult {
                 this@Um980ScreenedReplayTest.request = request
-                if (request.writeNmea) TestFiles.writeString(request.outputNmea, rows.joinToString("") { row ->
-                    val clock = row.split(' ')[1].replace(":", "").take(9)
-                    replayFixtureNmea(clock, "211126")
-                })
+                if (request.writeNmea) {
+                    val clockPattern = Regex("[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}")
+                    val epochs = rows.mapNotNull { row ->
+                        row.split(' ').getOrNull(1)?.takeIf(clockPattern::matches)
+                    }
+                    TestFiles.writeString(request.outputNmea, epochs.joinToString("") { clock ->
+                        replayFixtureNmea(clock.replace(":", "").take(9), "211126")
+                    })
+                }
                 if (request.writePos) TestFiles.writeString(request.outputPos, "%  UTC   latitude(deg)\n" + rows.joinToString("\n"))
                 return RtklibPostprocessResult.success()
             }

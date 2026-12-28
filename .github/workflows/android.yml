@@ -270,7 +270,7 @@ jobs:
           path: app/build/reports/lint-results-*
           if-no-files-found: warn
 
-      - name: Verify external GNSS provider declaration in release APK
+      - name: Verify foreground location permissions in release APK
         shell: bash
         run: |
           sh gradlew :app:assemble${{ matrix.task }}Release --no-parallel
@@ -281,8 +281,9 @@ jobs:
           PERMISSIONS="$("$ANALYZER" manifest permissions "$APK")"
           grep -Fx android.permission.ACCESS_MOCK_LOCATION <<< "$PERMISSIONS"
           grep -Fx android.permission.ACCESS_COARSE_LOCATION <<< "$PERMISSIONS"
-          if grep -Ex 'android.permission.ACCESS_(FINE|BACKGROUND)_LOCATION' <<< "$PERMISSIONS"; then
-            echo "Nearby station discovery must not request fine or background location." >&2
+          grep -Fx android.permission.ACCESS_FINE_LOCATION <<< "$PERMISSIONS"
+          if grep -Fx android.permission.ACCESS_BACKGROUND_LOCATION <<< "$PERMISSIONS"; then
+            echo "Nearby station discovery must not declare background location." >&2
             exit 1
           fi
 

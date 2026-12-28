@@ -55,12 +55,14 @@ PR enforcement must be configured/verified before claiming it is active.
 Decision `2026-12-28-rc21-field-fixes`: `human:holubp` approved the exact six
 normative requirement digests recorded in `requirement-approvals.json`.
 The independent implementation review of `7de85e1` was a hold, not a pass.
-The remediated development candidate is `7fa4467415087d07f99643a40065a00f9fa7817c`;
-its [hosted qualification attempt](https://github.com/holubp/rtkcollector/actions/runs/52392314257)
-and follow-up review are separate evidence.
+The follow-up review of `7fa4467` also held publication, with five remaining
+product findings. Their repairs are in `f1d5c2728c3e723dadf9780740bfeecd9fdefc9c`;
+its [hosted qualification attempt](https://github.com/holubp/rtkcollector/actions/runs/52394427777)
+and follow-up review are separate evidence. Pending and blocked receipts were
+rebound to the hosted context without promoting an evidence state.
 
 The proposed capability inventory digest at that candidate is
-`sha256:bbe4d03e2e67ae7ef9fd998133eb04b61c9c38ff330fff4aeb809f609a769446`.
+`sha256:d1ea08e4c38e9e06bb4aafe09ffb1289b29b69691474b04a36dea9e7a3fe637e`.
 It supersedes the earlier unapproved proposal, and its own approval is
 pending. Do not transfer RC20 attestations or turn unexecuted physical-device,
 upgrade, or publication checks into passing results.

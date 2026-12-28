@@ -103,7 +103,15 @@ class NtripSwitchingRenderTest {
         val row = initial.ranked[1]
         compose.onNodeWithText(row.key.mountpoint, substring = false).performClick()
         compose.onNodeWithText("69.9 km closer than CPAR00CZE0").assertIsDisplayed()
-        compose.onNodeWithText("GNSS: GPS · GAL · GLO").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Close details").assertIsDisplayed()
+        for ((label, value) in listOf("Corrections" to "RTCM 3.3", "GNSS" to "GPS, GAL, GLO")) {
+            val labelBounds = compose.onNodeWithText(label, substring = false).assertIsDisplayed()
+                .fetchSemanticsNode().boundsInRoot
+            val valueBounds = compose.onNodeWithText(value, substring = false).assertIsDisplayed()
+                .fetchSemanticsNode().boundsInRoot
+            assertTrue(valueBounds.left > labelBounds.left)
+            assertEquals(labelBounds.center.y, valueBounds.center.y, 2f)
+        }
         val save = compose.onNodeWithTag("ntrip-source-save").assertIsDisplayed()
         val confirm = compose.onNodeWithTag("ntrip-source-confirm").assertIsDisplayed()
         val dismiss = compose.onNodeWithTag("ntrip-source-dismiss").assertIsDisplayed()

@@ -260,27 +260,49 @@ private fun SwitchingDetails(state: SwitchingState, row: StationView, colors: Sw
     val current = state.current == row.key
     ModalBottomSheet(onDismissRequest = { onAction(SwitchingAction.Dismiss) }, containerColor = colors.paper,
         contentColor = colors.ink, shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp),
+        dragHandle = null,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().testTag("ntrip-source-details").verticalScroll(rememberScrollState())
-            .padding(start = 18.dp, end = 18.dp, bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            .padding(horizontal = 18.dp).padding(top = 12.dp, bottom = 18.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(row.key.mountpoint, Modifier.weight(1f), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                GlyphButton("Close details", "close", colors.action) { onAction(SwitchingAction.Dismiss) }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stationLocality(row), Modifier.weight(1f), color = colors.ink, fontSize = 14.sp)
                 row.km?.let { Distance(it, colors.action, 20) }
             }
-            Text(stationLocality(row), color = colors.secondary, fontSize = 14.sp)
             val delta = state.currentRow?.km?.let { active -> row.km?.let { active - it } }
-            if (current) Text(if (state.recording) "Current correction source" else "Selected for next recording")
-            else if (delta != null) Text(if (kotlin.math.abs(delta) < .05) "Same distance as ${state.current?.mountpoint}"
-                else "${distanceLabel(kotlin.math.abs(delta))} ${if (delta > 0) "closer than" else "farther than"} ${state.current?.mountpoint}")
-            HorizontalDivider(color = colors.divider)
-            Text("Corrections: ${row.candidate.advertised?.rtcmVersion?.let { "RTCM $it" } ?: "Unknown"}")
-            Text("GNSS: ${stationSystemsLabel(row).joinToString(" · ").ifEmpty { "Unknown" }}")
-            if (row.plaintext) Text("Plaintext NTRIP. Credentials are transmitted without encryption.", color = colors.bad, fontSize = 13.sp)
-            if (row.candidate.saved.isEmpty()) {
-                TextButton(onClick = { onAction(SwitchingAction.Save(row)) },
-                    modifier = Modifier.testTag("ntrip-source-save")) { Text("Save") }
+            val comparison = if (current) {
+                if (state.recording) "Current correction source" else "Selected for next recording"
+            } else delta?.let {
+                if (kotlin.math.abs(it) < .05) "Same distance as ${state.current?.mountpoint}"
+                else "${distanceLabel(kotlin.math.abs(it))} ${if (it > 0) "closer than" else "farther than"} ${state.current?.mountpoint}"
+            }
+            comparison?.let { Text(it, Modifier.padding(vertical = 12.dp), color = colors.secondary, fontSize = 14.sp) }
+            DetailRule("Corrections", colors) {
+                Text(row.candidate.advertised?.rtcmVersion?.let { "RTCM $it" } ?: "Unknown",
+                    fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            }
+            DetailRule("GNSS", colors) {
+                Text(stationSystemsLabel(row).joinToString(", ").ifEmpty { "Unknown" },
+                    fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            }
+            val savedCount = row.candidate.saved.size
+            DetailRule("Profile", colors, minimum = 48) {
+                if (savedCount == 0) TextButton(onClick = { onAction(SwitchingAction.Save(row)) },
+                    modifier = Modifier.testTag("ntrip-source-save"),
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.action),
+                    contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    StationGlyph("bookmark", colors.action, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Save")
+                } else Text("Saved", color = colors.good, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
+            if (savedCount == 0) {
                 Text("Temporary selection · Not in saved profiles", fontSize = 12.sp, color = colors.secondary)
-            } else if (row.candidate.saved.size > 1) {
+            } else if (savedCount > 1) {
                 row.candidate.compatibleSaved.forEach { profile ->
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { onAction(SwitchingAction.SavedIdentity(profile.id)) },
                         verticalAlignment = Alignment.CenterVertically) {
@@ -288,19 +310,38 @@ private fun SwitchingDetails(state: SwitchingState, row: StationView, colors: Sw
                         Text(profile.name, Modifier.padding(start = 8.dp))
                     }
                 }
-            } else Text("Saved", color = colors.good)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(onClick = { onAction(SwitchingAction.Dismiss) },
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ntrip-source-dismiss")) {
+            }
+            if (row.plaintext) Text("Plaintext NTRIP. Credentials are transmitted without encryption.",
+                Modifier.padding(top = 8.dp), color = colors.bad, fontSize = 13.sp)
+            Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(onClick = { onAction(SwitchingAction.Dismiss) },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ntrip-source-dismiss"),
+                    shape = RoundedCornerShape(6.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.tone, contentColor = colors.action)) {
                     Text(if (current) "Close" else "Cancel")
                 }
                 if (!current) Button(onClick = { onAction(SwitchingAction.Confirm(row, state.detailSavedId)) },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ntrip-source-confirm"),
                     enabled = state.validateSelection(row, state.detailSavedId),
                     colors = ButtonDefaults.buttonColors(containerColor = colors.action, contentColor = colors.onAction),
-                    shape = RoundedCornerShape(6.dp)) { Text(if (state.recording) "Switch now" else "Select") }
+                    shape = RoundedCornerShape(6.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    StationGlyph("switch", LocalContentColor.current, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (state.recording) "Switch now" else "Select")
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun DetailRule(label: String, colors: SwitchingPalette, minimum: Int = 39, value: @Composable () -> Unit) {
+    HorizontalDivider(color = colors.divider)
+    Row(Modifier.fillMaxWidth().heightIn(min = minimum.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(label, Modifier.weight(1f), color = colors.secondary, fontSize = 14.sp)
+        Box(Modifier.weight(1.7f), contentAlignment = Alignment.CenterEnd) { value() }
     }
 }
 
@@ -349,6 +390,9 @@ private fun StationGlyph(name: String, color: Color, modifier: Modifier) {
         fun check() = lines(8f to 11f, 11f to 14f, 16f to 9f)
         when (name) {
             "back" -> { lines(20f to 12f, 5f to 12f); lines(12f to 5f, 5f to 12f, 12f to 19f) }
+            "close" -> { lines(6f to 6f, 18f to 18f); lines(18f to 6f, 6f to 18f) }
+            "switch" -> { lines(4f to 8f, 20f to 8f); lines(16f to 4f, 20f to 8f, 16f to 12f)
+                lines(20f to 16f, 4f to 16f); lines(8f to 12f, 4f to 16f, 8f to 20f) }
             "refresh" -> {
                 drawArc(color, 12f, 286f, false, topLeft = point(4f, 4f),
                     size = androidx.compose.ui.geometry.Size(size.width * 2f / 3, size.height * 2f / 3),

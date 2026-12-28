@@ -93,25 +93,20 @@ internal class DisplayOrderPersistence(
         if (allValues() != prepared.previous || !scopeCurrent()) return false
         if (prepared.previous == prepared.updated) return true
         prepared.stage()
-        // The slow install affects only an unreferenced candidate. Authorization is
-        // serialized against graph scope changes; only the final rename is visible.
-        synchronized(SCOPE_LOCK) {
-            if (!scopeCurrent()) return false
-        }
+        // The slow install affects only an unreferenced candidate. Once its scope
+        // is accepted only the final atomic rename can make it visible.
+        if (!scopeCurrent()) return false
         prepared.publish()
         true
     }
 
     companion object {
         private val PUBLICATION_LOCK = ReentrantLock()
-        private val SCOPE_LOCK = Any()
         private const val MAX_BYTES = 8 * 1024 * 1024L
-
-        fun invalidateScope(invalidate: () -> Unit) = synchronized(SCOPE_LOCK) { invalidate() }
 
         fun <T> withExclusivePublication(action: () -> T): T {
             if (!PUBLICATION_LOCK.tryLock()) {
-                throw GraphPublicationException("A profile order is being saved. Try importing settings again.")
+                throw DisplayOrderPublicationBusyException()
             }
             return try { action() } finally { PUBLICATION_LOCK.unlock() }
         }
@@ -144,9 +139,7 @@ internal class GraphWithDisplayOrders(
     override fun commit(changes: Map<String, StoredPreferenceValue?>): Boolean {
         val graphChanges = changes.filterKeys { it !in displayOrderKeys }
         val orderChanges = changes.filterKeys(displayOrderKeys::contains)
-        if (graphChanges.keys.any { it.endsWith("Profiles") || it in orderScopePreferenceKeys }) {
-            DisplayOrderPersistence.invalidateScope(invalidateOrderScope)
-        }
+        if (graphChanges.keys.any { it.endsWith("Profiles") || it in orderScopePreferenceKeys }) invalidateOrderScope()
         // Recovery can be interrupted too. Restore the separate file before the
         // graph commit removes the durable recovery marker.
         val journalKey = ProfileGraphJournal.JOURNAL_KEY

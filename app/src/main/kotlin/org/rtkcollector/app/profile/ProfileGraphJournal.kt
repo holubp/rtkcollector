@@ -3,7 +3,10 @@ package org.rtkcollector.app.profile
 import org.json.JSONObject
 import java.util.IdentityHashMap
 
-internal class GraphPublicationException(message: String) : IllegalStateException(message)
+internal open class GraphPublicationException(message: String) : IllegalStateException(message)
+
+internal class DisplayOrderPublicationBusyException :
+    GraphPublicationException("A profile order is being saved. Try importing settings again.")
 
 internal class GraphRecoveryException(message: String) : IllegalStateException(message)
 

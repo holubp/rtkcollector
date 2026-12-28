@@ -320,6 +320,10 @@ class ActiveSelectionsStoreTest {
     fun importDoesNotJournalAnInFlightOrderAndRetryKeepsTheDurableResult() {
         assertTrue(context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE).edit().clear().commit())
         val store = ProfileStores(context)
+        val set = RecordingSettingsSet.builtInRoverNtrip().copy(id = "order-restore-with-ask", isProtected = false,
+            optionPolicies = SettingsSetOptionPolicies.defaults().withPolicy(ActiveSetupOptionKey.NTRIP_MOUNTPOINT,
+                SettingsSetOptionPolicy.ASK_EVERY_TIME))
+        store.saveSettingsSets(store.settingsSets() + set)
         val path = context.filesDir.resolve("display-orders.json").toPath()
         val ids = store.commandProfiles().take(2).map { it.id }
         assertEquals(2, ids.size)
@@ -340,6 +344,9 @@ class ActiveSelectionsStoreTest {
         }
         try {
             for (fails in listOf(true, false)) {
+                val nextStart = store.activeSelections(set).choose(set, ActiveSetupOptionKey.NTRIP_MOUNTPOINT,
+                    SelectionChoice.profile("waiting-answer"))
+                val startRevision = store.saveActiveSelections(nextStart)
                 val durableBeforeMove = canonical.allValues()[DISPLAY_ORDERS_KEY]
                 val entered = java.util.concurrent.CountDownLatch(1)
                 val release = java.util.concurrent.CountDownLatch(1)
@@ -361,7 +368,9 @@ class ActiveSelectionsStoreTest {
                     fun importWithoutOrder() = store.replaceImportedSettings(backup, backup.settingsSets,
                         requireNotNull(backup.selectedSettingsSetId), backup.selectedWorkflowId,
                         backup.lastActiveNtripMountpointProfileId)
-                    assertThrows(GraphPublicationException::class.java) { importWithoutOrder() }
+                    assertThrows(DisplayOrderPublicationBusyException::class.java) { importWithoutOrder() }
+                    assertEquals(nextStart, store.activeSelections(set))
+                    assertEquals(startRevision, store.selectionRevision(set.id))
                     assertThrows(GraphPublicationException::class.java) {
                         ProfileGraphJournal(GraphWithDisplayOrders(graph, canonical)).publish(
                             mapOf("settingsSets" to "imported", DISPLAY_ORDERS_KEY to "{}"),

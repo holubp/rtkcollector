@@ -112,7 +112,8 @@ class ProfileStores(context: Context) {
                 } ?: return@use false
                 // Recheck the scope after any wait for order storage, without taking graph authority.
                 orderPersistence.publishIfCurrent(staged) {
-                    ORDER_SCOPE_GENERATION.get() == scopeGeneration && live == liveOwner()
+                    ORDER_SCOPE_GENERATION.get() == scopeGeneration && live == liveOwner() &&
+                        ORDER_SCOPE_GENERATION.get() == scopeGeneration
                 }
             } ?: false
         }.getOrDefault(false)
@@ -185,7 +186,9 @@ class ProfileStores(context: Context) {
             if (journal.requireRecovered()) transientSelections.invalidate(preferences)
             block()
         } catch (failure: Exception) {
-            if (failure !is SelectionRevisionConflictException) transientSelections.invalidate(preferences)
+            if (failure !is SelectionRevisionConflictException && failure !is DisplayOrderPublicationBusyException) {
+                transientSelections.invalidate(preferences)
+            }
             throw failure
         }
     }

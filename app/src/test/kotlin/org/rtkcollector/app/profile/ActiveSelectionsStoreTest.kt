@@ -48,7 +48,14 @@ class ActiveSelectionsStoreTest {
         val savedSolvers = store.rtklibProfiles().filterNot { it.id == ProfileStores.RTKLIB_ROVER_KINEMATIC_PROFILE_ID }
         store.saveSolutionPolicyProfiles(savedSolutions)
         store.saveRtklibProfiles(savedSolvers)
-        store.saveSettingsSets(store.settingsSets())
+        val sets = RecordingSettingsSet.builtInM8tSets().map { set ->
+            if (set.id == M8tDefaults.RAW_RTKLIB_ID) {
+                set.copy(workflowId = "plain-rover")
+                    .withWorkflowActivationMode(WorkflowActivationMode.LET_USER_SELECT_BEFORE_START)
+            } else set
+        }
+        val staleSettings = org.json.JSONArray().apply { sets.forEach { put(it.toJson()) } }.toString()
+        assertTrue(prefs.edit().putString("settingsSets", staleSettings).commit())
         val before = prefs.all.toMap()
         val backup = store.buildCommittedBackup(SettingsSetExportOptions()) {
             error("Default export must not read passwords")
@@ -60,6 +67,7 @@ class ActiveSelectionsStoreTest {
             it.id == ProfileStores.RTKLIB_ROVER_KINEMATIC_PROFILE_ID
         })
         assertTrue(restored.rtklibProfiles.single { it.id == ProfileStores.RTKLIB_ROVER_KINEMATIC_PROFILE_ID }.enabled)
+        assertEquals("rover-rtklib", restored.settingsSets.single { it.id == M8tDefaults.RAW_RTKLIB_ID }.workflowId)
         assertEquals(preferred.id, restored.settingsSets.single { it.id == "ublox-m8t-raw-rtklib-mock" }
             .solutionPolicyProfileRef?.id)
         assertTrue(restored.plaintextPasswordsBySecretId.isEmpty())

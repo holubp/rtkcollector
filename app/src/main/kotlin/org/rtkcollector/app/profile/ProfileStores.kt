@@ -857,28 +857,35 @@ class ProfileStores(context: Context) {
         val snapshot = withRecoveredConfiguration {
             if (ORDER_SCOPE_GENERATION.get() != scope) return@withRecoveredConfiguration null
             validatePriorProfileGraph()
-            val casters = ntripCasterProfiles()
-            val uploads = ntripCasterUploadProfiles()
-            SettingsBackupFile.fromProfiles(
-                commandProfiles = commandProfiles(),
-                usbBaudProfiles = usbBaudProfiles(),
-                ntripCasterProfiles = casters,
-                ntripCasterUploadProfiles = uploads,
-                ntripMountpointProfiles = ntripMountpointProfiles(),
-                recordingPolicyProfiles = recordingPolicyProfiles(),
-                rtklibProfiles = rtklibProfiles(),
-                solutionPolicyProfiles = solutionPolicyProfiles(),
-                storageProfiles = storageProfiles(),
-                settingsSets = settingsSets(),
+            // Migrate only the backup's copy. Ordinary getters can publish old-profile repairs.
+            val stored = storedProfileGraphSnapshot()
+            val solverProfiles = ProfileStoreMigrations.rtklibProfiles(stored.rtklibProfiles, defaultRtklibProfiles())
+            stored.copy(
+                commandProfiles = ProfileStoreMigrations.commandProfiles(stored.commandProfiles, defaultCommandProfiles()),
+                usbBaudProfiles = ProfileStoreMigrations.usbBaudProfiles(stored.usbBaudProfiles, defaultUsbBaudProfiles()),
+                ntripCasterProfiles = ProfileStoreMigrations.ntripCasterProfiles(stored.ntripCasterProfiles, defaultNtripCasterProfiles()),
+                ntripCasterUploadProfiles = ProfileStoreMigrations.ntripCasterUploadProfiles(
+                    stored.ntripCasterUploadProfiles, defaultNtripCasterUploadProfiles(),
+                ),
+                ntripMountpointProfiles = ProfileStoreMigrations.ntripMountpointProfiles(
+                    stored.ntripMountpointProfiles, defaultNtripMountpointProfiles(),
+                ),
+                recordingPolicyProfiles = ProfileStoreMigrations.recordingPolicyProfiles(
+                    stored.recordingPolicyProfiles, defaultRecordingPolicyProfiles(),
+                ),
+                rtklibProfiles = solverProfiles,
+                solutionPolicyProfiles = ProfileStoreMigrations.solutionPolicyProfiles(
+                    stored.solutionPolicyProfiles, defaultSolutionPolicyProfiles(),
+                ),
+                storageProfiles = ProfileStoreMigrations.storageProfiles(stored.storageProfiles, defaultStorageProfiles()),
+                settingsSets = ProfileStoreMigrations.settingsSets(
+                    stored.settingsSets, defaultSettingsSets(),
+                    solverProfiles.filter(RtklibProfile::enabled).mapTo(linkedSetOf(), RtklibProfile::id),
+                ),
                 selectedSettingsSetId = selectedSettingsSetId(),
                 selectedWorkflowId = selectedWorkflowId(),
                 lastActiveNtripMountpointProfileId = lastActiveNtripMountpointProfileId(),
-                passwordsBySecretId = emptyMap(),
-                options = SettingsSetExportOptions(),
                 exportedAtEpochMillis = exportedAtEpochMillis,
-                activeSetupSelections = readActiveSelections(),
-                migrationRecovery = readMigrationRecovery(),
-                rtklibFileFormat = rtklibFileFormat(),
             ).let { backup ->
                 backup.copy(displayOrders = orders.mapValues { (family, order) ->
                     val live = backup.representedIds(family).toSet()

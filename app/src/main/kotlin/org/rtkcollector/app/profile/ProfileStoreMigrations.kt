@@ -103,6 +103,7 @@ internal object ProfileStoreMigrations {
         settingsSets: List<RecordingSettingsSet>,
         defaults: List<RecordingSettingsSet>,
         enabledRtklibIds: Set<String> = setOf(ProfileStores.RTKLIB_ROVER_KINEMATIC_PROFILE_ID, ProfileStores.RTKLIB_TEMPORARY_BASE_STATIC_PROFILE_ID),
+        settingsSetIdsWithWorkflowChoices: Set<String> = emptySet(),
     ): List<RecordingSettingsSet> =
         settingsSets.map { settingsSet ->
             val normalized = M8tDefaults.migrateFactorySetName(settingsSet.copy(
@@ -121,7 +122,7 @@ internal object ProfileStoreMigrations {
             ))
             val canonical = defaults.firstOrNull { it.id == normalized.id && it.isProtected }
                 ?.takeIf { normalized.recognizesProtectedDefault(it) }
-            val repaired = normalized.repairRtklibWorkflow(enabledRtklibIds)
+            val repaired = normalized.repairRtklibWorkflow(enabledRtklibIds, normalized.id in settingsSetIdsWithWorkflowChoices)
             if (canonical != null) repaired.restoreProtectedDefault(canonical) else repaired
         }.withMissingDefaults(defaults, RecordingSettingsSet::id)
 }
@@ -164,13 +165,13 @@ private fun legacyBuiltInCommandProfileIdByName(name: String): String? =
         else -> null
     }
 
-private fun RecordingSettingsSet.repairRtklibWorkflow(enabledRtklibIds: Set<String>): RecordingSettingsSet {
+private fun RecordingSettingsSet.repairRtklibWorkflow(enabledRtklibIds: Set<String>, hasSavedWorkflowChoice: Boolean): RecordingSettingsSet {
     val rtklibId = rtklibProfileRef?.id ?: return this
     if (!receiverProfileId.equals(M8tDefaults.FAMILY, ignoreCase = true) || rtklibId !in enabledRtklibIds) {
         return this
     }
     val workflowPolicy = optionPolicies.policyFor(ActiveSetupOptionKey.WORKFLOW)
-    val oldPlainChooser = M8tDefaults.isLegacyPlainFactoryChooser(this)
+    val oldPlainChooser = !hasSavedWorkflowChoice && M8tDefaults.isLegacyPlainFactoryChooser(this)
     val partiallyRepaired = workflowId == "rover-rtklib" &&
         workflowApplicationPolicy == WorkflowApplicationPolicy.SET_SPECIFIC &&
         workflowPolicy in setOf(SettingsSetOptionPolicy.CHOOSE_ONCE_REMEMBER, SettingsSetOptionPolicy.ASK_EVERY_TIME)

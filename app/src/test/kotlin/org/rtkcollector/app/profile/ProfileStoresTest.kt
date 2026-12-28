@@ -631,6 +631,8 @@ class ProfileStoresTest {
         val legacyFactory = factory.copy(workflowId = "plain-rover")
             .withWorkflowActivationMode(WorkflowActivationMode.LET_USER_SELECT_BEFORE_START)
         assertEquals(factory, ProfileStoreMigrations.settingsSets(listOf(legacyFactory), emptyList()).single())
+        assertEquals(legacyFactory, ProfileStoreMigrations.settingsSets(listOf(legacyFactory), emptyList(),
+            settingsSetIdsWithWorkflowChoices = setOf(factory.id)).single())
         val customPlain = set.copy(id = "user-plain-m8t", isProtected = false)
         assertEquals(customPlain, ProfileStoreMigrations.settingsSets(listOf(customPlain), emptyList()).single())
         assertEquals(set, ProfileStoreMigrations.settingsSets(listOf(set), emptyList(), enabledRtklibIds = emptySet()).single())

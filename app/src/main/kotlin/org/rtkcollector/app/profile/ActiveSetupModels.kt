@@ -149,6 +149,9 @@ data class ActiveSetupSelections(
     val transientAnswerGenerations: Map<ActiveSetupOptionKey, Long> = emptyMap(),
     val transientUploadGeneration: Long? = null,
 ) {
+    internal fun hasSavedWorkflowChoice(): Boolean =
+        ActiveSetupOptionKey.WORKFLOW in rememberedChoices || ActiveSetupOptionKey.WORKFLOW in activeChoices
+
     init {
         require(settingsSetId.isNotBlank()) { "Settings set ID is required." }
         require(listOf(rememberedChoices, activeChoices, transientChoices).all { choices ->

@@ -663,7 +663,8 @@ class ProfileStores(context: Context) {
             decode = RecordingSettingsSet::fromJson,
             migrate = { entries, defaults ->
                 val enabled = rtklibProfiles().filter(RtklibProfile::enabled).mapTo(linkedSetOf(), RtklibProfile::id)
-                ProfileStoreMigrations.settingsSets(entries, defaults, enabled)
+                ProfileStoreMigrations.settingsSets(entries, defaults, enabled,
+                    readActiveSelections().filterValues(ActiveSetupSelections::hasSavedWorkflowChoice).keys)
             },
             encode = RecordingSettingsSet::toJson,
         )
@@ -881,6 +882,7 @@ class ProfileStores(context: Context) {
                 settingsSets = ProfileStoreMigrations.settingsSets(
                     stored.settingsSets, defaultSettingsSets(),
                     solverProfiles.filter(RtklibProfile::enabled).mapTo(linkedSetOf(), RtklibProfile::id),
+                    stored.activeSetupSelections.filterValues(ActiveSetupSelections::hasSavedWorkflowChoice).keys,
                 ),
                 selectedSettingsSetId = selectedSettingsSetId(),
                 selectedWorkflowId = selectedWorkflowId(),

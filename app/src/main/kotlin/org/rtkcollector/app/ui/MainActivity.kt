@@ -7424,10 +7424,9 @@ internal fun sanitizedImportedSettingsSets(settingsSets: List<RecordingSettingsS
         if (restoredWorkflowIdOrNull(settingsSet.workflowId) != null) {
             settingsSet
         } else {
-            settingsSet.copy(
-                workflowId = WORKFLOW_PLAIN_ROVER,
-                workflowApplicationPolicy = WorkflowApplicationPolicy.LET_USER_SELECT,
-            )
+            val mode = if (settingsSet.workflowActivationMode() == WorkflowActivationMode.LET_USER_SELECT_EACH_RECORDING)
+                WorkflowActivationMode.LET_USER_SELECT_EACH_RECORDING else WorkflowActivationMode.LET_USER_SELECT_BEFORE_START
+            settingsSet.copy(workflowId = WORKFLOW_PLAIN_ROVER).withWorkflowActivationMode(mode)
         }
     }
 

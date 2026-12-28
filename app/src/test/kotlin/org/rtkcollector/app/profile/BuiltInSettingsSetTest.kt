@@ -8,6 +8,24 @@ import org.junit.jupiter.api.Test
 
 class BuiltInSettingsSetTest {
     @Test
+    fun `legacy chooser with no per-option workflow policy retains choose-once intent`() {
+        val source = RecordingSettingsSet.builtInRoverNtrip().copy(id = "operator-settings", isProtected = false,
+            workflowApplicationPolicy = WorkflowApplicationPolicy.LET_USER_SELECT,
+            optionPolicies = SettingsSetOptionPolicies.defaults()
+                .withPolicy(ActiveSetupOptionKey.USB_BAUD, SettingsSetOptionPolicy.LOCKED))
+        val json = source.toJson()
+        assertFalse(json.getJSONObject("optionPolicies").has("WORKFLOW"))
+        val repaired = RecordingSettingsSet.fromJson(json)
+        assertEquals(WorkflowActivationMode.LET_USER_SELECT_BEFORE_START, repaired.workflowActivationMode())
+        assertNull(repaired.workflowActivationPolicyProblem())
+        assertTrue(repaired.isOptionLocked(ActiveSetupOptionKey.USB_BAUD))
+        assertEquals(repaired, RecordingSettingsSet.fromJson(repaired.toJson()))
+
+        json.getJSONObject("optionPolicies").put("WORKFLOW", SettingsSetOptionPolicy.LOCKED.name)
+        assertEquals(WorkflowActivationMode.NEEDS_REVIEW, RecordingSettingsSet.fromJson(json).workflowActivationMode())
+    }
+
+    @Test
     fun `M8T presets retain their order and use distinct capture and mock choices`() {
         val sets = RecordingSettingsSet.builtInM8tSets()
         val outputs = M8tDefaults.outputs().associateBy(RecordingPolicyProfile::id)

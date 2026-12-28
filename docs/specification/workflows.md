@@ -276,7 +276,10 @@ known legacy defaults. Repair the M8T rover-rtklib SET_SPECIFIC plus chooser
 conflict with enabled RTKLIB to specific changeable activation. Never infer
 intent from a name or dormant reference, convert legacy raw to no-raw or
 overwrite user-select or leave-current intent. Identify ambiguous conflicts
-before Start. Refreshing built-ins MUST preserve operator choices even on
+before Start. If a legacy row specifies chooser intent but omits the workflow
+option policy, restore choose-once; do not override an explicit option policy
+in that case. When an imported workflow is no longer supported, require an
+explicit workflow choice using a consistent chooser policy. Refreshing built-ins MUST preserve operator choices even on
 same-ID user-owned sets; protected built-in content remains authoritative.
 
 Verification:

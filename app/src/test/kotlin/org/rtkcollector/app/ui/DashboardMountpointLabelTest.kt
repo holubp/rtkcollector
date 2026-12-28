@@ -18,6 +18,7 @@ import org.rtkcollector.app.profile.SettingsSetOptionPolicy
 import org.rtkcollector.app.profile.WorkflowApplicationPolicy
 import org.rtkcollector.app.profile.effectiveNtripCasterProfileRef
 import org.rtkcollector.app.profile.effectiveNtripMountpointProfileRef
+import org.rtkcollector.app.profile.workflowActivationPolicyProblem
 
 class DashboardMountpointLabelTest {
     @Test
@@ -328,5 +329,8 @@ class DashboardMountpointLabelTest {
 
         assertEquals("plain-rover", restored.workflowId)
         assertEquals(WorkflowApplicationPolicy.LET_USER_SELECT, restored.workflowApplicationPolicy)
+        assertEquals(SettingsSetOptionPolicy.CHOOSE_ONCE_REMEMBER,
+            restored.optionPolicies.policyFor(ActiveSetupOptionKey.WORKFLOW))
+        assertNull(restored.workflowActivationPolicyProblem())
     }
 }

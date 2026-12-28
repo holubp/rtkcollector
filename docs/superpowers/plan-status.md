@@ -158,6 +158,10 @@ on read without changing saved profiles or weakening portable-backup checks.
 The caster editors now distinguish saved and replacement passwords. Explicit
 reveal reads only the committed profile and uses a time-limited protected
 dialog; hosted verification and the device retest are pending.
+Four consistently named M8T factory sets supersede the five-set layout.
+The solution-only outputs remain explicit opt-ins, and stored solution-only
+sets remain available as saved sets. Legacy chooser policies are normalized
+without changing unrelated profile choices.
 
 **In progress.** [Switching design](specs/2026-12-27-ntrip-switching-design.md)
 and [accepted visual reference, revised A](specs/references/rc20-ntrip-switching.html).

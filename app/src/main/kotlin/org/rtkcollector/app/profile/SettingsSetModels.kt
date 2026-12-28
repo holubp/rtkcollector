@@ -445,7 +445,13 @@ object SettingsSetJson {
             ?: SettingsSetOptionPolicies.defaults(),
         overrides = SettingsSetOverridesJson.fromJson(json.optJSONObject("overrides") ?: JSONObject()),
         isProtected = json.optBoolean("isProtected", false),
-    )
+    ).let { set ->
+        // Old backups could declare chooser intent without its newer per-option policy.
+        if (set.workflowApplicationPolicy == WorkflowApplicationPolicy.LET_USER_SELECT &&
+            json.optJSONObject("optionPolicies")?.has(ActiveSetupOptionKey.WORKFLOW.name) != true) {
+            set.withWorkflowActivationMode(WorkflowActivationMode.LET_USER_SELECT_BEFORE_START)
+        } else set
+    }
 }
 
 private fun SettingsSetOptionPolicies.toJson(): JSONObject {

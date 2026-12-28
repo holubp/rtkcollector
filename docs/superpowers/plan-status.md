@@ -103,6 +103,25 @@ Exact qualification, focused independent re-review and physical hardware
 acceptance remain open. The live/packed byte comparison and the independent
 native numeric solves still use distinct fixtures.
 
+The [next development run at `7e3c4ce`](https://github.com/holubp/rtkcollector/actions/runs/52228855173)
+passed 1,539 tests per Android variant, 550 core/receiver tests, 37 native
+tests, the paired visual comparison and all package jobs. It covers RTCM
+split across USB promotion: raw and local extraction remain complete, but
+only a fully live frame enters the upload audit. Native validation rejects
+an embedded NUL in converted navigation; a separate app test preserves prior
+POS and NMEA on middle-segment navigation failure. The specification gate
+and independent review did not qualify that commit.
+
+Subsequent repairs initiate failed-start cleanup on physical USB detach
+even while an initial TX audit is blocked, and separate durable profile
+exports and recovery snapshots from an in-flight presentation order. The
+final transition to Recording is fenced by USB identity. Request reply
+framing and RTCM upload eligibility now fail closed on lost attribution
+without discarding raw input. The [field-check handoff](plans/2026-12-27-rc20.md#field-check-handoff)
+still requires the exact reviewed candidate, physical P30 Pro/M8T/UM980
+checks and controlled caster/SAF observations. None of these development
+commits is a release.
+
 ## Manual NTRIP switching (RC20)
 
 **In progress.** [Switching design](specs/2026-12-27-ntrip-switching-design.md)

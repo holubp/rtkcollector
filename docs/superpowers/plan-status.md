@@ -42,9 +42,15 @@ commit inherits these results as release evidence.
 Astra xhigh held `7de85e1` for editor revision/failure atomicity, USB N4
 identification, station freshness and MSM decoding, typed diagnostic
 serialization, early picker taps and dropdown factory identity. Fixes are
-under integration; follow up with hosted regressions and independent review
-on the new exact code. The originally proposed capability-map digest was
-superseded by the added credential-editor mapping.
+integrated, and the later picker/cache and factory-identity findings are
+closed. Astra xhigh passed full source semantics at `c6cc2fa`, scope
+`sha256:821a2a62fdc7da56eaa870f0b18e0ef2eb3cea13cf4fdefc4d6518f818f5cb54`.
+[Hosted CI for that source](https://github.com/holubp/rtkcollector/actions/runs/52397485934)
+is separate. The proposed map
+`sha256:d1ea08e4c38e9e06bb4aafe09ffb1289b29b69691474b04a36dea9e7a3fe637e`
+still needs owner approval. Pending receipts were rebound, not promoted;
+final assurance metadata review, exact aggregate CI, signing and public
+asset verification remain open.
 
 ## RC20 public-release field follow-up (2026-12-28)
 

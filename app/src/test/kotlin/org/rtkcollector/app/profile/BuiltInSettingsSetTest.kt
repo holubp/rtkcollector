@@ -57,7 +57,9 @@ class BuiltInSettingsSetTest {
     fun `retired no-raw preset becomes a saved set without losing its selection policy`() {
         val factory = M8tDefaults.sets().last()
         val outputId = M8tDefaults.solutionOnlyOutputId(mock = true)
+        val historicalPolicy = M8tDefaults.strictScreenPreferredMockPolicy
         val legacy = factory.copy(id = "ublox-m8t-rtklib-mock-no-raw", name = "M8T RTKLIB + Mock GPS (no raw)",
+            solutionPolicyProfileRef = ProfileReference(historicalPolicy.id, historicalPolicy.name),
             recordingOutputProfileRef = ProfileReference(outputId, "M8T RTKLIB + Mock GPS (no raw)"))
         val migrated = ProfileStoreMigrations.settingsSets(listOf(legacy), M8tDefaults.sets())
         val retained = migrated.single { it.id == legacy.id }

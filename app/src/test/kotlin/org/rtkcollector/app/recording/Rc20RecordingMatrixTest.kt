@@ -41,13 +41,24 @@ import org.rtkcollector.core.session.SegmentDecision
     RecordingAlarmServiceTest.StartupUsbRequestShadow::class,
 ])
 class Rc20RecordingMatrixTest {
+    private enum class Handover { REJECT_RESTORE, ACCEPT_RETURN, STOP_WITH_PENDING_PROOF }
+
     @Test
-    fun rejectedSwitchAndRestorationKeepRawCaptureAndOnePhysicalSocket() {
+    fun rejectedSwitchAndRestorationKeepRawCaptureAndOnePhysicalSocket() = runHandover(Handover.REJECT_RESTORE)
+
+    @Test
+    fun acceptedSwitchAndExplicitReturnUseTheirOwnProofRangesAndPhysicalSockets() = runHandover(Handover.ACCEPT_RETURN)
+
+    @Test
+    fun stopWhileCandidateWaitsForProofCancelsWithoutRestorationOrRawLoss() = runHandover(Handover.STOP_WITH_PENDING_PROOF)
+
+    private fun runHandover(mode: Handover) {
         val now = System.currentTimeMillis()
         val fresh = msm(now)
         val rejected = msm(now - 45_000L)
         val releaseRejected = CountDownLatch(1)
         val rejectedSent = CountDownLatch(1)
+        val acceptedB = AtomicReference<ByteArray>()
         val sockets = CountedConnector()
         val dialed = java.util.concurrent.LinkedBlockingQueue<String>()
         val firstBaseDials = AtomicInteger()
@@ -65,6 +76,12 @@ class Rc20RecordingMatrixTest {
                 send(socket, rejected)
                 rejectedSent.countDown()
                 check(releaseRejected.await(12, TimeUnit.SECONDS)) { "test did not release candidate" }
+                if (mode == Handover.ACCEPT_RETURN) {
+                    val proof = msm(System.currentTimeMillis())
+                    acceptedB.set(proof)
+                    socket.getOutputStream().apply { write(proof); flush() }
+                    while (socket.getInputStream().read() != -1) Unit
+                }
             }.use { b ->
                 val io = RecordingAlarmServiceTest.StartupIo("rc20-loopback").also { RecordingAlarmServiceTest.startupIo = it }
                 val helpers = RecordingAlarmServiceTest()
@@ -100,35 +117,91 @@ class Rc20RecordingMatrixTest {
                     await { state().lifecycle == RecordingLifecycleState.RECORDING && state().correctionsActive &&
                         state().correctionInputBytes == fresh.size.toLong() }
                     receiveOnUsb(0x11)
-                    val request = SetupPatchRequest("test-change", snapshot.sessionId, 0, 0)
+                    fun requestSource(id: String, revision: Long, source: NtripMountpointProfile,
+                        caster: NtripCasterProfile, owner: org.rtkcollector.app.profile.CasterDialSnapshot): SetupPatchRequest {
+                        val request = SetupPatchRequest(id, snapshot.sessionId, revision, 0)
+                        val token = RecordingSetupBridge.stageSourceUpdate(request, snapshot.settingsSetId,
+                            source, caster, null, owner)
+                        service.onStartCommand(Intent(RecordingForegroundService.ACTION_UPDATE_NTRIP)
+                            .putExtra(RecordingForegroundService.EXTRA_SETUP_TOKEN, token), 0, 2)
+                        return request
+                    }
                     val ownerB = requireNotNull(store.resolveForDial(requireNotNull(store.casterRevision(casterB.id))))
-                    val token = RecordingSetupBridge.stageSourceUpdate(request, snapshot.settingsSetId, next, casterB, null, ownerB)
-                    service.onStartCommand(Intent(RecordingForegroundService.ACTION_UPDATE_NTRIP)
-                        .putExtra(RecordingForegroundService.EXTRA_SETUP_TOKEN, token), 0, 2)
+                    val request = requestSource("test-change", 0, next, casterB, ownerB)
                     await { rejectedSent.count == 0L && state().ntripSwitchPending }
                     assertEquals(CorrectionHandoverPhase.CHECKING, state().ntripHandoverPhase)
                     assertFalse(state().correctionsActive)
                     assertEquals(0L, RecordingSetupBridge.current()?.revision)
                     receiveOnUsb(0x22)
-                    releaseRejected.countDown()
-                    await { RecordingSetupBridge.result(request.requestId)?.accepted == false && state().correctionsActive &&
-                        state().correctionInputBytes == (fresh.size * 2 + rejected.size).toLong() }
-                    assertNull(state().ntripHandoverPhase)
-                    receiveOnUsb(0x33)
+                    val recorder = ReflectionHelpers.getField<RecordingForegroundService.SessionRawRecorder>(
+                        service, "activeRecorder",
+                    )
+                    await { recorder.correctionBytesReceived == (fresh.size + rejected.size).toLong() }
+                    when (mode) {
+                        Handover.REJECT_RESTORE -> {
+                            releaseRejected.countDown()
+                            await { RecordingSetupBridge.result(request.requestId)?.accepted == false && state().correctionsActive &&
+                                state().correctionInputBytes == (fresh.size * 2 + rejected.size).toLong() }
+                        }
+                        Handover.ACCEPT_RETURN -> {
+                            releaseRejected.countDown()
+                            await { RecordingSetupBridge.result(request.requestId)?.correctionGeneration == 2L &&
+                                io.serialTx.size() == fresh.size * 2 }
+                            assertEquals(1L, RecordingSetupBridge.current()?.revision)
+                            receiveOnUsb(0x33)
+                            // The published receipt can precede release of the handover coordinator.
+                            await { ReflectionHelpers.getField<Thread?>(service, "ntripReconnectThread") == null }
+                            val returned = requestSource("test-return", 1, old, casterA, ownerA)
+                            await { RecordingSetupBridge.result(returned.requestId)?.correctionGeneration == 3L &&
+                                io.serialTx.size() == fresh.size * 3 && state().correctionsActive }
+                            assertEquals(2L, RecordingSetupBridge.current()?.revision)
+                        }
+                        Handover.STOP_WITH_PENDING_PROOF -> {
+                            assertNull(RecordingSetupBridge.result(request.requestId))
+                            assertEquals(fresh.size, io.serialTx.size())
+                        }
+                    }
+                    if (mode != Handover.STOP_WITH_PENDING_PROOF) {
+                        assertNull(state().ntripHandoverPhase)
+                        receiveOnUsb(0x44)
+                    }
                     val session = java.nio.file.Paths.get(requireNotNull(state().sessionPath))
                     service.onStartCommand(RecordingForegroundService.fixedBaseStopIntent(service, snapshot.sessionId), 0, 3)
                     helpers.awaitStop(service)
                     val evidence = requireNotNull(verifyIndexedCorrection(session))
                     assertArrayEquals(expectedRx.toByteArray(), evidence.rover.toFile().readBytes())
-                    val restoredBytes = checkNotNull(restored.get())
-                    assertArrayEquals(fresh + rejected + restoredBytes, evidence.corrections.toFile().readBytes())
-                    assertArrayEquals(fresh + restoredBytes, io.serialTx.toByteArray())
-                    assertEquals(listOf("GET /OLD", "GET /NEXT", "GET /OLD"), dialed.toList())
+                    val bProof = acceptedB.get() ?: byteArrayOf()
+                    val restoredBytes = restored.get() ?: byteArrayOf()
+                    assertArrayEquals(fresh + rejected + bProof + restoredBytes, evidence.corrections.toFile().readBytes())
+                    assertArrayEquals(fresh + bProof + restoredBytes, io.serialTx.toByteArray())
                     assertEquals(1, sockets.maximum.get())
                     assertEquals(0, sockets.open.get())
-                    assertEquals(listOf(1L, 3L), evidence.spans.filter { it.decision is SegmentDecision.Admit }.map { it.generation })
-                    assertEquals(evidence.spans.first().sourceRef, evidence.spans.last().sourceRef)
-                    assertEquals(SegmentDecision.Reject, evidence.spans[1].decision)
+                    val admitted = evidence.spans.filter { it.decision is SegmentDecision.Admit }.map { it.generation }
+                    when (mode) {
+                        Handover.REJECT_RESTORE -> {
+                            assertEquals(listOf(1L, 3L), admitted)
+                            assertEquals(SegmentDecision.Reject, evidence.spans[1].decision)
+                        }
+                        Handover.ACCEPT_RETURN -> {
+                            assertEquals(listOf(1L, 2L, 3L), admitted)
+                            val decision = evidence.spans[1].decision as SegmentDecision.Admit
+                            val bStart = (fresh.size + rejected.size).toLong()
+                            assertEquals(listOf(org.rtkcollector.core.session.FrameRange(bStart, bStart + bProof.size)),
+                                decision.probeRanges)
+                            assertEquals(6L, evidence.spans[0].end.rxEnd)
+                            assertEquals(12L, evidence.spans[1].decisionAt.rxEnd)
+                            assertEquals(18L, evidence.spans[1].end.rxEnd)
+                        }
+                        Handover.STOP_WITH_PENDING_PROOF -> {
+                            assertEquals(listOf(1L), admitted)
+                            assertEquals(SegmentDecision.Cancel, evidence.spans[1].decision)
+                            assertEquals(listOf("GET /OLD", "GET /NEXT"), dialed.toList())
+                        }
+                    }
+                    if (mode != Handover.STOP_WITH_PENDING_PROOF) {
+                        assertEquals(listOf("GET /OLD", "GET /NEXT", "GET /OLD"), dialed.toList())
+                        assertEquals(evidence.spans.first().sourceRef, evidence.spans.last().sourceRef)
+                    }
                     val metadata = JSONObject(session.resolve("session.json").toFile().readText())
                     assertEquals("FINALIZED", metadata.getString("stopOutcome"))
                 } finally {

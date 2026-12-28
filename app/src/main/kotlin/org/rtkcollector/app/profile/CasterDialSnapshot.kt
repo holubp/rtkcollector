@@ -9,6 +9,9 @@ import org.rtkcollector.core.correction.NtripSocket
 import org.rtkcollector.core.correction.NtripSocketConnector
 import org.rtkcollector.core.correction.NtripSourcetableClient
 import org.rtkcollector.core.correction.NtripRequest
+import org.rtkcollector.core.correction.SourcetableException
+import org.rtkcollector.core.correction.SourcetableFailureKind
+import org.rtkcollector.core.correction.SourcetableFailureStage
 
 data class CasterRevision(val casterId: String, val revision: Long, val credentialRevision: String? = null) {
     init { require(casterId.isNotBlank() && revision >= 0L) }
@@ -50,10 +53,15 @@ internal class CasterDialSnapshot(
     ): NtripSourcetableClient {
         return NtripSourcetableClient(request(), object : NtripSocketConnector {
             override fun connect(policy: NtripEndpointSecurityPolicy): NtripSocket {
-                check(stillCurrent()) { "Caster selection is no longer current." }
+                fun requireCurrent() {
+                    if (!stillCurrent()) throw SourcetableException(
+                        SourcetableFailureKind.STALE_OWNER, SourcetableFailureStage.CONNECT,
+                    )
+                }
+                requireCurrent()
                 val socket = connector.connect(policy)
                 try {
-                    check(stillCurrent()) { "Caster selection changed while opening." }
+                    requireCurrent()
                     return socket
                 } catch (failure: Exception) {
                     runCatching { socket.close() }

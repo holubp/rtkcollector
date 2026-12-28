@@ -2,13 +2,45 @@ package org.rtkcollector.app.profile
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.rtkcollector.core.correction.NtripCredentials
 import org.rtkcollector.core.correction.NtripProtocolVersion
 import org.rtkcollector.core.correction.NtripTransportMode
+import org.rtkcollector.core.correction.NtripSocket
+import org.rtkcollector.core.correction.NtripSocketConnector
+import org.rtkcollector.core.correction.NtripEndpointSecurityPolicy
+import org.rtkcollector.core.correction.SourcetableException
+import org.rtkcollector.core.correction.SourcetableFailureKind
+import org.rtkcollector.core.correction.SourcetableFailureStage
 
 class CasterDialSnapshotTest {
+    @Test
+    fun `owner change while opening closes the socket without writing authorization`() {
+        val caster = NtripCasterProfile("owner", "Caster", "caster.invalid")
+        val snapshot = CasterDialSnapshot(CasterRevision(caster.id, 0), caster.name,
+            caster.toCore(false), caster.protocolPolicy, NtripCredentials("tester", "fixture-password"))
+        var current = true
+        var closed = false
+        val connector = object : NtripSocketConnector {
+            override fun connect(policy: NtripEndpointSecurityPolicy): NtripSocket {
+                current = false
+                return object : NtripSocket {
+                    override val input: java.io.InputStream get() = error("Stale socket must not be read")
+                    override val output: java.io.OutputStream get() = error("Stale socket must not be written")
+                    override fun close() { closed = true }
+                }
+            }
+        }
+        val error = assertThrows(SourcetableException::class.java) {
+            snapshot.client({ current }, connector).fetch()
+        }
+        assertEquals(SourcetableFailureKind.STALE_OWNER, error.kind)
+        assertEquals(SourcetableFailureStage.CONNECT, error.stage)
+        assertTrue(closed)
+    }
+
     @Test
     fun `a reparsed committed start config must bind without accepting another owner or transport`() {
         val caster = NtripCasterProfile("owner", "Caster", "Caster.Example", 443, "user", "secret-ref")

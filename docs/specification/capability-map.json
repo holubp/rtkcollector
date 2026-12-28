@@ -3877,6 +3877,7 @@
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/profiles/ProfileListModels.kt",
           "requirement_ids": [
             "SEC-NTRIP-TLS-001",
+            "SEC-NTRIP-OWNER-001",
             "SEC-SECRETS-002"
           ]
         },
@@ -4265,7 +4266,8 @@
           "requirement_ids": [
             "UI-PROFILE-001",
             "UI-SETUP-004",
-            "UI-SETUP-006"
+            "UI-SETUP-006",
+            "UI-SWITCH-001"
           ]
         },
         {

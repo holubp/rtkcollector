@@ -1,6 +1,7 @@
 package org.rtkcollector.app.profile
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.AtomicFile
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -77,20 +78,21 @@ internal class ObservedStationBands private constructor(context: Context) {
             var checkAt = 0L
             var physical = false
             var fetchedAt = 0L
+            var nextWriteAttemptAt = 0L
             for (event in queue) {
                 runCatching {
                     if (mutableSnapshot.value.active !== event.stream) return@runCatching
                     val now = System.currentTimeMillis()
-                    if (checkedStream !== event.stream || now - checkAt !in 0L until 5_000L) {
+                    val elapsed = SystemClock.elapsedRealtime()
+                    if (checkedStream !== event.stream || elapsed - checkAt >= 5_000L) {
                         physical = false
-                        checkedStream = null
+                        checkedStream = event.stream
+                        checkAt = elapsed
                         val table = store.stationCache().read(event.stream.owner.caster)
                         physical = table?.takeIf { it.freshAt(now) }?.rows
                             ?.firstOrNull { it.mountpoint == event.stream.owner.mountpoint }
                             ?.let { it.service == StationService.PHYSICAL && it.gga == StationGga.NOT_REQUIRED && it.isRtcm3 } == true
                         fetchedAt = table?.fetchedAtMillis ?: 0L
-                        checkedStream = event.stream
-                        checkAt = now
                     }
                     if (!physical || !CachedStations(event.stream.owner.caster, emptyList(), fetchedAt).freshAt(now)) return@runCatching
                     val decoded = Rtcm3MsmParser.observedBands(event.frame, event.stream.expectedStationId)
@@ -99,17 +101,18 @@ internal class ObservedStationBands private constructor(context: Context) {
                     val seen = mutableSnapshot.value.seen
                     val latest = seen[event.stream.owner] ?: return@runCatching
                     val previous = lastWritten[event.stream.owner]
-                    if (previous == null || latest.bands != previous.bands ||
-                        latest.atMillis - previous.atMillis >= 30_000L
+                    if (elapsed >= nextWriteAttemptAt && (previous == null || latest.bands != previous.bands ||
+                        latest.atMillis - previous.atMillis >= 30_000L)
                     ) {
+                        nextWriteAttemptAt = elapsed + 5_000L
                         if (store.ifCurrentCaster(event.stream.owner.caster) { true } != true) {
                             physical = false
-                            checkedStream = null
                             return@runCatching
                         }
                         lastWritten = write(seen)
+                        nextWriteAttemptAt = 0L
                     }
-                }.onFailure { physical = false; checkedStream = null }
+                }
             }
         }
     }

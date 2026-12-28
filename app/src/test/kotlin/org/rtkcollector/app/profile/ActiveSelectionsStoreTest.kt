@@ -619,6 +619,26 @@ class ActiveSelectionsStoreTest {
     }
 
     @Test
+    fun anonymousCasterEditorStillFencesTheSavedPasswordRevision() {
+        val store = ProfileStores(context)
+        val secrets = context.getSharedPreferences("ntrip-secrets", Context.MODE_PRIVATE)
+        val caster = NtripCasterProfile("anonymous-editor", "Anonymous", host = "caster.invalid",
+            secretId = "anonymous-binding")
+        store.saveNtripCasterProfiles(listOf(caster))
+        assertTrue(secrets.edit().putString("anonymous-binding.revision", "initial").commit())
+        val (revision, baseline) = requireNotNull(store.casterEditorBaseline(caster.id))
+        assertEquals("initial", revision.credentialRevision)
+        assertEquals(null, store.requireCasterDial(revision).request().credentials)
+        assertTrue(secrets.edit().putString("anonymous-binding.revision", "rotated").commit())
+        assertEquals(org.rtkcollector.app.secrets.StoredNtripPassword.Unreadable,
+            store.readSavedCorrectionEditorPassword(revision))
+        assertThrows(IllegalStateException::class.java) {
+            store.saveCorrectionCasterEdit(revision, baseline, "", null)
+        }
+        assertEquals(baseline, store.casterEditorBaseline(caster.id)?.second)
+    }
+
+    @Test
     fun failedReferenceRenameKeepsTheOriginalCasterAndBinding() {
         val backing = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
         var failNextSettingsWrite = false

@@ -498,7 +498,7 @@ class ProfileStores(context: Context) {
     internal fun casterRevision(id: String): CasterRevision? = withRecoveredConfiguration {
         val caster = readCommittedCasters().singleOrNull { it.id == id } ?: return@withRecoveredConfiguration null
         val configRevision = readCasterRevisions()[id] ?: 0L
-        ownerSecrets.withCredentialRevision(caster.secretId.takeIf { caster.username.isNotBlank() }) {
+        ownerSecrets.withCredentialRevision(caster.secretId) {
             CasterRevision(id, configRevision, it)
         }
     }
@@ -577,7 +577,7 @@ class ProfileStores(context: Context) {
             val caster = readCommittedCasters().singleOrNull { it.id == expected.casterId }
                 ?: return@withRecoveredConfiguration null
             if ((readCasterRevisions()[caster.id] ?: 0L) != expected.revision) return@withRecoveredConfiguration null
-            ownerSecrets.withCredentialRevision(caster.secretId.takeIf { caster.username.isNotBlank() }) { current ->
+            ownerSecrets.withCredentialRevision(caster.secretId) { current ->
                 if (current == expected.credentialRevision) action(caster) else null
             }
         }
@@ -1438,6 +1438,20 @@ class ProfileStores(context: Context) {
 
     private fun defaultCommandProfiles(): List<CommandProfile> =
         defaultCommandProfilesForTests()
+
+    internal fun factoryProfileIds(family: DisplayFamily): Set<String> = when (family) {
+        DisplayFamily.SETTINGS_SET -> defaultSettingsSets().map { it.id }
+        DisplayFamily.COMMANDS -> defaultCommandProfiles().map { it.id }
+        DisplayFamily.NTRIP_CASTER -> defaultNtripCasterProfiles().map { it.id }
+        DisplayFamily.NTRIP_MOUNTPOINT -> defaultNtripMountpointProfiles().map { it.id }
+        DisplayFamily.NTRIP_CASTER_UPLOAD -> defaultNtripCasterUploadProfiles().map { it.id }
+        DisplayFamily.USB_BAUD -> defaultUsbBaudProfiles().map { it.id }
+        DisplayFamily.RECORDING_OUTPUTS -> defaultRecordingPolicyProfiles().map { it.id }
+        DisplayFamily.RTKLIB -> defaultRtklibProfiles().map { it.id }
+        DisplayFamily.SOLUTION_POLICY -> defaultSolutionPolicyProfiles().map { it.id }
+        DisplayFamily.STORAGE -> defaultStorageProfiles().map { it.id }
+        DisplayFamily.WORKFLOW -> emptyList()
+    }.toSet()
 
     companion object {
         private val CONFIGURATION_LOCK = Any()

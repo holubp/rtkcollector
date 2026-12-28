@@ -31,6 +31,9 @@ data class RtklibSolutionSnapshot(
     val satelliteUsages: List<RtklibSatelliteUsage> = emptyList(),
     val mockProvenance: RtklibMockProvenance? = null,
     val gpstMillis: Long? = null,
+    val mslAltitudeM: Double? = null,
+    val northStdM: Double? = null,
+    val eastStdM: Double? = null,
 )
 
 /** Advisory only: full rover input provenance and UTC paired with this native solution. */

@@ -22,13 +22,14 @@ internal data class SwitchingState(
     val recording: Boolean,
     val current: StationKey?,
     val connected: Boolean,
-    val scope: SwitchingScope = SwitchingScope.ALL,
+    val scope: SwitchingScope = SwitchingScope.CURRENT,
     val scopeLocked: Boolean = false,
     val selectionLocked: Boolean = false,
     val switching: Boolean = false,
     val handoverPhase: CorrectionHandoverPhase? = null,
     val position: PositionSample? = null,
     val fallback: Boolean = false,
+    val phoneFallbackBlocked: Boolean = false,
     val cacheLabel: String = "",
     val progress: SwitchingRefresh? = null,
     val problems: List<String> = emptyList(),
@@ -40,6 +41,15 @@ internal data class SwitchingState(
     val message: String? = null,
 ) {
     val currentRow get() = ranked.firstOrNull { it.key == current }
+
+    val sourceHeading get() = when {
+        !recording -> "Selected source"
+        handoverPhase == CorrectionHandoverPhase.PREVIOUS ||
+            handoverPhase == CorrectionHandoverPhase.CHECKING ||
+            handoverPhase == CorrectionHandoverPhase.RESTORING -> "Previous source"
+        connected && !switching && handoverPhase == null -> "Connected"
+        else -> "Current source"
+    }
 }
 
 internal data class SwitchingRefresh(val caster: String, val ordinal: Int, val total: Int)

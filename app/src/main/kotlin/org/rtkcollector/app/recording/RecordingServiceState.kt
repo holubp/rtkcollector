@@ -152,6 +152,8 @@ data class RecordingServiceState(
     val utcTime: String = "n/a",
     val latError: String = "n/a",
     val lonError: String = "n/a",
+    val selectedRtklibLatError: String? = null,
+    val selectedRtklibLonError: String? = null,
     val satellites: String = "n/a",
     val satellitesUsed: Int? = null,
     val satellitesInView: Int? = null,
@@ -232,6 +234,7 @@ internal fun RecordingServiceState.applyBestSolutionDisplayDelta(
     val nextLonDeg = delta.lonDeg
     val nextSatellitesUsed = delta.satellitesUsed
     val nextSatellitesInView = delta.satellitesInView
+    val rtklibSelected = delta.engine == org.rtkcollector.core.solution.SolutionEngine.RTKLIB_REALTIME
     return copy(
         bestSolutionSource = delta.bestSolutionSource,
         bestSolutionFix = delta.bestSolutionFix,
@@ -245,6 +248,8 @@ internal fun RecordingServiceState.applyBestSolutionDisplayDelta(
         },
         ellipsoidalHeight = delta.ellipsoidalHeightM?.let(formatMeters) ?: "n/a",
         altitude = delta.mslAltitudeM?.let(formatMeters) ?: "n/a",
+        selectedRtklibLatError = if (rtklibSelected) delta.northStdM?.let(formatMeters) ?: "n/a" else null,
+        selectedRtklibLonError = if (rtklibSelected) delta.eastStdM?.let(formatMeters) ?: "n/a" else null,
         baseCandidateLatDeg = delta.latDeg,
         baseCandidateLonDeg = delta.lonDeg,
         baseCandidateEllipsoidalHeightM = delta.ellipsoidalHeightM,

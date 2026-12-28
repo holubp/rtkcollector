@@ -144,6 +144,15 @@ separate case verifies Close and access to Stop during a pending save.
 
 ## Manual NTRIP switching (RC20)
 
+**M8T field follow-up (2026-12-28): in progress.** The field operator reported
+that phone fallback did not acquire independently, switching opened on All
+casters, the source strip implied a handover when none was active, and the
+Position card lacked RTKLIB altitude and axis errors. The follow-up also
+compacts the Home Mock GPS control. The supplied session confirms RTKLIB
+accuracy was available and its GGA altitude and geoid fields were absent.
+The fixes need fresh hosted qualification and a device retest. No private
+session or runtime archive is part of the checkout or CI fixtures.
+
 **In progress.** [Switching design](specs/2026-12-27-ntrip-switching-design.md)
 and [accepted visual reference, revised A](specs/references/rc20-ntrip-switching.html).
 The operator chose the compact list with constellation labels, independent

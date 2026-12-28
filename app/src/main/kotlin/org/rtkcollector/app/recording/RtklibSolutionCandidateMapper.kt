@@ -28,8 +28,11 @@ internal object RtklibSolutionCandidateMapper {
             latDeg = lat,
             lonDeg = lon,
             ellipsoidalHeightM = snapshot.ellipsoidalHeightM,
+            mslAltitudeM = snapshot.mslAltitudeM,
             horizontalAccuracyM = snapshot.horizontalAccuracyM,
             verticalAccuracyM = snapshot.verticalAccuracyM,
+            northStdM = snapshot.northStdM,
+            eastStdM = snapshot.eastStdM,
             satellitesUsed = snapshot.satellitesUsed,
         )
     }

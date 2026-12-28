@@ -215,6 +215,14 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
                 assert(result.h_acc_m == h && result.v_acc_m == v);
                 assert(result.lat_deg == "0" && result.lon_deg == "0");
                 assert(result.height_m == std::to_string(height));
+                const double position[] = {0, 0, static_cast<double>(height)};
+                assert(std::fabs(std::stod(result.msl_height_m) - height + geoidh(position)) < 1e-8);
+                if (*h) {
+                    assert(std::stod(result.north_std_m) == std::sqrt(z));
+                    assert(std::stod(result.east_std_m) == std::sqrt(y));
+                } else {
+                    assert(result.north_std_m.empty() && result.east_std_m.empty());
+                }
                 assert(result.satellites_used == "8" && result.mock_generation == "1");
                 assert(result.gpst_millis == std::to_string(mock_time_millis(sol.time)));
                 assert(result.mock_rover_epoch == result.gpst_millis);
@@ -1575,7 +1583,7 @@ def _c_function(source, signature):
 def test_native_result_resets_copied_accuracy_before_assigning_current_covariance():
     """Source gate for the two callers that start from the previous result."""
     update = _c_function(_bridge(), "static void update_result_from_server(")
-    for field in ("h_acc_m", "v_acc_m"):
+    for field in ("h_acc_m", "v_acc_m", "north_std_m", "east_std_m", "msl_height_m"):
         assert f"result->{field}.clear();" in update, f"copied {field} can survive missing covariance"
         assert update.index(f"result->{field}.clear();") < update.index(f"result->{field} =")
 
@@ -1622,13 +1630,13 @@ def test_native_solution_projection_uses_pinned_rtklib(tmp_path, case):
         update = _c_function(bridge, "static void update_result_from_server(")
         projection = update[update.index("    result->h_acc_m.clear();"):]
         source += textwrap.dedent(r"""
-            struct Accuracy { std::string h_acc_m, v_acc_m; };
+            struct Accuracy { std::string h_acc_m, v_acc_m, north_std_m, east_std_m; };
             static void calculate(const sol_t &sol, const double *pos, Accuracy *result) {
                 (void)pos;
         """) + projection
         source += textwrap.dedent(r"""
             int main() {
-                Accuracy result{"old-h", "old-v"};
+                Accuracy result{"old-h", "old-v", "old-north", "old-east"};
                 sol_t sol{};
                 const double equator[] = {0, 0, 0};
                 sol.qr[0] = 4;
@@ -1637,11 +1645,14 @@ def test_native_solution_projection_uses_pinned_rtklib(tmp_path, case):
                 calculate(sol, equator, &result);
                 assert(std::fabs(std::stod(result.h_acc_m) - 5) < 1e-9);
                 assert(std::fabs(std::stod(result.v_acc_m) - 2) < 1e-9);
+                assert(std::stod(result.north_std_m) == 4 && std::stod(result.east_std_m) == 3);
                 const double rotated[] = {0, PI / 4, 0};
                 sol.qr[3] = 2;
                 calculate(sol, rotated, &result);
                 assert(std::fabs(std::stod(result.h_acc_m) - std::sqrt(20.5)) < 1e-9);
                 assert(std::fabs(std::stod(result.v_acc_m) - std::sqrt(8.5)) < 1e-9);
+                assert(std::stod(result.north_std_m) == 4);
+                assert(std::fabs(std::stod(result.east_std_m) - std::sqrt(4.5)) < 1e-9);
                 sol.qr[3] = 7; // Not positive semidefinite.
                 calculate(sol, rotated, &result);
                 assert(result.h_acc_m.empty() && result.v_acc_m.empty());
@@ -1654,6 +1665,7 @@ def test_native_solution_projection_uses_pinned_rtklib(tmp_path, case):
                 sol = sol_t{};
                 calculate(sol, equator, &result);
                 assert(result.h_acc_m.empty() && result.v_acc_m.empty());
+                assert(result.north_std_m.empty() && result.east_std_m.empty());
             }
         """)
     fixture = tmp_path / "projection.cpp"

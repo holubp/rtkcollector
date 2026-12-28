@@ -986,7 +986,10 @@ including eligible RTKLIB, independent of mock. Never use a previous
 session's position or start USB, a solver or recording to browse. Only
 with device-local opt-in (default off) and no fresh rover position may
 a visible discovery or selection screen request foreground coarse
-location. Reject mocked fixes and elapsed ages outside 0..30 s. Suspend
+location. Actively request updates without depending on another app.
+Wait for Mock GPS output and pending cleanup to be off before requesting
+phone updates; do not change the Mock GPS setting. Reject mocked fixes
+and elapsed ages outside 0..30 s. Suspend
 immediately on rover return, opt-out, background or exit. Identify source,
 approximation and age. Phone location MUST NOT be sent or used in GGA,
 recordings, mock, station metadata, averaging, logging, backup or storage.

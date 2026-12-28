@@ -355,6 +355,7 @@ class NtripSwitchingRenderTest {
                 checkNotNull(sample.candidate.advertised).copy(service = service, gga = StationGga.REQUIRED)))
         }
         return SwitchingState(true, rows[5].key, true,
+            scope = SwitchingScope.ALL,
             position = PositionSample(StationCoordinates(49.0, 15.0), 1_000L, false, false),
             cacheLabel = "Cache · up to 6 h", ranked = rows,
             unsupported = listOf(network("VRS_RTCM3", "euref", StationService.VIRTUAL),

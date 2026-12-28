@@ -169,6 +169,9 @@ struct NativeResult {
     std::string mock_rover_epoch;
     std::string mock_solution_utc;
     std::string gpst_millis;
+    std::string msl_height_m;
+    std::string north_std_m;
+    std::string east_std_m;
 };
 
 template <typename T>
@@ -963,7 +966,7 @@ static bool observe_server_failure(RtklibEngineHandle *engine, NativeResult *res
     return true;
 }
 
-static bool local_accuracy(const sol_t &sol, const double *pos, double &h, double &v) {
+static bool local_accuracy(const sol_t &sol, const double *pos, double &h, double &v, double &north, double &east) {
     const double xx = sol.qr[0], yy = sol.qr[1], zz = sol.qr[2];
     const double xy = sol.qr[3], yz = sol.qr[4], zx = sol.qr[5];
     const double ecef[] = {xx, xy, zx, xy, yy, yz, zx, yz, zz};
@@ -979,9 +982,11 @@ static bool local_accuracy(const sol_t &sol, const double *pos, double &h, doubl
     double enu[9]{};
     covenu(pos, ecef, enu);
     const double horizontal = enu[0] + enu[4];
-    if (!std::isfinite(horizontal) || !std::isfinite(enu[8]) || horizontal < 0 || enu[8] < 0) return false;
+    if (!std::isfinite(horizontal) || !std::isfinite(enu[8]) || enu[0] < 0 || enu[4] < 0 || enu[8] < 0) return false;
     h = std::sqrt(horizontal);
     v = std::sqrt(enu[8]);
+    north = std::sqrt(enu[4]);
+    east = std::sqrt(enu[0]);
     return true;
 }
 
@@ -1027,6 +1032,12 @@ static void update_result_from_server(RtklibEngineHandle *engine, NativeResult *
     result->lat_deg = double_to_string(pos[0] * R2D);
     result->lon_deg = double_to_string(pos[1] * R2D);
     result->height_m = double_to_string(pos[2]);
+    result->msl_height_m.clear();
+    if (std::isfinite(pos[0]) && std::isfinite(pos[1]) && std::isfinite(pos[2])) {
+        // Same geoid model and height conversion as RTKLIB's GGA writer.
+        const double msl = pos[2] - geoidh(pos);
+        if (std::isfinite(msl)) result->msl_height_m = double_to_string(msl);
+    }
     result->satellites_used = long_to_string(sol.ns);
     result->satellite_usage.clear();
     int usage_entries = 0;
@@ -1055,10 +1066,14 @@ static void update_result_from_server(RtklibEngineHandle *engine, NativeResult *
     // Both callers start from latest; covariance is optional and belongs to this solution.
     result->h_acc_m.clear();
     result->v_acc_m.clear();
-    double h = 0, v = 0;
-    if (local_accuracy(sol, pos, h, v)) {
+    result->north_std_m.clear();
+    result->east_std_m.clear();
+    double h = 0, v = 0, north = 0, east = 0;
+    if (local_accuracy(sol, pos, h, v, north, east)) {
         result->h_acc_m = double_to_string(h);
         result->v_acc_m = double_to_string(v);
+        result->north_std_m = double_to_string(north);
+        result->east_std_m = double_to_string(east);
     }
 }
 
@@ -1143,6 +1158,9 @@ static jobjectArray to_java_result(JNIEnv *env, const RtklibEngineHandle *engine
         result.mock_rover_epoch,
         result.mock_solution_utc,
         result.gpst_millis,
+        result.msl_height_m,
+        result.north_std_m,
+        result.east_std_m,
     };
     ScopedLocalRef<jclass> string_class(env, env->FindClass("java/lang/String"));
     if (!jni_allocation_ok(env, string_class.get())) return nullptr;

@@ -36,6 +36,7 @@ internal fun NtripSwitchingRoute(
     store: ProfileStores,
     profileRevision: Int,
     current: StationKey?,
+    currentCasterId: String?,
     restrictedCasterId: String?,
     recording: Boolean,
     connected: Boolean,
@@ -44,6 +45,7 @@ internal fun NtripSwitchingRoute(
     handoverPhase: CorrectionHandoverPhase?,
     activeSession: String?,
     rover: RoverDiscoveryPosition?,
+    phoneFallbackBlocked: Boolean,
     liveMessage: String?,
     onBack: () -> Unit,
     onOpenSaved: () -> Unit,
@@ -58,7 +60,7 @@ internal fun NtripSwitchingRoute(
     val phone = remember(context) { DiscoveryPosition(AndroidPhonePositionSource(context.applicationContext)) }
     var visible by remember(lifecycle) { mutableStateOf(lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) == true) }
     var fallback by rememberSaveable { mutableStateOf(false) }
-    var scope by rememberSaveable { mutableStateOf(SwitchingScope.ALL) }
+    var scope by rememberSaveable { mutableStateOf(SwitchingScope.CURRENT) }
     var permission by remember { mutableStateOf(canReadCoarsePhonePosition(context)) }
     var askedForPermission by remember { mutableStateOf(false) }
     val requestPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permission = it }
@@ -97,7 +99,7 @@ internal fun NtripSwitchingRoute(
             }.getOrDefault(DiscoveryInputs())
         }
     }
-    val singleCaster = restrictedCasterId ?: current?.casterId
+    val singleCaster = restrictedCasterId ?: currentCasterId
     val filteredCasters = remember(input, singleCaster, restrictedCasterId, scope) {
         if (restrictedCasterId != null || scope == SwitchingScope.CURRENT)
             input.casters.filter { it.id == singleCaster } else input.casters
@@ -105,17 +107,18 @@ internal fun NtripSwitchingRoute(
     val keys = filteredCasters.mapNotNull { input.revision[it.id] }
     val latestRover by rememberUpdatedState(rover)
     val latestSession by rememberUpdatedState(activeSession)
-    LaunchedEffect(visible, fallback, permission, rover, activeSession) {
+    LaunchedEffect(visible, fallback, permission, phoneFallbackBlocked, rover, activeSession) {
         val now = SystemClock.elapsedRealtime()
         val fresh = rover?.let { it.sessionId == activeSession && now - it.receivedMs in 0..5_000L } == true
-        if (visible && fallback && !permission && !askedForPermission && !fresh) {
+        if (visible && fallback && !phoneFallbackBlocked && !permission && !askedForPermission && !fresh) {
             askedForPermission = true
             requestPermission.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
         }
     }
-    LaunchedEffect(visible, fallback, permission) {
+    LaunchedEffect(visible, fallback, permission, phoneFallbackBlocked) {
         do {
-            position = phone.current(latestRover, latestSession, SystemClock.elapsedRealtime(), visible, fallback, permission)
+            position = phone.current(latestRover, latestSession, SystemClock.elapsedRealtime(),
+                visible, fallback, permission, phoneFallbackBlocked)
             if (!visible) break
             delay(1_000L)
         } while (true)
@@ -173,7 +176,7 @@ internal fun NtripSwitchingRoute(
         scope = if (restrictedCasterId != null) SwitchingScope.CURRENT else scope,
         scopeLocked = restrictedCasterId != null, selectionLocked = selectionLocked, switching = switching,
         handoverPhase = handoverPhase,
-        position = position, fallback = fallback,
+        position = position, fallback = fallback, phoneFallbackBlocked = phoneFallbackBlocked,
         cacheLabel = when {
             ageMinutes == null -> ""
             ageMinutes == 0L -> "Just updated"

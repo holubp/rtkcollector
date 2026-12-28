@@ -48,5 +48,7 @@ object BestSolutionSelector {
             satellitesUsed = satellitesUsed,
             satellitesInView = satellitesInView,
             ageMillis = nowMillis - updatedAtMillis,
+            northStdM = northStdM,
+            eastStdM = eastStdM,
         )
 }

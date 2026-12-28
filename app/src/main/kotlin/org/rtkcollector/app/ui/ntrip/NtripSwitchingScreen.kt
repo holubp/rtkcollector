@@ -76,8 +76,7 @@ internal fun NtripSwitchingScreen(state: SwitchingState, onAction: (SwitchingAct
                 if (showSourceGlyph) StationGlyph(if (state.switching) "refresh" else "tower", activeColor,
                     Modifier.size(if (compact) 19.dp else 24.dp))
                 Column(Modifier.weight(1f).testTag("ntrip-active-label")) {
-                    val heading = if (connected) "Connected" else if (state.recording) "Previous source" else "Selected source"
-                    Text(listOfNotNull(heading, state.currentRow?.candidate?.casterName).joinToString(" · "),
+                    Text(listOfNotNull(state.sourceHeading, state.currentRow?.candidate?.casterName).joinToString(" · "),
                         color = activeColor, fontSize = if (compact) 11.sp else 12.sp, lineHeight = 16.sp)
                     Text(state.current?.mountpoint ?: "None", color = activeColor, fontSize = if (compact) 15.sp else 16.sp,
                         lineHeight = 20.sp, fontWeight = FontWeight.Bold)
@@ -152,6 +151,10 @@ internal fun NtripSwitchingScreen(state: SwitchingState, onAction: (SwitchingAct
                 Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     StationGlyph("target", colors.secondary, Modifier.size(32.dp))
                     Text("Position unavailable", color = colors.ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    if (state.fallback && state.phoneFallbackBlocked) {
+                        Text("Turn off Mock GPS to use the phone position.", color = colors.secondary,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    }
                     TextButton(onClick = { onAction(SwitchingAction.OpenSaved) }) { Text("Saved mountpoints") }
                 }
             } else {

@@ -2381,6 +2381,7 @@ fun RtkCollectorApp(
                     }
                     NtripSwitchingRoute(
                         store = profileStore, profileRevision = profileRevision, current = current,
+                        currentCasterId = currentCaster,
                         restrictedCasterId = if (state.isRecording) live?.casterRestrictionId
                             else selectedSet?.correctionCasterRestrictionRef()?.id,
                         recording = state.isRecording, connected = state.ntrip.status == "Connected",
@@ -2391,6 +2392,7 @@ fun RtkCollectorApp(
                             pendingSetupSelection?.let { it.option == ActiveSetupOptionKey.NTRIP_MOUNTPOINT && it.failure == null } == true,
                         handoverPhase = state.ntrip.handoverPhase,
                         activeSession = live?.sessionId, rover = rover, liveMessage = state.ntrip.switchMessage,
+                        phoneFallbackBlocked = state.mockGps.enabled || state.mockGps.changePending || state.mockGps.cleanupPending,
                         onBack = { screen = if (switchingFromHome) AppScreen.HOME else AppScreen.SETTINGS },
                         onOpenSaved = { screen = AppScreen.MOUNTPOINT_SELECTOR },
                         onSelected = { choice, revision -> applyCorrectionChoice(choice.source, choice.savedId == null, revision) },

@@ -166,8 +166,9 @@ Evidence obligations: EV-UI-DASH-002-REVIEW, EV-UI-DASH-002-MANUAL
 
 Status: Normative
 
-The dashboard MUST expose Android mock-location output as a compact control
-near the recording state chip. The control MUST show `Off` or the selected
+The dashboard MUST expose Android mock-location output as a compact rectangular
+icon control near the recording state chip, with a bottom-right rate label.
+The control MUST show `OFF` or the selected
 publish frequency and MUST allow the user to select only supported fixed rates
 without opening a full profile editor. Event-marker placeholders MUST NOT be
 shown as active controls until event marking is implemented.
@@ -904,7 +905,7 @@ Status: Normative
 
 Menu > NTRIP switching MUST follow revised A (#screen0) in the reference
 below, natively in both themes. Show Back, REC/Idle, refresh, actual source
-and state strip, joined Current caster / All casters (default All within
+and state strip, joined Current caster / All casters (default Current caster within
 locks), position and cache age, Allow using device position as fallback,
 progress bar with caster, ordinal, count, Cancel and failures. With no
 resolved caster offer All without guessing. Keep rows usable during refresh.
@@ -918,7 +919,8 @@ and difference when known, format, systems, Save, Cancel and Select (idle)
 or Switch now (recording). Current offers Close. Dismissal does nothing.
 Distinguish temporary, connected, pending, Previous, Restoring and
 Disconnected without color alone. Green means actually connected; use
-Previous during handover and Disconnected on failed restoration. Separate
+Previous during handover and Disconnected on failed restoration. Otherwise
+label the selected but disconnected live source Current source. Separate
 Virtual & network services in an expandable section outside the ranking.
 Preserve plaintext tags and eligibility. No automatic roaming.
 

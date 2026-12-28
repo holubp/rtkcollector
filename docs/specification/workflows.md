@@ -408,6 +408,10 @@ sqrt(EE + NN), V = sqrt(UU) in metres. Clear invalid or absent estimates;
 keep receiver and POS component meanings. The dashboard MUST take source,
 time, coordinates, fix and accuracy atomically from one eligible epoch or
 clear them. Independent engine and satellite status are not a fix.
+For an RTKLIB position, show latitude and longitude error as the north and
+east standard deviations of that epoch, not copies of aggregate H. Show
+ellipsoidal height and MSL altitude separately; derive the latter with
+RTKLIB's GGA geoid model, independent of which output files are enabled.
 
 RTKLIB preferred mock MUST choose attributable fresh RTKLIB first, then
 a fresh receiver solution, automatically returning to RTKLIB. With neither,

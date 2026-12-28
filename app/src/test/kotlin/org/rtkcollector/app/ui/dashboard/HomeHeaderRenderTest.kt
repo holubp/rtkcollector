@@ -61,6 +61,9 @@ class HomeHeaderRenderTest {
             val controls = compose.onNodeWithTag("home-controls").fetchSemanticsNode().boundsInRoot
             val mockLabel = configured.mockGps.label + if (fixed) ", fixed" else ""
             val mockBounds = compose.onNodeWithContentDescription(mockLabel).fetchSemanticsNode().boundsInRoot
+            compose.onNodeWithText(if (mock == 0) "OFF" else "$mock Hz").assertIsDisplayed()
+            assertEquals(52f, mockBounds.width, .01f)
+            assertEquals(48f, mockBounds.height, .01f)
             assertTrue(title.right <= controls.left || title.bottom <= controls.top)
             assertTrue(mockBounds.right <= glyph.left && glyph.right <= menuBefore.left)
             assertTrue(menuBefore.width >= 48f && menuBefore.height >= 48f)

@@ -3,6 +3,7 @@ package org.rtkcollector.app.recording
 import org.rtkcollector.core.solution.BestSolutionSelector
 import org.rtkcollector.core.solution.BestSolutionSnapshot
 import org.rtkcollector.core.solution.SolutionCandidate
+import org.rtkcollector.core.solution.SolutionEngine
 import org.rtkcollector.core.solution.SolutionSourcePolicy
 
 data class BestSolutionStateDelta(
@@ -18,6 +19,9 @@ data class BestSolutionStateDelta(
     val satellitesUsed: Int?,
     val satellitesInView: Int?,
     val utcTime: String? = null,
+    val engine: SolutionEngine? = null,
+    val northStdM: Double? = null,
+    val eastStdM: Double? = null,
 )
 
 object BestSolutionTickLogic {
@@ -46,6 +50,9 @@ object BestSolutionTickLogic {
             satellitesUsed = candidate.satellitesUsed,
             satellitesInView = candidate.satellitesInView,
             utcTime = candidate.utcTime,
+            engine = candidate.engine,
+            northStdM = candidate.northStdM,
+            eastStdM = candidate.eastStdM,
         )
 
     private fun stateDeltaForSnapshot(
@@ -64,5 +71,8 @@ object BestSolutionTickLogic {
             satellitesUsed = snapshot?.satellitesUsed,
             satellitesInView = snapshot?.satellitesInView,
             utcTime = snapshot?.utcTime,
+            engine = snapshot?.engine,
+            northStdM = snapshot?.northStdM,
+            eastStdM = snapshot?.eastStdM,
         )
 }

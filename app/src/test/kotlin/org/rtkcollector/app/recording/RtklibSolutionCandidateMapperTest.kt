@@ -33,6 +33,9 @@ class RtklibSolutionCandidateMapperTest {
                     latDeg = 50.123456,
                     lonDeg = 14.654321,
                     ellipsoidalHeightM = 321.5,
+                    mslAltitudeM = 276.5,
+                    northStdM = 0.006,
+                    eastStdM = 0.010,
                     horizontalAccuracyM = 0.012,
                     verticalAccuracyM = 0.034,
                     satellitesUsed = 15,
@@ -49,6 +52,20 @@ class RtklibSolutionCandidateMapperTest {
         assertEquals(50.123456, candidate.latDeg)
         assertEquals(14.654321, candidate.lonDeg)
         assertEquals(321.5, candidate.ellipsoidalHeightM)
+        val delta = BestSolutionTickLogic.compute(listOf(candidate), 1_001L,
+            org.rtkcollector.core.solution.SolutionSourcePolicy.RTKLIB_ONLY)
+        val state = RecordingServiceState(latError = "receiver lat", lonError = "receiver lon")
+            .applyBestSolutionDisplayDelta(delta, "n/a", { _, _ -> "" }, { "$it m" }, { _, _ -> "" })
+        assertEquals("276.5 m", state.altitude)
+        assertEquals("321.5 m", state.ellipsoidalHeight)
+        assertEquals("0.006 m", state.selectedRtklibLatError)
+        assertEquals("0.01 m", state.selectedRtklibLonError)
+        assertEquals("receiver lat", state.latError)
+        assertEquals("receiver lon", state.lonError)
+        val missing = state.applyBestSolutionDisplayDelta(delta.copy(northStdM = null, eastStdM = null),
+            "n/a", { _, _ -> "" }, { "$it m" }, { _, _ -> "" })
+        assertEquals("n/a", missing.selectedRtklibLatError)
+        assertEquals("n/a", missing.selectedRtklibLonError)
         assertEquals(0.012, candidate.horizontalAccuracyM)
         assertEquals(0.034, candidate.verticalAccuracyM)
         assertEquals(15, candidate.satellitesUsed)

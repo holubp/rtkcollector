@@ -5,6 +5,43 @@ import org.junit.Test
 
 class DiscoveryPositionTest {
     @Test
+    fun sourceStripDefaultsToCurrentAndOnlyLabelsRealHandoverPrevious() {
+        val state = SwitchingState(recording = true, current = null, connected = false)
+        assertEquals(SwitchingScope.CURRENT, state.scope)
+        assertEquals("Current source", state.sourceHeading)
+        assertEquals("Connected", state.copy(connected = true).sourceHeading)
+        assertEquals("Previous source", state.copy(handoverPhase =
+            org.rtkcollector.app.recording.CorrectionHandoverPhase.RESTORING).sourceHeading)
+    }
+
+    @Test
+    fun mockBlocksPhoneOnlyAndClearsCachedPhoneFix() {
+        var starts = 0
+        var stops = 0
+        lateinit var update: (PhoneDiscoveryPosition?) -> Unit
+        val position = DiscoveryPosition {
+            starts++
+            update = it
+            AutoCloseable { stops++ }
+        }
+        val coords = StationCoordinates(49.0, 15.0)
+        fun sample(mock: Boolean, rover: RoverDiscoveryPosition? = null) =
+            position.current(rover, "session", 500L, true, true, true, mockOutputActive = mock)
+        assertNull(sample(true))
+        assertEquals(0, starts)
+        assertNull(sample(false))
+        update(PhoneDiscoveryPosition(coords, 499L, mocked = false))
+        assertTrue(requireNotNull(sample(false)).fromPhone)
+        assertNull(sample(true))
+        update(PhoneDiscoveryPosition(coords, 500L, mocked = false))
+        assertNull(sample(true))
+        assertEquals(1, stops)
+        assertFalse(requireNotNull(sample(true, RoverDiscoveryPosition("session", coords, 500L))).fromPhone)
+        assertNull(sample(false))
+        assertEquals(2, starts)
+    }
+
+    @Test
     fun roverFirstAndLocalOnly() {
         var calls = 0
         var closes = 0

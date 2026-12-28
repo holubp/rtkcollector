@@ -42,6 +42,8 @@ data class SolutionCandidate(
     val verticalAccuracyM: Double? = null,
     val satellitesUsed: Int? = null,
     val satellitesInView: Int? = null,
+    val northStdM: Double? = null,
+    val eastStdM: Double? = null,
 )
 
 data class BestSolutionSnapshot(
@@ -60,6 +62,8 @@ data class BestSolutionSnapshot(
     val satellitesUsed: Int?,
     val satellitesInView: Int?,
     val ageMillis: Long,
+    val northStdM: Double? = null,
+    val eastStdM: Double? = null,
 ) {
     val isFresh: Boolean
         get() = isFreshFor(BestSolutionSelector.DEFAULT_MAX_AGE_MILLIS)

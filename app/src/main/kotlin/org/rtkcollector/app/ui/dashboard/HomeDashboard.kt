@@ -345,20 +345,15 @@ internal fun HomeHeader(
             val density = LocalDensity.current
             val measurer = rememberTextMeasurer()
             val titleStyle = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, fontWeight = FontWeight.Medium)
-            val mockStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
             val menuStyle = MaterialTheme.typography.labelLarge
             val fixed = state.status.fixedMockGps
-            val fullMock = state.mockGps.label
-            val shortMock = fullMock.replaceFirst("Mock GPS", "Mock")
             fun labelWidth(text: String, style: androidx.compose.ui.text.TextStyle): Int =
                 measurer.measure(AnnotatedString(text), style = style, softWrap = false, maxLines = 1).size.width
             val fit = with(density) {
-                val fixedWidth = if (fixed) 18.dp.roundToPx() else 0
-                fun mockWidth(text: String) = maxOf(48.dp.roundToPx(), labelWidth(text, mockStyle) + 14.dp.roundToPx() + fixedWidth)
                 fitHomeHeader(
                     maxWidth.roundToPx(),
                     brand = 48.dp.roundToPx() + labelWidth("RtkCollector", titleStyle),
-                    fullMock = mockWidth(fullMock), shortMock = mockWidth(shortMock),
+                    mock = 52.dp.roundToPx(),
                     fullMenu = maxOf(64.dp.roundToPx(), labelWidth("Menu", menuStyle) + 24.dp.roundToPx()),
                     iconMenu = 48.dp.roundToPx(), status = 42.dp.roundToPx(),
                 )
@@ -380,7 +375,7 @@ internal fun HomeHeader(
             val controls: @Composable () -> Unit = {
                 Row(Modifier.testTag("home-controls"), horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    MockGpsStatusChip(state.mockGps, fixed, onMockGps, if (fit.shortMock) shortMock else fullMock)
+                    MockGpsStatusChip(state.mockGps, fixed, onMockGps)
                     HomeStatusIcon(status)
                     if (fit.iconMenu) {
                         IconButton(onClick = onMenu, modifier = Modifier.size(48.dp).testTag("home-menu")
@@ -427,7 +422,6 @@ private fun MockGpsStatusChip(
     state: MockGpsDashboardState,
     fixed: Boolean,
     onClick: () -> Unit,
-    label: String,
 ) {
     val background = if (fixed) {
         MaterialTheme.colorScheme.surfaceContainerLowest
@@ -448,18 +442,32 @@ private fun MockGpsStatusChip(
         color = background,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
-            .heightIn(min = 48.dp).widthIn(min = 48.dp)
+            .size(width = 52.dp, height = 48.dp)
             .semantics {
                 if (!fixed) role = Role.Button
                 contentDescription = if (fixed) "${state.label}, fixed" else state.label
             }
             .clickable(enabled = !fixed, onClick = onClick),
     ) {
-        Row(modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, style = MaterialTheme.typography.labelSmall, color = foreground,
+        Box(Modifier.fillMaxSize().padding(4.dp)) {
+            Canvas(Modifier.align(Alignment.TopStart).padding(2.dp).size(20.dp)) {
+                val center = Offset(size.width / 2, size.height / 2)
+                val stroke = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx())
+                drawCircle(foreground, radius = size.width * .32f, style = stroke)
+                drawCircle(foreground, radius = 2.dp.toPx())
+                for (offset in listOf(Offset(center.x, 0f), Offset(-center.x, 0f),
+                    Offset(0f, center.y), Offset(0f, -center.y))) {
+                    drawLine(foreground, center + offset * .65f, center + offset, 1.5.dp.toPx())
+                }
+            }
+            Text(if (state.enabled) "${state.rateHz} Hz" else "OFF",
+                modifier = Modifier.align(Alignment.BottomEnd), color = foreground,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
                 fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-            if (fixed) Canvas(Modifier.size(15.dp)) {
+            if (state.changePending && !fixed) {
+                Canvas(Modifier.align(Alignment.TopEnd).padding(3.dp).size(5.dp)) { drawCircle(foreground) }
+            }
+            if (fixed) Canvas(Modifier.align(Alignment.TopEnd).size(12.dp)) {
                 val stroke = androidx.compose.ui.graphics.drawscope.Stroke(1.3.dp.toPx())
                 drawRoundRect(foreground, topLeft = Offset(size.width * .15f, size.height * .45f),
                     size = androidx.compose.ui.geometry.Size(size.width * .7f, size.height * .48f),

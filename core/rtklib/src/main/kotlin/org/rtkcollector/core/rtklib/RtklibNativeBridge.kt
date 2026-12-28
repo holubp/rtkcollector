@@ -342,6 +342,9 @@ private data class NativeResult(
                         RtklibMockProvenance(generation, roverEpoch, solutionUtc)
                     } else null,
                     gpstMillis = value(19).toLongOrNull()?.takeIf { it > 0 },
+                    mslAltitudeM = value(20).toDoubleOrNull()?.takeIf(Double::isFinite),
+                    northStdM = value(21).toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 },
+                    eastStdM = value(22).toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 },
                 )
             } else {
                 null

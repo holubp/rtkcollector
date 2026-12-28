@@ -259,8 +259,11 @@ class Rc20RecordingMatrixTest {
                 }
                 if (blockExtractedRtcmOpen) {
                     assertEquals(1L, io.release.count)
-                    assertEquals(listOf(0L to 64, 64L to 28),
-                        sink.roverInputs.map { it.sessionOffsetBytes to it.bytes.size })
+                    assertEquals(listOf(0L until 64L, 64L until 92L),
+                        sink.roverInputs.map {
+                            val end = requireNotNull(it.sessionOffsetBytes)
+                            (end - it.bytes.size) until end
+                        })
                     assertArrayEquals(receiver, sink.roverInputs.fold(byteArrayOf()) { bytes, input -> bytes + input.bytes })
                 }
                 assertEquals(mock && allowMock && blocked == null, location.published.isNotEmpty())

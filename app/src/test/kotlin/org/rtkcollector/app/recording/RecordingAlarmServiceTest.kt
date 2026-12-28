@@ -1572,6 +1572,9 @@ class RecordingAlarmServiceTest {
                 parent: Uri, mimeType: String, name: String): Uri {
                 val uri = DocumentsContract.buildDocumentUriUsingTree(parent, name)
                 val io = requireNotNull(startupIo)
+                if (name == "receiver-rx.raw") shadowOf(resolver).registerInputStreamSupplier(uri) {
+                    java.io.ByteArrayInputStream(requireNotNull(io.streams[name]).toByteArray())
+                }
                 if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) io.sessionUri = uri.toString()
                 else shadowOf(resolver).registerOutputStreamSupplier(uri) {
                     io.openedDocuments.add(name)

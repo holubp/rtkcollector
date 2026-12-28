@@ -25,7 +25,8 @@ health or prove receiver-byte recovery.
 
 Once the USB port and primary session storage are ready, the capture worker
 can save bytes while initial or replacement receiver commands are still being
-audited. Those transitional bytes are not sent to live consumers. A later
+audited. Replacement transition bytes are raw only; startup keeps parser
+framing without granting unpromoted reads authority over live solutions. A later
 attachment can also capture while a detached port's audit is finishing; the
 retired port cannot transmit. Stop can close the primary RX artifact after the
 reader retires, and report a close failure, even if another producer still

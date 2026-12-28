@@ -1755,7 +1755,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             if (starting != null) {
                 try {
                     synchronized(runtimeLock) {
-                        starting.readProvisionalOnce(READ_BUFFER_BYTES)
+                        // Keep the initial parser's byte continuity; read provenance
+                        // stays unpromoted until the configured connection is ready.
+                        starting.readOnce(READ_BUFFER_BYTES)
                         recorder.flushRawIfDue(SystemClock.elapsedRealtime())
                     }
                 } catch (failure: Throwable) {
@@ -5370,6 +5372,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             consumers = listOf(
                 AdvisoryConsumer("rtklib-rover-input") { bytes ->
                     if (!running.get() || activeRecorder !== recorder) return@AdvisoryConsumer
+                    if (mockRead.context.origin !is ReceiverAdvisoryRead) return@AdvisoryConsumer
                     val admission = mockRead.context.admission
                     val ingress = recorder.correctionIngress
                     if (ingress != null) {

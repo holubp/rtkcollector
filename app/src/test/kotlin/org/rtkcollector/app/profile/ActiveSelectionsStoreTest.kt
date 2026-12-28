@@ -13,6 +13,57 @@ import org.robolectric.RuntimeEnvironment
 @RunWith(RobolectricTestRunner::class)
 class ActiveSelectionsStoreTest {
     @Test
+    fun committedCasterRevisionRetiresQueuedDiscoveryAcrossOwnerChanges() {
+        val prefs = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
+        val secretPrefs = context.getSharedPreferences("ntrip-secrets", Context.MODE_PRIVATE)
+        assertTrue(prefs.edit().clear().commit())
+        val store = ProfileStores(context)
+        val owner = NtripCasterProfile("revision-a", "Test A", host = "a.invalid", port = 443,
+            username = "test-a", secretId = "revision-secret-a")
+        val distinct = NtripCasterProfile("revision-b", "Test B", host = "a.invalid", port = 443,
+            username = "test-b", secretId = "revision-secret-b")
+        fun revision() = checkNotNull(store.casterRevision(owner.id))
+        fun assertRetired(previous: CasterRevision) {
+            assertEquals(null, store.resolveForDial(previous, editorPassword = "test-only-unsaved"))
+            assertEquals(null, store.ifCurrentCaster(previous) { error("Stale cache publication") })
+            assertNotEquals(previous, revision())
+        }
+        fun setSecretRevision(value: String) {
+            assertTrue(secretPrefs.edit().putString("${owner.secretId}.revision", value).commit())
+        }
+        store.saveNtripCasterProfiles(listOf(owner, distinct))
+        setSecretRevision("first")
+        val original = revision()
+        val otherOriginal = checkNotNull(store.casterRevision(distinct.id))
+        assertNotEquals(otherOriginal, original)
+        assertEquals("test-a", store.resolveForDial(original, editorPassword = "test-only-a")?.request()?.credentials?.username)
+        assertEquals("test-b", store.resolveForDial(otherOriginal, editorPassword = "test-only-b")?.request()?.credentials?.username)
+        setSecretRevision("rotated")
+        assertRetired(original)
+        assertEquals(otherOriginal, store.casterRevision(distinct.id))
+        assertEquals(original.revision, revision().revision)
+
+        val beforeTransport = revision()
+        val plaintext = owner.copy(transportMode = org.rtkcollector.core.correction.NtripTransportMode.PLAINTEXT)
+        store.saveNtripCasterProfiles(listOf(plaintext, distinct))
+        assertRetired(beforeTransport)
+        assertEquals(plaintext.transportMode, store.resolveForDial(revision())?.endpoint?.transport)
+
+        val beforeDelete = revision()
+        store.saveNtripCasterProfiles(listOf(distinct))
+        assertEquals(null, store.casterRevision(owner.id))
+        assertEquals(null, store.resolveForDial(beforeDelete))
+        store.saveNtripCasterProfiles(listOf(plaintext, distinct))
+        assertRetired(beforeDelete)
+
+        val beforeRestore = revision()
+        val backup = store.buildCommittedBackup(SettingsSetExportOptions())
+        val selected = backup.settingsSets.first()
+        store.replaceImportedSettings(backup, backup.settingsSets, selected.id, selected.workflowId, null)
+        assertRetired(beforeRestore)
+    }
+
+    @Test
     fun fullRefreshPreservesSameIdIntent() {
         val prefs = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
         assertTrue(prefs.edit().clear().commit())

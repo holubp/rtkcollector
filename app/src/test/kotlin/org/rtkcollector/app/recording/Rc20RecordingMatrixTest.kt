@@ -201,7 +201,6 @@ class Rc20RecordingMatrixTest {
                 if (retainedPos != null) assertArrayEquals(retainedPos, artifact("rtklib-solution.pos"))
                 for ((name, expected) in mapOf(
                     "receiver-rx.raw" to raw,
-                    "correction-input.raw" to (solver && raw),
                     "correction-segments.jsonl" to (solver && raw),
                     "rtklib-solution.nmea" to (solver && format.nmea),
                     "rtklib-solution.pos" to (solver && format.pos),
@@ -210,7 +209,15 @@ class Rc20RecordingMatrixTest {
                     if (saf) assertEquals("open attempt for $name", expected, name in io.openedDocuments)
                 }
                 if (raw) assertArrayEquals(receiver, artifact("receiver-rx.raw"))
-                if (solver && raw) assertArrayEquals(correction, artifact("correction-input.raw"))
+                if (solver && raw) {
+                    assertArrayEquals(correction, artifact("correction-input.raw"))
+                } else if (raw) {
+                    // Raw sessions retain the legacy empty correction sidecar, but never fill it without NTRIP.
+                    assertEquals(0, artifact("correction-input.raw")?.size ?: 0)
+                } else {
+                    assertNull(artifact("correction-input.raw"))
+                    if (saf) assertFalse("correction-input.raw" in io.openedDocuments)
+                }
                 if (solver && format.nmea) assertTrue(artifact("rtklib-solution.nmea")?.decodeToString()?.contains("fixture: NMEA solution") == true)
                 if (solver && format.pos) assertTrue(artifact("rtklib-solution.pos")?.decodeToString()?.contains("fixture: POS solution") == true)
                 val transmitted = io.serialTx.toByteArray()
@@ -247,7 +254,8 @@ class Rc20RecordingMatrixTest {
                 horizontalAccuracyM = .15, mockProvenance = RtklibMockProvenance(chunk.mockGeneration ?: 0L, epoch, epoch - 18_000L))
             last = solution
             roverSeen.set(true)
-            return RtklibNativeOutputBatch(nmeaLines = listOf("fixture: NMEA solution"), posLines = listOf("fixture: POS solution"),
+            return RtklibNativeOutputBatch(nmeaLines = listOf("fixture: NMEA solution $sequence"),
+                posLines = listOf("fixture: POS solution $sequence"),
                 solution = solution)
         }
     }

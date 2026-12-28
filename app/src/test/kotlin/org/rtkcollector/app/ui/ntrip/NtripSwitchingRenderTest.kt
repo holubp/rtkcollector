@@ -3,9 +3,7 @@ package org.rtkcollector.app.ui.ntrip
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -20,6 +18,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 import org.rtkcollector.app.profile.CasterRevision
 import org.rtkcollector.app.profile.NtripMountpointProfile
 import org.rtkcollector.app.profile.StationKey
@@ -112,8 +111,14 @@ class NtripSwitchingRenderTest {
         val dismissBounds = dismiss.fetchSemanticsNode().boundsInRoot
         assertTrue(dismissBounds.right < confirmBounds.left)
         assertTrue(confirmBounds.height >= 48f && dismissBounds.height >= 48f)
-        saveArtifact(compose.onNodeWithTag("ntrip-source-details").captureToImage().asAndroidBitmap(),
-            "ntrip-details-unsaved-360-light.png")
+        val sheet = fixture.draw("ntrip-source-details") {
+            checkNotNull(ShadowDialog.getLatestDialog()?.window) { "Station details have no dialog window." }.decorView
+        }
+        val pixels = IntArray(sheet.width * sheet.height)
+        sheet.getPixels(pixels, 0, sheet.width, 0, 0, sheet.width, sheet.height)
+        assertTrue(pixels.count { it == 0xffffffff.toInt() } > 100)
+        assertTrue(pixels.count { it == 0xff1767ae.toInt() } > 100)
+        saveArtifact(sheet, "ntrip-details-unsaved-360-light.png")
         save.performClick()
         dismiss.performClick()
         compose.runOnIdle {

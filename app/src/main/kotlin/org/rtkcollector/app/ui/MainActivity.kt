@@ -705,6 +705,7 @@ fun RtkCollectorApp(
     var pickerDistances by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var pendingUnlistedStation by remember { mutableStateOf<Pair<NtripMountpointProfile, CasterRevision>?>(null) }
     val showingMountpoints = dashboardSelector == DashboardSelector.MOUNTPOINT ||
+        activeOptionSelector == ActiveSetupOptionKey.NTRIP_MOUNTPOINT ||
         screen == AppScreen.NTRIP_MOUNTPOINT_PROFILES || screen == AppScreen.MOUNTPOINT_SELECTOR ||
         screen == AppScreen.NTRIP_MOUNTPOINT ||
         (screen == AppScreen.PROFILE_EDITOR && profileEditorTarget?.kind == ProfileKind.NTRIP_MOUNTPOINT)
@@ -1102,6 +1103,10 @@ fun RtkCollectorApp(
         }
     }
     fun selectNtripMountpoint(profile: NtripMountpointProfile): Boolean {
+        if (startInProgress) {
+            Toast.makeText(context, "Wait for recording to start before changing setup.", Toast.LENGTH_SHORT).show()
+            return false
+        }
         val sources = pickerSources
         if (sources == null) {
             Toast.makeText(context, "Reading the saved sourcetable. Select again in a moment.", Toast.LENGTH_SHORT).show()
@@ -2642,6 +2647,7 @@ fun RtkCollectorApp(
                         onBack = { screen = if (switchingFromHome) AppScreen.HOME else AppScreen.SETTINGS },
                         onOpenSaved = { screen = AppScreen.MOUNTPOINT_SELECTOR },
                         onSelected = { choice, revision -> applyCorrectionChoice(choice.source, choice.savedId == null, revision) },
+                        onUnlistedSelection = { source, revision -> pendingUnlistedStation = source to revision },
                         onSaved = { refreshProfileUi() },
                         onRefreshFailure = { kind, stage ->
                             runtimeDiagnostics.recordSourcetableFailure(kind, stage)
@@ -4053,10 +4059,17 @@ fun RtkCollectorApp(
                         }
                     },
                     onSelect = { id ->
-                        runCatching { chooseActiveOption(key, id.takeUnless { it == "__none__" }) }
-                            .onFailure { Toast.makeText(context, it.message ?: "Cannot change selection.", Toast.LENGTH_LONG).show() }
-                        activeOptionSelector = null
-                        showActiveChoicesDialog = true
+                        val handled = if (key == ActiveSetupOptionKey.NTRIP_MOUNTPOINT && id != "__none__") {
+                            graph.ntripMountpointProfiles.singleOrNull { it.id == id }?.let(::selectNtripMountpoint) == true
+                        } else {
+                            runCatching { chooseActiveOption(key, id.takeUnless { it == "__none__" }) }
+                                .onFailure { Toast.makeText(context, it.message ?: "Cannot change selection.", Toast.LENGTH_LONG).show() }
+                            true
+                        }
+                        if (handled) {
+                            activeOptionSelector = null
+                            showActiveChoicesDialog = pendingUnlistedStation == null
+                        }
                     },
                     onDismiss = { activeOptionSelector = null; showActiveChoicesDialog = true },
                 )
@@ -4270,10 +4283,10 @@ fun RtkCollectorApp(
                                 refreshNtripCasterMountpointsForProfileId(context, station.casterProfileId, profileStore,
                                     runtimeDiagnostics, expectedRevision = revision, onSuccess = {
                                         refreshProfileUi()
-                                        dashboardSelector = DashboardSelector.MOUNTPOINT
+                                        if (screen != AppScreen.NTRIP_SWITCHING) dashboardSelector = DashboardSelector.MOUNTPOINT
                                     }, onFailure = { message ->
                                         Toast.makeText(context, "Mountpoint refresh failed: $message", Toast.LENGTH_LONG).show()
-                                        dashboardSelector = DashboardSelector.MOUNTPOINT
+                                        if (screen != AppScreen.NTRIP_SWITCHING) dashboardSelector = DashboardSelector.MOUNTPOINT
                                     })
                             }) { Text("Refresh") }
                         }

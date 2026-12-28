@@ -4,11 +4,33 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.rtkcollector.app.profile.NtripMountpointProfile
 import org.rtkcollector.app.profile.StationKey
+import org.rtkcollector.app.profile.CachedStations
+import org.rtkcollector.app.profile.CasterRevision
+import org.rtkcollector.app.profile.MountpointListing
+import org.rtkcollector.app.profile.mountpointListing
 import org.rtkcollector.core.correction.StationGga
 import org.rtkcollector.core.correction.StationRow
 import org.rtkcollector.core.correction.StationService
 
 class StationRankingTest {
+    @Test
+    fun savedOnlyStationsKeepTheirIdentityAndFreshUnlistedEvidence() {
+        val revision = CasterRevision("caster", 1)
+        val key = StationKey(revision.casterId, "SAVED")
+        val saved = NtripMountpointProfile("a", "Saved", key.casterId, key.mountpoint)
+        val row = StationView(StationCandidate(key, "Caster", null, listOf(saved)), revision, 12.0, false)
+        val state = SwitchingState(recording = true, current = null, connected = false)
+        assertFalse(state.validateSelection(row, savedId = null))
+        assertTrue(state.validateSelection(row, saved.id))
+        assertFalse(state.copy(selectionLocked = true).validateSelection(row, saved.id))
+
+        val table = CachedStations(revision, emptyList(), 1L)
+        assertEquals(MountpointListing.NOT_LISTED, table.mountpointListing(key.mountpoint, 2L))
+        assertEquals(MountpointListing.NO_CURRENT_TABLE, table.mountpointListing(key.mountpoint, 86_400_001L))
+        val missing: CachedStations? = null
+        assertEquals(MountpointListing.NO_CURRENT_TABLE, missing.mountpointListing(key.mountpoint, 2L))
+    }
+
     @Test
     fun ranksOnlyPhysicalCompatibleStationsWithoutChangingSelectionOrder() {
         fun candidate(caster: String, station: String, longitude: Double?, service: StationService = StationService.PHYSICAL,

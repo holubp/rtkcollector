@@ -25,6 +25,8 @@ import org.rtkcollector.app.profile.StationKey
 import org.rtkcollector.app.profile.ObservedStationBands
 import org.rtkcollector.app.profile.StationBandOwner
 import org.rtkcollector.app.profile.StationBandSnapshot
+import org.rtkcollector.app.profile.MountpointListing
+import org.rtkcollector.app.profile.mountpointListing
 import org.rtkcollector.app.recording.CorrectionHandoverPhase
 import org.rtkcollector.core.correction.NtripTransportMode
 
@@ -53,6 +55,7 @@ internal fun NtripSwitchingRoute(
     onBack: () -> Unit,
     onOpenSaved: () -> Unit,
     onSelected: (CorrectionChoice, CasterRevision) -> Unit,
+    onUnlistedSelection: (NtripMountpointProfile, CasterRevision) -> Unit,
     onSaved: () -> Unit,
     onRefreshFailure: (String, String) -> Unit = { _, _ -> },
 ) {
@@ -335,7 +338,15 @@ internal fun NtripSwitchingRoute(
                 if (ui.validateSelection(action.row, action.savedId)) {
                     runCatching { resolve(action.row, action.savedId) }.onSuccess { choice ->
                         details = null
-                        onSelected(choice, action.row.revision)
+                        val revision = action.row.revision
+                        if (choice.savedId != null && tables[revision].mountpointListing(
+                                choice.key.mountpoint, System.currentTimeMillis(),
+                            ) == MountpointListing.NOT_LISTED
+                        ) {
+                            onUnlistedSelection(choice.source, revision)
+                        } else {
+                            onSelected(choice, revision)
+                        }
                     }.onFailure { notice = it.message }
                 }
             }

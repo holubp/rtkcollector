@@ -115,7 +115,7 @@ internal fun stationCandidates(
 
 internal fun SwitchingState.validateSelection(row: StationView, savedId: String?): Boolean =
     !selectionLocked && !switching && row.key != current && row.candidate.canChoose &&
-        (savedId == null && !row.candidate.hasConflictingSavedPolicies ||
+        (savedId == null && row.candidate.advertised != null && !row.candidate.hasConflictingSavedPolicies ||
             row.candidate.compatibleSaved.any { it.id == savedId })
 
 internal fun stationSystemsLabel(row: StationView): List<String> {

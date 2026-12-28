@@ -7,9 +7,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -257,8 +259,10 @@ private fun SwitchingDetails(state: SwitchingState, row: StationView, colors: Sw
     onAction: (SwitchingAction) -> Unit) {
     val current = state.current == row.key
     ModalBottomSheet(onDismissRequest = { onAction(SwitchingAction.Dismiss) }, containerColor = colors.paper,
-        contentColor = colors.ink, shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)) {
-        Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        contentColor = colors.ink, shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp),
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().testTag("ntrip-source-details").verticalScroll(rememberScrollState())
+            .padding(start = 18.dp, end = 18.dp, bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(row.key.mountpoint, Modifier.weight(1f), fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 row.km?.let { Distance(it, colors.action, 20) }
@@ -273,7 +277,8 @@ private fun SwitchingDetails(state: SwitchingState, row: StationView, colors: Sw
             Text("GNSS: ${stationSystemsLabel(row).joinToString(" · ").ifEmpty { "Unknown" }}")
             if (row.plaintext) Text("Plaintext NTRIP. Credentials are transmitted without encryption.", color = colors.bad, fontSize = 13.sp)
             if (row.candidate.saved.isEmpty()) {
-                TextButton(onClick = { onAction(SwitchingAction.Save(row)) }) { Text("Save") }
+                TextButton(onClick = { onAction(SwitchingAction.Save(row)) },
+                    modifier = Modifier.testTag("ntrip-source-save")) { Text("Save") }
                 Text("Temporary selection · Not in saved profiles", fontSize = 12.sp, color = colors.secondary)
             } else if (row.candidate.saved.size > 1) {
                 row.candidate.compatibleSaved.forEach { profile ->
@@ -285,11 +290,12 @@ private fun SwitchingDetails(state: SwitchingState, row: StationView, colors: Sw
                 }
             } else Text("Saved", color = colors.good)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(onClick = { onAction(SwitchingAction.Dismiss) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                OutlinedButton(onClick = { onAction(SwitchingAction.Dismiss) },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ntrip-source-dismiss")) {
                     Text(if (current) "Close" else "Cancel")
                 }
                 if (!current) Button(onClick = { onAction(SwitchingAction.Confirm(row, state.detailSavedId)) },
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ntrip-source-confirm"),
                     enabled = state.validateSelection(row, state.detailSavedId),
                     colors = ButtonDefaults.buttonColors(containerColor = colors.action, contentColor = colors.onAction),
                     shape = RoundedCornerShape(6.dp)) { Text(if (state.recording) "Switch now" else "Select") }

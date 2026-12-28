@@ -3,7 +3,9 @@ package org.rtkcollector.app.ui.ntrip
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -81,6 +83,47 @@ class NtripSwitchingRenderTest {
 
     @Test
     fun standardLightViewMatchesReferenceAnchors() = captureAndCheck(412, 820, dark = false)
+
+    @Test
+    @Config(qualifiers = "w360dp-h720dp-mdpi")
+    fun detailsKeepSaveDismissAndConfirmIndependent() {
+        val initial = reference()
+        val ui = mutableStateOf(initial)
+        val actions = mutableListOf<SwitchingAction>()
+        val fixture = ComposeRenderFixture(compose) { compose.activity.findViewById(android.R.id.content) }
+        fixture.capture("ntrip-nearby-render", 360, 720, dark = false, fontScale = 1f) {
+            NtripSwitchingScreen(ui.value) { action ->
+                actions.add(action)
+                when (action) {
+                    is SwitchingAction.Details -> ui.value = ui.value.copy(details = action.row)
+                    SwitchingAction.Dismiss -> ui.value = ui.value.copy(details = null)
+                    else -> Unit
+                }
+            }
+        }
+        val row = initial.ranked[1]
+        compose.onNodeWithText(row.key.mountpoint, substring = false).performClick()
+        compose.onNodeWithText("69.9 km closer than CPAR00CZE0").assertIsDisplayed()
+        compose.onNodeWithText("GNSS: GPS · GAL · GLO").assertIsDisplayed()
+        val save = compose.onNodeWithTag("ntrip-source-save").assertIsDisplayed()
+        val confirm = compose.onNodeWithTag("ntrip-source-confirm").assertIsDisplayed()
+        val dismiss = compose.onNodeWithTag("ntrip-source-dismiss").assertIsDisplayed()
+        val confirmBounds = confirm.fetchSemanticsNode().boundsInRoot
+        val dismissBounds = dismiss.fetchSemanticsNode().boundsInRoot
+        assertTrue(dismissBounds.right < confirmBounds.left)
+        assertTrue(confirmBounds.height >= 48f && dismissBounds.height >= 48f)
+        saveArtifact(compose.onNodeWithTag("ntrip-source-details").captureToImage().asAndroidBitmap(),
+            "ntrip-details-unsaved-360-light.png")
+        save.performClick()
+        dismiss.performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(SwitchingAction.Details(row), SwitchingAction.Save(row), SwitchingAction.Dismiss), actions)
+        }
+        compose.runOnIdle { ui.value = initial.copy(recording = false, connected = false, details = row) }
+        compose.onNodeWithText("Select", substring = false).assertIsDisplayed()
+        compose.onNodeWithTag("ntrip-source-confirm").performClick()
+        compose.runOnIdle { assertEquals(SwitchingAction.Confirm(row, null), actions.last()) }
+    }
 
     @Test
     fun statusStripSeparatesPhysicalConnectionFromHandoverAndDiscovery() {

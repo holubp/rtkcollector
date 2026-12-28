@@ -6,6 +6,23 @@ import org.rtkcollector.app.profile.NtripCasterProfile
 import org.rtkcollector.app.profile.NtripCasterUploadProfile
 
 class NtripCredentialEditTest {
+    @Test fun `caster exclusion alone bypasses shared configuration publication`() {
+        val fields = listOf(
+            EditableProfileField("includeInAllCasters", "Include", "true", boolean = true),
+            EditableProfileField("name", "Name", "Mirror"),
+            EditableProfileField("host", "Host", "mirror.invalid"),
+            EditableProfileField("requiresTlsVerificationChoice", "", "true", hidden = true),
+            EditableProfileField("password", "Replacement", "", secret = true),
+        )
+        val existing = fields.associate { it.key to it.value }
+        val excluded = existing + ("includeInAllCasters" to "false")
+        assertEquals(false, casterDiscoveryOnlyEdit(fields, excluded))
+        assertNull(casterDiscoveryOnlyEdit(fields, existing))
+        assertNull(casterDiscoveryOnlyEdit(fields, excluded + ("name" to "Renamed")))
+        assertNull(casterDiscoveryOnlyEdit(fields, excluded + ("requiresTlsVerificationChoice" to "false")))
+        assertNull(casterDiscoveryOnlyEdit(fields, excluded + ("password" to " ")))
+    }
+
     @Test fun `EUREF draft uses TLS without inheriting credentials or a mountpoint`() {
         val blank = mapOf("host" to "", "port" to "2101", "transportMode" to "PLAINTEXT",
             "username" to "", "password" to "", "name" to "New NTRIP caster")

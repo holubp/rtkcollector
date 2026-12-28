@@ -304,12 +304,25 @@ class ActiveSelectionsStoreTest {
         val caster = NtripCasterProfile("mirror", "Mirror", host = "mirror.invalid")
         store.saveNtripCasterProfiles(store.ntripCasterProfiles().filterNot { it.id == caster.id } + caster)
         val revision = checkNotNull(store.casterRevision(caster.id))
-        val setId = store.settingsSets().first().id
+        val allSets = store.settingsSets()
+        val key = ActiveSetupOptionKey.USB_BAUD
+        val set = allSets.first().copySet("mirror-user", "Mirror user").let {
+            it.copy(ntripCasterProfileRef = ProfileReference(caster.id, "Older caster label"),
+                optionPolicies = it.optionPolicies.withPolicy(key, SettingsSetOptionPolicy.ASK_EVERY_TIME))
+        }
+        store.saveSettingsSets(allSets + set)
+        store.saveActiveSelections(store.activeSelections(set).choose(set, key,
+            SelectionChoice.profile(set.usbBaudProfileRef.id)))
+        val transient = store.activeSelections(set)
+        assertTrue(key in transient.transientChoices)
+        val setId = set.id
         val selectionRevision = store.selectionRevision(setId)
         assertTrue(store.setCasterDiscoveryInclusion(revision, false))
         assertEquals(false, store.ntripCasterProfiles().single { it.id == caster.id }.includeInAllCasters)
         assertEquals(revision, store.casterRevision(caster.id))
         assertEquals(selectionRevision, store.selectionRevision(setId))
+        assertEquals(transient, store.activeSelections(set))
+        assertEquals("Older caster label", store.settingsSets().single { it.id == setId }.ntripCasterProfileRef?.name)
         assertEquals(false, NtripCasterProfile.fromJson(caster.copy(includeInAllCasters = false).toJson()).includeInAllCasters)
         assertTrue(store.setCasterDiscoveryInclusion(revision, true))
         assertEquals(true, store.ntripCasterProfiles().single { it.id == caster.id }.includeInAllCasters)

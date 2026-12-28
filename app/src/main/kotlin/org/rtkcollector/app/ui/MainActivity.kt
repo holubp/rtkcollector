@@ -270,6 +270,7 @@ import org.rtkcollector.app.ui.profiles.LiveSetupRetryDecision
 import org.rtkcollector.app.ui.profiles.mayPublishLivePatchSelection
 import org.rtkcollector.app.ui.profiles.planLiveSetupRetry
 import org.rtkcollector.app.ui.profiles.uploadSelectionLabel
+import org.rtkcollector.app.ui.profiles.casterDiscoveryOnlyEdit
 import org.rtkcollector.app.ui.profiles.EditableProfileField
 import org.rtkcollector.app.ui.profiles.EditableProfileOption
 import org.rtkcollector.app.ui.profiles.ProfileEditorAction
@@ -3725,7 +3726,23 @@ fun RtkCollectorApp(
                             },
                             onBack = { screen = target.kind.backScreen() },
                             onSave = { values ->
-                                if (!canChangeActiveSetup(state.isRecording, startInProgress) &&
+                                val inclusion = if (target.kind == ProfileKind.NTRIP_CASTER && !data.readOnly)
+                                    casterDiscoveryOnlyEdit(data.fields, values) else null
+                                if (inclusion != null) {
+                                    runCatching {
+                                        val revision = requireNotNull(profileStore.casterRevision(target.id)) {
+                                            "The caster is no longer available."
+                                        }
+                                        check(profileStore.setCasterDiscoveryInclusion(revision, inclusion)) {
+                                            "The caster changed. Reopen its settings and try again."
+                                        }
+                                    }.onSuccess {
+                                        profileRevision++
+                                        screen = target.kind.backScreen()
+                                    }.onFailure { error ->
+                                        Toast.makeText(context, "Cannot save caster: ${error.message}", Toast.LENGTH_LONG).show()
+                                    }
+                                } else if (!canChangeActiveSetup(state.isRecording, startInProgress) &&
                                     target.kind == ProfileKind.SETTINGS_SET && target.id == selectedSettingsSetId) {
                                     Toast.makeText(context, "Stop recording before editing the active settings set.", Toast.LENGTH_LONG).show()
                                 } else confirmSharedEdit(data.title, profileUsers(target)) { runCatching {

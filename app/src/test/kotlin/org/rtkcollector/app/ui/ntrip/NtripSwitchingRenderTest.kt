@@ -1,9 +1,12 @@
 package org.rtkcollector.app.ui.ntrip
 
+import android.Manifest
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Rect
+import android.location.Location
+import android.location.LocationManager
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
@@ -23,6 +26,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
@@ -42,6 +47,39 @@ import org.json.JSONObject
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class NtripSwitchingRenderTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun previousFineGrantDoesNotReadOrRequestGpsBeforePreciseRetry() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
+        val manager = checkNotNull(app.getSystemService(LocationManager::class.java))
+        val locations = shadowOf(manager)
+        locations.setLocationEnabled(true)
+        locations.setProviderEnabled(LocationManager.GPS_PROVIDER, true)
+        locations.setProviderEnabled(LocationManager.NETWORK_PROVIDER, true)
+        locations.setLastKnownLocation(LocationManager.GPS_PROVIDER, Location(LocationManager.GPS_PROVIDER).apply {
+            latitude = 49.46375
+            longitude = 15.45125
+            time = 1L
+            elapsedRealtimeNanos = 1_000_000L
+        })
+        val samples = mutableMapOf<String, PhoneDiscoveryPosition?>()
+        checkNotNull(AndroidPhonePositionSource(app, preciseRequested = false).listen { provider, sample ->
+            samples[provider] = sample
+        }).use {
+            assertTrue(locations.getLocationRequests(LocationManager.GPS_PROVIDER).isEmpty())
+            assertTrue(locations.getLocationRequests(LocationManager.NETWORK_PROVIDER).isNotEmpty())
+            assertFalse(samples.containsKey(LocationManager.GPS_PROVIDER))
+        }
+        checkNotNull(AndroidPhonePositionSource(app, preciseRequested = true).listen { provider, sample ->
+            samples[provider] = sample
+        }).use {
+            assertTrue(locations.getLocationRequests(LocationManager.GPS_PROVIDER).isNotEmpty())
+            assertEquals(StationCoordinates(49.46375, 15.45125), samples[LocationManager.GPS_PROVIDER]?.coordinates)
+            assertEquals(false, samples[LocationManager.GPS_PROVIDER]?.approximate)
+        }
+        assertTrue(locations.getLocationRequests(LocationManager.GPS_PROVIDER).isEmpty())
+    }
 
     @Test
     fun narrowLightViewHasSeparateSaveTarget() {

@@ -13,6 +13,13 @@ class DiscoveryPositionTest {
     }
 
     @Test
+    fun coarseFirstUsesNoDirectGpsRequestEvenWithPriorFineGrant() {
+        assertEquals(listOf("fused", "network"), phoneDiscoveryProviders(false, true))
+        assertEquals(listOf("fused", "network"), phoneDiscoveryProviders(true, false))
+        assertEquals(listOf("gps", "fused", "network"), phoneDiscoveryProviders(true, true))
+    }
+
+    @Test
     fun liveMockAndRetiredProviderCleanupBlockPhoneFallback() {
         assertFalse(blocksPhoneFallback(false, false, MockGpsPhase.OFF))
         assertTrue(blocksPhoneFallback(true, false, MockGpsPhase.OFF))

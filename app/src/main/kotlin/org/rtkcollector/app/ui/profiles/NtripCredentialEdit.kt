@@ -5,6 +5,15 @@ import org.rtkcollector.app.profile.NtripCasterProfile
 import org.rtkcollector.app.profile.NtripCasterUploadProfile
 import org.rtkcollector.core.correction.NtripEndpoint
 
+internal fun casterDiscoveryOnlyEdit(fields: List<EditableProfileField>, submitted: Map<String, String>): Boolean? {
+    val key = "includeInAllCasters"
+    val baseline = profileEditorSubmissionValues(fields, fields.associate { it.key to it.value })
+    val choice = submitted[key]?.toBooleanStrictOrNull() ?: return null
+    return choice.takeIf {
+        baseline[key]?.toBooleanStrictOrNull() == !choice && submitted - key == baseline - key
+    }
+}
+
 internal fun credentialEditorFields(label: String, hasSaved: Boolean): List<EditableProfileField> = buildList {
     add(EditableProfileField("password", if (hasSaved) "Replacement ${label.lowercase()}" else label, "",
         secret = true, hasSavedCredential = hasSaved, helperText = if (hasSaved)

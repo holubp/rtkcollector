@@ -104,15 +104,20 @@ internal fun phoneDiscoveryCoordinates(latitude: Double, longitude: Double, prec
         if (precise) it else stationCoordinates(round(latitude * 50) / 50, round(longitude * 50) / 50)
     }
 
+internal fun phoneDiscoveryProviders(preciseRequested: Boolean, hasFinePermission: Boolean): List<String> =
+    if (preciseRequested && hasFinePermission) listOf(LocationManager.GPS_PROVIDER, "fused", LocationManager.NETWORK_PROVIDER)
+    else listOf("fused", LocationManager.NETWORK_PROVIDER)
+
 internal class AndroidPhonePositionSource(private val context: Context, private val preciseRequested: Boolean) : PhonePositionSource {
     @SuppressLint("MissingPermission")
     override fun listen(update: (String, PhoneDiscoveryPosition?) -> Unit): AutoCloseable? {
         if (!canReadCoarsePhonePosition(context)) return null
         val manager = context.getSystemService(LocationManager::class.java) ?: return null
         if (!LocationManagerCompat.isLocationEnabled(manager)) return null
-        val providers = listOf(LocationManager.GPS_PROVIDER, "fused", LocationManager.NETWORK_PROVIDER)
+        val hasFinePermission = canReadPrecisePhonePosition(context)
+        val providers = phoneDiscoveryProviders(preciseRequested, hasFinePermission)
         val request = LocationRequestCompat.Builder(1_000L)
-            .setQuality(if (preciseRequested && canReadPrecisePhonePosition(context))
+            .setQuality(if (preciseRequested && hasFinePermission)
                 LocationRequestCompat.QUALITY_HIGH_ACCURACY else LocationRequestCompat.QUALITY_BALANCED_POWER_ACCURACY)
             .build()
         val main = ContextCompat.getMainExecutor(context)

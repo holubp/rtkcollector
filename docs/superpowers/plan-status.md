@@ -63,11 +63,23 @@ the Play unit-test artifact confirms the four list raster cases and the
 two-caster credential rotation case. The latter run still failed its
 older settings-import and sheet test fixtures.
 
-See the [named evidence and open cases](plans/2026-12-27-rc20.md#executed-evidence-and-open-cases).
-The native sheet adjustment, M8T import fixture, further recording stress,
-and archive/replay round trip need exact-candidate CI results. These runs
-are checkpoints, not qualification of the integrated tip. The physical
-hardware gate and independent Astra xhigh audit have not passed.
+The [first integrated audit candidate](https://github.com/holubp/rtkcollector/actions/runs/52201429295)
+at `354f09f` passed 1,502 tests per Android variant, the 545 core/receiver
+and 37 native cases, visual comparison and package checks. Its full
+specification gate failed, and independent Astra xhigh identified ten
+implementation and verification issues. It is not a field candidate.
+
+The post-audit branch isolates slow advisory files and retired USB TX,
+preserves cancelled handover provenance, binds temporary sources to their
+caster revision, validates corresponding POS/NMEA epochs before replacement
+and compares the current-source inset with the accepted browser reference.
+Additional cases exercise archive/restore input equality and a pending
+proof after caster rotation. The [post-audit development check](https://github.com/holubp/rtkcollector/actions/runs/52212582747)
+at `3fd641e` is a checkpoint, not a qualification result. Pending receipt
+digests were refreshed from that run's hosted context without promoting
+any evidence state. See the [named evidence and open cases](plans/2026-12-27-rc20.md#executed-evidence-and-open-cases).
+Final hosted qualification, focused independent re-review and physical
+hardware acceptance remain open.
 
 ## Manual NTRIP switching (RC20)
 

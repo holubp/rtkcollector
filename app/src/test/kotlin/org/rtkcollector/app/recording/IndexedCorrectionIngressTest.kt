@@ -2,14 +2,76 @@ package org.rtkcollector.app.recording
 
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
 import org.rtkcollector.core.capture.RoverAdmission
 import org.rtkcollector.core.capture.RxAdmission
+import org.rtkcollector.core.rtklib.RtklibInputChunk
+import org.rtkcollector.core.rtklib.RtklibInputStreamKind
 import org.rtkcollector.core.session.SegmentDecision
 import org.rtkcollector.core.session.StreamFingerprintAccumulator
 
 class IndexedCorrectionIngressTest {
+    @Test
+    fun queuedReadCannotCrossSourceBoundaryAndDoesNotWaitForJournal() {
+        val rover = RoverAdmission()
+        val writing = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val sink = Executors.newSingleThreadExecutor()
+        val intake = IndexedCorrectionIngress(rover, true, {}, { row ->
+            if (row.contains("\"outcome\":\"admit\"")) {
+                writing.countDown()
+                check(release.await(5, TimeUnit.SECONDS)) { "Journal test barrier timed out" }
+            }
+        })
+        fun roverChunk(stamp: RxAdmission, bytes: ByteArray) =
+            RtklibInputChunk(RtklibInputStreamKind.ROVER, bytes, 42, stamp.rxEnd, 7L)
+        val delivered = mutableListOf<Pair<Long, RtklibInputChunk>>()
+        val dispatch: (Long, RtklibInputChunk) -> Unit = { id, chunk -> delivered.add(id to chunk); Unit }
+        try {
+            val before = rover.admit(1, 1)
+            val generation = intake.begin("a")
+            val decision = sink.submit { intake.decide(generation, SegmentDecision.Admit(emptyList(), 0), publish = false) }
+            assertTrue(writing.await(2, TimeUnit.SECONDS))
+            val pending = rover.admit(2, 1)
+            val saved = roverChunk(pending, byteArrayOf(5, 6))
+            // These offers complete even while the correction-owner thread cannot finish its write.
+            intake.offerRover(before, roverChunk(before, byteArrayOf(4)), dispatch)
+            intake.offerRover(pending, saved, dispatch)
+            val overflow = ByteArray(128 * 1024)
+            val overflowStamp = rover.admit(overflow.size, 1)
+            intake.offerRover(overflowStamp, roverChunk(overflowStamp, overflow), dispatch)
+            assertEquals(overflow.size.toLong(), intake.droppedRoverBytes())
+            intake.primeRover(generation, dispatch)
+            assertTrue(delivered.isEmpty())
+            release.countDown()
+            decision.get(2, TimeUnit.SECONDS)
+
+            intake.publish(generation)
+            assertTrue(delivered.isEmpty())
+            intake.primeRover(generation, dispatch)
+            assertEquals(listOf(generation to saved), delivered)
+            val live = rover.admit(1, 1)
+            val direct = roverChunk(live, byteArrayOf(7))
+            intake.offerRover(live, direct, dispatch)
+            assertEquals(generation to direct.copy(mockGapBefore = true), delivered.last())
+
+            intake.end(generation)
+            val next = intake.begin("b")
+            intake.decide(next, SegmentDecision.Admit(emptyList(), 0))
+            intake.offerRover(live, direct, dispatch) // Late work from A.
+            intake.primeRover(next, dispatch)
+            assertEquals(2, delivered.size)
+            intake.end(next)
+        } finally {
+            release.countDown()
+            sink.shutdownNow()
+        }
+    }
+
     @Test
     fun admitsAtObservedOffsetButPublishesOnlyAfterDurableDecision() {
         val rover = RoverAdmission()

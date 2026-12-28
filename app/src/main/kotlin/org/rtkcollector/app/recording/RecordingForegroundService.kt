@@ -120,6 +120,8 @@ import org.rtkcollector.core.rtklib.RtklibConfig
 import org.rtkcollector.core.rtklib.RtklibBackendFactory
 import org.rtkcollector.core.rtklib.RtklibEngineSnapshot
 import org.rtkcollector.core.rtklib.RtklibEngineState
+import org.rtkcollector.core.rtklib.RtklibInputChunk
+import org.rtkcollector.core.rtklib.RtklibInputStreamKind
 import org.rtkcollector.core.rtklib.RtklibNativeBridge
 import org.rtkcollector.core.rtklib.RtklibOutputWriters
 import org.rtkcollector.core.rtklib.RtklibPreset
@@ -1510,6 +1512,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             screenSolutionPolicy = intent.solutionSourcePolicyExtra(EXTRA_SOLUTION_SCREEN_POLICY)
             val mockRead = MockAdvisoryRead(mock)
             val advisoryDelegate = buildAdvisoryFanout(
+                    recorder = recorder,
                     sessionWriters = sessionWriters,
                     solutions = solutions,
                     eventSink = eventSink,
@@ -2193,12 +2196,18 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         rtcmExtractor: Rtcm3Extractor,
         generation: Long,
     ) {
-        correctionSolver?.takeIf { it.generation == generation }?.worker?.offerCorrectionBytes(
+        val offered = correctionSolver?.takeIf { it.generation == generation }?.worker?.offerCorrectionBytes(
             bytes = bytes,
             timestampMillis = System.currentTimeMillis(),
             sessionOffsetBytes = recorder.correctionBytesReceived,
         )
         val frames = rtcmExtractor.accept(bytes)
+        if (offered?.accepted == true && frames.any { frame ->
+                val type = frame.messageType ?: return@any false
+                type in 1001..1004 || type in 1009..1012 || (type / 10 in 107..113 && type % 10 in 1..7)
+            }) {
+            recorder.correctionIngress?.primeRover(generation) { owner, sample -> dispatchCorrectionRover(recorder, owner, sample) }
+        }
         if (frames.isNotEmpty()) {
             state = state.copy(
                 correctionInputRtcmAtMillis = android.os.SystemClock.elapsedRealtime(),
@@ -2219,6 +2228,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 state.copy(rtcmFrames = state.rtcmFrames + 1)
             }
         }
+    }
+
+    private fun dispatchCorrectionRover(recorder: SessionRawRecorder, generation: Long, sample: RtklibInputChunk) {
+        if (!running.get() || activeRecorder !== recorder) return
+        correctionSolver?.takeIf { it.generation == generation }?.worker?.offerRoverBytes(
+            sample.bytes, sample.timestampMillis, sample.sessionOffsetBytes, sample.mockGeneration, sample.mockGapBefore,
+        )
     }
 
     private fun retireCorrectionGeneration(generation: Long) {
@@ -4495,7 +4511,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 rtklibAccuracyHv = accuracyPairDisplay(solution?.horizontalAccuracyM, solution?.verticalAccuracyM),
                 rtklibRoverQueueBytes = snapshot.roverQueueBytes,
                 rtklibCorrectionQueueBytes = snapshot.correctionQueueBytes,
-                rtklibDroppedRoverBytes = snapshot.droppedRoverBytes,
+                rtklibDroppedRoverBytes = snapshot.droppedRoverBytes + (activeRecorder?.correctionIngress?.droppedRoverBytes() ?: 0L),
                 rtklibDroppedCorrectionBytes = snapshot.droppedCorrectionBytes,
                 rtklibDecodedRoverEpochs = snapshot.decodedRoverEpochs,
                 rtklibDecodedCorrectionMessages = snapshot.decodedCorrectionMessages,
@@ -5077,6 +5093,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     private fun buildAdvisoryFanout(
+        recorder: SessionRawRecorder,
         sessionWriters: RecordingSessionWriters,
         solutions: LiveSolutionWriters,
         eventSink: CaptureEventSink,
@@ -5115,18 +5132,21 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             },
             consumers = listOf(
                 AdvisoryConsumer("rtklib-rover-input") { bytes ->
+                    if (!running.get() || activeRecorder !== recorder) return@AdvisoryConsumer
                     val admission = mockRead.context.admission
-                    val ingress = activeRecorder?.correctionIngress
-                    val worker = if (ingress == null) receivingRtklib() else {
-                        val scoped = correctionSolver ?: return@AdvisoryConsumer
-                        if (admission == null || admission.correctionGeneration != scoped.generation ||
-                            !ingress.permits(admission)) return@AdvisoryConsumer
-                        scoped.worker
+                    val ingress = recorder.correctionIngress
+                    if (ingress != null) {
+                        if (admission?.correctionGeneration != null && correctionSolverStart != null) {
+                            val sample = RtklibInputChunk(RtklibInputStreamKind.ROVER, bytes, System.currentTimeMillis(),
+                                admission.rxEnd, mockRead.generation, mockRead.context.gapBefore)
+                            ingress.offerRover(admission, sample) { owner, pending -> dispatchCorrectionRover(recorder, owner, pending) }
+                        }
+                        return@AdvisoryConsumer
                     }
-                    worker?.offerRoverBytes(
+                    receivingRtklib()?.offerRoverBytes(
                         bytes = bytes,
                         timestampMillis = System.currentTimeMillis(),
-                        sessionOffsetBytes = mockRead.context.admission?.rxEnd,
+                        sessionOffsetBytes = admission?.rxEnd,
                         mockGeneration = mockRead.generation,
                         mockGapBefore = mockRead.context.gapBefore,
                     )

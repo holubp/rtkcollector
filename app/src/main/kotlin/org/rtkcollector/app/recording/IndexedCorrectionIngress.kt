@@ -1,7 +1,9 @@
 package org.rtkcollector.app.recording
 
+import java.util.concurrent.atomic.AtomicLong
 import org.rtkcollector.core.capture.RoverAdmission
 import org.rtkcollector.core.capture.RxAdmission
+import org.rtkcollector.core.rtklib.RtklibInputChunk
 import org.rtkcollector.core.session.CorrectionInputIntegrity
 import org.rtkcollector.core.session.CorrectionSegmentIndex
 import org.rtkcollector.core.session.FrameRange
@@ -19,6 +21,17 @@ internal class IndexedCorrectionIngress(
     private val observeCorrection: (Int) -> Unit = {},
 ) {
     private data class Dial(val generation: Long, val decided: Boolean = false)
+    private class RoverDispatch(val generation: Long) {
+        val pending = ArrayDeque<RtklibInputChunk>()
+        var bytes = 0
+        var gapBeforeNext = false
+        var ready = false
+    }
+
+    // Not the journal monitor. An advisory callback may park data while a disk write is blocked.
+    private val roverDispatchLock = Any()
+    private var roverDispatch: RoverDispatch? = null
+    private val roverDrops = AtomicLong()
 
     private val correctionHash = StreamFingerprintAccumulator()
     private val indexHash = StreamFingerprintAccumulator()
@@ -61,6 +74,7 @@ internal class IndexedCorrectionIngress(
     fun decide(generation: Long, decision: SegmentDecision, publish: Boolean = true) {
         check(!poisoned && !sealed && dial == Dial(generation)) { "Correction decision no longer owns the connection." }
         val attaches = decision is SegmentDecision.Admit
+        if (attaches) synchronized(roverDispatchLock) { roverDispatch = RoverDispatch(generation) }
         val rx = if (attaches) rover.transition(null, generation) else rover.observedEnd()
         try {
             protect { index?.decide(generation, decision, InputCursor(rx, correctionEnd)) }
@@ -70,7 +84,10 @@ internal class IndexedCorrectionIngress(
                 if (publish) admitted = generation
             }
         } catch (failure: Exception) {
-            if (attaches) rover.transition(generation, null)
+            if (attaches) {
+                synchronized(roverDispatchLock) { roverDispatch = null }
+                rover.transition(generation, null)
+            }
             throw failure
         }
     }
@@ -87,6 +104,7 @@ internal class IndexedCorrectionIngress(
         val abandonedAdmission = attached == generation && admitted != generation
         val detached = if (attached == generation) {
             admitted = null
+            synchronized(roverDispatchLock) { roverDispatch = null }
             attached = null
             rover.transition(generation, null)
         } else rover.observedEnd()
@@ -107,6 +125,37 @@ internal class IndexedCorrectionIngress(
         admission.correctionGeneration?.let { it == admitted } == true
 
     fun acceptedGeneration(): Long? = admitted
+
+    fun droppedRoverBytes(): Long = roverDrops.get()
+
+    fun offerRover(admission: RxAdmission, chunk: RtklibInputChunk, dispatch: (Long, RtklibInputChunk) -> Unit): Unit =
+        synchronized(roverDispatchLock) {
+            val owner = roverDispatch?.takeIf { it.generation == admission.correctionGeneration } ?: return@synchronized
+            if (!owner.ready) {
+                if (owner.gapBeforeNext || owner.pending.size == MAX_PENDING_ROVER_READS ||
+                    chunk.bytes.size > MAX_PENDING_ROVER_BYTES - owner.bytes) {
+                    owner.gapBeforeNext = true
+                    roverDrops.addAndGet(chunk.bytes.size.toLong())
+                } else {
+                    owner.pending.addLast(chunk)
+                    owner.bytes += chunk.bytes.size
+                }
+            } else if (admitted == owner.generation) {
+                val next = if (owner.gapBeforeNext) chunk.copy(mockGapBefore = true) else chunk
+                owner.gapBeforeNext = false
+                dispatch(owner.generation, next)
+            }
+        }
+
+    /** Called after the accepted owner's first correction bytes are queued at the solver. */
+    fun primeRover(generation: Long, dispatch: (Long, RtklibInputChunk) -> Unit) =
+        synchronized(roverDispatchLock) {
+            val owner = roverDispatch?.takeIf { it.generation == generation } ?: return@synchronized
+            if (admitted != generation || owner.ready) return@synchronized
+            while (owner.pending.isNotEmpty()) dispatch(generation, owner.pending.removeFirst())
+            owner.bytes = 0
+            owner.ready = true
+        }
 
     @Synchronized
     fun correctionOffset(): Long = correctionEnd
@@ -131,5 +180,10 @@ internal class IndexedCorrectionIngress(
     } catch (failure: Exception) {
         poisoned = true
         throw failure
+    }
+
+    private companion object {
+        const val MAX_PENDING_ROVER_READS = 64
+        const val MAX_PENDING_ROVER_BYTES = 128 * 1024
     }
 }

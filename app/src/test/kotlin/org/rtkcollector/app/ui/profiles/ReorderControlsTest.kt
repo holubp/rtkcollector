@@ -37,7 +37,7 @@ class ReorderControlsTest {
                 reorder = ProfileReorderBinding(labels.keys.toList(), { draft }, { _, ids -> saved = ids; true }))
         }
         compose.onNodeWithContentDescription("Reorder").performClick()
-        compose.onNodeWithText("A-Z").performClick()
+        compose.onNodeWithContentDescription("Sort A-Z").performClick()
         compose.onNodeWithText("Save").performClick()
         compose.runOnIdle {
             assertEquals(listOf("a", "z"), saved)

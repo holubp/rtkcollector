@@ -59,11 +59,11 @@ class ProfileStores(context: Context) {
         runCatching { readDisplayOrders() }.getOrDefault(emptyMap())
     }
 
-    private fun readDisplayOrders(): Map<DisplayFamily, List<String>> =
-        JSONObject(orderPersistence.allValues()[DISPLAY_ORDERS_KEY] ?: "{}").readDisplayOrders()
+    private fun readDisplayOrders(values: Map<String, String> = orderPersistence.allValues()): Map<DisplayFamily, List<String>> =
+        JSONObject(values[DISPLAY_ORDERS_KEY] ?: "{}").readDisplayOrders()
 
-    private fun readDisplayOrderRevisions(): Map<DisplayFamily, Long> =
-        JSONObject(orderPersistence.allValues()[DISPLAY_ORDER_REVISIONS_KEY] ?: "{}").let { values ->
+    private fun readDisplayOrderRevisions(snapshot: Map<String, String> = orderPersistence.allValues()): Map<DisplayFamily, Long> =
+        JSONObject(snapshot[DISPLAY_ORDER_REVISIONS_KEY] ?: "{}").let { values ->
             values.keys().asSequence().associate { key ->
                 DisplayFamily.valueOf(key) to values.getLong(key).also { require(it >= 0) }
             }
@@ -75,22 +75,38 @@ class ProfileStores(context: Context) {
         currentOrderDraft(storedProfileGraphSnapshot(), family, scope, saved.first, saved.second)
     }
 
-    internal fun saveDisplayOrder(draft: OrderDraft, ids: List<String>): Boolean = withRecoveredConfiguration {
-        val saved = runCatching { readDisplayOrders() to readDisplayOrderRevisions() }.getOrNull()
-            ?: return@withRecoveredConfiguration false
-        val graph = storedProfileGraphSnapshot()
-        val current = currentOrderDraft(graph, draft.family, draft.scope, saved.first, saved.second)
-        if (draft != current) return@withRecoveredConfiguration false
-        val merged = runCatching { current.merge(ids) }.getOrNull() ?: return@withRecoveredConfiguration false
-        if (current.full == merged) return@withRecoveredConfiguration true
-        val order = saved.first + (draft.family to merged)
-        val revisions = saved.second + (draft.family to Math.addExact(draft.revision, 1L))
-        // Keep order-specific write failures inside this transaction: no graph recovery, no transient-choice reset.
-        runCatching {
-            orderPersistence.commit(mapOf(
-                DISPLAY_ORDERS_KEY to StoredPreferenceValue.StringValue(order.displayOrdersJson().toString()),
-                DISPLAY_ORDER_REVISIONS_KEY to StoredPreferenceValue.StringValue(displayOrderRevisionsJson(revisions)),
-            ))
+    internal fun saveDisplayOrder(draft: OrderDraft, ids: List<String>): Boolean {
+        var noChange = false
+        val (original, updates) = withRecoveredConfiguration {
+            runCatching {
+                val old = orderPersistence.allValues()
+                val saved = readDisplayOrders(old)
+                val revisions = readDisplayOrderRevisions(old)
+                val current = currentOrderDraft(storedProfileGraphSnapshot(), draft.family, draft.scope, saved, revisions)
+                if (draft != current) return@withRecoveredConfiguration null
+                val merged = current.merge(ids)
+                if (current.full == merged) {
+                    noChange = true
+                    return@withRecoveredConfiguration null
+                }
+                val order = saved + (draft.family to merged)
+                val updatedRevisions = revisions + (draft.family to Math.addExact(draft.revision, 1L))
+                old to mapOf(
+                    DISPLAY_ORDERS_KEY to StoredPreferenceValue.StringValue(order.displayOrdersJson().toString()),
+                    DISPLAY_ORDER_REVISIONS_KEY to StoredPreferenceValue.StringValue(displayOrderRevisionsJson(updatedRevisions)),
+                )
+            }.getOrNull()
+        } ?: return noChange
+        return runCatching {
+            orderPersistence.prepare(updates)?.use { staged ->
+                if (staged.previous != original) return@use false
+                withRecoveredConfiguration {
+                    val latest = orderPersistence.allValues()
+                    if (latest != original || currentOrderDraft(storedProfileGraphSnapshot(), draft.family, draft.scope,
+                            readDisplayOrders(latest), readDisplayOrderRevisions(latest)) != draft) return@withRecoveredConfiguration false
+                    runCatching { staged.publish() }.isSuccess
+                }
+            } ?: false
         }.getOrDefault(false)
     }
 

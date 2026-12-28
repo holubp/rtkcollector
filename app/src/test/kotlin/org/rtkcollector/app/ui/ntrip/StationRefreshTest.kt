@@ -32,6 +32,36 @@ import org.rtkcollector.core.correction.NtripTransportMode
 
 class StationRefreshTest {
     @Test
+    fun `cache sync does not hold owner authorization and a rotated revision is not published`(@TempDir directory: Path) {
+        val old = CasterRevision("A", 0)
+        val new = CasterRevision("A", 1)
+        var current = old
+        val ownerLock = Any()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val store = StationCache(directory, sync = { stream ->
+            entered.countDown()
+            check(release.await(5, TimeUnit.SECONDS)) { "test did not release cache sync" }
+            stream.fd.sync()
+        }) { requested, action -> synchronized(ownerLock) { requested == current && action() } }
+        val publication = FutureTask {
+            store.replaceIfCurrent(old, NtripSourcetableParser.stations(row("old")), 100)
+        }
+        val rotate = FutureTask { synchronized(ownerLock) { current = new } }
+        Thread(publication, "fake-cache-sync").apply { isDaemon = true; start() }
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            Thread(rotate, "fake-caster-update").apply { isDaemon = true; start() }
+            rotate.get(2, TimeUnit.SECONDS)
+        } finally {
+            release.countDown()
+        }
+        assertFalse(publication.get(5, TimeUnit.SECONDS))
+        assertNull(store.read(new))
+        assertEquals(0L, java.nio.file.Files.list(directory).use { it.count() })
+    }
+
+    @Test
     fun `cached rows arrive first and truncation does not erase the last good table`(@TempDir directory: Path) {
         val a = CasterRevision("A", 0)
         val b = CasterRevision("B", 0)

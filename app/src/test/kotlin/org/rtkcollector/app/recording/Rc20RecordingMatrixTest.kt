@@ -491,8 +491,15 @@ class Rc20RecordingMatrixTest {
                         Handover.ACCEPT_RETURN -> {
                             val priorChoice = store.activeSelections(liveSet)
                             val attempts = AtomicInteger()
+                            val stagedOrder = CountDownLatch(1)
+                            val releaseOrder = CountDownLatch(1)
                             ReflectionHelpers.setField(store, "orderPersistence", DisplayOrderPersistence(
                                 service.filesDir.resolve("display-orders.json").toPath(), legacyOrder = { null },
+                                sync = { stream ->
+                                    stagedOrder.countDown()
+                                    check(releaseOrder.await(10, TimeUnit.SECONDS)) { "test did not release display order sync" }
+                                    stream.fd.sync()
+                                },
                                 replace = { _, _ ->
                                     attempts.incrementAndGet()
                                     throw java.io.IOException("Test order replacement is blocked.")
@@ -500,15 +507,23 @@ class Rc20RecordingMatrixTest {
                             ))
                             val order = checkNotNull(store.displayOrderDraft(DisplayFamily.NTRIP_MOUNTPOINT, OrderViewScope.FULL))
                             assertTrue(order.movable.size >= 2)
-                            assertFalse(store.saveDisplayOrder(order, order.movable.reversed()))
+                            val save = java.util.concurrent.FutureTask { store.saveDisplayOrder(order, order.movable.reversed()) }
+                            Thread(save, "pending-order-sync").apply { isDaemon = true; start() }
+                            try {
+                                assertTrue(stagedOrder.await(5, TimeUnit.SECONDS))
+                                assertEquals(priorChoice, store.activeSelections(liveSet))
+                                assertEquals(request.selectionRevision, store.selectionRevision(liveSet.id))
+                                assertNull(RecordingSetupBridge.result(request.requestId))
+                                releaseRejected.countDown()
+                                await { RecordingSetupBridge.result(request.requestId)?.correctionGeneration == 2L &&
+                                    io.serialTx.size() == fresh.size * 2 }
+                                assertFalse(save.isDone)
+                            } finally {
+                                releaseOrder.countDown()
+                            }
+                            assertFalse(save.get(5, TimeUnit.SECONDS))
                             assertEquals(1, attempts.get())
                             assertTrue(store.displayOrders().isEmpty())
-                            assertEquals(priorChoice, store.activeSelections(liveSet))
-                            assertEquals(request.selectionRevision, store.selectionRevision(liveSet.id))
-                            assertNull(RecordingSetupBridge.result(request.requestId))
-                            releaseRejected.countDown()
-                            await { RecordingSetupBridge.result(request.requestId)?.correctionGeneration == 2L &&
-                                io.serialTx.size() == fresh.size * 2 }
                             assertEquals(1L, RecordingSetupBridge.current()?.revision)
                             receiveOnUsb(0x33)
                             // The published receipt can precede release of the handover coordinator.

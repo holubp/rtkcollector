@@ -617,7 +617,13 @@ fun RtkCollectorApp(
     fun profileReorder(family: DisplayFamily, scope: OrderViewScope = OrderViewScope.FULL): ProfileReorderBinding =
         ProfileReorderBinding(displayOrders[family].orEmpty(),
             open = { profileStore.displayOrderDraft(family, scope) },
-            save = { draft, ids -> profileStore.saveDisplayOrder(draft, ids).also { if (it) presentationRevision++ } },
+            save = { draft, ids ->
+                withContext(Dispatchers.IO) {
+                    runCatching { profileStore.saveDisplayOrder(draft, ids) }.getOrDefault(false)
+                }.also {
+                    if (it) presentationRevision++
+                }
+            },
         )
     var consoleInput by rememberSaveable { mutableStateOf("") }
     var baseCoordinateEditorId by rememberSaveable { mutableStateOf<String?>(null) }

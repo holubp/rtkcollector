@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,13 +52,14 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.rtkcollector.app.profile.OrderDraft
 import org.rtkcollector.app.profile.reconcileDisplayOrder
 
 internal class ProfileReorderBinding(
     val order: List<String>,
     val open: () -> OrderDraft?,
-    val save: (OrderDraft, List<String>) -> Boolean,
+    val save: suspend (OrderDraft, List<String>) -> Boolean,
 )
 
 internal fun List<ProfileListRow>.inPresentationOrder(order: List<String>): List<ProfileListRow> {
@@ -102,17 +104,20 @@ internal fun List<String>.moveWithinOrder(id: String, to: Int): List<String> {
 internal fun ReorderControls(
     draft: OrderDraft,
     rows: List<ProfileListRow>,
-    onSave: (List<String>) -> Boolean,
+    onSave: suspend (List<String>) -> Boolean,
     onReload: () -> Unit,
     onCancel: () -> Unit,
 ) {
     var ids by remember(draft) { mutableStateOf(draft.movable) }
     var failed by remember(draft) { mutableStateOf(false) }
+    var saving by remember(draft) { mutableStateOf(false) }
+    val saveScope = rememberCoroutineScope()
     val list = rememberLazyListState()
     var dragged by remember(draft) { mutableStateOf<String?>(null) }
     var dragY by remember(draft) { mutableFloatStateOf(0f) }
     val edge = with(LocalDensity.current) { 40.dp.toPx() }
     fun move(id: String, direction: Int): Boolean {
+        if (saving) return false
         val next = ids.moveWithinOrder(id, ids.indexOf(id) + direction)
         if (next == ids) return false
         ids = next
@@ -134,15 +139,15 @@ internal fun ReorderControls(
         }
     }
     AlertDialog(
-        onDismissRequest = onCancel,
+        onDismissRequest = { if (!saving) onCancel() },
         title = { Text("Reorder") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { ids = draft.sortedIds(false) }) { Text("A-Z") }
-                    TextButton(onClick = { ids = draft.sortedIds(true) }) { Text("Z-A") }
+                    SortOrderButton(descending = false, enabled = !saving) { ids = draft.sortedIds(false, ids) }
+                    SortOrderButton(descending = true, enabled = !saving) { ids = draft.sortedIds(true, ids) }
                 }
-                if (failed) {
+                if (failed && !saving) {
                     Text("Order could not be saved. Retry or reload the list.", color = MaterialTheme.colorScheme.error)
                     TextButton(onClick = { failed = false; onReload() }) { Text("Reload") }
                 }
@@ -166,7 +171,7 @@ internal fun ReorderControls(
                                     ).joinToString(" / ")
                                     if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.labelSmall)
                                 }
-                                if (row.id in ids) DragHandle(
+                                if (row.id in ids && !saving) DragHandle(
                                     name = row.name,
                                     onMove = { move(row.id, it) },
                                     onStart = {
@@ -186,10 +191,48 @@ internal fun ReorderControls(
             }
         },
         confirmButton = {
-            Button(enabled = dragged == null, onClick = { failed = !onSave(ids) }) { Text("Save") }
+            Button(enabled = dragged == null && !saving, onClick = {
+                val selection = ids
+                saving = true
+                saveScope.launch {
+                    try { failed = !onSave(selection) } finally { saving = false }
+                }
+            }) { Text("Save") }
         },
-        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
+        dismissButton = { TextButton(enabled = !saving, onClick = onCancel) { Text("Cancel") } },
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SortOrderButton(descending: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val label = if (descending) "Sort Z-A" else "Sort A-Z"
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text(label) } },
+        state = rememberTooltipState(),
+    ) {
+        IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.semantics { contentDescription = label }) {
+            val color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else .38f)
+            Canvas(Modifier.size(20.dp)) {
+                val w = size.width
+                val h = size.height
+                val stroke = 1.6.dp.toPx()
+                listOf(.25f, .45f, .65f).let { sizes ->
+                    (if (descending) sizes.reversed() else sizes).forEachIndexed { index, length ->
+                        val y = h * (.24f + .25f * index)
+                        drawLine(color, Offset(w * .08f, y), Offset(w * (.08f + length), y), stroke)
+                    }
+                }
+                val start = if (descending) .79f else .21f
+                val end = 1f - start
+                val corner = if (descending) end + .16f else end - .16f
+                drawLine(color, Offset(w * .82f, h * start), Offset(w * .82f, h * end), stroke)
+                drawLine(color, Offset(w * .68f, h * corner), Offset(w * .82f, h * end), stroke)
+                drawLine(color, Offset(w * .96f, h * corner), Offset(w * .82f, h * end), stroke)
+            }
+        }
+    }
 }
 
 @Composable

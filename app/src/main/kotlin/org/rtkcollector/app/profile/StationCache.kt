@@ -19,15 +19,13 @@ internal data class CachedStations(val key: CasterRevision, val rows: List<Stati
 
 internal class StationCache(
     private val directory: Path,
+    private val sync: (FileOutputStream) -> Unit = { it.fd.sync() },
     private val ifCurrent: (CasterRevision, () -> Boolean) -> Boolean,
 ) {
     fun read(key: CasterRevision): CachedStations? {
-        var result: CachedStations? = null
-        val matched = ifCurrent(key) {
-            result = runCatching { readBounded(key) }.getOrNull()
-            true
-        }
-        return result.takeIf { matched }
+        if (!ifCurrent(key) { true }) return null
+        val result = runCatching { readBounded(key) }.getOrNull() ?: return null
+        return result.takeIf { ifCurrent(key) { true } }
     }
 
     fun replaceIfCurrent(
@@ -41,24 +39,26 @@ internal class StationCache(
             .put("stations", JSONArray(rows.map { row -> row.toCacheJson(key.casterId) }))
         val bytes = json.toString().toByteArray(Charsets.UTF_8)
         if (bytes.size > MAX_BYTES) return false
-        return ifCurrent(key) {
-            runCatching {
-                Files.createDirectories(directory)
-                val destination = fileFor(key)
-                val temp = Files.createTempFile(directory, ".stations-", ".tmp")
-                try {
-                    FileOutputStream(temp.toFile()).use { stream ->
-                        stream.write(bytes)
-                        stream.fd.sync()
-                    }
-                    if (!allowed()) return@runCatching false
-                    Files.move(temp, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-                } finally {
-                    runCatching { Files.deleteIfExists(temp) }
+        if (!allowed() || !ifCurrent(key) { true }) return false
+        return runCatching {
+            Files.createDirectories(directory)
+            val destination = fileFor(key)
+            val temp = Files.createTempFile(directory, ".stations-", ".tmp")
+            try {
+                FileOutputStream(temp.toFile()).use { stream ->
+                    stream.write(bytes)
+                    sync(stream)
                 }
-                true
-            }.getOrDefault(false)
-        }
+                ifCurrent(key) {
+                    if (!allowed()) false else {
+                        Files.move(temp, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                        true
+                    }
+                }
+            } finally {
+                runCatching { Files.deleteIfExists(temp) }
+            }
+        }.getOrDefault(false)
     }
 
     private fun readBounded(key: CasterRevision): CachedStations? {

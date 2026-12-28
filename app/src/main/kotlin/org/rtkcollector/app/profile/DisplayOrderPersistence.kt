@@ -12,10 +12,20 @@ internal const val DISPLAY_ORDER_REVISIONS_KEY = "displayOrderRevisions"
 internal class DisplayOrderPersistence(
     private val file: Path,
     private val legacyOrder: () -> String?,
+    private val sync: (FileOutputStream) -> Unit = { it.fd.sync() },
     private val replace: (Path, Path) -> Unit = { from, to ->
         Files.move(from, to, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
     },
 ) {
+    class Prepared internal constructor(
+        val previous: Map<String, String>,
+        private val publishFile: () -> Unit,
+        private val cleanup: () -> Unit,
+    ) : AutoCloseable {
+        fun publish() = publishFile()
+        override fun close() = cleanup()
+    }
+
     fun allValues(): Map<String, String> {
         if (Files.notExists(file)) return legacyOrder()?.let { mapOf(DISPLAY_ORDERS_KEY to it) }.orEmpty()
         require(Files.size(file) <= MAX_BYTES) { "Oversized display order file." }
@@ -26,7 +36,8 @@ internal class DisplayOrderPersistence(
         }
     }
 
-    fun commit(changes: Map<String, StoredPreferenceValue?>): Boolean {
+    /** Stage and sync storage before taking the configuration publication lock. */
+    fun prepare(changes: Map<String, StoredPreferenceValue?>): Prepared? {
         require(changes.keys.all(displayOrderKeys::contains))
         val previous = allValues()
         val updated = previous.toMutableMap()
@@ -37,25 +48,28 @@ internal class DisplayOrderPersistence(
                 else -> error("Display order values must be strings.")
             }
         }
-        if (updated == previous) return true
+        if (updated == previous) return Prepared(previous, {}, {})
         val encoded = JSONObject(updated).toString().toByteArray(Charsets.UTF_8)
-        if (encoded.size > MAX_BYTES) return false
+        if (encoded.size > MAX_BYTES) return null
         return try {
             val temporary = Files.createTempFile(file.parent, ".display-order-", ".tmp")
             try {
                 FileOutputStream(temporary.toFile()).use { stream ->
                     stream.write(encoded)
-                    stream.fd.sync()
+                    sync(stream)
                 }
-                replace(temporary, file)
-                true
-            } finally {
+                Prepared(previous, { replace(temporary, file) }, { runCatching { Files.deleteIfExists(temporary) }; Unit })
+            } catch (failure: Exception) {
                 runCatching { Files.deleteIfExists(temporary) }
+                throw failure
             }
         } catch (_: Exception) {
-            false
+            null
         }
     }
+
+    fun commit(changes: Map<String, StoredPreferenceValue?>): Boolean =
+        prepare(changes)?.use { prepared -> runCatching { prepared.publish() }.isSuccess } ?: false
 
     private companion object {
         const val MAX_BYTES = 8 * 1024 * 1024L

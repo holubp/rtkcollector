@@ -138,6 +138,8 @@ class DisplayOrderTest {
             "uploads", 0)
         assertEquals(listOf("a", "b1", "b2"), draft.sortedIds(false))
         assertEquals(listOf("b1", "b2", "a"), draft.sortedIds(true))
+        assertEquals(listOf("b2", "b1", "a"), draft.sortedIds(true, listOf("b2", "a", "b1")))
+        assertEquals(listOf("a", "b2", "b1"), draft.sortedIds(false, listOf("b2", "a", "b1")))
         assertEquals(listOf("off", "b2", "a", "b1"), draft.merge(listOf("b2", "a", "b1")))
     }
 }

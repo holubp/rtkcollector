@@ -108,9 +108,10 @@ internal data class OrderDraft(
         require(revision >= 0)
     }
 
-    fun sortedIds(descending: Boolean): List<String> {
+    fun sortedIds(descending: Boolean, current: List<String> = movable): List<String> {
+        require(current.size == movable.size && current.toSet() == movableSet)
         val byName = compareBy<String> { labels.getValue(it).lowercase(Locale.ROOT) }
-        return movable.sortedWith(if (descending) byName.reversed() else byName)
+        return current.sortedWith(if (descending) byName.reversed() else byName)
     }
 
     fun merge(ids: List<String>): List<String> {

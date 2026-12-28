@@ -1,6 +1,6 @@
 # Superpowers Plan Status
 
-Last reviewed: 2026-12-27
+Last reviewed: 2026-12-28
 
 ## RC20 integration (2026-12-27)
 
@@ -17,7 +17,11 @@ passed at `5b05d25`. The owner authorized drafting the
 [RC20 proposal](../specification/conflict-review.md#rc20-contract-proposal)
 on `codex/rc20-contract-review`. The owner separately approved the
 [34 exact requirement digests](../specification/source-ledger.md#rc20-requirement-digests)
-at `f4f733a` (`2026-12-27-rc20-contracts`).
+at `f4f733a` (`2026-12-27-rc20-contracts`). The owner authorized execution
+through verification on dedicated development branches, including the scope
+of necessary capability-map changes in advance. The final exact map still
+needs to be bound to that decision; it has not been personally inspected by
+the owner. No integration merge, tag or release is authorized.
 See [T1 change impact](../specification/traceability.md#rc20-change-impact).
 Capability-map approval, implementation, the final independent Astra xhigh safety
 review, GitHub Actions, native visual comparisons and hardware runs remain
@@ -29,12 +33,28 @@ and compact header changes are present. The live handover and ranking
 checkpoints passed the hosted Kotlin and native jobs at
 [`0a7ed0b`](https://github.com/holubp/rtkcollector/actions/runs/52185505394)
 and [`20a6f66`](https://github.com/holubp/rtkcollector/actions/runs/52185992747).
-The pinned browser-reference lane passed at
-[`eedaf2d`](https://github.com/holubp/rtkcollector/actions/runs/52187647548);
-it is not a native visual comparison. Follow-up fixes and the service
-loopback/USB integration test are under hosted validation. This is not
-qualification of the integrated candidate. No hardware run or final safety
-review is claimed.
+The [`ee43924` development run](https://github.com/holubp/rtkcollector/actions/runs/52191368224)
+passed 1,470 app tests per build variant, with none skipped or failed. It
+includes the real-socket rejected switch/restoration case, queued Mock GPS
+withdrawal on solver retirement, and canonical caster binding. Its 37 native
+tests include independent bidirectional RTKLIB solutions using separately
+converted RTCM bases with a known 4 m ECEF displacement. This validates the
+numeric native fixture, not every Android replay and interruption path.
+That run also passed debug APK packaging and both release-variant jobs;
+it did not pass the full specification assurance gate.
+
+The [`b92ffb7` development run](https://github.com/holubp/rtkcollector/actions/runs/52191644340)
+passed its Kotlin and native jobs, the pinned browser reference and the
+paired switching-row comparison at 360 and 412 dp in both themes. The
+comparison checks the number, order, height and horizontal bounds of visible
+rows and rejects a deliberately perturbed fixture. Its 32 native Home captures
+cover 320/360/412/760/840 dp. Typography, additional screenshot baselines,
+physical P30 Pro and full field acceptance remain separate from these checks.
+
+Subsequent owner/queue/epoch changes and expanded loopback tests are under
+hosted validation. The named runs are checkpoints, not qualification of the
+integrated tip. Do not copy their evidence to another commit or mark the
+hardware gate or independent Astra xhigh audit passed.
 
 ## Manual NTRIP switching (RC20)
 

@@ -309,6 +309,8 @@ import org.rtkcollector.receiver.unicore.Um980NmeaExportOptions
 import org.rtkcollector.receiver.unicore.Um980RuntimeCommandValidator
 import org.rtkcollector.core.correction.NtripTlsVerification
 import org.rtkcollector.core.correction.NtripTransportMode
+import org.rtkcollector.core.correction.SourcetableException
+import org.rtkcollector.core.correction.SourcetableFailureKind
 import org.rtkcollector.core.rtklib.RtklibNativeBridge
 import org.rtkcollector.core.rtklib.RtklibFileFormat
 import org.rtkcollector.core.rtklib.RtklibPostprocessMode
@@ -3688,6 +3690,7 @@ fun RtkCollectorApp(
                                                     targetId = target.id,
                                                     values = values,
                                                     profileStore = profileStore,
+                                                    diagnostics = runtimeDiagnostics,
                                                     onSuccess = { count ->
                                                         refreshProfileUi()
                                                         Toast.makeText(context, "Fetched $count mountpoints.", Toast.LENGTH_LONG).show()
@@ -3710,6 +3713,7 @@ fun RtkCollectorApp(
                                                     context = context,
                                                     casterProfileId = values["casterProfileId"].orEmpty(),
                                                     profileStore = profileStore,
+                                                    diagnostics = runtimeDiagnostics,
                                                     onSuccess = { count ->
                                                         refreshProfileUi()
                                                         Toast.makeText(context, "Fetched $count mountpoints.", Toast.LENGTH_LONG).show()
@@ -4543,6 +4547,7 @@ private fun refreshNtripCasterMountpoints(
     targetId: String,
     values: Map<String, String>,
     profileStore: ProfileStores,
+    diagnostics: RuntimeDiagnostics,
     onSuccess: (Int) -> Unit,
     onFailure: (String) -> Unit,
 ) {
@@ -4586,22 +4591,34 @@ private fun refreshNtripCasterMountpoints(
             runCatching {
                 val snapshot = profileStore.requireCasterDial(revision, entered)
                 require(snapshot.endpoint == policy) { "Save the changed caster before refreshing its mountpoints." }
-                snapshot.client({ profileStore.ifCurrentCaster(revision) { true } == true }).fetch()
-            }.onSuccess { result ->
-                runOnMain(context) {
-                    runCatching {
-                        if (entered == null) {
-                            require(profileStore.saveLegacySourcetableNames(revision, result.mountpoints)) {
-                                "Caster changed during refresh. Try again."
-                            }
-                        }
-                    }.onSuccess { onSuccess(result.mountpoints.size) }
-                        .onFailure { onFailure("Could not save this caster's mountpoints. Refresh again.") }
+                val result = snapshot.client({ profileStore.ifCurrentCaster(revision) { true } == true }).fetch()
+                if (entered == null) {
+                    if (!profileStore.stationCache().replaceIfCurrent(revision, result.stations, System.currentTimeMillis())) {
+                        val kind = if (profileStore.ifCurrentCaster(revision) { true } == true)
+                            SourcetableFailureKind.OTHER else SourcetableFailureKind.STALE_OWNER
+                        throw SourcetableException(kind, org.rtkcollector.core.correction.SourcetableFailureStage.READ)
+                    }
+                    // Legacy pickers still display these names until they move to the structured cache.
+                    profileStore.saveLegacySourcetableNames(revision, result.mountpoints)
                 }
+                if (profileStore.ifCurrentCaster(revision) { true } != true) {
+                    throw org.rtkcollector.app.profile.CasterDialUnavailable(SourcetableFailureKind.STALE_OWNER.userMessage)
+                }
+                result.mountpoints.size
+            }.onSuccess { count ->
+                runOnMain(context) { onSuccess(count) }
             }.onFailure { error ->
-                runOnMain(context) {
-                    onFailure(error.message ?: error.javaClass.simpleName)
+                val (category, stage, message) = when (error) {
+                    is SourcetableException -> Triple(error.kind.name, error.stage.name, error.kind.userMessage)
+                    is org.rtkcollector.app.profile.CasterDialUnavailable ->
+                        Triple("OWNER", "PREFLIGHT", error.userMessage)
+                    else -> Triple("OTHER", "REFRESH", SourcetableFailureKind.OTHER.userMessage)
                 }
+                runCatching { diagnostics.record(RuntimeDiagnosticRecord(
+                    System.currentTimeMillis(), DiagnosticCategory.NTRIP, "WARN", "Sourcetable refresh failed.",
+                    attributes = mapOf("category" to category, "stage" to stage),
+                ), minimumLevel = DiagnosticLevel.VERBOSE) }
+                runOnMain(context) { onFailure(message) }
             }
         },
         "rtkcollector-ntrip-caster-refresh",
@@ -4612,6 +4629,7 @@ private fun refreshNtripCasterMountpointsForProfileId(
     context: Context,
     casterProfileId: String,
     profileStore: ProfileStores,
+    diagnostics: RuntimeDiagnostics,
     onSuccess: (Int) -> Unit,
     onFailure: (String) -> Unit,
 ) {
@@ -4633,6 +4651,7 @@ private fun refreshNtripCasterMountpointsForProfileId(
             "requiresTlsVerificationChoice" to profile.requiresTlsVerificationChoice.toString(),
         ),
         profileStore = profileStore,
+        diagnostics = diagnostics,
         onSuccess = onSuccess,
         onFailure = onFailure,
     )

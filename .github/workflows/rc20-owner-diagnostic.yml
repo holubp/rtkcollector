@@ -1,0 +1,39 @@
+name: RC20 focused diagnostics (not qualification)
+
+on:
+  push:
+    branches: [diagnostic/rc20-owners]
+
+permissions:
+  contents: read
+
+jobs:
+  focus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - area: profile-ownership-and-discovery
+            filters: --tests '*ActiveSelectionsStoreTest' --tests '*BuiltInSettingsSetTest' --tests '*NtripCredentialEditTest' --tests '*DiscoveryPositionTest' --tests '*NtripSwitchingRenderTest.previousFineGrantDoesNotReadOrRequestGpsBeforePreciseRetry'
+          - area: handoff-driver
+            filters: --tests '*FixedBaseHandoffRecreationTest' --tests '*ConfirmedFixedBaseHandoffTest'
+    name: ${{ matrix.area }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run focused Android tests
+        run: sh gradlew :app:testGooglePlayDebugUnitTest ${{ matrix.filters }} --no-parallel --info
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rc20-${{ matrix.area }}-diagnostic-results
+          path: app/build/test-results/testGooglePlayDebugUnitTest/*.xml
+          if-no-files-found: warn

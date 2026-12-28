@@ -11,7 +11,7 @@ import org.rtkcollector.core.session.SessionWriterIssueSeverity
 import org.rtkcollector.core.session.SessionWriterOpenException
 import org.rtkcollector.core.session.SessionWriterCleanupException
 import org.rtkcollector.core.session.SessionWriters
-import java.io.BufferedOutputStream
+import org.rtkcollector.core.session.SessionBufferedOutput
 import java.io.Closeable
 import java.io.IOException
 import java.io.OutputStream
@@ -517,7 +517,7 @@ internal class SafRecordingSessionWriters(
                 // Never retain an accepted RX tail or re-send a partial write on close.
                 val unbuffered = artifact == SessionArtifactFile.RECEIVER_RX_RAW ||
                     artifact == SessionArtifactFile.TX_TO_RECEIVER_RAW && SessionArtifactFile.RECEIVER_RX_RAW !in filePlan
-                val stream = if (unbuffered) output else BufferedOutputStream(output)
+                val stream = if (unbuffered) output else SessionBufferedOutput(output)
                 openedStreams += OpenedSafStream(artifact, stream)
                 return stream
             }

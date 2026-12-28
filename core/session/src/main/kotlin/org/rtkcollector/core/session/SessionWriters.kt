@@ -1,6 +1,5 @@
 package org.rtkcollector.core.session
 
-import java.io.BufferedOutputStream
 import java.io.Closeable
 import java.io.IOException
 import java.io.OutputStream
@@ -455,7 +454,7 @@ private fun Path.appendStream(unbufferedTx: Boolean): OutputStream {
     val name = fileName.toString()
     return if (name == SessionArtifactFile.RECEIVER_RX_RAW.fileName ||
         unbufferedTx && name == SessionArtifactFile.TX_TO_RECEIVER_RAW.fileName) stream
-        else BufferedOutputStream(stream)
+        else SessionBufferedOutput(stream)
 }
 
 private fun OutputStream?.writeBestEffort(bytes: ByteArray) {

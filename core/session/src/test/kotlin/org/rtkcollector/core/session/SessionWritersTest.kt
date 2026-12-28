@@ -14,6 +14,38 @@ import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 
 class SessionWritersTest {
+    @Test fun `closing a failed sidecar does not write an uncertain prefix twice`() {
+        for (failDuringClose in listOf(false, true)) {
+            val saved = java.io.ByteArrayOutputStream()
+            var writes = 0
+            var closes = 0
+            val sink = object : OutputStream() {
+                override fun write(value: Int) = error("Expected buffered block write")
+                override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                    if (++writes == 1) {
+                        saved.write(bytes, offset, 2)
+                        throw IOException("Injected partial write")
+                    }
+                    saved.write(bytes, offset, length)
+                }
+                override fun close() { closes++ }
+            }
+            val stream = SessionBufferedOutput(sink)
+            stream.write(byteArrayOf(1, 2, 3, 4))
+            if (failDuringClose) {
+                assertThrows(IOException::class.java, stream::close)
+            } else {
+                assertThrows(IOException::class.java, stream::flush)
+                assertThrows(IOException::class.java) { stream.write(5) }
+                stream.close()
+            }
+            stream.close()
+            assertEquals(1, writes)
+            assertEquals(1, closes)
+            assertArrayEquals(byteArrayOf(1, 2), saved.toByteArray())
+        }
+    }
+
     @Test fun `receiver and correction quality producers cannot splice records`() {
         val start = java.util.concurrent.CountDownLatch(1)
         val records = (1..4).map { source -> (1..2000).map { """{"source":$source,"row":$it}""" } }

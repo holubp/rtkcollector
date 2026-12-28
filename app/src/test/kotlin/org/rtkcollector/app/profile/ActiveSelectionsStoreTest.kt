@@ -13,6 +13,71 @@ import org.robolectric.RuntimeEnvironment
 @RunWith(RobolectricTestRunner::class)
 class ActiveSelectionsStoreTest {
     @Test
+    fun fullRefreshPreservesSameIdIntent() {
+        val prefs = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
+        assertTrue(prefs.edit().clear().commit())
+        val store = ProfileStores(context)
+        val defaults = store.settingsSets()
+        val m8t = M8tDefaults.sets()
+        assertEquals(5, m8t.size)
+        val base = defaults.single { it.id == M8tDefaults.RAW_RTKLIB_ID }
+        val caster = NtripCasterProfile("refresh-caster", "Refresh caster", host = "example.invalid")
+        val mount = NtripMountpointProfile("refresh-base", "Refresh base", caster.id, "BASE")
+        store.saveNtripCasterProfiles(store.ntripCasterProfiles() + caster)
+        store.saveNtripMountpointProfiles(store.ntripMountpointProfiles() + mount)
+        val usbProfiles = store.usbBaudProfiles()
+        val usb = usbProfiles.single { it.id == base.usbBaudProfileRef?.id }
+            .copy(id = "refresh-usb", name = "Refresh USB", isProtected = false)
+        store.saveUsbBaudProfiles(usbProfiles + usb)
+        val legacy = base.copy(
+            workflowId = "plain-rover",
+            workflowApplicationPolicy = WorkflowApplicationPolicy.LET_USER_SELECT,
+            optionPolicies = base.optionPolicies
+                .withPolicy(ActiveSetupOptionKey.WORKFLOW, SettingsSetOptionPolicy.CHOOSE_ONCE_REMEMBER),
+        )
+        val partial = legacy.copy(
+            workflowId = "rover-rtklib",
+            workflowApplicationPolicy = WorkflowApplicationPolicy.SET_SPECIFIC,
+        )
+        val customized = base.copy(
+            usbBaudProfileRef = ProfileReference(usb.id, usb.name),
+            ntripMountpointProfileRef = ProfileReference(mount.id, mount.name),
+            optionPolicies = base.optionPolicies
+                .withPolicy(ActiveSetupOptionKey.USB_BAUD, SettingsSetOptionPolicy.LOCKED)
+                .withPolicy(ActiveSetupOptionKey.NTRIP_MOUNTPOINT, SettingsSetOptionPolicy.ASK_EVERY_TIME),
+        ).withWorkflowActivationMode(WorkflowActivationMode.LET_USER_SELECT_EACH_RECORDING)
+        for (original in listOf(base, legacy, partial, customized, customized.copy(isProtected = false))) {
+            val seed = defaults.map { if (it.id == original.id) original else it }
+            val json = org.json.JSONArray()
+            seed.forEach { json.put(it.toJson()) }
+            // Seed stored legacy shapes before the current validator can reject them.
+            assertTrue(prefs.edit().putString("settingsSets", json.toString()).commit())
+            val once = ProfileStores(context).settingsSets()
+            val refreshed = once.single { it.id == original.id }
+            assertEquals("rover-rtklib", refreshed.workflowId)
+            assertEquals(null, refreshed.workflowActivationPolicyProblem())
+            m8t.filter { it.id != original.id }.forEach { expected ->
+                assertEquals(expected, once.single { it.id == expected.id })
+            }
+            assertEquals(original.usbBaudProfileRef, refreshed.usbBaudProfileRef)
+            assertEquals(original.ntripMountpointProfileRef, refreshed.ntripMountpointProfileRef)
+            assertEquals(original.optionPolicies.policyFor(ActiveSetupOptionKey.USB_BAUD),
+                refreshed.optionPolicies.policyFor(ActiveSetupOptionKey.USB_BAUD))
+            assertEquals(original.optionPolicies.policyFor(ActiveSetupOptionKey.NTRIP_MOUNTPOINT),
+                refreshed.optionPolicies.policyFor(ActiveSetupOptionKey.NTRIP_MOUNTPOINT))
+            if (original == customized || !original.isProtected) assertEquals(original, refreshed)
+            store.saveSettingsSets(once)
+            assertEquals(once, ProfileStores(context).settingsSets())
+            val backup = SettingsBackupFile.fromJson(store.buildCommittedBackup(SettingsSetExportOptions()).toJson())
+            store.replaceImportedSettings(backup, backup.settingsSets, base.id, refreshed.workflowId, null)
+            val reopened = ProfileStores(context)
+            assertEquals(once, reopened.settingsSets())
+            reopened.saveSettingsSets(reopened.settingsSets())
+            assertEquals(once, ProfileStores(context).settingsSets())
+        }
+    }
+
+    @Test
     fun savingDiscoveredStationDoesNotPublishSelectionOrExpireATransientAnswer() {
         assertTrue(context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE).edit().clear().commit())
         val store = ProfileStores(context)

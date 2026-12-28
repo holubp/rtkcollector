@@ -2,6 +2,7 @@ package org.rtkcollector.app.profile
 
 import android.content.Context
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
@@ -164,6 +165,28 @@ class ActiveSelectionsStoreTest {
         } finally {
             org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry.deactivate(location)
         }
+    }
+
+    @Test
+    fun liveMountpointOrderUsesTheRecordingCasterAndCannotOutliveThatScope() {
+        assertTrue(context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE).edit().clear().commit())
+        val store = ProfileStores(context)
+        val caster = NtripCasterProfile("recording-caster", "Recording caster", host = "example.invalid")
+        val other = caster.copy(id = "next-caster", name = "Next caster")
+        store.saveNtripCasterProfiles(store.ntripCasterProfiles() + listOf(caster, other))
+        val a = NtripMountpointProfile("recording-a", "A", caster.id, "A")
+        val b = NtripMountpointProfile("recording-b", "B", caster.id, "B")
+        val next = NtripMountpointProfile("other-c", "C", other.id, "C")
+        store.saveNtripMountpointProfiles(listOf(a, next, b))
+        val family = DisplayFamily.NTRIP_MOUNTPOINT
+        val scope = OrderViewScope.ACTIVE_MOUNTPOINTS
+        val live = MountpointOrderContext("running-id", caster.id)
+        val draft = requireNotNull(store.displayOrderDraft(family, scope, live))
+        assertEquals(listOf(a.id, b.id), draft.movable)
+        assertFalse(store.saveDisplayOrder(draft, listOf(b.id, a.id)) { live.copy(sessionId = "new-recording") })
+        assertTrue(store.saveDisplayOrder(draft, listOf(b.id, a.id)) { live })
+        assertEquals(listOf(b.id, next.id, a.id), store.displayOrders()[family])
+        assertEquals(listOf(a.id, next.id, b.id), store.ntripMountpointProfiles().map { it.id })
     }
 
     @Test

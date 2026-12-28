@@ -69,20 +69,23 @@ class ProfileStores(context: Context) {
             }
         }
 
-    internal fun displayOrderDraft(family: DisplayFamily, scope: OrderViewScope): OrderDraft? = withRecoveredConfiguration {
+    internal fun displayOrderDraft(family: DisplayFamily, scope: OrderViewScope,
+        live: MountpointOrderContext? = null): OrderDraft? = withRecoveredConfiguration {
         val saved = runCatching { readDisplayOrders() to readDisplayOrderRevisions() }.getOrNull()
             ?: return@withRecoveredConfiguration null
-        currentOrderDraft(storedProfileGraphSnapshot(), family, scope, saved.first, saved.second)
+        currentOrderDraft(storedProfileGraphSnapshot(), family, scope, saved.first, saved.second, live)
     }
 
-    internal fun saveDisplayOrder(draft: OrderDraft, ids: List<String>): Boolean {
+    internal fun saveDisplayOrder(draft: OrderDraft, ids: List<String>,
+        liveOwner: () -> MountpointOrderContext? = { null }): Boolean {
+        val live = liveOwner()
         var noChange = false
         val (original, updates) = withRecoveredConfiguration {
             runCatching {
                 val old = orderPersistence.allValues()
                 val saved = readDisplayOrders(old)
                 val revisions = readDisplayOrderRevisions(old)
-                val current = currentOrderDraft(storedProfileGraphSnapshot(), draft.family, draft.scope, saved, revisions)
+                val current = currentOrderDraft(storedProfileGraphSnapshot(), draft.family, draft.scope, saved, revisions, live)
                 if (draft != current) return@withRecoveredConfiguration null
                 val merged = current.merge(ids)
                 if (current.full == merged) {
@@ -99,11 +102,11 @@ class ProfileStores(context: Context) {
         } ?: return noChange
         return runCatching {
             orderPersistence.prepare(updates)?.use { staged ->
-                if (staged.previous != original) return@use false
+                if (staged.previous != original || live != liveOwner()) return@use false
                 withRecoveredConfiguration {
                     val latest = orderPersistence.allValues()
                     if (latest != original || currentOrderDraft(storedProfileGraphSnapshot(), draft.family, draft.scope,
-                            readDisplayOrders(latest), readDisplayOrderRevisions(latest)) != draft) return@withRecoveredConfiguration false
+                            readDisplayOrders(latest), readDisplayOrderRevisions(latest), live) != draft) return@withRecoveredConfiguration false
                     runCatching { staged.publish() }.isSuccess
                 }
             } ?: false
@@ -116,12 +119,13 @@ class ProfileStores(context: Context) {
         scope: OrderViewScope,
         saved: Map<DisplayFamily, List<String>>,
         revisions: Map<DisplayFamily, Long>,
+        live: MountpointOrderContext?,
     ): OrderDraft {
         val labels = graph.displayLabels(family)
         val full = reconcileDisplayOrder(saved[family].orEmpty(), labels.keys.toList())
         val filter = selectedDeviceFilter()
         val activeSet = graph.settingsSets.firstOrNull { it.id == selectedSettingsSetId() }
-        val caster = activeSet?.correctionCasterRestrictionRef()?.id
+        val caster = if (live != null) live.casterRestrictionId else activeSet?.correctionCasterRestrictionRef()?.id
         val allowed = when (scope) {
             OrderViewScope.FULL -> labels.keys
             OrderViewScope.DEVICE -> when (family) {
@@ -137,7 +141,8 @@ class ProfileStores(context: Context) {
         val key = when (scope) {
             OrderViewScope.FULL -> "full"
             OrderViewScope.DEVICE -> filter.storageValue
-            OrderViewScope.ACTIVE_MOUNTPOINTS -> JSONArray(listOf(activeSet?.id, caster)).toString()
+            OrderViewScope.ACTIVE_MOUNTPOINTS ->
+                JSONArray(listOf(live?.sessionId, if (live == null) activeSet?.id else null, caster)).toString()
         }
         return OrderDraft(family, full, full.filter(allowed::contains), labels, key, revisions[family] ?: 0L, scope)
     }

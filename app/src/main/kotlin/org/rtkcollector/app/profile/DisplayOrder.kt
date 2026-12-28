@@ -91,6 +91,8 @@ internal fun reconcileDisplayOrder(preferred: List<String>, canonical: List<Stri
 /** Snapshot of one visible list; unsupported or pinned rows are outside [movable]. */
 internal enum class OrderViewScope { FULL, DEVICE, ACTIVE_MOUNTPOINTS }
 
+internal data class MountpointOrderContext(val sessionId: String, val casterRestrictionId: String?)
+
 internal data class OrderDraft(
     val family: DisplayFamily,
     val full: List<String>,

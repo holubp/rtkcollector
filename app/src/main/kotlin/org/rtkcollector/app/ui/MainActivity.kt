@@ -153,6 +153,7 @@ import org.rtkcollector.app.profile.ActiveSetup
 import org.rtkcollector.app.profile.ActiveSetupProfileGraph
 import org.rtkcollector.app.profile.ActiveSetupResolver
 import org.rtkcollector.app.profile.ActiveSetupSelections
+import org.rtkcollector.app.profile.MountpointOrderContext
 import org.rtkcollector.app.profile.hasPersistedSafTreeAuthority
 import org.rtkcollector.app.profile.withEditedCommandPhases
 import org.rtkcollector.app.profile.SelectionChoice
@@ -615,17 +616,20 @@ fun RtkCollectorApp(
     var profileRevision by remember { mutableStateOf(0) }
     var presentationRevision by remember { mutableStateOf(0) }
     val displayOrders = remember(presentationRevision, profileRevision) { profileStore.displayOrders() }
-    fun profileReorder(family: DisplayFamily, scope: OrderViewScope = OrderViewScope.FULL): ProfileReorderBinding =
-        ProfileReorderBinding(displayOrders[family].orEmpty(),
-            open = { profileStore.displayOrderDraft(family, scope) },
+    fun profileReorder(family: DisplayFamily, scope: OrderViewScope = OrderViewScope.FULL): ProfileReorderBinding {
+        fun liveMountpointOrder() = if (scope == OrderViewScope.ACTIVE_MOUNTPOINTS)
+            RecordingSetupBridge.current()?.let { MountpointOrderContext(it.sessionId, it.casterRestrictionId) } else null
+        return ProfileReorderBinding(displayOrders[family].orEmpty(),
+            open = { profileStore.displayOrderDraft(family, scope, liveMountpointOrder()) },
             save = { draft, ids ->
                 withContext(Dispatchers.IO) {
-                    runCatching { profileStore.saveDisplayOrder(draft, ids) }.getOrDefault(false)
+                    runCatching { profileStore.saveDisplayOrder(draft, ids, ::liveMountpointOrder) }.getOrDefault(false)
                 }.also {
                     if (it) presentationRevision++
                 }
             },
         )
+    }
     var consoleInput by rememberSaveable { mutableStateOf("") }
     var baseCoordinateEditorId by rememberSaveable { mutableStateOf<String?>(null) }
     @Suppress("UNUSED_VARIABLE")

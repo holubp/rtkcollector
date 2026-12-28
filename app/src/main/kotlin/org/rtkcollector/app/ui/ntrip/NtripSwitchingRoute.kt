@@ -183,7 +183,9 @@ internal fun NtripSwitchingRoute(
         progress = refresh, problems = problems.values.toList(),
         ranked = ranked.mapNotNull { result -> latestCandidates[result.candidate.key]?.let { view(it, result.km) } },
         unsupported = candidates.filterNot(StationCandidate::canChoose).mapNotNull { view(it, null) },
-        networkExpanded = networkExpanded, details = details, detailSavedId = detailSavedId, message = liveMessage ?: notice)
+        networkExpanded = networkExpanded, details = details, detailSavedId = detailSavedId,
+        message = liveMessage ?: notice ?: if (scope == SwitchingScope.CURRENT && singleCaster == null)
+            "No current caster. Choose All casters or a saved mountpoint." else null)
 
     fun resolve(row: StationView, savedId: String? = null): CorrectionChoice {
         require(row.revision in visibleKeys && input.revision[row.key.casterId] == row.revision) {

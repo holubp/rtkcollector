@@ -1,17 +1,19 @@
 package org.rtkcollector.app.profile
 
 import android.content.Context
-import android.os.Looper
-import java.time.Duration
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.test.core.app.ActivityScenario
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Robolectric
 import org.robolectric.RuntimeEnvironment
 import org.rtkcollector.core.session.ObservationStorage
 import org.rtkcollector.core.solution.SolutionSourcePolicy
@@ -1020,10 +1022,17 @@ class ActiveSelectionsStoreTest {
         assertEquals(null, cache.cached(owner, ActiveSetupSelections.fromJson(active.toJson())))
     }
 
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
+class FixedBaseHandoffRecreationTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
     @Test
-    @Config(sdk = [33])
     fun confirmedBaseHandoffSurvivesActivityRecreationWhileStopStillOwnsReceiver() {
         // This fixture represents a configured app; do not invoke legacy secret-store migration.
+        val context = RuntimeEnvironment.getApplication()
         val preferences = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
         assertTrue(preferences.edit().putString("profileOwnershipMigrationVersion", "1").commit())
         val store = ProfileStores(context)
@@ -1047,36 +1056,36 @@ class ActiveSelectionsStoreTest {
 
         // The STOP fence has retired the setup bridge but not yet released receiver ownership.
         val lease = requireNotNull(ProcessReceiverConnectionOwnership.tryAcquire())
-        val controller = Robolectric.buildActivity(MainActivity::class.java)
-        val main = shadowOf(Looper.getMainLooper())
         try {
-            controller.setup()
-            main.idleFor(Duration.ofMillis(300))
-            controller.recreate()
-            main.idleFor(Duration.ofMillis(300))
-            assertEquals(previous, store.selectedSettingsSetId())
-            assertEquals(encoded, pending.read())
-            lease.close()
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                compose.onNodeWithText("Fixed-base handoff").assertIsDisplayed()
+                scenario.recreate()
+                compose.onNodeWithText("Waiting for recording to stop before applying fixed-base settings.").assertIsDisplayed()
+                assertEquals(previous, store.selectedSettingsSetId())
+                assertEquals(encoded, pending.read())
+                lease.close()
 
-            main.idleFor(Duration.ofSeconds(2))
-            assertEquals(null, pending.read())
-            assertEquals(targetId, store.selectedSettingsSetId())
-            assertEquals("fixed-base", store.selectedWorkflowId())
-            assertEquals(coordinate, AcceptedBaseCoordinateStore(context).selectedCoordinate())
-            val target = store.settingsSets().single { it.id == targetId }
-            val choices = store.activeSelections(target)
-            assertEquals(UploadSelection(true, SelectionChoice.profile(uploadId)),
-                choices.uploadSelection ?: choices.transientUploadSelection)
-            val revision = store.selectionRevision(targetId)
+                compose.mainClock.advanceTimeBy(1_000)
+                compose.waitUntil(5_000) { pending.read() == null }
+                assertEquals(targetId, store.selectedSettingsSetId())
+                assertEquals("fixed-base", store.selectedWorkflowId())
+                assertEquals(coordinate, AcceptedBaseCoordinateStore(context).selectedCoordinate())
+                val target = store.settingsSets().single { it.id == targetId }
+                val choices = store.activeSelections(target)
+                assertEquals(UploadSelection(true, SelectionChoice.profile(uploadId)),
+                    choices.uploadSelection ?: choices.transientUploadSelection)
+                val revision = store.selectionRevision(targetId)
 
-            controller.recreate()
-            main.idleFor(Duration.ofMillis(300))
-            assertEquals(revision, store.selectionRevision(targetId))
-            assertFalse(generateSequence { shadowOf(controller.get()).nextStartedService }
-                .any { it.action == RecordingForegroundService.ACTION_START })
+                scenario.recreate()
+                compose.waitForIdle()
+                assertEquals(revision, store.selectionRevision(targetId))
+                scenario.onActivity { activity ->
+                    assertFalse(generateSequence { shadowOf(activity).nextStartedService }
+                        .any { it.action == RecordingForegroundService.ACTION_START })
+                }
+            }
         } finally {
             lease.close()
-            controller.pause().stop().destroy()
         }
     }
 }

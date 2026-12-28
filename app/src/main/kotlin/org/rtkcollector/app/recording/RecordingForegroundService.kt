@@ -2802,7 +2802,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 statusSink = { snapshot ->
                     if (rtklibWorker === worker && liveSolutionWriters === solutions &&
                         snapshot.state == RtklibEngineState.FAILED
-                    ) savingHealth?.observe(solutionPaths(solutions.health(), solverRecoverable = false))
+                    ) savingHealth?.observe(solutionPaths(solutions.health(), solverRecoverable = false),
+                        replacementSolverPossible = generation != null)
                     if (ownsSolver()) appendRtklibStatus(solutions, snapshot)
                 },
             )
@@ -2811,7 +2812,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             val admission = worker.startAsync(config)
             val snapshot = worker.snapshot()
             if (snapshot.state == RtklibEngineState.FAILED)
-                savingHealth?.observe(solutionPaths(solutions.health(), solverRecoverable = false))
+                savingHealth?.observe(solutionPaths(solutions.health(), solverRecoverable = false),
+                    replacementSolverPossible = generation != null)
             state = state.copy(rtklibState = snapshot.state.name, rtklibRoutePlan = routePlanText,
                 rtklibSnapshotId = snapshotId, rtklibLastError = snapshot.lastError ?: admission.message)
             // A solver rejection is advisory; the accepted correction can still reach a receiver.
@@ -4553,10 +4555,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             val candidate = solution?.let { RtklibSolutionCandidateMapper.toCandidate(it, activeReceiverFamily) }
             if (candidate == null) solutionCandidates.remove("RTKLIB")
             solution?.let { rtklibSolution ->
-                val newAlarmEpoch = if (running.get()) alarmRtklibEpoch.accept(rtklibSolution.timestampMillis) != null else false
                 candidate?.let {
-                    val age = System.currentTimeMillis() - rtklibSolution.timestampMillis
-                    if (newAlarmEpoch && age in 0L..alarmSettingsSnapshot.positionLossDelayMillis) {
+                    val now = System.currentTimeMillis()
+                    val age = now - rtklibSolution.timestampMillis
+                    if (running.get() && alarmRtklibEpoch.acceptFresh(rtklibSolution.timestampMillis, now,
+                            alarmSettingsSnapshot.positionLossDelayMillis) != null) {
                         offerSelectedAlarmPosition(it, SystemClock.elapsedRealtime() - age)
                     }
                     solutionCandidates[it.sourceId] = it
@@ -4611,8 +4614,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun updateSolutionSavingHealth(outputs: Map<SessionArtifactFile, SolutionWriterHealth>, rtklibState: RtklibEngineState?) {
         if (!running.get() || state.lifecycle != RecordingLifecycleState.RECORDING) return
         val health = solutionRecordingHealth ?: return
+        val replaceable = correctionSolverStart != null
         val assessment = health.observe(solutionPaths(outputs,
-            rtklibProducerCanRecover(rtklibState, waitingForCorrectionOwner = correctionSolverStart != null)))
+            rtklibProducerCanRecover(rtklibState, waitingForCorrectionOwner = replaceable)),
+            replacementSolverPossible = replaceable)
         val failedFiles = assessment.failedFiles.map { it.fileName }
         if (state.failedSolutionFiles == failedFiles && state.solutionSavingFailed == assessment.recordingFailed) return
         val (generation, newlyShownFailure) = synchronized(runtimeLock) {

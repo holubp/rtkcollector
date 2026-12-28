@@ -55,9 +55,7 @@ class ProfileStores(context: Context) {
         }
     }
 
-    fun displayOrders(): Map<DisplayFamily, List<String>> = withRecoveredConfiguration {
-        runCatching { readDisplayOrders() }.getOrDefault(emptyMap())
-    }
+    fun displayOrders(): Map<DisplayFamily, List<String>> = runCatching { readDisplayOrders() }.getOrDefault(emptyMap())
 
     private fun readDisplayOrders(values: Map<String, String> = orderPersistence.allValues()): Map<DisplayFamily, List<String>> =
         JSONObject(values[DISPLAY_ORDERS_KEY] ?: "{}").readDisplayOrders()
@@ -70,21 +68,24 @@ class ProfileStores(context: Context) {
         }
 
     internal fun displayOrderDraft(family: DisplayFamily, scope: OrderViewScope,
-        live: MountpointOrderContext? = null): OrderDraft? = withRecoveredConfiguration {
-        val saved = runCatching { readDisplayOrders() to readDisplayOrderRevisions() }.getOrNull()
-            ?: return@withRecoveredConfiguration null
-        currentOrderDraft(storedProfileGraphSnapshot(), family, scope, saved.first, saved.second, live)
+        live: MountpointOrderContext? = null): OrderDraft? {
+        val snapshot = runCatching { orderPersistence.allValues() }.getOrNull() ?: return null
+        val saved = runCatching { readDisplayOrders(snapshot) to readDisplayOrderRevisions(snapshot) }.getOrNull()
+            ?: return null
+        return withRecoveredConfiguration {
+            currentOrderDraft(storedProfileGraphSnapshot(), family, scope, saved.first, saved.second, live)
+        }
     }
 
     internal fun saveDisplayOrder(draft: OrderDraft, ids: List<String>,
         liveOwner: () -> MountpointOrderContext? = { null }): Boolean {
         val live = liveOwner()
+        val original = runCatching { orderPersistence.allValues() }.getOrNull() ?: return false
         var noChange = false
-        val (original, updates) = withRecoveredConfiguration {
+        val updates = withRecoveredConfiguration {
             runCatching {
-                val old = orderPersistence.allValues()
-                val saved = readDisplayOrders(old)
-                val revisions = readDisplayOrderRevisions(old)
+                val saved = readDisplayOrders(original)
+                val revisions = readDisplayOrderRevisions(original)
                 val current = currentOrderDraft(storedProfileGraphSnapshot(), draft.family, draft.scope, saved, revisions, live)
                 if (draft != current) return@withRecoveredConfiguration null
                 val merged = current.merge(ids)
@@ -94,7 +95,7 @@ class ProfileStores(context: Context) {
                 }
                 val order = saved + (draft.family to merged)
                 val updatedRevisions = revisions + (draft.family to Math.addExact(draft.revision, 1L))
-                old to mapOf(
+                mapOf(
                     DISPLAY_ORDERS_KEY to StoredPreferenceValue.StringValue(order.displayOrdersJson().toString()),
                     DISPLAY_ORDER_REVISIONS_KEY to StoredPreferenceValue.StringValue(displayOrderRevisionsJson(updatedRevisions)),
                 )
@@ -103,12 +104,11 @@ class ProfileStores(context: Context) {
         return runCatching {
             orderPersistence.prepare(updates)?.use { staged ->
                 if (staged.previous != original || live != liveOwner()) return@use false
-                withRecoveredConfiguration {
-                    val latest = orderPersistence.allValues()
-                    if (latest != original || currentOrderDraft(storedProfileGraphSnapshot(), draft.family, draft.scope,
-                            readDisplayOrders(latest), readDisplayOrderRevisions(latest), live) != draft) return@withRecoveredConfiguration false
-                    runCatching { staged.publish() }.isSuccess
+                val valid = withRecoveredConfiguration {
+                    currentOrderDraft(storedProfileGraphSnapshot(), draft.family, draft.scope,
+                        readDisplayOrders(original), readDisplayOrderRevisions(original), live) == draft
                 }
+                valid && orderPersistence.publishIfCurrent(staged)
             } ?: false
         }.getOrDefault(false)
     }
@@ -1079,7 +1079,7 @@ class ProfileStores(context: Context) {
             storedSettingsSets(), preferences.getString("selectedSettingsSetId", null),
             preferences.getString("selectedWorkflowId", null), preferences.getString("lastActiveNtripMountpointProfileId", null),
             emptyMap(), SettingsSetExportOptions(), activeSetupSelections = readActiveSelections(), migrationRecovery = readMigrationRecovery(),
-            rtklibFileFormat = rtklibFileFormat(), displayOrders = runCatching { readDisplayOrders() }.getOrDefault(emptyMap()),
+            rtklibFileFormat = rtklibFileFormat(),
         )
         if (!retainOriginal) return backup
         val original = backup.toJson()

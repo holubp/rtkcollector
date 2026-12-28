@@ -45,9 +45,10 @@ internal class SolutionRecordingHealth(private val solutionOnly: Boolean) {
     @Synchronized fun hasFailed(): Boolean = recordingFailed
 
     @Synchronized
-    fun observe(paths: List<SolutionPath>): SolutionSavingAssessment {
+    fun observe(paths: List<SolutionPath>, replacementSolverPossible: Boolean = false): SolutionSavingAssessment {
         val state = savingState(paths)
-        val newFailure = solutionOnly && state == SavingState.FAILED && !recordingFailed
+        val recoverablePath = replacementSolverPossible && paths.any { it.writerUsable }
+        val newFailure = solutionOnly && state == SavingState.FAILED && !recoverablePath && !recordingFailed
         recordingFailed = recordingFailed || newFailure
         return SolutionSavingAssessment(
             state = state,

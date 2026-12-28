@@ -622,10 +622,13 @@ fun RtkCollectorApp(
         return ProfileReorderBinding(displayOrders[family].orEmpty(),
             open = { profileStore.displayOrderDraft(family, scope, liveMountpointOrder()) },
             save = { draft, ids ->
-                withContext(Dispatchers.IO) {
-                    runCatching { profileStore.saveDisplayOrder(draft, ids, ::liveMountpointOrder) }.getOrDefault(false)
-                }.also {
-                    if (it) presentationRevision++
+                // Save is an explicit commitment. Leaving the dialog must not block Stop or hide a completed save.
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { profileStore.saveDisplayOrder(draft, ids, ::liveMountpointOrder) }.getOrDefault(false)
+                    }.also {
+                        if (it) presentationRevision++
+                    }
                 }
             },
         )

@@ -107,6 +107,9 @@ class AlarmSourceSelector(private val family: String, private val expectsBestnav
 class AlarmRtklibEpochTracker {
     private var last: Long? = null
     private var revision = 0L
+
+    fun acceptFresh(epochMillis: Long, nowMillis: Long, maxAgeMillis: Long): Long? =
+        if (epochMillis in 1..nowMillis && nowMillis - epochMillis <= maxAgeMillis) accept(epochMillis) else null
     @Synchronized fun accept(epochMillis: Long): Long? {
         if (epochMillis <= 0 || last?.let { epochMillis <= it } == true) return null
         last = epochMillis

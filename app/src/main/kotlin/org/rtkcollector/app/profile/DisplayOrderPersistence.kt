@@ -69,12 +69,19 @@ internal class DisplayOrderPersistence(
     }
 
     fun commit(changes: Map<String, StoredPreferenceValue?>): Boolean = try {
-        prepare(changes)?.use { prepared -> prepared.publish(); true } ?: false
+        prepare(changes)?.use(::publishIfCurrent) ?: false
     } catch (_: Exception) {
         false
     }
 
+    fun publishIfCurrent(prepared: Prepared): Boolean = synchronized(PUBLICATION_LOCK) {
+        if (allValues() != prepared.previous) return false
+        prepared.publish()
+        true
+    }
+
     private companion object {
+        val PUBLICATION_LOCK = Any()
         const val MAX_BYTES = 8 * 1024 * 1024L
     }
 }
@@ -88,6 +95,9 @@ internal class GraphWithDisplayOrders(
 ) : PreferenceCommitTarget {
     override fun allValues(): Map<String, *> =
         graph.allValues().filterKeys { it !in displayOrderKeys } + order.allValues()
+
+    override fun snapshotForChanges(keys: Set<String>): Map<String, *> =
+        if (keys.any(displayOrderKeys::contains)) allValues() else graph.allValues().filterKeys { it !in displayOrderKeys }
 
     override fun value(key: String): Any? = if (key in displayOrderKeys) order.allValues()[key] else graph.value(key)
 

@@ -2,6 +2,8 @@ package org.rtkcollector.app.ui.profiles
 
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.Text
+import androidx.compose.material3.Button
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -17,6 +19,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.rtkcollector.app.profile.DisplayFamily
 import org.rtkcollector.app.profile.OrderDraft
 import org.rtkcollector.app.ui.ComposeRenderFixture
+import kotlinx.coroutines.CompletableDeferred
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w480dp-h900dp-mdpi")
@@ -44,6 +47,35 @@ class ReorderControlsTest {
             assertEquals(0, selections)
             assertEquals("Off", rows.inPresentationOrder(saved.orEmpty()).first().name)
         }
+    }
+
+    @Test
+    fun operatorCanReachStopWhileAnAcceptedSaveIsStillWaitingForStorage() {
+        val editing = mutableStateOf(true)
+        val release = CompletableDeferred<Unit>()
+        val labels = mapOf("a" to "Alpha")
+        val rows = listOf(ProfileListRow("a", "Alpha", false, false))
+        val draft = OrderDraft(DisplayFamily.COMMANDS, listOf("a"), listOf("a"), labels, "full", 0)
+        var stopped = false
+        var saveStarted = false
+        try {
+            compose.setContent {
+                Button(onClick = { stopped = true }) { Text("Stop recording") }
+                if (editing.value) ReorderControls(draft, rows, onSave = {
+                    saveStarted = true
+                    release.await()
+                    true
+                }, onReload = {}, onCancel = { editing.value = false })
+            }
+            compose.onNodeWithText("Save").performClick()
+            compose.onNodeWithText("Close").performClick()
+            compose.onNodeWithText("Stop recording").performClick()
+            compose.runOnIdle {
+                assertTrue(saveStarted)
+                assertTrue(!release.isCompleted)
+                assertTrue(stopped)
+            }
+        } finally { release.complete(Unit) }
     }
 
     @Test

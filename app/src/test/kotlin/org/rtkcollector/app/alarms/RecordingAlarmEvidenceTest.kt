@@ -52,4 +52,12 @@ class RecordingAlarmEvidenceTest {
         assertFalse(RecordingAlarmEvidence.matchesMainEngine(true, SolutionSourcePolicy.AUTO_BEST, false))
         assertFalse(RecordingAlarmEvidence.matchesMainEngine(false, SolutionSourcePolicy.OFF, false))
     }
+
+    @Test fun `a future solver epoch cannot poison the alarm freshness cursor`() {
+        val tracker = AlarmRtklibEpochTracker()
+        assertNull(tracker.acceptFresh(2_000, nowMillis = 1_000, maxAgeMillis = 500))
+        assertEquals(1L, tracker.acceptFresh(1_000, nowMillis = 1_000, maxAgeMillis = 500))
+        assertNull(tracker.acceptFresh(1_100, nowMillis = 2_000, maxAgeMillis = 500))
+        assertEquals(2L, tracker.acceptFresh(1_800, nowMillis = 2_000, maxAgeMillis = 500))
+    }
 }

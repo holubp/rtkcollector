@@ -51,8 +51,9 @@ internal class StationCache(
                 }
                 ifCurrent(key) {
                     if (!allowed()) false else {
-                        Files.move(temp, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-                        true
+                        runCatching {
+                            Files.move(temp, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                        }.isSuccess
                     }
                 }
             } finally {

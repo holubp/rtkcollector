@@ -168,6 +168,32 @@ class ActiveSelectionsStoreTest {
     }
 
     @Test
+    fun presentationFileFailureCannotDiscardPendingStartAnswers() {
+        assertTrue(context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE).edit().clear().commit())
+        val store = ProfileStores(context)
+        val set = RecordingSettingsSet.builtInRoverNtrip().copy(id = "corrupt-presentation-test", isProtected = false,
+            optionPolicies = SettingsSetOptionPolicies.defaults().withPolicy(ActiveSetupOptionKey.NTRIP_MOUNTPOINT,
+                SettingsSetOptionPolicy.ASK_EVERY_TIME))
+        store.saveSettingsSets(store.settingsSets() + set)
+        val key = ActiveSetupOptionKey.NTRIP_MOUNTPOINT
+        val choices = store.activeSelections(set).choose(set, key, SelectionChoice.profile("waiting-answer"))
+        val revision = store.saveActiveSelections(choices)
+        val order = context.filesDir.resolve("display-orders.json")
+        val previous = order.takeIf { it.isFile }?.readBytes()
+        try {
+            order.writeText("{")
+            assertEquals(emptyMap<DisplayFamily, List<String>>(), store.displayOrders())
+            assertEquals(null, store.displayOrderDraft(DisplayFamily.NTRIP_MOUNTPOINT, OrderViewScope.FULL))
+            store.saveRtklibFileFormat(org.rtkcollector.core.rtklib.RtklibFileFormat.BOTH)
+            assertEquals(revision, store.selectionRevision(set.id))
+            assertEquals(choices, store.activeSelections(set))
+            assertEquals("{", order.readText())
+        } finally {
+            if (previous != null) order.writeBytes(previous) else order.delete()
+        }
+    }
+
+    @Test
     fun liveMountpointOrderUsesTheRecordingCasterAndCannotOutliveThatScope() {
         assertTrue(context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE).edit().clear().commit())
         val store = ProfileStores(context)

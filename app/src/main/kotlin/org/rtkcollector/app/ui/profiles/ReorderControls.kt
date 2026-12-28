@@ -139,7 +139,7 @@ internal fun ReorderControls(
         }
     }
     AlertDialog(
-        onDismissRequest = { if (!saving) onCancel() },
+        onDismissRequest = onCancel,
         title = { Text("Reorder") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -199,7 +199,7 @@ internal fun ReorderControls(
                 }
             }) { Text("Save") }
         },
-        dismissButton = { TextButton(enabled = !saving, onClick = onCancel) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onCancel) { Text(if (saving) "Close" else "Cancel") } },
     )
 }
 

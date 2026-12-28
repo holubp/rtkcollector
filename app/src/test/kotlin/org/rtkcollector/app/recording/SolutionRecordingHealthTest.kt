@@ -70,6 +70,17 @@ class SolutionRecordingHealthTest {
         assertTrue(health.hasFailed())
     }
 
+    @Test
+    fun `solver generation loss is temporary until the writer or the whole route fails`() {
+        val health = SolutionRecordingHealth(solutionOnly = true)
+        val dead = SolutionPath(POS, writerUsable = true, producerRecoverable = false)
+        val interrupted = health.observe(listOf(dead), replacementSolverPossible = true)
+        assertEquals(SavingState.FAILED, interrupted.state)
+        assertFalse(interrupted.recordingFailed)
+        assertFalse(health.observe(listOf(dead.copy(producerRecoverable = true))).recordingFailed)
+        assertTrue(health.observe(listOf(dead.copy(writerUsable = false)), replacementSolverPossible = true).recordingFailed)
+    }
+
     private companion object {
         val POS = SessionArtifactFile.RTKLIB_SOLUTION_POS
         val NMEA = SessionArtifactFile.RECEIVER_SOLUTION_NMEA

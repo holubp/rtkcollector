@@ -57,7 +57,7 @@ internal class ProfileGraphJournal(
         require(JOURNAL_KEY !in changes) { "The settings journal key is reserved." }
         requireRecovered()
 
-        val existing = target.allValues()
+        val existing = target.snapshotForChanges(changes.keys)
         val snapshot = JSONObject()
         val held = linkedMapOf<String, StoredPreferenceValue?>()
         (existing.keys + changes.keys).filter { it != JOURNAL_KEY }.forEach { key ->

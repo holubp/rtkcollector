@@ -374,8 +374,9 @@ class ActiveSelectionsStoreTest {
         }
 
         val foreign = old.first().copy(receiverFamily = "um980-n4", runtimeScript = "MODE ROVER")
-        store.saveCommandProfiles(listOf(foreign, current.last(), custom))
         val alias = current.first().copy(id = "${foreign.id}-factory")
+        store.saveCommandProfiles(listOf(foreign, current.last(), custom,
+            old.first().copy(id = alias.id)))
         repeat(2) {
             val reopened = ProfileStores(context)
             val sets = reopened.settingsSets()

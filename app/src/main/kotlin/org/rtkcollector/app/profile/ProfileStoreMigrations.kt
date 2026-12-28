@@ -16,8 +16,8 @@ internal object ProfileStoreMigrations {
             when {
                 factory == null -> profile.canonicalBuiltInCommandProfile(legacy) ?: profile
                 // Refresh a recognized protected factory in place, never a user or foreign occupant.
-                profile.isProtected && profile.id == factory.id && profile.name == factory.name &&
-                    profile.receiverFamily.equals(factory.receiverFamily, ignoreCase = true) -> factory
+                profile.isProtected && profile.name == factory.name &&
+                    profile.receiverFamily.equals(factory.receiverFamily, ignoreCase = true) -> factory.copy(id = profile.id)
                 else -> profile
             }
         }.distinctBy(CommandProfile::id)

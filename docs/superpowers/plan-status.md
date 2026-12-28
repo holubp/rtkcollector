@@ -83,15 +83,25 @@ Android variant and 548 core/receiver tests, without skips. The 37 native
 tests, paired visual comparison and all three APK/bundle jobs passed.
 Full assurance did not pass.
 
-Subsequent checkpoints move replacement USB initialization off the sole RX
-reader and give primary RX its own Stop barrier. The optional correction
-mirror no longer blocks authoritative intake. A hosted regression reproduced
-silent UM980 recovery failing while cancellation of the old handle was still
-in flight; a bounded retirement wait is under test. Pending receipt digests
-are refreshed from hosted candidate context without promoting unrun evidence.
+At [`d2ad6c8`](https://github.com/holubp/rtkcollector/actions/runs/52219826109),
+both variants passed 1,527 tests each, with 549 core/receiver and 37 native
+tests. The paired visual and packaging jobs passed, but the independent
+Astra xhigh review rejected qualification on eight remaining ownership,
+archive-input and presentation paths.
+
+The next repair round separates physical reconnect from blocked TX audits,
+including two successive attachments, and makes raw Stop independent of
+writer cleanup. Initial TX, the indexed correction files and the optional
+mirror have separate ownership. Mixed-frame receiver replies, complete
+converted navigation fields, cache publication and reorder scope are covered
+by additional regressions. Intermediate Android runs passed the two-attachment,
+acknowledgement and presentation isolation cases; confirm the entire set on
+the current candidate. Pending receipt digests were refreshed from hosted
+context without promoting unrun evidence or changing the Play publication blocker.
 See the [named evidence and open cases](plans/2026-12-27-rc20.md#executed-evidence-and-open-cases).
-Final hosted qualification, focused independent re-review and physical
-hardware acceptance remain open.
+Exact qualification, focused independent re-review and physical hardware
+acceptance remain open. The live/packed byte comparison and the independent
+native numeric solves still use distinct fixtures.
 
 ## Manual NTRIP switching (RC20)
 

@@ -2557,6 +2557,9 @@ fun RtkCollectorApp(
                         onOpenSaved = { screen = AppScreen.MOUNTPOINT_SELECTOR },
                         onSelected = { choice, revision -> applyCorrectionChoice(choice.source, choice.savedId == null, revision) },
                         onSaved = { refreshProfileUi() },
+                        onRefreshFailure = { kind, stage ->
+                            runtimeDiagnostics.recordSourcetableFailure(kind, stage)
+                        },
                     )
                 }
                 AppScreen.NTRIP_MOUNTPOINT -> NtripMountpointScreen(
@@ -4548,6 +4551,13 @@ private fun runOnMain(context: Context, action: () -> Unit) {
     (context as? ComponentActivity)?.runOnUiThread(action) ?: action()
 }
 
+private fun RuntimeDiagnostics.recordSourcetableFailure(category: String, stage: String) {
+    runCatching { record(RuntimeDiagnosticRecord(
+        System.currentTimeMillis(), DiagnosticCategory.NTRIP, "WARN", "Sourcetable refresh failed.",
+        attributes = mapOf("category" to category, "stage" to stage),
+    ), minimumLevel = DiagnosticLevel.VERBOSE) }
+}
+
 private fun refreshNtripCasterMountpoints(
     context: Context,
     targetId: String,
@@ -4620,10 +4630,7 @@ private fun refreshNtripCasterMountpoints(
                         Triple("OWNER", "PREFLIGHT", error.userMessage)
                     else -> Triple("OTHER", "REFRESH", SourcetableFailureKind.OTHER.userMessage)
                 }
-                runCatching { diagnostics.record(RuntimeDiagnosticRecord(
-                    System.currentTimeMillis(), DiagnosticCategory.NTRIP, "WARN", "Sourcetable refresh failed.",
-                    attributes = mapOf("category" to category, "stage" to stage),
-                ), minimumLevel = DiagnosticLevel.VERBOSE) }
+                diagnostics.recordSourcetableFailure(category, stage)
                 runOnMain(context) { onFailure(message) }
             }
         },

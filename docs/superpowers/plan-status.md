@@ -39,6 +39,12 @@ strict MSM band evidence separately from mask-only monitoring. End-to-end
 accepted-generation observation publication, persistent observed summaries
 and discovery rendering are still open. No release gate has been passed for
 this new Kotlin code.
+The first hosted Kotlin run confirmed the deliberate unresolved carrier API
+on the test-only SHA. Typed sourcetable outcomes (including shared editor
+publication and redacted diagnostics) and USB attachment compatibility have
+now been integrated for the next Actions checkpoint. Hosted regressions still
+need to qualify them. Credential destination consent, Home UI polish, unlisted
+picker behavior and full observed-band persistence/display are open.
 
 ## RC20 public-release field follow-up (2026-12-28)
 

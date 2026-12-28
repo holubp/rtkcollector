@@ -51,6 +51,7 @@ internal fun NtripSwitchingRoute(
     onOpenSaved: () -> Unit,
     onSelected: (CorrectionChoice, CasterRevision) -> Unit,
     onSaved: () -> Unit,
+    onRefreshFailure: (String, String) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     val lifecycle = remember(context) {
@@ -165,6 +166,9 @@ internal fun NtripSwitchingRoute(
         val force = trigger != usedRefreshTrigger
         val lease = if (visible && !cancelledRefresh && keys.isNotEmpty()) StationRefresh(store.stationCache(),
             { store.requireCasterDial(it) }, { store.ifCurrentCaster(it) { true } == true }).start(keys, force) { event ->
+            if (event is RefreshProgress.Result) {
+                event.failureKind?.let { onRefreshFailure(it.name, event.failureStage?.name ?: "REFRESH") }
+            }
             handler.post {
                 if (!alive) return@post
                 when (event) {

@@ -1515,18 +1515,26 @@
     },
     {
       "requirement_id": "WF-BUILTIN-SETTINGS-001",
-      "requirement_digest": "sha256:1c93de87df5d0243ee820e0abe55b94ca51023b90b39c29fdabca79b737f8c87",
+      "requirement_digest": "sha256:0ac4b2a3820251469ac77ccffcabc32748312c46f3ee0c21eabf0f03760193ec",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-27T19:58:59Z",
-      "decision_ref": "2026-12-27-rc20-contracts",
+      "approved_at": "2026-12-28T11:58:37Z",
+      "decision_ref": "2026-12-28-m8t-four-factory-sets",
       "previous_approval": {
         "requirement_id": "WF-BUILTIN-SETTINGS-001",
-        "requirement_digest": "sha256:dc0da7ea3df4bcf5bcef8ca7b785c3fc945035de770ac5e4a88d893be8944ebf",
+        "requirement_digest": "sha256:1c93de87df5d0243ee820e0abe55b94ca51023b90b39c29fdabca79b737f8c87",
         "state": "approved",
         "approved_by": "human:holubp",
-        "approved_at": "2026-10-30T18:06:55Z",
-        "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
+        "approved_at": "2026-12-27T19:58:59Z",
+        "decision_ref": "2026-12-27-rc20-contracts",
+        "previous_approval": {
+          "requirement_id": "WF-BUILTIN-SETTINGS-001",
+          "requirement_digest": "sha256:dc0da7ea3df4bcf5bcef8ca7b785c3fc945035de770ac5e4a88d893be8944ebf",
+          "state": "approved",
+          "approved_by": "human:holubp",
+          "approved_at": "2026-10-30T18:06:55Z",
+          "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
+        }
       }
     },
     {

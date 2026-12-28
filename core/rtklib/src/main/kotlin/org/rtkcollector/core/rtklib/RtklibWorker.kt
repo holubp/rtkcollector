@@ -445,7 +445,7 @@ class RtklibWorker(
                 serverCpuTimeMillis = backendSnapshot?.serverCpuTimeMillis,
                 serverRoverObservationMessages = backendSnapshot?.serverRoverObservationMessages ?: 0L,
                 serverBaseObservationMessages = backendSnapshot?.serverBaseObservationMessages ?: 0L,
-                serverMissingObservationCount = backendSnapshot?.serverMissingObservationCount ?: 0L,
+                serverMissingObservationCount = backendSnapshot?.serverMissingObservationCount,
                 outputNmeaLines = outputNmeaLines,
                 outputPosLines = outputPosLines,
                 updatedAtMillis = clockMillis(),

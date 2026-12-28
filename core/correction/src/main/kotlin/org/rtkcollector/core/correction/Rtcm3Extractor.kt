@@ -37,11 +37,16 @@ class Rtcm3Extractor(private val validateCrc: Boolean = true) {
                 buffer.removeFirst()
                 startInInput++
             }
-            if (buffer.size < RTCM3_MIN_FRAME_BYTES) {
+            if (buffer.size < RTCM3_HEADER_BYTES) {
                 return frames
             }
 
             val second = buffer.elementAt(1).toInt() and BYTE_MASK
+            if ((second and RESERVED_BITS_MASK) != 0) {
+                buffer.removeFirst()
+                startInInput++
+                continue
+            }
             val third = buffer.elementAt(2).toInt() and BYTE_MASK
             val payloadLength = ((second and LENGTH_HIGH_BITS_MASK) shl 8) or third
             val frameLength = RTCM3_HEADER_BYTES + payloadLength + RTCM3_CRC_BYTES
@@ -49,15 +54,19 @@ class Rtcm3Extractor(private val validateCrc: Boolean = true) {
                 return frames
             }
 
-            val frameBytes = ByteArray(frameLength) { buffer.removeFirst() }
+            val frameBytes = ByteArray(frameLength) { buffer[it] }
+            val crcValid = crcStatus(frameBytes)
             frames += Rtcm3Frame(
                 bytes = frameBytes,
                 payloadLength = payloadLength,
                 messageType = messageType(frameBytes, payloadLength),
-                crcValid = crcStatus(frameBytes),
+                crcValid = crcValid,
                 startInInput = startInInput,
             )
-            startInInput += frameLength
+            // A false preamble can claim bytes belonging to the next intact frame.
+            val consumed = if (crcValid == false) 1 else frameLength
+            repeat(consumed) { buffer.removeFirst() }
+            startInInput += consumed
         }
     }
 
@@ -84,9 +93,9 @@ class Rtcm3Extractor(private val validateCrc: Boolean = true) {
         private const val RTCM3_PREAMBLE: Byte = 0xd3.toByte()
         private const val RTCM3_HEADER_BYTES = 3
         private const val RTCM3_CRC_BYTES = 3
-        private const val RTCM3_MIN_FRAME_BYTES = RTCM3_HEADER_BYTES + RTCM3_CRC_BYTES
         private const val BYTE_MASK = 0xff
         private const val LENGTH_HIGH_BITS_MASK = 0x03
+        private const val RESERVED_BITS_MASK = 0xfc
         private const val CRC24Q_POLYNOMIAL = 0x1864cfb
         private const val CRC24Q_OVERFLOW_BIT = 0x1000000
         private const val CRC24Q_MASK = 0xffffff

@@ -2941,7 +2941,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         snapshot.state == RtklibEngineState.FAILED
                     ) savingHealth?.observe(solutionPaths(solutions.health(), solverRecoverable = false),
                         replacementSolverPossible = generation != null)
-                    if (ownsSolver()) appendRtklibStatus(solutions, snapshot)
+                    if (ownsSolver()) appendRtklibStatus(solutions, snapshot, generation)
                 },
             )
             rtklibWorker = worker
@@ -5044,9 +5044,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
     }
 
-    private fun appendRtklibStatus(solutions: LiveSolutionWriters, snapshot: RtklibEngineSnapshot) {
+    private fun appendRtklibStatus(solutions: LiveSolutionWriters, snapshot: RtklibEngineSnapshot, generation: Long?) {
         solutions.offer(SessionArtifactFile.RTKLIB_STATUS_JSONL,
-                """{"type":"rtklib-status","state":"${snapshot.state.name.jsonEscape()}","fix":${snapshot.latestSolution?.fixClass?.name.jsonStringOrNull()},"latDeg":${snapshot.latestSolution?.latDeg ?: "null"},"lonDeg":${snapshot.latestSolution?.lonDeg ?: "null"},"ellipsoidalHeightM":${snapshot.latestSolution?.ellipsoidalHeightM ?: "null"},"horizontalAccuracyM":${snapshot.latestSolution?.horizontalAccuracyM ?: "null"},"verticalAccuracyM":${snapshot.latestSolution?.verticalAccuracyM ?: "null"},"decodedRoverEpochs":${snapshot.decodedRoverEpochs},"decodedCorrectionMessages":${snapshot.decodedCorrectionMessages},"serverCpuTimeMillis":${snapshot.serverCpuTimeMillis ?: "null"},"serverRoverObservationMessages":${snapshot.serverRoverObservationMessages},"serverBaseObservationMessages":${snapshot.serverBaseObservationMessages},"serverMissingObservationCount":${snapshot.serverMissingObservationCount},"droppedRoverBytes":${snapshot.droppedRoverBytes},"droppedCorrectionBytes":${snapshot.droppedCorrectionBytes},"warning":${snapshot.lastWarning.jsonStringOrNull()},"error":${snapshot.lastError.jsonStringOrNull()}}""",
+                """{"type":"rtklib-status","observedAtEpochMillis":${System.currentTimeMillis()},"solutionEpochMillis":${snapshot.latestSolution?.timestampMillis},"correctionGeneration":$generation,"state":"${snapshot.state.name.jsonEscape()}","fix":${snapshot.latestSolution?.fixClass?.name.jsonStringOrNull()},"latDeg":${snapshot.latestSolution?.latDeg ?: "null"},"lonDeg":${snapshot.latestSolution?.lonDeg ?: "null"},"ellipsoidalHeightM":${snapshot.latestSolution?.ellipsoidalHeightM ?: "null"},"horizontalAccuracyM":${snapshot.latestSolution?.horizontalAccuracyM ?: "null"},"verticalAccuracyM":${snapshot.latestSolution?.verticalAccuracyM ?: "null"},"decodedRoverEpochs":${snapshot.decodedRoverEpochs},"decodedCorrectionMessages":${snapshot.decodedCorrectionMessages},"serverCpuTimeMillis":${snapshot.serverCpuTimeMillis ?: "null"},"serverRoverObservationMessages":${snapshot.serverRoverObservationMessages},"serverBaseObservationMessages":${snapshot.serverBaseObservationMessages},"serverMissingObservationCount":${snapshot.serverMissingObservationCount},"droppedRoverBytes":${snapshot.droppedRoverBytes},"droppedCorrectionBytes":${snapshot.droppedCorrectionBytes},"warning":${snapshot.lastWarning.jsonStringOrNull()},"error":${snapshot.lastError.jsonStringOrNull()}}""",
         )
     }
 

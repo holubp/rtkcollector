@@ -172,6 +172,7 @@ struct NativeResult {
     std::string msl_height_m;
     std::string north_std_m;
     std::string east_std_m;
+    std::string base_observation_messages;
 };
 
 template <typename T>
@@ -1003,14 +1004,17 @@ static void update_result_from_server(RtklibEngineHandle *engine, NativeResult *
         mock.solved.gap == read_mock_input(&engine->server, mock).gap ? mock.solved.generation : 0;
     const auto mock_epoch = mock.solved_epoch;
     std::memcpy(satellite_status, engine->server.rtk.ssat, sizeof(satellite_status));
-    for (int i = 0; i < 10; i++) {
-        rover_messages += static_cast<uint64_t>(engine->server.nmsg[SERVER_STREAM_ROVER][i]);
+    // RTKLIB update_obs increments category 0; category 9 counts decode errors.
+    rover_messages = static_cast<uint64_t>(engine->server.nmsg[SERVER_STREAM_ROVER][0]);
+    const auto base_observations = engine->server.nmsg[SERVER_STREAM_BASE][0];
+    for (int i = 0; i < 9; i++) {
         base_messages += static_cast<uint64_t>(engine->server.nmsg[SERVER_STREAM_BASE][i]);
     }
     rtksvrunlock(&engine->server);
 
     engine->decoded_rover_epochs = rover_messages;
     engine->decoded_correction_messages = base_messages;
+    result->base_observation_messages = long_to_string(base_observations);
     result->mock_generation.clear();
     result->mock_rover_epoch.clear();
     result->mock_solution_utc.clear();
@@ -1161,6 +1165,7 @@ static jobjectArray to_java_result(JNIEnv *env, const RtklibEngineHandle *engine
         result.msl_height_m,
         result.north_std_m,
         result.east_std_m,
+        result.base_observation_messages,
     };
     ScopedLocalRef<jclass> string_class(env, env->FindClass("java/lang/String"));
     if (!jni_allocation_ok(env, string_class.get())) return nullptr;

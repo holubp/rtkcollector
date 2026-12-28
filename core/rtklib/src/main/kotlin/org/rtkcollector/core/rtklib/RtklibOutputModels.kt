@@ -66,7 +66,7 @@ data class RtklibEngineSnapshot(
     val serverCpuTimeMillis: Int? = null,
     val serverRoverObservationMessages: Long = 0L,
     val serverBaseObservationMessages: Long = 0L,
-    val serverMissingObservationCount: Long = 0L,
+    val serverMissingObservationCount: Long? = null,
     val outputNmeaLines: Long = 0,
     val outputPosLines: Long = 0,
     val updatedAtMillis: Long = 0,

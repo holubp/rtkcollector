@@ -303,7 +303,7 @@ private fun Array<String>.toSnapshot(): RtklibEngineSnapshot {
         decodedRoverEpochs = parsed.decodedRoverEpochs,
         decodedCorrectionMessages = parsed.decodedCorrectionMessages,
         serverRoverObservationMessages = parsed.decodedRoverEpochs,
-        serverBaseObservationMessages = parsed.decodedCorrectionMessages,
+        serverBaseObservationMessages = if (parsed.state == RtklibEngineState.RUNNING) parsed.baseObservationMessages else 0L,
     )
 }
 
@@ -316,6 +316,7 @@ private data class NativeResult(
     val solution: RtklibSolutionSnapshot?,
     val decodedRoverEpochs: Long,
     val decodedCorrectionMessages: Long,
+    val baseObservationMessages: Long = 0L,
 ) {
     companion object {
         fun from(values: Array<String>): NativeResult {
@@ -358,6 +359,7 @@ private data class NativeResult(
                 solution = solution,
                 decodedRoverEpochs = value(13).toLongOrNull() ?: 0L,
                 decodedCorrectionMessages = value(14).toLongOrNull() ?: 0L,
+                baseObservationMessages = value(23).toLongOrNull() ?: 0L,
             )
         }
     }

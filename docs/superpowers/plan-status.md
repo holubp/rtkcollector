@@ -162,6 +162,11 @@ Four consistently named M8T factory sets supersede the five-set layout.
 The solution-only outputs remain explicit opt-ins, and stored solution-only
 sets remain available as saved sets. Legacy chooser policies are normalized
 without changing unrelated profile choices.
+The eight field archives retained their declared receiver and correction bytes.
+An independent audit found RTCM monitor undercounting after a damaged prefix
+and native message totals presented as rover epochs; the follow-up fixes
+framing recovery and separates the diagnostic counters. These changes do not
+alter how raw receiver or correction bytes are saved.
 
 **In progress.** [Switching design](specs/2026-12-27-ntrip-switching-design.md)
 and [accepted visual reference, revised A](specs/references/rc20-ntrip-switching.html).

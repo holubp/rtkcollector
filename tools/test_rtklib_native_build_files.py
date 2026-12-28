@@ -196,6 +196,11 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
             auto &sol = engine.server.rtk.sol;
             sol.stat = SOLQ_FIX;
             sol.ns = 8;
+            engine.server.nmsg[SERVER_STREAM_ROVER][0] = 8;
+            engine.server.nmsg[SERVER_STREAM_ROVER][1] = 21;
+            engine.server.nmsg[SERVER_STREAM_BASE][0] = 7;
+            engine.server.nmsg[SERVER_STREAM_BASE][1] = 13;
+            engine.server.nmsg[SERVER_STREAM_BASE][9] = 3;
             // Inject successive solver outcomes; exercise the real construction
             // shared by native feed and snapshot, copying latest on every step.
             engine.mock = {};
@@ -213,6 +218,9 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
                 update_result_from_server(&engine, &result);
                 assert(result.state == "RUNNING" && result.fix_class == "RTK_FIXED");
                 assert(result.h_acc_m == h && result.v_acc_m == v);
+                assert(engine.decoded_rover_epochs == 8);
+                assert(engine.decoded_correction_messages == 20);
+                assert(result.base_observation_messages == "7");
                 assert(result.lat_deg == "0" && result.lon_deg == "0");
                 assert(result.height_m == std::to_string(height));
                 const double position[] = {0, 0, static_cast<double>(height)};
@@ -1143,7 +1151,7 @@ def test_native_jni_allocation_failure_releases_locals_and_preserves_pending_exc
         using jclass = jobject;
         using jstring = jobject;
         using jobjectArray = jobject;
-        constexpr int SOLUTION_FIELD_COUNT = 23;
+        constexpr int SOLUTION_FIELD_COUNT = 24;
         struct JNIEnv {
             Object objects[64];
             int calls = 0, live = 0, fail_at = 0, sets = 0, utf_calls = 0, utf_releases = 0;

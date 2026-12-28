@@ -834,41 +834,45 @@ class ProfileStores(context: Context) {
         options: SettingsSetExportOptions,
         exportedAtEpochMillis: Long = System.currentTimeMillis(),
         passwordExport: (String) -> String? = { null },
-    ): SettingsBackupFile = withRecoveredConfiguration {
-        // A presentation read can fail the export, not invalidate the healthy profile graph.
-        val orders = runCatching { readDisplayOrders() }.getOrElse {
-            return@withRecoveredConfiguration Result.failure(it)
+    ): SettingsBackupFile {
+        val scope = withRecoveredConfiguration { ORDER_SCOPE_GENERATION.get() }
+        // Presentation storage is outside caster authority. Recheck the graph
+        // epoch so a concurrent import cannot produce a mixed backup.
+        val orders = readDisplayOrders()
+        val snapshot = withRecoveredConfiguration {
+            if (ORDER_SCOPE_GENERATION.get() != scope) return@withRecoveredConfiguration null
+            validatePriorProfileGraph()
+            val casters = ntripCasterProfiles()
+            val uploads = ntripCasterUploadProfiles()
+            SettingsBackupFile.fromProfiles(
+                commandProfiles = commandProfiles(),
+                usbBaudProfiles = usbBaudProfiles(),
+                ntripCasterProfiles = casters,
+                ntripCasterUploadProfiles = uploads,
+                ntripMountpointProfiles = ntripMountpointProfiles(),
+                recordingPolicyProfiles = recordingPolicyProfiles(),
+                rtklibProfiles = rtklibProfiles(),
+                solutionPolicyProfiles = solutionPolicyProfiles(),
+                storageProfiles = storageProfiles(),
+                settingsSets = settingsSets(),
+                selectedSettingsSetId = selectedSettingsSetId(),
+                selectedWorkflowId = selectedWorkflowId(),
+                lastActiveNtripMountpointProfileId = lastActiveNtripMountpointProfileId(),
+                passwordsBySecretId = emptyMap(),
+                options = SettingsSetExportOptions(),
+                exportedAtEpochMillis = exportedAtEpochMillis,
+                activeSetupSelections = readActiveSelections(),
+                migrationRecovery = readMigrationRecovery(),
+                rtklibFileFormat = rtklibFileFormat(),
+            ).let { backup ->
+                backup.copy(displayOrders = orders.mapValues { (family, order) ->
+                    val live = backup.representedIds(family).toSet()
+                    order.filter(live::contains)
+                })
+            }.withPasswordExport(options, passwordExport)
         }
-        validatePriorProfileGraph()
-        val casters = ntripCasterProfiles()
-        val uploads = ntripCasterUploadProfiles()
-        Result.success(SettingsBackupFile.fromProfiles(
-            commandProfiles = commandProfiles(),
-            usbBaudProfiles = usbBaudProfiles(),
-            ntripCasterProfiles = casters,
-            ntripCasterUploadProfiles = uploads,
-            ntripMountpointProfiles = ntripMountpointProfiles(),
-            recordingPolicyProfiles = recordingPolicyProfiles(),
-            rtklibProfiles = rtklibProfiles(),
-            solutionPolicyProfiles = solutionPolicyProfiles(),
-            storageProfiles = storageProfiles(),
-            settingsSets = settingsSets(),
-            selectedSettingsSetId = selectedSettingsSetId(),
-            selectedWorkflowId = selectedWorkflowId(),
-            lastActiveNtripMountpointProfileId = lastActiveNtripMountpointProfileId(),
-            passwordsBySecretId = emptyMap(),
-            options = SettingsSetExportOptions(),
-            exportedAtEpochMillis = exportedAtEpochMillis,
-            activeSetupSelections = readActiveSelections(),
-            migrationRecovery = readMigrationRecovery(),
-            rtklibFileFormat = rtklibFileFormat(),
-        ).let { backup ->
-            backup.copy(displayOrders = orders.mapValues { (family, order) ->
-                val live = backup.representedIds(family).toSet()
-                order.filter(live::contains)
-            })
-        }.withPasswordExport(options, passwordExport))
-    }.getOrThrow()
+        return checkNotNull(snapshot) { "Settings changed during export. Try again." }
+    }
 
     private fun publishImportedSettings(
         backup: SettingsBackupFile,

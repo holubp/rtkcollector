@@ -68,7 +68,11 @@ class ActiveSelectionsStoreTest {
             if (original == customized || !original.isProtected) assertEquals(original, refreshed)
             store.saveSettingsSets(once)
             assertEquals(once, ProfileStores(context).settingsSets())
-            val backup = SettingsBackupFile.fromJson(store.buildCommittedBackup(SettingsSetExportOptions()).toJson())
+            val backup = store.buildCommittedBackup(SettingsSetExportOptions())
+            val decoded = SettingsBackupFile.fromJson(backup.toJson())
+            assertEquals(once, decoded.settingsSets)
+            // Exercise the noncredential graph publication separately from encrypted
+            // preservation of the original JSON, which the decoder attaches.
             store.replaceImportedSettings(backup, backup.settingsSets, base.id, refreshed.workflowId, null)
             val reopened = ProfileStores(context)
             assertEquals(once, reopened.settingsSets())

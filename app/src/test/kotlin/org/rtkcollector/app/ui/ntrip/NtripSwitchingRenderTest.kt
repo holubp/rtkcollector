@@ -7,6 +7,9 @@ import android.graphics.Rect
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -109,10 +112,11 @@ class NtripSwitchingRenderTest {
         compose.onNodeWithText(row.key.mountpoint, substring = false).performClick()
         compose.onNodeWithText("69.9 km closer than CPAR00CZE0").assertIsDisplayed()
         compose.onNodeWithContentDescription("Close details").assertIsDisplayed()
+        val inSheet = hasAnyAncestor(hasTestTag("ntrip-source-details"))
         for ((label, value) in listOf("Corrections" to "RTCM 3.3", "GNSS" to "GPS, GAL, GLO")) {
-            val labelBounds = compose.onNodeWithText(label, substring = false).assertIsDisplayed()
+            val labelBounds = compose.onNode(hasText(label) and inSheet).assertIsDisplayed()
                 .fetchSemanticsNode().boundsInRoot
-            val valueBounds = compose.onNodeWithText(value, substring = false).assertIsDisplayed()
+            val valueBounds = compose.onNode(hasText(value) and inSheet).assertIsDisplayed()
                 .fetchSemanticsNode().boundsInRoot
             assertTrue(valueBounds.left > labelBounds.left)
             assertEquals(labelBounds.center.y, valueBounds.center.y, 2f)

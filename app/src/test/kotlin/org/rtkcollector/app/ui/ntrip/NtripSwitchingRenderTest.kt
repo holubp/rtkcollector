@@ -49,7 +49,7 @@ class NtripSwitchingRenderTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test
-    fun previousFineGrantDoesNotReadOrRequestGpsBeforePreciseRetry() {
+    fun previousFineGrantDoesNotReadOrRequestAnyProviderBeforePreciseRetry() {
         val app = RuntimeEnvironment.getApplication()
         shadowOf(app).grantPermissions(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
         val manager = checkNotNull(app.getSystemService(LocationManager::class.java))
@@ -57,20 +57,21 @@ class NtripSwitchingRenderTest {
         locations.setLocationEnabled(true)
         locations.setProviderEnabled(LocationManager.GPS_PROVIDER, true)
         locations.setProviderEnabled(LocationManager.NETWORK_PROVIDER, true)
-        locations.setLastKnownLocation(LocationManager.GPS_PROVIDER, Location(LocationManager.GPS_PROVIDER).apply {
+        val accurate = Location(LocationManager.GPS_PROVIDER).apply {
             latitude = 49.46375
             longitude = 15.45125
             time = 1L
             elapsedRealtimeNanos = 1_000_000L
-        })
-        val samples = mutableMapOf<String, PhoneDiscoveryPosition?>()
-        checkNotNull(AndroidPhonePositionSource(app, preciseRequested = false).listen { provider, sample ->
-            samples[provider] = sample
-        }).use {
-            assertTrue(locations.getLocationRequests(LocationManager.GPS_PROVIDER).isEmpty())
-            assertTrue(locations.getLocationRequests(LocationManager.NETWORK_PROVIDER).isNotEmpty())
-            assertFalse(samples.containsKey(LocationManager.GPS_PROVIDER))
         }
+        locations.setLastKnownLocation(LocationManager.GPS_PROVIDER, accurate)
+        locations.setLastKnownLocation("fused", Location(accurate).apply { provider = "fused" })
+        val samples = mutableMapOf<String, PhoneDiscoveryPosition?>()
+        assertNull(AndroidPhonePositionSource(app, preciseRequested = false).listen { provider, sample ->
+            samples[provider] = sample
+        })
+        assertTrue(samples.isEmpty())
+        assertTrue(listOf(LocationManager.GPS_PROVIDER, "fused", LocationManager.NETWORK_PROVIDER)
+            .all { locations.getLocationRequests(it).isEmpty() })
         checkNotNull(AndroidPhonePositionSource(app, preciseRequested = true).listen { provider, sample ->
             samples[provider] = sample
         }).use {
@@ -79,6 +80,10 @@ class NtripSwitchingRenderTest {
             assertEquals(false, samples[LocationManager.GPS_PROVIDER]?.approximate)
         }
         assertTrue(locations.getLocationRequests(LocationManager.GPS_PROVIDER).isEmpty())
+        shadowOf(app).denyPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        checkNotNull(AndroidPhonePositionSource(app, preciseRequested = false).listen { _, _ -> }).use {
+            assertTrue(locations.getLocationRequests(LocationManager.NETWORK_PROVIDER).isNotEmpty())
+        }
     }
 
     @Test

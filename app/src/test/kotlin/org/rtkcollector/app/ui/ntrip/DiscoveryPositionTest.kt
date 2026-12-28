@@ -13,8 +13,9 @@ class DiscoveryPositionTest {
     }
 
     @Test
-    fun coarseFirstUsesNoDirectGpsRequestEvenWithPriorFineGrant() {
-        assertEquals(listOf("fused", "network"), phoneDiscoveryProviders(false, true))
+    fun coarseFirstSkipsAllPhoneSourcesWhenOnlyFineAcquisitionCanBeGuaranteed() {
+        assertTrue(phoneDiscoveryProviders(false, true).isEmpty())
+        assertEquals(listOf("fused", "network"), phoneDiscoveryProviders(false, false))
         assertEquals(listOf("fused", "network"), phoneDiscoveryProviders(true, false))
         assertEquals(listOf("gps", "fused", "network"), phoneDiscoveryProviders(true, true))
     }

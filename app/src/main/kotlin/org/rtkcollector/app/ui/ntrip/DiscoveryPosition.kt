@@ -104,18 +104,22 @@ internal fun phoneDiscoveryCoordinates(latitude: Double, longitude: Double, prec
         if (precise) it else stationCoordinates(round(latitude * 50) / 50, round(longitude * 50) / 50)
     }
 
-internal fun phoneDiscoveryProviders(preciseRequested: Boolean, hasFinePermission: Boolean): List<String> =
-    if (preciseRequested && hasFinePermission) listOf(LocationManager.GPS_PROVIDER, "fused", LocationManager.NETWORK_PROVIDER)
-    else listOf("fused", LocationManager.NETWORK_PROVIDER)
+internal fun phoneDiscoveryProviders(preciseRequested: Boolean, hasFinePermission: Boolean): List<String> = when {
+    !hasFinePermission -> listOf("fused", LocationManager.NETWORK_PROVIDER)
+    preciseRequested -> listOf(LocationManager.GPS_PROVIDER, "fused", LocationManager.NETWORK_PROVIDER)
+    // Platform LocationManager cannot enforce coarse granularity under a Fine grant.
+    else -> emptyList()
+}
 
 internal class AndroidPhonePositionSource(private val context: Context, private val preciseRequested: Boolean) : PhonePositionSource {
     @SuppressLint("MissingPermission")
     override fun listen(update: (String, PhoneDiscoveryPosition?) -> Unit): AutoCloseable? {
         if (!canReadCoarsePhonePosition(context)) return null
-        val manager = context.getSystemService(LocationManager::class.java) ?: return null
-        if (!LocationManagerCompat.isLocationEnabled(manager)) return null
         val hasFinePermission = canReadPrecisePhonePosition(context)
         val providers = phoneDiscoveryProviders(preciseRequested, hasFinePermission)
+        if (providers.isEmpty()) return null
+        val manager = context.getSystemService(LocationManager::class.java) ?: return null
+        if (!LocationManagerCompat.isLocationEnabled(manager)) return null
         val request = LocationRequestCompat.Builder(1_000L)
             .setQuality(if (preciseRequested && hasFinePermission)
                 LocationRequestCompat.QUALITY_HIGH_ACCURACY else LocationRequestCompat.QUALITY_BALANCED_POWER_ACCURACY)
@@ -143,7 +147,9 @@ internal class AndroidPhonePositionSource(private val context: Context, private 
 
     @Suppress("DEPRECATION")
     private fun Location.sample(): PhoneDiscoveryPosition? {
-        val precise = preciseRequested && canReadPrecisePhonePosition(context)
+        val fineGranted = canReadPrecisePhonePosition(context)
+        if (fineGranted && !preciseRequested) return null
+        val precise = preciseRequested && fineGranted
         return phoneDiscoveryCoordinates(latitude, longitude, precise)?.let {
             PhoneDiscoveryPosition(it, elapsedRealtimeNanos / 1_000_000L,
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) isMock else isFromMockProvider,

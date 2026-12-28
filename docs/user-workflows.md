@@ -819,6 +819,9 @@ can still choose a saved mountpoint manually.
 If approximate location is unavailable, **Retry with precise phone location**
 lets you grant precise foreground access for ranking. You can decline and
 continue with manual selection or approximate location when available.
+If Android already grants precise access, the screen waits for this explicit
+action before using it. To use approximate location instead, change the app's
+location permission to Approximate in Android settings.
 
 Tap a row for station details. **Save** bookmarks the source without
 changing your recording or selection. **Select** changes the next

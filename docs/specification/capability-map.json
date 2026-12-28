@@ -4466,10 +4466,10 @@
     }
   ],
   "approval": {
-    "inventory_digest": "sha256:622a9f4877dfcb908c76b3f1c27d82c19eabadcb7aa7a132daa2f45d58a176ed",
+    "inventory_digest": "sha256:2c9dfcf1265ec53185440958b2e836ed8e7757432e6305e0a7ea74d1baf626a2",
     "state": "approved",
     "approved_by": "human:holubp",
-    "approved_at": "2026-12-28T00:34:41Z",
+    "approved_at": "2026-12-28T02:45:40Z",
     "decision_ref": "2026-12-27-rc20-contracts-advance-map-scope"
   },
   "rc19_approval": {

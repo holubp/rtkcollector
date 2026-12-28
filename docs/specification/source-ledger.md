@@ -69,11 +69,11 @@ the 22-task plan at `ff77cda` and to bind the final capability-map digest only
 to changes strictly necessary to implement or verify those 34 approved
 requirements. This is advance authorization of scope, not human inspection
 of the final digest. Codex bound the inventory at
-`sha256:622a9f4877dfcb908c76b3f1c27d82c19eabadcb7aa7a132daa2f45d58a176ed`
-under `2026-12-27-rc20-contracts-advance-map-scope` on 2026-12-28T00:34:41Z. The timestamp
+`sha256:2c9dfcf1265ec53185440958b2e836ed8e7757432e6305e0a7ea74d1baf626a2`
+under `2026-12-27-rc20-contracts-advance-map-scope` on 2026-12-28T02:45:40Z. The timestamp
 records the binding, not a new human review. The exact digest was emitted
-by the [hosted assurance review context](https://github.com/holubp/rtkcollector/actions/runs/52191644340)
-for the unchanged inventory. Comparing with `ff77cda` found 59 added
+by the [hosted assurance review context](https://github.com/holubp/rtkcollector/actions/runs/52211638339)
+for the post-audit inventory. Comparing with `ff77cda` found 66 added
 implementation links, all within the 34 approved IDs, no removed links,
 and two tooling classifications for the hosted visual checks. No unrelated
 requirement change, waiver of verification, merge to main, tag, or release

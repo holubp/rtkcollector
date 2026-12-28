@@ -54,7 +54,7 @@ import org.rtkcollector.app.profile.storageValue
 import org.rtkcollector.app.profile.validateUm980OutputFrequenciesForStart
 import org.rtkcollector.app.profile.validateWorkflowModeCommandsForStart
 import org.rtkcollector.app.receiver.isPlausibleUm980MaintenanceResponse
-import org.rtkcollector.app.receiver.isUm980SaveConfigOkResponse
+import org.rtkcollector.app.receiver.um980SaveConfigReplyMatcher
 import org.rtkcollector.app.receiver.um980VersionProbeBytes
 import org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry
 import org.rtkcollector.app.sessions.SessionWriterLease
@@ -3553,7 +3553,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun sendPersistentCommandLines(captureRuntime: CaptureRuntime, commands: List<String>) {
         commands.forEach { command ->
             if (command.trim().equals("SAVECONFIG", ignoreCase = true)) {
-                require(awaitActiveReply(captureRuntime, SAVE_CONFIG_OK_TIMEOUT_MILLIS, ::isUm980SaveConfigOkResponse) { arm ->
+                require(awaitActiveReply(captureRuntime, SAVE_CONFIG_OK_TIMEOUT_MILLIS,
+                    um980SaveConfigReplyMatcher(), overlapBytes = 0) { arm ->
                     sendCommandLines(captureRuntime, listOf(command), beforeWire = arm)
                 }) { "SAVECONFIG was not acknowledged by receiver." }
             } else sendCommandLines(captureRuntime, listOf(command))
@@ -3570,7 +3571,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     private fun awaitActiveReply(captureRuntime: CaptureRuntime, timeoutMillis: Long,
-        matches: (ByteArray) -> Boolean, transmit: (() -> Unit) -> Unit): Boolean {
+        matches: (ByteArray) -> Boolean, overlapBytes: Int = 128, transmit: (() -> Unit) -> Unit): Boolean {
         val read = checkNotNull(receiverRead) { "No active receiver for command reply." }
         val current = { running.get() && runtime === captureRuntime && receiverRead === read && !usbRecoveryNeeded.get() }
         val recorder = checkNotNull(activeRecorder)
@@ -3585,7 +3586,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             awaitUm980Reply(timeoutMillis, read = {
                 check(current()) { "Receiver operation canceled." }
                 armed.read()
-            }, matches = matches, waitForInput = { sessionCancellation.awaitDelay(50) })
+            }, matches = matches, waitForInput = { sessionCancellation.awaitDelay(50) }, overlapBytes = overlapBytes)
         } finally {
             tap?.let { receiverReply.compareAndSet(it, null) }
         }

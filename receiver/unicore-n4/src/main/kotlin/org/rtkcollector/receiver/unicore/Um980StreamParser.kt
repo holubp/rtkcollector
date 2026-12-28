@@ -70,7 +70,7 @@ object ReceiverProtocolHealth {
     private fun isHex(char: Char): Boolean = char in '0'..'9' || char in 'A'..'F' || char in 'a'..'f'
 }
 
-class Um980StreamParser {
+class Um980StreamParser(private val validateRtcmFrame: ((ByteArray) -> Boolean)? = null) {
     private var buffer = ByteArray(1024)
     private var start = 0
     private var end = 0
@@ -150,6 +150,29 @@ class Um980StreamParser {
                             continue@parse
                         }
                         Um980StreamRecord(if (isNmea) "nmea" else "unicore_ascii", bytes, bytes.decodeToString(), inputOrigin + start)
+                    }
+                    0xD3.toByte() -> {
+                        if (validateRtcmFrame == null) {
+                            start++
+                            continue@parse
+                        }
+                        if (end - start < 3) {
+                            if (!eof) break@parse
+                            start++
+                            continue@parse
+                        }
+                        if ((buffer[start + 1].toInt() and 0xfc) != 0) {
+                            start++
+                            continue@parse
+                        }
+                        val payload = ((buffer[start + 1].toInt() and 3) shl 8) or
+                            (buffer[start + 2].toInt() and 0xff)
+                        val length = 6 + payload
+                        if (end - start < length && !eof) break@parse
+                        val frame = if (end - start >= length) buffer.copyOfRange(start, start + length) else null
+                        frame?.takeIf(validateRtcmFrame)?.let {
+                            Um980StreamRecord("rtcm3", it, startInInput = inputOrigin + start)
+                        }
                     }
                     0xAA.toByte() -> {
                         val remaining = end - start

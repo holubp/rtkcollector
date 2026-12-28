@@ -16,6 +16,35 @@ class Um980MaintenanceConnectionCheckTest {
         assertTrue(awaitUm980Reply(100, { chunks.next().toByteArray() }, ::isUm980SaveConfigOkResponse))
     }
 
+    @Test
+    fun `persistent save accepts a real reply directly after a fragmented binary frame`() {
+        val ack = "\$command,saveconfig,response: OK*55\r\n".encodeToByteArray()
+        val binary = ByteArray(24 + ack.size + 4)
+        binary[0] = 0xaa.toByte(); binary[1] = 0x44; binary[2] = 0xb5.toByte()
+        binary[6] = ack.size.toByte()
+        ack.copyInto(binary, 24)
+        var crc = 0u
+        repeat(binary.size - 4) { i ->
+            crc = crc xor (binary[i].toInt() and 0xff).toUInt()
+            repeat(8) { crc = (crc shr 1) xor if (crc and 1u != 0u) 0xedb88320u else 0u }
+        }
+        repeat(4) { binary[binary.size - 4 + it] = (crc shr (it * 8)).toByte() }
+        assertTrue(org.rtkcollector.receiver.unicore.Um980BinaryParser.isValidFrame(binary))
+        assertFalse(isUm980SaveConfigOkResponse(binary))
+        assertTrue(isUm980SaveConfigOkResponse(binary + ack))
+        val rtcm = ByteArray(ack.size + 6)
+        rtcm[0] = 0xd3.toByte()
+        rtcm[2] = ack.size.toByte()
+        ack.copyInto(rtcm, 3)
+        val crc24 = org.rtkcollector.core.correction.Rtcm3Extractor.crc24q(rtcm, rtcm.size - 3)
+        repeat(3) { rtcm[rtcm.size - 3 + it] = (crc24 shr (16 - 8 * it)).toByte() }
+        assertFalse(isUm980SaveConfigOkResponse(rtcm))
+        val input = binary + rtcm + ack
+        val chunks = listOf(input.copyOf(12), input.copyOfRange(12, binary.size + 8),
+            input.copyOfRange(binary.size + 8, input.size)).iterator()
+        assertTrue(awaitUm980Reply(100, chunks::next, um980SaveConfigReplyMatcher(), overlapBytes = 0))
+    }
+
     @Test fun `split version response after unrelated acknowledgments is recognized`() {
         val chunks = listOf(",response: OK", "x".repeat(60) + "#VER", "SIONA,COM1").iterator()
         assertTrue(awaitUm980Reply(1200, { chunks.next().toByteArray() }, ::isPlausibleUm980MaintenanceResponse))

@@ -1085,17 +1085,61 @@ class RecordingAlarmServiceTest {
             }
             await("startup RTCM was not classified locally") { state().rtcmFrames > 0 }
             assertEquals(RecordingLifecycleState.STARTING, state().lifecycle)
+            assertFalse("unused correction file was opened", "correction-input.raw" in io.openedDocuments)
+            val lateRx = byteArrayOf(21, 22)
+            io.blockRawWrite = true
+            io.incoming.add(lateRx)
+            assertTrue(io.rawWriteEntered.await(5, TimeUnit.SECONDS))
             service.onStartCommand(confirmedStopForTest(service), 0, 3)
+            await("Stop did not exhaust its first reader wait") {
+                state().lastError?.contains("receiver initialization to release session writers") == true
+            }
+            io.rawWriteRelease.countDown()
             await("raw close failure hidden by pending startup") { state().errorSeverity == RecordingErrorSeverity.FATAL }
             assertEquals(RecordingErrorCategory.STORAGE, state().errorCategory)
             assertEquals(1L, io.release.count)
             assertTrue((field("startupOwner").get(service) as RecordingStartupOwner).isBusy)
             io.release.countDown()
             awaitStop(service)
-            assertArrayEquals(payload, io.streams.getValue("receiver-rx.raw").toByteArray())
+            assertArrayEquals(payload + lateRx, io.streams.getValue("receiver-rx.raw").toByteArray())
             assertArrayEquals(payload, io.streams.getValue("rtcm-extracted.rtcm3").toByteArray())
             assertEquals(0, io.streams["base-caster-upload.rtcm3"]?.size() ?: 0)
             assertEquals(0, io.serialTx.size())
+        } finally {
+            io.rawWriteRelease.countDown(); io.release.countDown(); controller.destroy(); awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId); startupIo = null
+        }
+    }
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `detach during initial baud transition finalizes the failed start without pressing Stop`() {
+        val io = StartupIo("CONFIG")
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+        val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            config = base.config.copy(profileBaud = 230400, serialBaud = 921600, initCommands = emptyList(),
+                baudSwitchCommands = listOf("CONFIG COM1 921600"), modeCommands = emptyList(), shutdownCommands = emptyList()))
+        try {
+            startWithUsb(service, snapshot)
+            assertTrue(io.entered.await(5, TimeUnit.SECONDS))
+            val device = (service.getSystemService(Context.USB_SERVICE) as UsbManager).deviceList.values.single()
+            service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue((field("usbRecoveryNeeded").get(service) as java.util.concurrent.atomic.AtomicBoolean).get())
+            io.release.countDown()
+            val expires = System.nanoTime() + TimeUnit.SECONDS.toNanos(7)
+            fun failed() = (field("state").get(service) as RecordingServiceState).lifecycle == RecordingLifecycleState.FAILED
+            while (!failed() && System.nanoTime() < expires) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(10)
+            }
+            assertTrue("initial detach left a half-owned recording", failed())
+            awaitStop(service)
+            assertNull(field("captureThread").get(service))
+            assertEquals(RecordingStopReason.START_FAILURE, (field("stopContext").get(service) as RecordingStopContext).initiator)
         } finally {
             io.release.countDown(); controller.destroy(); awaitStop(service)
             RecordingSetupBridge.stop(snapshot.sessionId); startupIo = null
@@ -1485,6 +1529,9 @@ class RecordingAlarmServiceTest {
         @Volatile var failOpenArtifact: String? = null
         @Volatile var blockOpenArtifact: String? = null
         @Volatile var blockReconnectedTxOpen = false
+        @Volatile var blockRawWrite = false
+        val rawWriteEntered = CountDownLatch(1)
+        val rawWriteRelease = CountDownLatch(1)
         @Volatile var failWriteArtifact: String? = null
         @Volatile var blockCloseArtifact: String? = null
         @Volatile var canceled = false
@@ -1598,6 +1645,10 @@ class RecordingAlarmServiceTest {
                     if (name == io.failOpenArtifact) throw java.nio.channels.ClosedChannelException()
                     object : java.io.ByteArrayOutputStream() {
                         @Synchronized override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                            if (io.blockRawWrite && name == "receiver-rx.raw") {
+                                io.rawWriteEntered.countDown()
+                                check(io.rawWriteRelease.await(12, TimeUnit.SECONDS)) { "fixture raw write timed out" }
+                            }
                             if (name == io.failWriteArtifact) throw java.nio.channels.ClosedChannelException()
                             super.write(bytes, offset, length)
                         }

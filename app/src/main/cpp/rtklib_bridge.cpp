@@ -701,12 +701,13 @@ static bool complete_navigation_fields(const std::string &line, size_t start, si
     if (line.size() < start + count * width) return false;
     for (size_t i = 0; i < count; ++i) {
         auto value = line.substr(start + i * width, width);
+        if (value.find('\0') != std::string::npos) return false;
         std::replace(value.begin(), value.end(), 'D', 'E');
         char *end = nullptr;
         const double parsed = std::strtod(value.c_str(), &end);
         if (end == value.c_str() || !std::isfinite(parsed)) return false;
         while (*end == ' ') ++end;
-        if (*end) return false;
+        if (end != value.c_str() + width) return false;
     }
     return true;
 }

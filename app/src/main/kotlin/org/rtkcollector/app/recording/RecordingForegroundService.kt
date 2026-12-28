@@ -1210,8 +1210,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
     }
 
-    private fun reportStartupFailure(lease: RecordingStartupLease, error: Throwable) {
-        if (error is ReceiverOperationCancelledException) return
+    private fun reportStartupFailure(lease: RecordingStartupLease, failure: Throwable) {
+        val error = if (failure is ReceiverOperationCancelledException) {
+            if (lease.cancellation.isCancelled || !running.get()) return
+            IllegalStateException("USB receiver changed during initialization. Reconnect it and start again.", failure)
+        } else failure
         retireMockSession(lease.sessionId)
         val cleanupIssues = failureCleanupIssues(error)
         val storageFailure = error as? RawRecordingStorageException
@@ -3697,8 +3700,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             // Cancel USB, not files; startup must release ownership before producer teardown.
             runCatching { transport?.close() }
             runCatching { reconnectTransport?.close() }
-            if (rawReaderOwnsStorage.get()) tryStopCapture(CAPTURE_SHUTDOWN_WAIT_MILLIS)
+            var rawRetired = !rawReaderOwnsStorage.get() || tryStopCapture(CAPTURE_SHUTDOWN_WAIT_MILLIS)
             while (!startupOwner.awaitStopped(1_000)) {
+                if (!rawRetired) rawRetired = tryStopCapture(CAPTURE_SHUTDOWN_RETRY_MILLIS)
                 startupOwner.currentLease?.let { lease -> startupOwner.retainForCleanup(lease) {
                     state = if (state.errorSeverity == RecordingErrorSeverity.FATAL)
                         state.copy(lifecycle = RecordingLifecycleState.STOPPING, running = false)

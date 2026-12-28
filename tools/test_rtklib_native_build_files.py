@@ -447,6 +447,13 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
                 assert(inspect_navigation(name) ==
                        (complete ? RinexObservations::PRESENT : RinexObservations::UNREADABLE));
             }
+            {
+                const std::string field = " 1.000000000000D+05";
+                auto damaged = field;
+                damaged[15] = '\0';
+                assert(complete_navigation_fields(field, 0, 1));
+                assert(!complete_navigation_fields(damaged, 0, 1));
+            }
             // Same thread, two sessions: hold course only within the first one.
             sol_t position{};
             position.stat = SOLQ_FLOAT;

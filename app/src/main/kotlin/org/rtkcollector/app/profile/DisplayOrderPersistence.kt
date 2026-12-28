@@ -20,22 +20,22 @@ internal class DisplayOrderPersistence(
 ) {
     class Prepared internal constructor(
         val previous: Map<String, String>,
-        val changesFile: Boolean,
+        val updated: Map<String, String>,
+        private val stageFile: () -> Unit,
         private val publishFile: () -> Unit,
-        private val restoreFile: () -> Unit,
         private val cleanup: () -> Unit,
     ) : AutoCloseable {
+        fun stage() = stageFile()
         fun publish() = publishFile()
-        fun restore() = restoreFile()
         override fun close() = cleanup()
     }
 
     private val publicationKey = file.toAbsolutePath().normalize()
 
     fun allValues(): Map<String, String> {
-        unpublished[publicationKey]?.let { return it }
+        committing[publicationKey]?.let { return it }
         val values = readFile()
-        return unpublished[publicationKey] ?: values
+        return committing[publicationKey] ?: values
     }
 
     private fun readFile(): Map<String, String> {
@@ -60,32 +60,28 @@ internal class DisplayOrderPersistence(
                 else -> error("Display order values must be strings.")
             }
         }
-        if (updated == previous) return Prepared(previous, false, {}, {}, {})
+        if (updated == previous) return Prepared(previous, previous, {}, {}, {})
         val encoded = JSONObject(updated).toString().toByteArray(Charsets.UTF_8)
         if (encoded.size > MAX_BYTES) return null
         return try {
             val temporary = Files.createTempFile(file.parent, ".display-order-", ".tmp")
-            var old: Path? = null
+            var candidate: Path? = null
             try {
                 FileOutputStream(temporary.toFile()).use { stream ->
                     stream.write(encoded)
                     sync(stream)
                 }
-                val rollback = Files.createTempFile(file.parent, ".display-order-previous-", ".tmp")
-                old = rollback
-                FileOutputStream(rollback.toFile()).use { stream ->
-                    stream.write(JSONObject(previous).toString().toByteArray(Charsets.UTF_8))
-                    sync(stream)
-                }
-                Prepared(previous, true, { replace(temporary, file) }, {
-                    Files.move(rollback, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                val staged = Files.createTempFile(file.parent, ".display-order-candidate-", ".tmp")
+                candidate = staged
+                Prepared(previous, updated.toMap(), { replace(temporary, staged) }, {
+                    Files.move(staged, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
                 }, {
                     runCatching { Files.deleteIfExists(temporary) }
-                    runCatching { Files.deleteIfExists(rollback) }
+                    runCatching { Files.deleteIfExists(staged) }
                 })
             } catch (failure: Exception) {
                 runCatching { Files.deleteIfExists(temporary) }
-                old?.let { runCatching { Files.deleteIfExists(it) } }
+                candidate?.let { runCatching { Files.deleteIfExists(it) } }
                 throw failure
             }
         } catch (_: Exception) {
@@ -101,25 +97,30 @@ internal class DisplayOrderPersistence(
 
     fun publishIfCurrent(prepared: Prepared, scopeCurrent: () -> Boolean = { true }): Boolean = synchronized(PUBLICATION_LOCK) {
         if (allValues() != prepared.previous || !scopeCurrent()) return false
-        if (!prepared.changesFile) return true
-        // Keep readers on the previous order until the slow replace has passed its final
-        // scope check. Neither profile/credential changes nor readers take this lock.
-        unpublished[publicationKey] = prepared.previous
-        val accepted = try {
-            prepared.publish()
-            scopeCurrent()
-        } catch (_: Exception) {
-            false
+        if (prepared.previous == prepared.updated) return true
+        prepared.stage()
+        // The slow install affects only an unreferenced candidate. Authorize and
+        // publish to readers together; a later scope change observes the new order.
+        // A crash before durable publication still leaves the last saved order.
+        synchronized(SCOPE_LOCK) {
+            if (!scopeCurrent()) return false
+            committing[publicationKey] = prepared.updated
         }
-        if (!accepted) prepared.restore()
-        unpublished.remove(publicationKey)
-        accepted
+        try {
+            prepared.publish()
+        } finally {
+            committing.remove(publicationKey)
+        }
+        true
     }
 
-    private companion object {
-        val PUBLICATION_LOCK = Any()
-        val unpublished = ConcurrentHashMap<Path, Map<String, String>>()
-        const val MAX_BYTES = 8 * 1024 * 1024L
+    companion object {
+        private val PUBLICATION_LOCK = Any()
+        private val SCOPE_LOCK = Any()
+        private val committing = ConcurrentHashMap<Path, Map<String, String>>()
+        private const val MAX_BYTES = 8 * 1024 * 1024L
+
+        fun invalidateScope(invalidate: () -> Unit) = synchronized(SCOPE_LOCK) { invalidate() }
     }
 }
 
@@ -142,7 +143,9 @@ internal class GraphWithDisplayOrders(
     override fun commit(changes: Map<String, StoredPreferenceValue?>): Boolean {
         val graphChanges = changes.filterKeys { it !in displayOrderKeys }
         val orderChanges = changes.filterKeys(displayOrderKeys::contains)
-        if (graphChanges.keys.any { it.endsWith("Profiles") || it in orderScopePreferenceKeys }) invalidateOrderScope()
+        if (graphChanges.keys.any { it.endsWith("Profiles") || it in orderScopePreferenceKeys }) {
+            DisplayOrderPersistence.invalidateScope(invalidateOrderScope)
+        }
         // Recovery can be interrupted too. Restore the separate file before the
         // graph commit removes the durable recovery marker.
         val journalKey = ProfileGraphJournal.JOURNAL_KEY

@@ -54,10 +54,11 @@ import org.rtkcollector.app.profile.storageValue
 import org.rtkcollector.app.profile.validateUm980OutputFrequenciesForStart
 import org.rtkcollector.app.profile.validateWorkflowModeCommandsForStart
 import org.rtkcollector.app.receiver.isPlausibleUm980MaintenanceResponse
-import org.rtkcollector.app.receiver.isUm980SaveConfigRecord
+import org.rtkcollector.app.receiver.Um980SaveReplyFraming
 import org.rtkcollector.app.receiver.isUm980SaveConfigOkResponse
 import org.rtkcollector.app.receiver.um980ReplyStreamParser
 import org.rtkcollector.app.receiver.um980VersionProbeBytes
+import org.rtkcollector.app.receiver.validUm980Telemetry
 import org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry
 import org.rtkcollector.app.sessions.SessionWriterLease
 import org.rtkcollector.core.session.SessionArtifactFile
@@ -557,13 +558,19 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             val device = intent.platformUsbDevice() ?: return
             usbConsent.detached(device.deviceId)
             if (running.get() && (usbIdentity.matches(device.deviceId) || reconnectTransport?.deviceId == device.deviceId)) {
+                var interruptedStart = false
                 usbReadFence.detached {
+                    interruptedStart = state.lifecycle == RecordingLifecycleState.STARTING
                     provisionalUsbRx = null
                     invalidateReceiverRead()
                     usbRecoveryNeeded.set(true)
                     alarmReceiverLost.set(true)
                     state = state.copy(rawRecordingActive = false)
                     raiseReceiverLossAlarm("USB receiver disconnected.", detached = true)
+                }
+                if (interruptedStart && running.get()) {
+                    failRecordingStart(IllegalStateException(
+                        "USB receiver disconnected during initialization. Reconnect it and start again."))
                 }
             }
         }
@@ -1626,11 +1633,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 drainTransition = { awaitCaptureDrain(currentInitialization) },
                 onStage = { startupStage(lease, it) })
             if (!startupOwner.publish(lease) {
-                activeSerialBaud = serialBaud
-                usbReadFence.publish(firstReadRevision, { !usbRecoveryNeeded.get() }) {
+                if (!usbReadFence.publish(firstReadRevision, { !usbRecoveryNeeded.get() }) {
+                    activeSerialBaud = serialBaud
                     firstRead.promote()
                     receiverRead = firstRead
-                }
+                }) throw ReceiverOperationCancelledException()
             }) return
             casterUploadConfig?.let { config ->
                 if (!startupOwner.publish(lease) { uploadController?.start(config) }) return
@@ -1664,32 +1671,35 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 ?: intent.getStringExtra(EXTRA_RECEIVER_PROFILE_ID)
                 ?: "n/a"
             if (!startupOwner.publish(lease) {
-                recordingHealthMonitor.reset(SystemClock.elapsedRealtime())
-                startupUsbRx = null
-                state = state.copy(
-                running = true,
-                lifecycle = RecordingLifecycleState.RECORDING,
-                workflowLabel = intent.getStringExtra(EXTRA_WORKFLOW_NAME) ?: intent.getStringExtra(EXTRA_WORKFLOW_ID) ?: "n/a",
-                receiverLabel = commandProfileLabel,
-                storageLabel = intent.getStringExtra(EXTRA_STORAGE_PROFILE_ID) ?: intent.getStringExtra(EXTRA_STORAGE_KIND) ?: "n/a",
-                settingsSetLabel = intent.getStringExtra(EXTRA_SETTINGS_SET_NAME) ?: "n/a",
-                settingsCommandProfileLabel = commandProfileLabel,
-                settingsBaudProfileLabel = intent.getStringExtra(EXTRA_SETTINGS_USB_BAUD_PROFILE_NAME) ?: "n/a",
-                settingsNtripCasterProfileLabel = intent.getStringExtra(EXTRA_SETTINGS_NTRIP_CASTER_PROFILE_NAME) ?: "n/a",
-                settingsRecordingOutputProfileLabel = intent.getStringExtra(EXTRA_SETTINGS_RECORDING_OUTPUT_PROFILE_NAME) ?: "n/a",
-                settingsStorageProfileLabel = intent.getStringExtra(EXTRA_SETTINGS_STORAGE_PROFILE_NAME) ?: "n/a",
-                sessionPath = openedSession.displayPath,
-                ntripState = if (intent.getBooleanExtra(EXTRA_NTRIP_ENABLED, false)) "Configured" else "Not configured",
-                ntripUrl = ntripDisplayUrl(intent),
-                ntripStationId = "",
-                ntripBaseLatLon = latLonDisplay(
-                    intent.optionalDoubleExtra(EXTRA_NTRIP_BASE_LAT),
-                    intent.optionalDoubleExtra(EXTRA_NTRIP_BASE_LON),
-                ),
-                rawRecordingActive = savesObservations,
-                correctionsActive = false,
-                um980Mode = configuredMode?.let { "Commanded $it" } ?: "n/a",
-            ) }) return
+                if (!usbReadFence.publish(firstReadRevision, { !usbRecoveryNeeded.get() }) {
+                    recordingHealthMonitor.reset(SystemClock.elapsedRealtime())
+                    startupUsbRx = null
+                    state = state.copy(
+                        running = true,
+                        lifecycle = RecordingLifecycleState.RECORDING,
+                        workflowLabel = intent.getStringExtra(EXTRA_WORKFLOW_NAME) ?: intent.getStringExtra(EXTRA_WORKFLOW_ID) ?: "n/a",
+                        receiverLabel = commandProfileLabel,
+                        storageLabel = intent.getStringExtra(EXTRA_STORAGE_PROFILE_ID) ?: intent.getStringExtra(EXTRA_STORAGE_KIND) ?: "n/a",
+                        settingsSetLabel = intent.getStringExtra(EXTRA_SETTINGS_SET_NAME) ?: "n/a",
+                        settingsCommandProfileLabel = commandProfileLabel,
+                        settingsBaudProfileLabel = intent.getStringExtra(EXTRA_SETTINGS_USB_BAUD_PROFILE_NAME) ?: "n/a",
+                        settingsNtripCasterProfileLabel = intent.getStringExtra(EXTRA_SETTINGS_NTRIP_CASTER_PROFILE_NAME) ?: "n/a",
+                        settingsRecordingOutputProfileLabel = intent.getStringExtra(EXTRA_SETTINGS_RECORDING_OUTPUT_PROFILE_NAME) ?: "n/a",
+                        settingsStorageProfileLabel = intent.getStringExtra(EXTRA_SETTINGS_STORAGE_PROFILE_NAME) ?: "n/a",
+                        sessionPath = openedSession.displayPath,
+                        ntripState = if (intent.getBooleanExtra(EXTRA_NTRIP_ENABLED, false)) "Configured" else "Not configured",
+                        ntripUrl = ntripDisplayUrl(intent),
+                        ntripStationId = "",
+                        ntripBaseLatLon = latLonDisplay(
+                            intent.optionalDoubleExtra(EXTRA_NTRIP_BASE_LAT),
+                            intent.optionalDoubleExtra(EXTRA_NTRIP_BASE_LON),
+                        ),
+                        rawRecordingActive = savesObservations,
+                        correctionsActive = false,
+                        um980Mode = configuredMode?.let { "Commanded $it" } ?: "n/a",
+                    )
+                }) throw ReceiverOperationCancelledException()
+            }) return
             ntripRateWindowStartedAtMillis = System.currentTimeMillis()
             ntripRateWindowCorrectionBytes = 0L
             ntripRateWindowTxBytes = 0L
@@ -5362,6 +5372,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         var solutionParser = Um980AsciiSolutionParser()
         var obsvmaParser = Um980ObsvmaParser()
         var streamParser = um980ReplyStreamParser()
+        val replyFraming = Um980SaveReplyFraming()
         val frequencyTracker = Um980MessageFrequencyTracker()
         val ubloxFrequencyTracker = UbloxMessageFrequencyTracker()
         var rtcmExtractor = Rtcm3Extractor(validateCrc = true)
@@ -5369,6 +5380,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             eventSink = eventSink,
             discardPartialFrames = {
                 streamParser = um980ReplyStreamParser()
+                replyFraming.loseContinuity()
                 ubloxStreamParser = UbloxStreamParser()
                 sharedNmeaGgaParser = NmeaGgaParser()
                 ggaParser = NmeaGgaParser()
@@ -5408,15 +5420,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     }
                     streamParser.accept(bytes).forEach { record ->
                         val read = mockRead.context.admission
-                        if (read != null && record.kind == "nmea" && isUm980SaveConfigRecord(record.text)) {
+                        val validProtocolFrame = validUm980Telemetry(record)
+                        if (replyFraming.accept(record, validProtocolFrame) && read != null) {
                             receiverReply.get()?.observeFrame(read.usbGeneration,
                                 read.rxStart + record.startInInput, record.bytes)
-                        }
-                        val validProtocolFrame = when (record.kind) {
-                            "nmea" -> org.rtkcollector.receiver.unicore.ReceiverProtocolHealth.isValidNmea(record.bytes)
-                            "unicore_ascii" -> org.rtkcollector.receiver.unicore.ReceiverProtocolHealth.isValidUnicoreAscii(record.bytes)
-                            "unicore_binary" -> true // Stream parser already checked length and CRC.
-                            else -> false
                         }
                         if (!validProtocolFrame) return@forEach
                         mockRead.beginFrame(record.startInInput)
@@ -6417,10 +6424,11 @@ internal class RecordingMockSession(
 
 /** Advisory-worker-only context; set by AsyncAdvisoryFanout before processing a chunk. */
 private class MockAdvisoryRead(private val session: RecordingMockSession?) {
-    private data class Receipt(val start: Long, val receivedMs: Long, val promoted: Boolean = false)
+    private data class Receipt(val start: Long, val receivedMs: Long)
     private val receipts = ArrayDeque<Receipt>()
     private val receiverClockReceipts = ArrayDeque<Receipt>()
     private var inputStart = 0L
+    private val uploadBoundary = ReceiverUploadBoundary()
     private var frameReceivedMs: Long? = null
     var receiverFrameReceivedMillis: Long? = null
         private set
@@ -6432,13 +6440,16 @@ private class MockAdvisoryRead(private val session: RecordingMockSession?) {
         if (::context.isInitialized) {
             inputStart += context.byteCount
             if (read.generation != context.generation || read.gapBefore) receipts.clear()
-            if (read.admission?.usbGeneration != context.admission?.usbGeneration || read.gapBefore)
+            if (read.admission?.usbGeneration != context.admission?.usbGeneration || read.gapBefore) {
                 receiverClockReceipts.clear()
+                uploadBoundary.reset()
+            }
         }
         context = read
         if (read.admission != null) {
             if (receiverClockReceipts.size == 128) receiverClockReceipts.removeFirst()
-            receiverClockReceipts.addLast(Receipt(inputStart, read.receivedMillis, read.origin is ReceiverAdvisoryRead))
+            receiverClockReceipts.addLast(Receipt(inputStart, read.receivedMillis))
+            uploadBoundary.observe(inputStart, read.origin is ReceiverAdvisoryRead)
         }
         if (generation == 0L || session?.accepted?.enabled != true) {
             receipts.clear()
@@ -6459,7 +6470,7 @@ private class MockAdvisoryRead(private val session: RecordingMockSession?) {
     }
 
     fun frameStartedOnPromotedReceiver(startInInput: Int): Boolean =
-        receiverClockReceipts.lastOrNull { it.start <= inputStart + startInInput }?.promoted == true
+        uploadBoundary.ownsFrame(inputStart + startInInput)
 
     inline fun offer(candidate: SolutionCandidate, sourceTime: () -> MockDeviceTime?) {
         val active = session ?: return

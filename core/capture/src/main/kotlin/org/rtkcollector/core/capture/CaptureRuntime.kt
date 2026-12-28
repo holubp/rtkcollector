@@ -40,7 +40,9 @@ class CaptureRuntime(
     fun readProvisionalOnce(maxBytes: Int): Int = readReceiverBytesOnce(maxBytes, 0L, publishAdvisory = false).size
 
     fun readReceiverBytesOnce(maxBytes: Int): ByteArray =
-        readReceiverBytesOnce(maxBytes, if (stampedAdvisoryFanout != null || rxAdmission != null) advisoryReadStamp() else 0L)
+        readReceiverBytesOnce(maxBytes, if (stampedAdvisoryFanout != null || rxAdmission != null) {
+            runCatching(advisoryReadStamp).getOrDefault(0L)
+        } else 0L)
 
     private fun readReceiverBytesOnce(maxBytes: Int, stamp: Long, publishAdvisory: Boolean = true): ByteArray {
         require(maxBytes > 0) { "maxBytes must be positive" }
@@ -53,14 +55,19 @@ class CaptureRuntime(
         }
 
         val admission = rxAdmission?.admit(bytes.size, physicalReadGeneration ?: stamp)
-        val receivedMillis = if (stampedAdvisoryFanout != null || admittedAdvisoryFanout != null) elapsedMillis() else 0L
+        val received = if (publishAdvisory && (stampedAdvisoryFanout != null || admittedAdvisoryFanout != null)) {
+            runCatching(elapsedMillis)
+        } else null
         if (recordObservations) recorder.appendReceiverBytes(bytes)
         if (!publishAdvisory) return bytes
         origin?.exceptionOrNull()?.let { recordEvent("advisory-origin-error", "Could not attribute receiver advisory input.", it) }
+        val receivedMillis = received?.getOrDefault(0L) ?: 0L
+        received?.exceptionOrNull()?.let { recordEvent("advisory-clock-error", "Could not timestamp receiver advisory input.", it) }
         runAdvisory("advisory-fanout-error") {
             when {
                 admittedAdvisoryFanout != null ->
-                    admittedAdvisoryFanout.invoke(bytes, checkNotNull(admission), stamp, receivedMillis, origin?.getOrNull())
+                    admittedAdvisoryFanout.invoke(bytes, checkNotNull(admission), stamp, receivedMillis,
+                        origin?.getOrNull().takeUnless { received?.isFailure == true })
                 stampedAdvisoryFanout != null -> stampedAdvisoryFanout.invoke(bytes, stamp, receivedMillis)
                 else -> advisoryFanout?.accept(bytes)
             }

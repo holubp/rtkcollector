@@ -1163,6 +1163,45 @@ class RecordingAlarmServiceTest {
     }
 
     @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class, StartupDocumentsShadow::class])
+    fun `detach retires startup receiver before blocked initial audit releases its writers`() {
+        val io = StartupIo("initial-audit").apply { blockOpenArtifact = "tx-to-receiver.raw" }
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val tree = Uri.parse("content://recording-test/tree/root")
+        service.contentResolver.takePersistableUriPermission(tree,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+        val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            config = base.config.copy(storage = base.config.storage.copy(kind = "SAF_TREE", treeUri = tree.toString()),
+                profileBaud = 230400, serialBaud = 230400, initCommands = listOf("UNLOG COM1"),
+                baudSwitchCommands = emptyList(), modeCommands = emptyList(), shutdownCommands = emptyList()))
+        fun state() = field("state").get(service) as RecordingServiceState
+        try {
+            startWithUsb(service, snapshot)
+            assertTrue(io.entered.await(5, TimeUnit.SECONDS))
+            val device = (service.getSystemService(Context.USB_SERVICE) as UsbManager).deviceList.values.single()
+            service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
+            shadowOf(Looper.getMainLooper()).idle()
+            val expires = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while ("receiver-rx.raw" !in io.closedDocuments && System.nanoTime() < expires) Thread.sleep(10)
+            assertTrue("detach must independently close raw RX", "receiver-rx.raw" in io.closedDocuments)
+            assertEquals(RecordingLifecycleState.STOPPING, state().lifecycle)
+            assertEquals(RecordingErrorSeverity.FATAL, state().errorSeverity)
+            assertEquals(1L, io.release.count)
+            assertTrue((field("startupOwner").get(service) as RecordingStartupOwner).isBusy)
+            io.release.countDown()
+            awaitStop(service)
+            assertEquals(RecordingStopReason.START_FAILURE, (field("stopContext").get(service) as RecordingStopContext).initiator)
+            assertEquals(0, io.serialTx.size())
+        } finally {
+            io.release.countDown(); controller.destroy(); awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId); startupIo = null
+        }
+    }
+
+    @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
     fun `detach during initial baud transition finalizes the failed start without pressing Stop`() {
         val io = StartupIo("CONFIG")

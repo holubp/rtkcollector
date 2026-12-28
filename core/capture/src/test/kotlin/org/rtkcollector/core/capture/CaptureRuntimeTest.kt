@@ -193,6 +193,31 @@ class CaptureRuntimeTest {
     }
 
     @Test
+    fun `failed advisory clocks cannot prevent byte exact reads`() {
+        val recorder = MemoryRecorder()
+        val events = MemoryEvents()
+        val bytes = byteArrayOf(1, 2, 3)
+        var delivered = false
+        val runtime = CaptureRuntime(FakeSerialTransport(reads = queueOf(bytes)), recorder, events,
+            rxAdmission = RoverAdmission(),
+            advisoryReadStamp = { error("generation unavailable") },
+            elapsedMillis = { error("clock unavailable") },
+            advisoryOriginBeforeRead = { error("receiver origin unavailable") },
+            admittedAdvisoryFanout = { received, _, stamp, time, origin ->
+                assertArrayEquals(bytes, received)
+                assertEquals(0L, stamp)
+                assertEquals(0L, time)
+                assertEquals(null, origin)
+                delivered = true
+            })
+        runtime.open()
+        assertArrayEquals(bytes, runtime.readReceiverBytesOnce(8))
+        assertArrayEquals(bytes, recorder.receiverBytes())
+        assertTrue(delivered)
+        assertEquals(listOf("advisory-origin-error", "advisory-clock-error"), events.types())
+    }
+
+    @Test
     fun `read receiver bytes returns recorded bytes before advisory callbacks`() {
         val recorder = MemoryRecorder()
         val transport = FakeSerialTransport(reads = queueOf(byteArrayOf(0x41, 0x42, 0x43)))

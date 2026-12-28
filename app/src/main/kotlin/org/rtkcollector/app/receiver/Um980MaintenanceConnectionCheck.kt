@@ -1,6 +1,8 @@
 package org.rtkcollector.app.receiver
 
 import org.rtkcollector.receiver.unicore.Um980StreamParser
+import org.rtkcollector.receiver.unicore.ReceiverProtocolHealth
+import org.rtkcollector.receiver.unicore.Um980StreamRecord
 import org.rtkcollector.core.correction.Rtcm3Extractor
 
 /** Match split markers with a bounded overlap, not a repeatedly copied history of the entire stream. */
@@ -59,6 +61,24 @@ internal fun um980ReplyStreamParser() = Um980StreamParser { frame ->
 
 internal fun isUm980SaveConfigRecord(text: String?): Boolean = text?.let(saveConfigOk::matches) == true
 
+/** Advisory overflow can leave a parser beginning inside a physical frame. */
+internal class Um980SaveReplyFraming {
+    private var trusted = true
+    fun loseContinuity() { trusted = false }
+    fun accept(record: Um980StreamRecord, validTelemetry: Boolean): Boolean {
+        val acknowledged = trusted && record.kind == "nmea" && isUm980SaveConfigRecord(record.text)
+        if (validTelemetry || record.kind == "rtcm3") trusted = true
+        return acknowledged
+    }
+}
+
+internal fun validUm980Telemetry(record: Um980StreamRecord): Boolean = when (record.kind) {
+    "nmea" -> ReceiverProtocolHealth.isValidNmea(record.bytes)
+    "unicore_ascii" -> ReceiverProtocolHealth.isValidUnicoreAscii(record.bytes)
+    "unicore_binary" -> true
+    else -> false
+}
+
 internal fun um980SaveConfigReplyMatcher(): (ByteArray) -> Boolean {
     val parser = um980ReplyStreamParser()
     return { chunk ->
@@ -71,6 +91,7 @@ fun isUm980SaveConfigOkResponse(bytes: ByteArray): Boolean = um980SaveConfigRepl
 /** Covers all reads on one idle maintenance connection, including earlier version probes. */
 internal class Um980MaintenanceReplyStream(private val source: () -> ByteArray) {
     private var parser = um980ReplyStreamParser()
+    private val framing = Um980SaveReplyFraming()
     private var saveReplyAt = -1L
     var rxEnd = 0L
         private set
@@ -78,12 +99,15 @@ internal class Um980MaintenanceReplyStream(private val source: () -> ByteArray) 
     fun read(): ByteArray {
         val chunk = source()
         parser.accept(chunk).forEach {
-            if (it.kind == "nmea" && isUm980SaveConfigRecord(it.text)) saveReplyAt = rxEnd + it.startInInput
+            if (framing.accept(it, validUm980Telemetry(it))) saveReplyAt = rxEnd + it.startInInput
         }
         rxEnd += chunk.size
         return chunk
     }
 
-    fun discardPartialFrame() { parser = um980ReplyStreamParser() }
+    fun discardPartialFrame() {
+        parser = um980ReplyStreamParser()
+        framing.loseContinuity()
+    }
     fun acknowledgedSaveSince(rxStart: Long): Boolean = saveReplyAt >= rxStart
 }

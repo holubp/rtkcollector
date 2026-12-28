@@ -434,6 +434,19 @@ class ReceiverRecoveryOwnershipTest {
         assertTrue(data.contentEquals(tap.read()))
     }
 
+    @Test fun `upload boundary survives fragmented promoted frames and resets on physical gaps`() {
+        val boundary = ReceiverUploadBoundary()
+        boundary.observe(10, live = false)
+        repeat(200) { boundary.observe(12L + it, live = true) }
+        assertFalse(boundary.ownsFrame(10))
+        assertTrue(boundary.ownsFrame(12))
+        boundary.reset()
+        assertFalse(boundary.ownsFrame(12))
+        boundary.observe(220, live = true)
+        assertFalse(boundary.ownsFrame(219))
+        assertTrue(boundary.ownsFrame(220))
+    }
+
     @Test fun `save reply must be framed entirely after the fence on the current port`() {
         val tap = ReceiverReplyTap(7L, 10L, framedOnly = true)
         val data = byteArrayOf(1, 2, 3)

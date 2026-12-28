@@ -280,16 +280,20 @@ class ActiveSelectionsStoreTest {
     }
 
     @Test
-    fun scopeChangeDuringFinalOrderReplaceDoesNotPublishStaleOrder() {
+    fun scopeChangeDuringCandidateInstallCannotExposeRejectedOrderEvenOnReopen() {
         val directory = java.nio.file.Files.createTempDirectory("order-scope-final-rename")
         val path = directory.resolve("order.json")
         val before = mapOf(DISPLAY_ORDERS_KEY to "{\"before\":[]}")
+        assertTrue(DisplayOrderPersistence(path, legacyOrder = { null }).commit(
+            before.mapValues { StoredPreferenceValue.StringValue(it.value) },
+        ))
         val after = mapOf(DISPLAY_ORDERS_KEY to StoredPreferenceValue.StringValue("{\"after\":[]}"))
         val scope = java.util.concurrent.atomic.AtomicBoolean(true)
         val renamed = java.util.concurrent.CountDownLatch(1)
         val release = java.util.concurrent.CountDownLatch(1)
         val store = DisplayOrderPersistence(path, legacyOrder = { before[DISPLAY_ORDERS_KEY] }, replace = { from, to ->
-            java.nio.file.Files.move(from, to, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            java.nio.file.Files.move(from, to, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
             renamed.countDown()
             check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
         })
@@ -301,6 +305,7 @@ class ActiveSelectionsStoreTest {
             assertTrue(renamed.await(5, java.util.concurrent.TimeUnit.SECONDS))
             scope.set(false)
             assertEquals(before, store.allValues())
+            assertEquals(before, org.json.JSONObject(path.toFile().readText()).let { mapOf(DISPLAY_ORDERS_KEY to it.getString(DISPLAY_ORDERS_KEY)) })
             release.countDown()
             assertFalse(save.get(5, java.util.concurrent.TimeUnit.SECONDS))
             assertEquals(before, DisplayOrderPersistence(path, legacyOrder = { null }).allValues())

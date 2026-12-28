@@ -51,6 +51,16 @@ class Um980MaintenanceConnectionCheckTest {
         assertFalse(port.acknowledgedSaveSince(fence))
         port.read()
         assertTrue(port.acknowledgedSaveSince(fence))
+        val afterGap = listOf(ack, rtcm, ack).iterator()
+        val gapped = Um980MaintenanceReplyStream(afterGap::next)
+        gapped.discardPartialFrame()
+        val armedAfterGap = gapped.rxEnd
+        gapped.read()
+        assertFalse(gapped.acknowledgedSaveSince(armedAfterGap))
+        gapped.read()
+        assertFalse(gapped.acknowledgedSaveSince(armedAfterGap))
+        gapped.read()
+        assertTrue(gapped.acknowledgedSaveSince(armedAfterGap))
     }
 
     @Test fun `split version response after unrelated acknowledgments is recognized`() {

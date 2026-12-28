@@ -130,6 +130,17 @@ host RTKLIB conversion and solver reproduced all 119 independently solved
 POS epochs in both runs. Corrupt retained input did not invoke the solver
 or replace the last valid result. This checks same-capture host replay, not
 Android JNI, live hardware timing or the separate locked-screen field trial.
+The [verification at `695de21`](https://github.com/holubp/rtkcollector/actions/runs/52237237250)
+also reproduced all 238 native NMEA records, and passed 1,547 JVM tests
+per Android variant plus 551 core and receiver tests, without skips or
+failures. The regression cases require valid replay epochs before replacing
+prior files and preserve diagnostics for legitimately rejected screened
+positions. They do not upgrade field or review evidence.
+The [isolated Reorder verification at `ee7416e`](https://github.com/holubp/rtkcollector/actions/runs/52238143395/job/161541170237)
+passed all four Reorder UI cases in both Android variants. At 320 by 400 dp
+and 1.8x font scale, the two sort actions, Cancel and Save have separate
+48 dp targets above the list and do not move when the list scrolls. A
+separate case verifies Close and access to Stop during a pending save.
 
 ## Manual NTRIP switching (RC20)
 

@@ -1262,6 +1262,19 @@
       ],
       "implementation_mappings": [
         {
+          "pattern": "core/session/src/main/kotlin/org/rtkcollector/core/session/SessionDeferredOutput.kt",
+          "requirement_ids": [
+            "ARCH-WRITER-004"
+          ]
+        },
+        {
+          "pattern": "core/session/src/main/kotlin/org/rtkcollector/core/session/SessionBufferedOutput.kt",
+          "requirement_ids": [
+            "ARCH-WRITER-003",
+            "ARCH-WRITER-004"
+          ]
+        },
+        {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/LiveSolutionWriters.kt",
           "requirement_ids": [
             "ARCH-WRITER-004",
@@ -2218,6 +2231,12 @@
       ],
       "implementation_mappings": [
         {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/ProfileStoreMigrations.kt",
+          "requirement_ids": [
+            "WF-BUILTIN-SETTINGS-001"
+          ]
+        },
+        {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/CorrectionChoice.kt",
           "requirement_ids": [
             "WF-SETTINGS-DEPENDENCY-001",
@@ -2971,7 +2990,7 @@
         },
         {
           "pattern": "app/src/main/cpp/rtklib_bridge.cpp",
-          "requirement_ids": ["ANDROID-MOCK-003"]
+          "requirement_ids": ["ANDROID-MOCK-003", "WF-SOLUTION-001"]
         },
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/RtklibSessionPostprocessor.kt",
@@ -3173,6 +3192,12 @@
         "SESSION-SHARE-001"
       ],
       "implementation_mappings": [
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/diagnostics/SessionDiagnostics.kt",
+          "requirement_ids": [
+            "SESSION-SEGMENTS-001"
+          ]
+        },
         {
           "pattern": "core/rtklib/src/main/kotlin/org/rtkcollector/core/rtklib/RtklibNativeBridge.kt",
           "requirement_ids": [
@@ -3503,6 +3528,12 @@
         "SEC-SETTINGS-001"
       ],
       "implementation_mappings": [
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/ActiveSetupModels.kt",
+          "requirement_ids": [
+            "SEC-NTRIP-OWNER-001"
+          ]
+        },
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/CasterDialSnapshot.kt",
           "requirement_ids": [

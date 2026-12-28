@@ -37,7 +37,8 @@ class ActiveSelectionsStoreTest {
         }
         repeat(2) { verify(ProfileStores(context)) }
         val backup = SettingsBackupFile.fromJson(org.json.JSONObject(store.buildCommittedBackup(SettingsSetExportOptions()).portableJson()))
-        store.replaceImportedSettings(backup, backup.settingsSets, id, null, null)
+        // Exercise the decoded graph; private original-input publication is covered separately.
+        store.replaceImportedSettings(backup.copy(privateRecoveryInput = null), backup.settingsSets, id, null, null)
         verify(ProfileStores(context))
     }
 

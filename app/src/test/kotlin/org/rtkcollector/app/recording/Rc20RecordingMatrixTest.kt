@@ -112,9 +112,13 @@ class Rc20RecordingMatrixTest {
         verifyM8tPreset(M8tDefaults.RAW_RTKLIB_ID, raw = true, solver = true, mock = false,
             format = RtklibFileFormat.BOTH, saf = true, blockPosClose = true)
 
+    @Test fun pendingSafRtcmOpenDoesNotHoldRawOrSolverAndStopRetainsItsLease() =
+        verifyM8tPreset(M8tDefaults.RAW_RTKLIB_ID, raw = true, solver = true, mock = false,
+            format = RtklibFileFormat.BOTH, saf = true, blockExtractedRtcmOpen = true)
+
     private fun verifyM8tPreset(id: String, raw: Boolean, solver: Boolean, mock: Boolean, format: RtklibFileFormat,
         saf: Boolean = false, allowMock: Boolean = true, failPos: Boolean = false, switchWhileMockBlocked: Boolean = false,
-        blockPosClose: Boolean = false) {
+        blockPosClose: Boolean = false, blockExtractedRtcmOpen: Boolean = false) {
         val correction = msm(System.currentTimeMillis())
         val excludedCorrection = msm(System.currentTimeMillis() - 45_000L)
         val nextCorrection = AtomicReference<ByteArray>()
@@ -141,6 +145,8 @@ class Rc20RecordingMatrixTest {
         }.use { casterSocket ->
             ReflectionHelpers.setStaticField(ProcessMockGps::class.java, "owner", null)
             val io = RecordingAlarmServiceTest.StartupIo("rc20-m8t").also { RecordingAlarmServiceTest.startupIo = it }
+            val extractedFile = "rtcm-extracted.rtcm3"
+            if (blockExtractedRtcmOpen) io.blockOpenArtifact = extractedFile
             val helpers = RecordingAlarmServiceTest()
             val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
             val service = controller.get()
@@ -192,8 +198,10 @@ class Rc20RecordingMatrixTest {
                 assertFalse(sink.correctionSeen.get())
                 allowCorrections.countDown()
                 await { state().lifecycle == RecordingLifecycleState.RECORDING && (!solver || sink.correctionSeen.get()) }
-                val receiver = MockRoverEpochsTest.rawx(2300, 1.0)
-                io.incoming.add(receiver)
+                val receiverRtcm = if (blockExtractedRtcmOpen) msm(System.currentTimeMillis()) else byteArrayOf()
+                if (blockExtractedRtcmOpen) assertTrue(io.entered.await(5, TimeUnit.SECONDS))
+                val receiver = receiverRtcm + MockRoverEpochsTest.rawx(2300, 1.0)
+                receiver.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
                 await {
                     if (solver) {
                         service.onStartCommand(Intent(RecordingForegroundService.ACTION_QUERY), 0, 2)
@@ -275,15 +283,16 @@ class Rc20RecordingMatrixTest {
                 val metadata = JSONObject(String(checkNotNull(artifact("session.json")), Charsets.UTF_8))
                 assertEquals(when {
                     failPos -> "CLOSE_FAILED"
-                    blockPosClose -> "EVIDENCE_INCOMPLETE"
+                    blockPosClose || blockExtractedRtcmOpen -> "EVIDENCE_INCOMPLETE"
                     else -> "FINALIZED"
                 }, metadata.getString("stopOutcome"))
-                if (blockPosClose) {
+                if (blockPosClose || blockExtractedRtcmOpen) {
                     val location = checkNotNull(io.sessionUri)
+                    val blockedFile = if (blockPosClose) "rtklib-solution.pos" else extractedFile
                     assertFalse(ActiveRecordingSessionRegistry.isActive(location))
                     assertTrue("receiver-rx.raw" in io.closedDocuments)
                     assertTrue("tx-to-receiver.raw" in io.closedDocuments)
-                    assertFalse("rtklib-solution.pos" in io.closedDocuments)
+                    assertFalse(blockedFile in io.closedDocuments)
                     assertThrows(IllegalArgumentException::class.java) {
                         ActiveRecordingSessionRegistry.withDestructiveOperation(location, "archive") {
                             fail("A pending writer must prevent archiving")
@@ -291,12 +300,13 @@ class Rc20RecordingMatrixTest {
                     }
                     io.release.countDown()
                     await {
-                        "rtklib-solution.pos" in io.closedDocuments && runCatching {
+                        blockedFile in io.closedDocuments && runCatching {
                             ActiveRecordingSessionRegistry.requireInactive(location, "archive")
                         }.isSuccess
                     }
                     val reopened = JSONObject(String(checkNotNull(artifact("session.json")), Charsets.UTF_8))
                     assertEquals("EVIDENCE_INCOMPLETE", reopened.getString("stopOutcome"))
+                    if (blockExtractedRtcmOpen) assertArrayEquals(receiverRtcm, artifact(extractedFile))
                 }
                 if (retainedPos != null) assertArrayEquals(retainedPos, artifact("rtklib-solution.pos"))
                 for ((name, expected) in mapOf(

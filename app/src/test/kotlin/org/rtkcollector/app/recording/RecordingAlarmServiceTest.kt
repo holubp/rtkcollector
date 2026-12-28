@@ -1347,6 +1347,7 @@ class RecordingAlarmServiceTest {
         @Volatile var interrupted = false
         @Volatile var failRawClose = false
         @Volatile var failOpenArtifact: String? = null
+        @Volatile var blockOpenArtifact: String? = null
         @Volatile var failWriteArtifact: String? = null
         @Volatile var blockCloseArtifact: String? = null
         @Volatile var canceled = false
@@ -1450,6 +1451,7 @@ class RecordingAlarmServiceTest {
                 else shadowOf(resolver).registerOutputStreamSupplier(uri) {
                     io.openedDocuments.add(name)
                     if (name == "receiver-rx.raw" && io.phase == "storage-open") io.block()
+                    if (name == io.blockOpenArtifact) io.block()
                     if (name == io.failOpenArtifact) throw java.nio.channels.ClosedChannelException()
                     object : java.io.ByteArrayOutputStream() {
                         @Synchronized override fun write(bytes: ByteArray, offset: Int, length: Int) {

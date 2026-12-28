@@ -1143,7 +1143,7 @@ def test_native_jni_allocation_failure_releases_locals_and_preserves_pending_exc
         using jclass = jobject;
         using jstring = jobject;
         using jobjectArray = jobject;
-        constexpr int SOLUTION_FIELD_COUNT = 20;
+        constexpr int SOLUTION_FIELD_COUNT = 23;
         struct JNIEnv {
             Object objects[64];
             int calls = 0, live = 0, fail_at = 0, sets = 0, utf_calls = 0, utf_releases = 0;

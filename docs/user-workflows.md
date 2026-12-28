@@ -346,8 +346,8 @@ full GNSS satellite status or satellite sky positions for other apps. The Fix
 card shows compact mock-provider monitoring when mock output is enabled,
 including publish state, effective publish rate, the millisecond interval
 between the last two successful mock updates and the age of the selected
-solution. The Home screen also has a compact `Mock GPS` chip next to the
-`READY`/`RECORDING` state chip. Tapping it selects `Off` or a
+solution. The Home screen also has a compact Mock GPS icon next to the
+recording-state icon. It shows `OFF` or the selected rate. Tapping it selects `Off` or a
 fixed publish rate of `1 Hz`, `2 Hz`, `5 Hz` or `10 Hz`. The default is `Off`
 unless the selected recording-output profile enables mock publishing; enabled
 profiles default to `1 Hz` unless another supported rate is selected. This
@@ -791,11 +791,13 @@ main receiver fix unless the receiver's main solution itself reports PPP.
 ### Live NTRIP Changes During Recording
 
 Open **Settings > NTRIP switching**, or open **NTRIP switching** from the
-Home mountpoint picker. Choose **Current caster** or **All casters**, subject
-to any restrictions in your settings set. The list shows nearby physical
+Home mountpoint picker. The list starts on **Current caster**. Choose
+**All casters** to search more broadly if your settings set allows it.
+The list shows nearby physical
 stations when a fresh external rover fix is available. You can explicitly
-allow approximate phone position as a fallback; the app uses it only on
-this screen and does not send it to any caster. Without a position, you
+allow approximate phone position as a fallback. With Mock GPS off,
+the app asks Android for location while the screen is visible. The app
+uses it only for ranking and does not send it to any caster. Without a position, you
 can still choose a saved mountpoint manually.
 
 Tap a row for station details. **Save** bookmarks the source without

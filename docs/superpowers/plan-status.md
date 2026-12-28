@@ -75,9 +75,21 @@ caster revision, validates corresponding POS/NMEA epochs before replacement
 and compares the current-source inset with the accepted browser reference.
 Additional cases exercise archive/restore input equality and a pending
 proof after caster rotation. The [post-audit development check](https://github.com/holubp/rtkcollector/actions/runs/52212582747)
-at `3fd641e` is a checkpoint, not a qualification result. Pending receipt
-digests were refreshed from that run's hosted context without promoting
-any evidence state. See the [named evidence and open cases](plans/2026-12-27-rc20.md#executed-evidence-and-open-cases).
+at `3fd641e` was an intermediate checkpoint. The next independent Astra
+xhigh review found additional defects, so even the later
+[`0a9f0e7` run](https://github.com/holubp/rtkcollector/actions/runs/52215764045)
+is not a qualification result. Its XML confirms 1,523 tests passed per
+Android variant and 548 core/receiver tests, without skips. The 37 native
+tests, paired visual comparison and all three APK/bundle jobs passed.
+Full assurance did not pass.
+
+Subsequent checkpoints move replacement USB initialization off the sole RX
+reader and give primary RX its own Stop barrier. The optional correction
+mirror no longer blocks authoritative intake. A hosted regression reproduced
+silent UM980 recovery failing while cancellation of the old handle was still
+in flight; a bounded retirement wait is under test. Pending receipt digests
+are refreshed from hosted candidate context without promoting unrun evidence.
+See the [named evidence and open cases](plans/2026-12-27-rc20.md#executed-evidence-and-open-cases).
 Final hosted qualification, focused independent re-review and physical
 hardware acceptance remain open.
 

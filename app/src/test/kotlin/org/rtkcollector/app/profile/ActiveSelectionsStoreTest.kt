@@ -220,6 +220,8 @@ class ActiveSelectionsStoreTest {
         val rover = canonical.single { it.id == M8tDefaults.RAW_RTKLIB_ID }
         val operator = rover.copy(name = "Operator M8T", isProtected = false)
         val operatorPlain = canonical.first().copy(name = "Operator plain rover", isProtected = false)
+        val dualEngine = RecordingSettingsSet.builtInDefaults().single { it.id == RecordingSettingsSet.UM980_DUAL_ENGINE_ROVER_ID }
+        val operatorDual = dualEngine.copyProfile("operator-dual-engine", "Operator dual-engine rover")
         val native = M8tDefaults.usbProfile
         val ftdi = UsbBaudProfile(native.id, "Operator FTDI", usbVid = 0x0403, usbPid = 0x6001)
         val occupiedUsbAlias = ftdi.copy(id = "${native.id}-factory")
@@ -233,7 +235,7 @@ class ActiveSelectionsStoreTest {
         val operatorCommands = listOf(rawCommand, mockCommand).map {
             it.copy(name = "Operator ${it.name}", runtimeScript = "# no receiver commands", isProtected = false)
         }
-        store.saveSettingsSets(listOf(operator, operatorPlain, canonical.last()))
+        store.saveSettingsSets(listOf(operator, operatorPlain, canonical.last(), dualEngine, operatorDual))
         store.saveSelectedSettingsSetId(operator.id)
         store.saveUsbBaudProfiles(listOf(ftdi, occupiedUsbAlias))
         store.saveRtklibProfiles(listOf(disabledSolver))
@@ -246,6 +248,9 @@ class ActiveSelectionsStoreTest {
             ActiveSetupOptionKey.RECEIVER_COMMAND to SelectionChoice.profile(rawCommand.id),
         )
         store.saveActiveSelections(ActiveSetupSelections(operator.id, activeChoices = assigned))
+        val solverKey = ActiveSetupOptionKey.RTKLIB
+        val appliedSolver = SelectionChoice.profile(disabledSolver.id)
+        store.saveActiveSelections(ActiveSetupSelections(dualEngine.id).choose(dualEngine, solverKey, appliedSolver))
 
         fun verify(snapshot: SettingsBackupFile) {
             val c = NtripCasterProfile("fake-caster", "Fake caster", host = "example.invalid")
@@ -264,6 +269,27 @@ class ActiveSelectionsStoreTest {
             assertEquals(disabledSolver, graph.rtklibProfiles.single { it.id == solver.id })
             assertEquals(deviceOnly, graph.solutionPolicyProfiles.single { it.id == fallback.id })
             assertEquals(operatorCommands, graph.commandProfiles.filterNot(CommandProfile::isProtected))
+
+            val sharedSolverId = "${solver.id}-factory"
+            val restoredDual = snapshot.settingsSets.single { it.id == dualEngine.id }
+            assertEquals(dualEngine.copy(rtklibProfileRef = checkNotNull(dualEngine.rtklibProfileRef).copy(id = sharedSolverId)),
+                restoredDual)
+            assertEquals(operatorDual, snapshot.settingsSets.single { it.id == operatorDual.id })
+            val sourceKey = ActiveSetupOptionKey.NTRIP_MOUNTPOINT
+            val sourceChoice = SelectionChoice.profile(s.id)
+            val cleanDual = ActiveSetupSelections(restoredDual.id).choose(restoredDual, sourceKey, sourceChoice)
+            val dualStart = ActiveRecordingConfig.resolve(restoredDual, cleanDual, graph, "Factory UM980", { null })
+            dualStart.validateForStart()
+            assertTrue(dualStart.ntrip.enabled)
+            assertTrue(dualStart.rtklib.enabled)
+            assertEquals(sharedSolverId, dualStart.rtklib.profileId)
+            assertTrue(dualStart.rtklib.routePlan.orEmpty().contains("input_unicore(UNICORE_OBSVMB)"))
+            val savedDual = snapshot.activeSetupSelections.getValue(dualEngine.id)
+            assertEquals(appliedSolver, savedDual.activeChoices[solverKey])
+            val applied = ActiveSetupResolver.resolve(restoredDual, savedDual.choose(restoredDual, sourceKey, sourceChoice),
+                profileGraph = graph)
+            assertEquals(disabledSolver.id, applied.option(solverKey).effectiveValueId)
+            assertFalse(applied.canStart)
 
             val factorySets = snapshot.settingsSets.filter { it.isProtected && it.receiverProfileId == M8tDefaults.FAMILY }
             assertEquals(canonical.map { it.name }.toSet(), factorySets.map { it.name }.toSet())
@@ -301,7 +327,10 @@ class ActiveSelectionsStoreTest {
                 settingsSets = reopened.settingsSets(), commandProfiles = reopened.commandProfiles(),
                 usbBaudProfiles = reopened.usbBaudProfiles(), rtklibProfiles = reopened.rtklibProfiles(),
                 solutionPolicyProfiles = reopened.solutionPolicyProfiles(), recordingPolicyProfiles = reopened.recordingPolicyProfiles(),
-                activeSetupSelections = mapOf(operator.id to reopened.activeSelections(operator)),
+                activeSetupSelections = mapOf(
+                    operator.id to reopened.activeSelections(operator),
+                    dualEngine.id to reopened.activeSelections(dualEngine),
+                ),
             )
             assertEquals(exported.settingsSets, live.settingsSets)
             verify(live)
@@ -312,6 +341,50 @@ class ActiveSelectionsStoreTest {
         verify(decoded)
         store.replaceImportedSettings(decoded.copy(privateRecoveryInput = null), decoded.settingsSets, operator.id, null, null)
         verifyReload()
+    }
+
+    @Test
+    fun protectedM8tCommandUpgradesKeepTheirIdsAndExactSettingsReferences() {
+        val prefs = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
+        assertTrue(prefs.edit().clear().commit())
+        val store = ProfileStores(context)
+        val current = listOf(M8tDefaults.rawCommand, M8tDefaults.mockCommand)
+        val old = current.map { it.copy(runtimeScript = "# Older factory script\n${it.runtimeScript}") }
+        val custom = old.first().copyProfile("operator-m8t-script", "Operator M8T script")
+        val factorySets = M8tDefaults.sets()
+        val operator = factorySets.first().copyProfile("operator-m8t-set", "Operator M8T set")
+            .copy(commandProfileRef = ProfileReference(custom.id, custom.name))
+        store.saveCommandProfiles(old + custom)
+        store.saveSettingsSets(factorySets + operator)
+
+        fun verify(commands: List<CommandProfile>, sets: List<RecordingSettingsSet>) {
+            for (expected in current) {
+                assertEquals(expected, commands.single { it.id == expected.id })
+                assertFalse(commands.any { it.id.isFactoryAliasOf(expected.id) })
+            }
+            assertEquals(custom, commands.single { it.id == custom.id })
+            assertEquals(factorySets, sets.filter { it.id in factorySets.map(RecordingSettingsSet::id) })
+            assertEquals(operator, sets.single { it.id == operator.id })
+        }
+        val backup = store.buildCommittedBackup(SettingsSetExportOptions())
+        verify(backup.commandProfiles, backup.settingsSets)
+        repeat(2) {
+            val reopened = ProfileStores(context)
+            verify(reopened.commandProfiles(), reopened.settingsSets())
+        }
+
+        val foreign = old.first().copy(receiverFamily = "um980-n4", runtimeScript = "MODE ROVER")
+        store.saveCommandProfiles(listOf(foreign, current.last(), custom))
+        val alias = current.first().copy(id = "${foreign.id}-factory")
+        repeat(2) {
+            val reopened = ProfileStores(context)
+            val sets = reopened.settingsSets()
+            val commands = reopened.commandProfiles()
+            assertEquals(foreign, commands.single { it.id == foreign.id })
+            assertEquals(alias, commands.single { it.id == alias.id })
+            assertEquals(ProfileReference(alias.id, alias.name), sets.single { it.id == factorySets.first().id }.commandProfileRef)
+            assertEquals(operator, sets.single { it.id == operator.id })
+        }
     }
 
     @Test

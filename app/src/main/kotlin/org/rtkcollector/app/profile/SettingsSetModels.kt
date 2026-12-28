@@ -267,7 +267,7 @@ data class RecordingSettingsSet(
                 builtInTemporaryBase(),
                 builtInFixedBase(),
                 builtInRoverNtrip().copy(
-                    id = "um980-dual-engine-rover",
+                    id = UM980_DUAL_ENGINE_ROVER_ID,
                     name = "UM980 rover + NTRIP + RTKLIB",
                     workflowId = "rover-ntrip-rtklib",
                     commandProfileRef = ProfileReference(ProfileStores.UM980_BINARY_MULTI_HZ_RTKLIB_OBSVMB_PROFILE_ID,
@@ -286,6 +286,7 @@ data class RecordingSettingsSet(
             ) + builtInM8tSets()
 
         internal const val TEMPORARY_BASE_CASTING_ID = "um980-calibration-casting"
+        internal const val UM980_DUAL_ENGINE_ROVER_ID = "um980-dual-engine-rover"
 
         private fun RecordingSettingsSet.withUm980Mock(): RecordingSettingsSet = copy(
             id = "$id-mock",

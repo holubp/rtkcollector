@@ -15,9 +15,9 @@ internal object ProfileStoreMigrations {
             val factory = isolated.firstOrNull { profile.id == it.id || profile.id.isFactoryAliasOf(it.id) }
             when {
                 factory == null -> profile.canonicalBuiltInCommandProfile(legacy) ?: profile
-                // Keep the existing refresh for protected opt-in rows, never for a user occupant.
-                profile.isProtected && factory.id.isUm980ReliabilityPreset() && profile.id == factory.id &&
-                    profile.name == factory.name -> factory
+                // Refresh a recognized protected factory in place, never a user or foreign occupant.
+                profile.isProtected && profile.id == factory.id && profile.name == factory.name &&
+                    profile.receiverFamily.equals(factory.receiverFamily, ignoreCase = true) -> factory
                 else -> profile
             }
         }.distinctBy(CommandProfile::id)
@@ -166,8 +166,12 @@ internal object ProfileStoreMigrations {
             val refreshed = if (repaired == normalized) repaired else M8tDefaults.migrateFactorySetName(repaired)
             if (canonical != null) refreshed.restoreProtectedDefault(canonical) else refreshed
         }.let { stored ->
+            val dualEngine = defaults.singleOrNull { it.id == RecordingSettingsSet.UM980_DUAL_ENGINE_ROVER_ID && it.isProtected }
+            val solverId = m8tFactoryIds[M8tDefaults.roverSolver.id]
             stored.withMissingDefaults(M8tDefaults.withUnshadowedFactorySets(defaults, stored), RecordingSettingsSet::id)
-                .map { M8tDefaults.withFactoryReferences(it, m8tFactoryIds) }
+                .map { set ->
+                    M8tDefaults.withFactoryReferences(set, m8tFactoryIds).withDualEngineFactorySolver(dualEngine, solverId)
+                }
         }
 }
 
@@ -239,6 +243,19 @@ private fun RecordingSettingsSet.recognizesProtectedDefault(canonical: Recording
     return canonical.id == "um980-rover-ntrip" && ntripMountpointProfileRef != null &&
         ntripCasterUploadProfileRef != null && baseCasterUploadEnabled &&
         shape.copy(ntripMountpointProfileRef = null, ntripCasterUploadProfileRef = null, baseCasterUploadEnabled = false) == canonical
+}
+
+private fun RecordingSettingsSet.withDualEngineFactorySolver(
+    factory: RecordingSettingsSet?,
+    solverId: String?,
+): RecordingSettingsSet {
+    if (factory == null || id != factory.id || !isProtected || solverId == null) return this
+    val factoryRef = factory.rtklibProfileRef ?: return this
+    val currentRef = rtklibProfileRef ?: return this
+    if (currentRef.id != factoryRef.id && !currentRef.id.isFactoryAliasOf(factoryRef.id)) return this
+    // Compare the entire saved template, also when reopening with a previously allocated alias.
+    if (!copy(rtklibProfileRef = currentRef.copy(id = factoryRef.id)).recognizesProtectedDefault(factory)) return this
+    return copy(rtklibProfileRef = currentRef.copy(id = solverId))
 }
 
 private fun RecordingSettingsSet.restoreProtectedDefault(canonical: RecordingSettingsSet): RecordingSettingsSet {

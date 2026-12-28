@@ -40,6 +40,18 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
         self.assertIn("test_spec*.py", script)
         self.assertIn("test_sign_sideload_apk.py", script)
 
+    def test_rc20_field_apk_is_a_development_only_debug_artifact(self) -> None:
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/android.yml").read_text()
+        debug = workflow.split("\n  debug-apk:\n", 1)[1].split("\n  visual-comparison:", 1)[0]
+        self.assertIn("needs: kotlin-tests", debug)
+        field = debug.split("name: Assemble field-check artifact manifest", 1)[1]
+        guard = "github.event_name == 'push' && github.ref == 'refs/heads/codex/rc20-implementation'"
+        self.assertEqual(field.count(guard), 2)
+        self.assertIn("app/build/outputs/apk/sideload/debug/app-sideload-debug.apk", field)
+        self.assertIn("sha256sum app-sideload-debug.apk source-commit.txt", field)
+        self.assertIn("uses: actions/upload-artifact@v4", field)
+        self.assertNotIn("secrets.", field)
+
     def test_aggregate_rejects_missing_or_unsuccessful_jobs(self) -> None:
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/android.yml").read_text()
         aggregate = workflow.split("\n  build:\n", 1)[1]

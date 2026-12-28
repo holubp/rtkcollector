@@ -334,6 +334,25 @@ jobs:
               --apksigner "$ANDROID_HOME/build-tools/36.0.0/apksigner"
           done
 
+      - name: Assemble field-check artifact manifest
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/codex/rc20-implementation' }}
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/rc20-field-debug"
+          cp app/build/outputs/apk/sideload/debug/app-sideload-debug.apk "$RUNNER_TEMP/rc20-field-debug/"
+          git rev-parse HEAD > "$RUNNER_TEMP/rc20-field-debug/source-commit.txt"
+          cd "$RUNNER_TEMP/rc20-field-debug"
+          sha256sum app-sideload-debug.apk source-commit.txt > SHA256SUMS
+
+      - name: Upload RC20 development field-check APK
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/codex/rc20-implementation' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: rc20-field-debug-${{ github.sha }}
+          path: ${{ runner.temp }}/rc20-field-debug/
+          if-no-files-found: error
+          retention-days: 7
+
   visual-comparison:
     needs: [kotlin-tests, visual-reference]
     runs-on: ubuntu-latest

@@ -1174,7 +1174,16 @@ class MockGpsServiceTest {
         private fun tow(second: Int) = ((12 * 60 + 35) * 60 + second + 18) * 1000
         private fun utc(second: Int) = MockRoverEpochsTest.gpst(2300, tow(second).toLong()) - 18_000
 
-        private fun fix(second: Int, latitudeMinutes: String, timeStatus: Int = 160): ByteArray {
+        private fun fix(second: Int, latitudeMinutes: String, timeStatus: Int = 160): ByteArray =
+            bestnavAtGps(2300, tow(second), latitudeMinutes, timeStatus)
+
+        internal fun bestnavAtUtc(utcMillis: Long): ByteArray {
+            val gpsElapsed = utcMillis - 315_964_800_000L + 18_000L
+            return bestnavAtGps((gpsElapsed / 604_800_000L).toInt(),
+                (gpsElapsed % 604_800_000L).toInt(), "07.038", 160)
+        }
+
+        private fun bestnavAtGps(week: Int, towMillis: Int, latitudeMinutes: String, timeStatus: Int): ByteArray {
             val bytes = ByteArray(24 + 120 + 4)
             val frame = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
             bytes[0] = 0xaa.toByte()
@@ -1183,8 +1192,8 @@ class MockGpsServiceTest {
             frame.putShort(4, 2118)
             frame.putShort(6, 120)
             bytes[9] = timeStatus.toByte()
-            frame.putShort(10, 2300)
-            frame.putInt(12, tow(second))
+            frame.putShort(10, week.toShort())
+            frame.putInt(12, towMillis)
             bytes[21] = 18
             frame.putInt(28, 16)
             frame.putDouble(32, latitude(latitudeMinutes))

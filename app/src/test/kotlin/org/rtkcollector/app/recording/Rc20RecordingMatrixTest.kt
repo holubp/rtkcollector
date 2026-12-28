@@ -50,6 +50,7 @@ import org.rtkcollector.core.correction.NtripEndpointSecurityPolicy
 import org.rtkcollector.core.correction.NtripSocket
 import org.rtkcollector.core.correction.NtripSocketConnector
 import org.rtkcollector.core.correction.NtripTransportMode
+import org.rtkcollector.core.correction.RoverEpoch
 import org.rtkcollector.core.correction.Rtcm3Extractor
 import org.rtkcollector.core.session.SegmentDecision
 import org.rtkcollector.core.rtklib.*
@@ -318,10 +319,13 @@ class Rc20RecordingMatrixTest {
     }
 
     private fun runHandover(mode: Handover) {
+        val advanceRoverDuringHandshake = mode == Handover.ACCEPT_RETURN
         val now = System.currentTimeMillis()
         val fresh = msm(now)
         val rejected = msm(now - 45_000L)
         val releaseRejected = CountDownLatch(1)
+        val candidateHeadersRead = CountDownLatch(1)
+        val candidateCanReply = CountDownLatch(if (advanceRoverDuringHandshake) 1 else 0)
         val rejectedSent = CountDownLatch(1)
         val acceptedB = AtomicReference<ByteArray>()
         val sockets = CountedConnector()
@@ -341,6 +345,8 @@ class Rc20RecordingMatrixTest {
         }.use { a ->
             LoopbackCaster(expectedAuthorization = expectedAuth("user-b", passwordB)) { socket, request ->
                 dialed.add(request.split(' ').take(2).joinToString(" "))
+                candidateHeadersRead.countDown()
+                check(candidateCanReply.await(8, TimeUnit.SECONDS)) { "test did not release candidate handshake" }
                 send(socket, rejected)
                 rejectedSent.countDown()
                 check(releaseRejected.await(12, TimeUnit.SECONDS)) { "test did not release candidate" }
@@ -376,11 +382,18 @@ class Rc20RecordingMatrixTest {
                         shutdownCommands = emptyList()))
                 val expectedRx = ByteArrayOutputStream()
                 fun state(): RecordingServiceState = ReflectionHelpers.getField(service, "state")
-                fun receiveOnUsb(marker: Byte) {
-                    val bytes = byteArrayOf(marker, 0x62, 0, 0, 13, 10)
+                fun receiveBytes(bytes: ByteArray) {
                     expectedRx.write(bytes)
                     io.incoming.add(bytes)
                     await { state().receiverRxBytes == expectedRx.size().toLong() }
+                }
+                fun receiveOnUsb(marker: Byte) = receiveBytes(byteArrayOf(marker, 0x62, 0, 0, 13, 10))
+                fun receiveRoverClock(utcMillis: Long) {
+                    receiveBytes(MockGpsServiceTest.bestnavAtUtc(utcMillis))
+                    await {
+                        val read = ReflectionHelpers.getField<Any>(service, "receiverRead")
+                        ReflectionHelpers.getField<RoverEpoch?>(read, "correctionClock")?.utcMs == utcMillis
+                    }
                 }
                 try {
                     store.saveNtripCasterProfiles(store.ntripCasterProfiles().filterNot {
@@ -402,6 +415,10 @@ class Rc20RecordingMatrixTest {
                     await { state().lifecycle == RecordingLifecycleState.RECORDING && state().correctionsActive &&
                         state().correctionInputBytes == fresh.size.toLong() }
                     receiveOnUsb(0x11)
+                    // This clock is fresh by receipt, but would reject a current candidate
+                    // measurement as too far in the future if frozen at the start of the dial.
+                    if (advanceRoverDuringHandshake) receiveRoverClock(System.currentTimeMillis() - 10_000L)
+                    val oldRxEnd = expectedRx.size().toLong()
                     fun requestSource(id: String, revision: Long, source: NtripMountpointProfile,
                         caster: NtripCasterProfile, owner: org.rtkcollector.app.profile.CasterDialSnapshot,
                         password: String? = null): SetupPatchRequest {
@@ -416,11 +433,17 @@ class Rc20RecordingMatrixTest {
                     val ownerB = requireNotNull(store.resolveForDial(requireNotNull(store.casterRevision(casterB.id)),
                         editorPassword = passwordB))
                     val request = requestSource("test-change", 0, next, casterB, ownerB, passwordB)
+                    if (advanceRoverDuringHandshake) {
+                        await { candidateHeadersRead.count == 0L && state().ntripSwitchPending }
+                        receiveRoverClock(System.currentTimeMillis())
+                        candidateCanReply.countDown()
+                    }
                     await { rejectedSent.count == 0L && state().ntripSwitchPending }
                     assertEquals(CorrectionHandoverPhase.CHECKING, state().ntripHandoverPhase)
                     assertFalse(state().correctionsActive)
                     assertEquals(0L, RecordingSetupBridge.current()?.revision)
                     receiveOnUsb(0x22)
+                    val candidateProofRx = expectedRx.size().toLong()
                     val recorder = ReflectionHelpers.getField<RecordingForegroundService.SessionRawRecorder>(
                         service, "activeRecorder",
                     )
@@ -507,9 +530,9 @@ class Rc20RecordingMatrixTest {
                             val bStart = (fresh.size + rejected.size).toLong()
                             assertEquals(listOf(org.rtkcollector.core.session.FrameRange(bStart, bStart + bProof.size)),
                                 decision.probeRanges)
-                            assertEquals(6L, evidence.spans[0].end.rxEnd)
-                            assertEquals(12L, evidence.spans[1].decisionAt.rxEnd)
-                            assertEquals(18L, evidence.spans[1].end.rxEnd)
+                            assertEquals(oldRxEnd, evidence.spans[0].end.rxEnd)
+                            assertEquals(candidateProofRx, evidence.spans[1].decisionAt.rxEnd)
+                            assertEquals(candidateProofRx + 6L, evidence.spans[1].end.rxEnd)
                         }
                         Handover.STOP_WITH_PENDING_PROOF -> {
                             assertEquals(listOf(1L), admitted)
@@ -535,6 +558,7 @@ class Rc20RecordingMatrixTest {
                     val metadata = JSONObject(text)
                     assertEquals("FINALIZED", metadata.getString("stopOutcome"))
                 } finally {
+                    candidateCanReply.countDown()
                     releaseRejected.countDown()
                     controller.destroy()
                     helpers.awaitStop(service)

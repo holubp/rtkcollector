@@ -51,10 +51,23 @@ rows and rejects a deliberately perturbed fixture. Its 32 native Home captures
 cover 320/360/412/760/840 dp. Typography, additional screenshot baselines,
 physical P30 Pro and full field acceptance remain separate from these checks.
 
-Subsequent owner/queue/epoch changes and expanded loopback tests are under
-hosted validation. The named runs are checkpoints, not qualification of the
-integrated tip. Do not copy their evidence to another commit or mark the
-hardware gate or independent Astra xhigh audit passed.
+At [`f93eb0a`](https://github.com/holubp/rtkcollector/actions/runs/52196965659)
+all 12 recording matrix cases passed in each Android variant, including
+switching NTRIP sources while Mock GPS publication was blocked. That run
+produced the candidate-specific debug APK for optional field testing.
+At [`5297a50`](https://github.com/holubp/rtkcollector/actions/runs/52198208447)
+the native fixture also returned to A after solving against B and retained
+the expected epochs, solution quality, satellite counts and coordinate.
+At [`5a72cd0`](https://github.com/holubp/rtkcollector/actions/runs/52198956433)
+the Play unit-test artifact confirms the four list raster cases and the
+two-caster credential rotation case. The latter run still failed its
+older settings-import and sheet test fixtures.
+
+See the [named evidence and open cases](plans/2026-12-27-rc20.md#executed-evidence-and-open-cases).
+The native sheet adjustment, M8T import fixture, further recording stress,
+and archive/replay round trip need exact-candidate CI results. These runs
+are checkpoints, not qualification of the integrated tip. The physical
+hardware gate and independent Astra xhigh audit have not passed.
 
 ## Manual NTRIP switching (RC20)
 

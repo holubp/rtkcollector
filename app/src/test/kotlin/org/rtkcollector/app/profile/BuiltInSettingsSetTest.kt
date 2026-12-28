@@ -96,11 +96,16 @@ class BuiltInSettingsSetTest {
                 "um980-rover-ntrip",
                 "um980-temporary-base",
                 "um980-fixed-base",
+                "um980-dual-engine-rover",
+                RecordingSettingsSet.TEMPORARY_BASE_CASTING_ID,
+                "um980-plain-rover-mock",
+                "um980-rover-ntrip-mock",
             ),
             defaults.map(RecordingSettingsSet::id),
         )
         assertEquals(
-            listOf("plain-rover", "rover-ntrip", "base-calibration", "fixed-base"),
+            listOf("plain-rover", "rover-ntrip", "base-calibration", "fixed-base",
+                "rover-ntrip-rtklib", "base-calibration", "plain-rover", "rover-ntrip"),
             defaults.map(RecordingSettingsSet::workflowId),
         )
         assertTrue(defaults.all { it.receiverProfileId == "um980-n4" })
@@ -108,11 +113,18 @@ class BuiltInSettingsSetTest {
     }
 
     @Test
-    fun `built in settings sets keep ntrip upload disabled by default`() {
+    fun `only dedicated casting template requests upload and still requires explicit profiles`() {
         val defaults = RecordingSettingsSet.builtInDefaults()
 
         assertTrue(defaults.all { it.ntripCasterUploadProfileRef == null })
-        assertTrue(defaults.all { !it.baseCasterUploadEnabled })
+        val casting = defaults.single { it.baseCasterUploadEnabled }
+        assertEquals(RecordingSettingsSet.TEMPORARY_BASE_CASTING_ID, casting.id)
+        val setup = ActiveSetupResolver.resolve(casting, ActiveSetupSelections(casting.id))
+        assertFalse(setup.canStart)
+        assertTrue(setup.messages.any { it.key == ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD })
+        assertTrue(setup.messages.any { it.key == ActiveSetupOptionKey.BASE_COORDINATE })
+        val off = ActiveSetupSelections(casting.id, uploadSelection = UploadSelection(false, SelectionChoice.none()))
+        assertTrue(off.onFreshActivation(casting).uploadSelection?.enabled == true)
     }
 
     @Test

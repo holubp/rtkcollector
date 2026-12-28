@@ -156,6 +156,19 @@ class BestSolutionSelectorTest {
     }
 
     @Test
+    fun `preferred RTKLIB falls back to fresh receiver position until solver produces a usable fix`() {
+        val now = 10_000L
+        val device = candidate("device", FixClass.DGPS, now - 100)
+        val solver = candidate("solver", FixClass.SINGLE, now - 100, engine = SolutionEngine.RTKLIB_REALTIME)
+        fun source(candidate: SolutionCandidate) =
+            BestSolutionSelector.select(listOf(device, candidate), now, policy = SolutionSourcePolicy.RTKLIB_PREFERRED)
+                ?.sourceId
+        assertEquals("device", source(solver.copy(fixClass = FixClass.NONE)))
+        assertEquals("device", source(solver.copy(updatedAtMillis = now - 5_001)))
+        assertEquals("solver", source(solver))
+    }
+
+    @Test
     fun `off policy returns no selected solution`() {
         val selected = BestSolutionSelector.select(
             candidates = listOf(candidate("device", FixClass.RTK_FIXED, updatedAtMillis = 10_000L)),

@@ -532,7 +532,11 @@ class ProfileStores(context: Context) {
                     if (it.id == caster.id) it.copy(includeInAllCasters = included) else it
                 }
                 // Discovery preferences do not invalidate dial, service or active-setup revisions.
-                journal.publish(mapOf("ntripCasterProfiles" to profileJson(profiles, NtripCasterProfile::toJson))) {}
+                try {
+                    journal.publish(mapOf("ntripCasterProfiles" to profileJson(profiles, NtripCasterProfile::toJson))) {}
+                } catch (_: GraphPublicationException) {
+                    return@withCasterRevision false
+                }
             }
             true
         } == true
@@ -1132,14 +1136,18 @@ class ProfileStores(context: Context) {
     private fun writePreference(key: String, value: String?) {
         validatePriorProfileGraph()
         val changes = linkedMapOf(key to value)
+        var discoveryOnlyChange = false
         if (key == "ntripCasterProfiles") {
             val profiles = JSONArray(value ?: "[]")
             val updated = (0 until profiles.length()).map { NtripCasterProfile.fromJson(profiles.getJSONObject(it)) }
+            val prior = readCommittedCasters()
+            discoveryOnlyChange = prior != updated &&
+                prior.map { it.copy(includeInAllCasters = true) } == updated.map { it.copy(includeInAllCasters = true) }
             changes["casterDialRevisions"] = JSONObject(casterRevisionsAfterChange(
-                readCasterRevisions(), readCommittedCasters(), updated,
+                readCasterRevisions(), prior, updated,
             )).toString()
         }
-        val graphChanged = key.endsWith("Profiles") || key == "settingsSets"
+        val graphChanged = (key.endsWith("Profiles") || key == "settingsSets") && !discoveryOnlyChange
         if (graphChanged) changes["activeSetupSelectionRevisions"] = selectionRevisionsJson(revisionsAfterGraphChange())
         journal.publish(changes, stageSecrets = {})
         if (graphChanged) transientSelections.invalidate(preferences)
@@ -1357,7 +1365,7 @@ class ProfileStores(context: Context) {
                 satelliteTelemetry = SatelliteTelemetryCapability.UBLOX_NAV_SAT,
                 isProtected = true,
             ),
-        )
+        ) + Um980ReliabilityProfiles.commands(UM980_BINARY_MULTI_HZ_SCRIPT)
 
     private fun defaultUsbBaudProfiles(): List<UsbBaudProfile> =
         listOf(
@@ -1389,6 +1397,12 @@ class ProfileStores(context: Context) {
             RecordingPolicyProfile(
                 id = "default-record-everything",
                 name = "Default V1 recording outputs",
+            ),
+            RecordingPolicyProfile(
+                id = "um980-device-mock-outputs",
+                name = "UM980 recording + Mock GPS",
+                enableMockLocation = true,
+                isProtected = true,
             ),
         ) + M8tDefaults.outputs()
 

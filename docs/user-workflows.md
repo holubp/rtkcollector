@@ -772,6 +772,17 @@ connects to the caster sourcetable, replaces the cached mountpoint list on that
 caster profile, and leaves the selected mountpoint profile unchanged until the
 user selects or edits one.
 
+To omit a mirror from nearby-station search, turn off **Include in All casters**
+in its caster profile, or open **NTRIP switching > All casters > Casters** and
+clear its checkbox. The current caster stays checked. Exclusion does not change
+your current connection or remove any saved mountpoints.
+
+If a legacy profile asks you to choose its transport, select **TLS** or
+**Plaintext** in the caster editor and save, even if the hinted choice already
+looks correct. A saved password does not confirm the transport. A username-only
+correction caster can leave Password empty; plaintext sends credentials
+unencrypted and should be selected only when needed.
+
 The NTRIP mountpoint editor includes the same refresh action for the currently
 selected caster, so a stale list can be updated without leaving the mountpoint
 configuration screen. If the refreshed or selected caster list does not contain

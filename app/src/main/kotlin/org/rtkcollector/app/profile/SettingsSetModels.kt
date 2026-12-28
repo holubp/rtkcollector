@@ -265,7 +265,33 @@ data class RecordingSettingsSet(
                 builtInRoverNtrip(),
                 builtInTemporaryBase(),
                 builtInFixedBase(),
+                builtInRoverNtrip().copy(
+                    id = "um980-dual-engine-rover",
+                    name = "UM980 rover + NTRIP + RTKLIB",
+                    workflowId = "rover-ntrip-rtklib",
+                    commandProfileRef = ProfileReference(ProfileStores.UM980_BINARY_MULTI_HZ_RTKLIB_OBSVMB_PROFILE_ID,
+                        "UM980 multi-Hz binary RTKLIB OBSVMB"),
+                    rtklibProfileRef = ProfileReference(ProfileStores.RTKLIB_ROVER_KINEMATIC_PROFILE_ID,
+                        "RTKLIB rover kinematic RTK"),
+                ),
+                builtInTemporaryBase().copy(
+                    id = TEMPORARY_BASE_CASTING_ID,
+                    name = "UM980 temporary base + NTRIP + casting",
+                    commandProfileRef = ProfileReference(ProfileStores.UM980_BASE_CONFIG_PROFILE_ID, "UM980 base config"),
+                    baseCasterUploadEnabled = true,
+                ),
+                builtInPlainRover().withUm980Mock(),
+                builtInRoverNtrip().withUm980Mock(),
             ) + builtInM8tSets()
+
+        internal const val TEMPORARY_BASE_CASTING_ID = "um980-calibration-casting"
+
+        private fun RecordingSettingsSet.withUm980Mock(): RecordingSettingsSet = copy(
+            id = "$id-mock",
+            name = "$name + Mock GPS",
+            recordingOutputProfileRef = ProfileReference("um980-device-mock-outputs", "UM980 recording + Mock GPS"),
+            solutionPolicyProfileRef = ProfileReference("solution-device-internal", "Device internal solution only"),
+        )
 
         fun builtInM8tSets(): List<RecordingSettingsSet> = M8tDefaults.sets()
 

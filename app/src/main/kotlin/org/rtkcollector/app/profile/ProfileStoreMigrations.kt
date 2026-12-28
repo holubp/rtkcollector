@@ -85,7 +85,9 @@ internal object ProfileStoreMigrations {
     fun solutionPolicyProfiles(
         profiles: List<SolutionPolicyProfile>,
         defaults: List<SolutionPolicyProfile>,
-    ): List<SolutionPolicyProfile> = profiles.withMissingDefaults(defaults, SolutionPolicyProfile::id)
+    ): List<SolutionPolicyProfile> = profiles.map { profile ->
+        if (profile == M8tDefaults.previousPreferredMockPolicy) M8tDefaults.preferredMockPolicy else profile
+    }.withMissingDefaults(defaults, SolutionPolicyProfile::id)
 
     fun storageProfiles(
         profiles: List<StorageProfile>,
@@ -125,7 +127,9 @@ internal object ProfileStoreMigrations {
             val repaired = normalized.repairRtklibWorkflow(enabledRtklibIds, normalized.id in settingsSetIdsWithWorkflowChoices)
             val refreshed = if (repaired == normalized) repaired else M8tDefaults.migrateFactorySetName(repaired)
             if (canonical != null) refreshed.restoreProtectedDefault(canonical) else refreshed
-        }.withMissingDefaults(defaults, RecordingSettingsSet::id)
+        }.let { stored ->
+            stored.withMissingDefaults(M8tDefaults.withUnshadowedRtklibFactory(defaults, stored), RecordingSettingsSet::id)
+        }
 }
 
 private fun String.blankOldNone(): String =

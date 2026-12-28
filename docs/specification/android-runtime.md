@@ -1027,6 +1027,11 @@ after an individual failure without automatic retry loops. Show per-caster
 progress, failures and completed results;
 Cancel stops discovery only. Reject late results and invalidate incompatible
 entries on edit, rotation, deletion or restore.
+The All casters inclusion preference defaults to included and persists through
+backup and restore. Exclusion MUST affect only All casters discovery lookup
+and results, with the current caster always included. It MUST NOT change
+connection identity, credentials, the active or next setup, or the correction
+stream. Current caster and direct saved mountpoint selection remain available.
 
 Parse STR identity, place, country, advertised systems, format, valid
 coordinates and network/NMEA flags defensively. Include known saved physical

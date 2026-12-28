@@ -5465,7 +5465,7 @@ private fun ProfileStores.profileEditorData(
         }
         ProfileKind.SOLUTION_POLICY -> solutionPolicyProfiles().first { it.id == target.id }.let { profile ->
             val options = SolutionSourcePolicy.entries.map { policy ->
-                EditableProfileOption(policy.name, if (policy == SolutionSourcePolicy.RTKLIB_PREFERRED) "RTKLIB preferred"
+                EditableProfileOption(policy.name, if (policy == SolutionSourcePolicy.RTKLIB_PREFERRED) "RTKLIB first, receiver fallback"
                     else policy.name.replace('_', ' ').lowercase().replaceFirstChar(Char::uppercase))
             }
             ProfileEditorData(
@@ -5476,7 +5476,7 @@ private fun ProfileStores.profileEditorData(
                         key = "screenPolicy",
                         label = "Dashboard solution source",
                         value = profile.screenPolicy.name,
-                        optionItems = options.filterNot { it.value == SolutionSourcePolicy.RTKLIB_PREFERRED.name },
+                        optionItems = options,
                     ),
                     EditableProfileField(
                         key = "mockPolicy",

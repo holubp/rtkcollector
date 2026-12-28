@@ -17,7 +17,9 @@ object BestSolutionSelector {
             .filter { it.fixClass != FixClass.NONE }
             .filter { nowMillis >= it.updatedAtMillis }
             .filter { nowMillis - it.updatedAtMillis <= maxAgeMillis }
-            .maxWithOrNull(compareBy<SolutionCandidate> { it.fixClass.rank }
+            .maxWithOrNull(compareBy<SolutionCandidate> {
+                policy == SolutionSourcePolicy.RTKLIB_PREFERRED && it.engine == SolutionEngine.RTKLIB_REALTIME
+            }.thenBy { it.fixClass.rank }
                 .thenByDescending { it.horizontalAccuracyM ?: Double.MAX_VALUE }
                 .thenBy { it.updatedAtMillis })
             ?.toSnapshot(nowMillis)

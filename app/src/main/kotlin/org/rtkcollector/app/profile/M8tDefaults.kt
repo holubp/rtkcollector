@@ -6,6 +6,7 @@ import org.rtkcollector.core.solution.SolutionSourcePolicy
 internal object M8tDefaults {
     const val FAMILY = "ublox-m8t"
     const val RAW_RTKLIB_ID = "ublox-m8t-rover-rtklib"
+    private const val RAW_RTKLIB_FACTORY_ALIAS = "ublox-m8t-rover-rtklib-factory"
     private const val NATIVE_USB_ID = "ublox-m8t-native-usb"
     private const val PREFERRED_MOCK_ID = "solution-m8t-rtklib-preferred"
 
@@ -39,9 +40,12 @@ internal object M8tDefaults {
     )
 
     val preferredMockPolicy = SolutionPolicyProfile(
-        id = PREFERRED_MOCK_ID, name = "RTKLIB screen, prefer RTKLIB for Mock GPS",
-        screenPolicy = SolutionSourcePolicy.RTKLIB_ONLY,
+        id = PREFERRED_MOCK_ID, name = "RTKLIB first, receiver fallback",
+        screenPolicy = SolutionSourcePolicy.RTKLIB_PREFERRED,
         mockPolicy = SolutionSourcePolicy.RTKLIB_PREFERRED, isProtected = true,
+    )
+    val previousPreferredMockPolicy = preferredMockPolicy.copy(
+        name = "RTKLIB screen, prefer RTKLIB for Mock GPS", screenPolicy = SolutionSourcePolicy.RTKLIB_ONLY,
     )
 
     fun outputs(): List<RecordingPolicyProfile> = (presets + solutionOnly).map { preset ->
@@ -58,6 +62,18 @@ internal object M8tDefaults {
 
     fun sets(): List<RecordingSettingsSet> = presets.map(::settingsSet)
 
+    fun withUnshadowedRtklibFactory(
+        defaults: List<RecordingSettingsSet>,
+        stored: List<RecordingSettingsSet>,
+    ): List<RecordingSettingsSet> {
+        val factory = defaults.singleOrNull { it.id == RAW_RTKLIB_ID && it.isProtected } ?: return defaults
+        val alias = factory.copy(id = RAW_RTKLIB_FACTORY_ALIAS)
+        val occupiesFactoryId = stored.any { it.id == factory.id && !it.isProtected }
+        val hasAlias = stored.any { it.id == alias.id && it.isProtected }
+        if (!occupiesFactoryId && !hasAlias) return defaults
+        return defaults.map { if (it.id == factory.id) alias else it }
+    }
+
     fun solutionOnlyOutputId(mock: Boolean): String = solutionOnly.single { it.mock == mock }.outputId
 
     fun isLegacyPlainFactoryChooser(set: RecordingSettingsSet): Boolean {
@@ -65,22 +81,38 @@ internal object M8tDefaults {
         val factory = settingsSet(presets.single { it.id == RAW_RTKLIB_ID })
         val previousLabel = earlierFactoryLabels.getValue(RAW_RTKLIB_ID)
         val previous = factory.copy(name = previousLabel,
+            solutionPolicyProfileRef = previousRtklibPolicy(presets.single { it.id == RAW_RTKLIB_ID }),
             recordingOutputProfileRef = factory.recordingOutputProfileRef.copy(name = previousLabel))
         fun RecordingSettingsSet.asLegacyChooser() = copy(workflowId = "plain-rover")
             .withWorkflowActivationMode(WorkflowActivationMode.LET_USER_SELECT_BEFORE_START)
-        return set == factory.asLegacyChooser() || set == previous.asLegacyChooser()
+        return set == factory.asLegacyChooser() || set == previous.asLegacyChooser() ||
+            set == factory.copy(solutionPolicyProfileRef = previous.solutionPolicyProfileRef).asLegacyChooser()
     }
 
     fun migrateFactorySetName(stored: RecordingSettingsSet): RecordingSettingsSet {
         if (!stored.isProtected || stored.receiverProfileId != FAMILY) return stored
-        val preset = (presets + solutionOnly).singleOrNull { it.id == stored.id } ?: return stored
+        val preset = (presets + solutionOnly).singleOrNull {
+            it.id == stored.id || (it.id == RAW_RTKLIB_ID && stored.id == RAW_RTKLIB_FACTORY_ALIAS)
+        } ?: return stored
+        val factory = settingsSet(preset)
+            .copy(id = stored.id)
+        val previousPolicy = previousRtklibPolicy(preset)
+        val oldPolicy = factory.copy(solutionPolicyProfileRef = previousPolicy)
+        if (preset.raw && oldPolicy != factory && stored.copy(overrides = SettingsSetOverrides()) == oldPolicy) {
+            return factory.copy(overrides = stored.overrides)
+        }
         val previousLabel = earlierFactoryLabels[preset.id]
             ?: "M8T ${preset.label}".takeIf { !preset.raw } ?: return stored
-        val factory = settingsSet(preset)
-        val previous = factory.copy(name = previousLabel,
+        val previous = oldPolicy.copy(name = previousLabel,
             recordingOutputProfileRef = factory.recordingOutputProfileRef.copy(name = previousLabel))
-        if (stored != previous) return stored
+        if (stored != previous && stored != previous.copy(solutionPolicyProfileRef = factory.solutionPolicyProfileRef)) return stored
         return if (preset.raw) factory else stored.copy(name = factory.name, isProtected = false)
+    }
+
+    private fun previousRtklibPolicy(preset: Preset): ProfileReference = when {
+        !preset.rtklib -> ProfileReference("solution-device-internal", "Device internal solution only")
+        preset.mock -> ProfileReference(previousPreferredMockPolicy.id, previousPreferredMockPolicy.name)
+        else -> ProfileReference("solution-rtklib", "RTKLIB solution only")
     }
 
     private fun settingsSet(preset: Preset): RecordingSettingsSet =
@@ -98,8 +130,7 @@ internal object M8tDefaults {
                 ProfileReference(ProfileStores.RTKLIB_ROVER_KINEMATIC_PROFILE_ID, "RTKLIB rover kinematic RTK")
             } else null,
             solutionPolicyProfileRef = when {
-                preset.mock && preset.rtklib -> ProfileReference(preferredMockPolicy.id, preferredMockPolicy.name)
-                preset.rtklib -> ProfileReference("solution-rtklib", "RTKLIB solution only")
+                preset.rtklib -> ProfileReference(preferredMockPolicy.id, preferredMockPolicy.name)
                 else -> ProfileReference("solution-device-internal", "Device internal solution only")
             },
             recordingOutputProfileRef = ProfileReference(preset.outputId, preset.name),
@@ -107,6 +138,8 @@ internal object M8tDefaults {
             isProtected = true,
         ).withWorkflowActivationMode(WorkflowActivationMode.SELECT_CHANGEABLE)
 
-    fun clearsSourceOnActivation(set: RecordingSettingsSet): Boolean =
-        set.workflowId == "rover-rtklib" && sets().any { it == set }
+    fun clearsSourceOnActivation(set: RecordingSettingsSet): Boolean {
+        val comparable = if (set.id == RAW_RTKLIB_FACTORY_ALIAS) set.copy(id = RAW_RTKLIB_ID) else set
+        return set.workflowId == "rover-rtklib" && sets().any { it == comparable }
+    }
 }

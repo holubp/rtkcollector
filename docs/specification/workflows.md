@@ -239,8 +239,12 @@ Evidence obligations: EV-WF-UPLOAD-UI-001-AUTO, EV-WF-UPLOAD-UI-001-REVIEW
 
 Status: Normative
 
-Built-in rover and base settings sets MUST NOT enable NTRIP source upload by
-default. Every built-in rover settings set MUST have no NTRIP source-upload
+Ordinary built-in rover and base settings sets MUST NOT enable NTRIP source upload by
+default. The dedicated UM980 temporary-base casting template requests upload on
+application, but contains no upload profile. Start MUST require an explicitly
+chosen valid upload profile, correction mountpoint, accepted base coordinate
+and suitable RTCM output commands. Applying the template MUST NOT start
+recording or transmission. Every built-in rover settings set MUST have no NTRIP source-upload
 profile selected. A settings set MAY reference an NTRIP correction-download
 caster where the workflow uses corrections, but the built-in `UM980 rover +
 NTRIP` settings set MUST NOT contain a fixed correction mountpoint. Selecting or
@@ -260,7 +264,7 @@ by the factory settings sets. The RTKLIB sets MUST activate rover-rtklib, single
 kinematic phone-only corrections. Use M8T USB 1 Hz RAWX, SFRBX and NAV-PVT,
 not an implicit 5 Hz or UM980 baud change. Require compatible serial settings.
 All four retain raw RX; the two RTKLIB sets also retain corrections and
-use RTKLIB on screen. Only the two Mock GPS sets enable mock by default
+prefer a fresh RTKLIB position on screen with fresh onboard fallback. Only the two Mock GPS sets enable mock by default
 at 1 Hz, preferring RTKLIB when it is enabled. Keep RTKLIB solution-only
 storage available as explicit recording-output choices, with and without
 Mock GPS. Keep existing saved solution-only sets. No factory set
@@ -404,6 +408,9 @@ MUST keep them distinguishable in session artifacts, dashboard monitoring and
 mock-location source selection. Automatic best-solution selection MAY be the
 default, but users MUST be able to select device-only, RTKLIB-only or disabled
 solution output policies where the relevant engine exists.
+An explicit RTKLIB-preferred screen policy MUST use a fresh usable solver
+position first, then a fresh usable receiver position and return to solver
+output when it becomes usable. Strict RTKLIB-only MUST NOT fall back.
 
 RTKLIB MUST convert GPST to UTC once at the native solution boundary with
 leap seconds for display, alarms, status, GGA, UTC exports and mock. Retain

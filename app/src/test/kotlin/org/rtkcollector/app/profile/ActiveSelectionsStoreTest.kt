@@ -137,7 +137,7 @@ class ActiveSelectionsStoreTest {
     fun discoveryInclusionRoundTripsWithoutRetiringCasterOrSetupRevision() {
         val store = ProfileStores(context)
         val caster = NtripCasterProfile("mirror", "Mirror", host = "mirror.invalid")
-        store.saveNtripCasterProfiles(listOf(caster))
+        store.saveNtripCasterProfiles(store.ntripCasterProfiles().filterNot { it.id == caster.id } + caster)
         val revision = checkNotNull(store.casterRevision(caster.id))
         val setId = store.settingsSets().first().id
         val selectionRevision = store.selectionRevision(setId)
@@ -148,6 +148,36 @@ class ActiveSelectionsStoreTest {
         assertEquals(false, NtripCasterProfile.fromJson(caster.copy(includeInAllCasters = false).toJson()).includeInAllCasters)
         assertTrue(store.setCasterDiscoveryInclusion(revision, true))
         assertEquals(true, store.ntripCasterProfiles().single { it.id == caster.id }.includeInAllCasters)
+        store.saveNtripCasterProfiles(store.ntripCasterProfiles().map {
+            if (it.id == caster.id) it.copy(includeInAllCasters = false) else it
+        })
+        assertEquals(revision, store.casterRevision(caster.id))
+        assertEquals(selectionRevision, store.selectionRevision(setId))
+    }
+
+    @Test
+    fun resetBuiltInClearsLocalAndAppliedChoicesWithoutTouchingOtherSet() {
+        val store = ProfileStores(context)
+        val sets = store.settingsSets()
+        val target = sets.first { it.id == "um980-plain-rover" }
+        val other = sets.first { it.id == "um980-rover-ntrip" }
+        val key = ActiveSetupOptionKey.USB_BAUD
+        val modified = target.copy(overrides = SettingsSetOverrides(
+            usbBaudProfileRef = ProfileReference("user-baud", "Test override")))
+        store.saveSettingsSets(sets.map { if (it.id == target.id) modified else it })
+        val applied = ActiveSetupSelections(target.id).choose(modified, key, SelectionChoice.profile("chosen-usb"))
+        val untouched = ActiveSetupSelections(other.id).choose(other, key, SelectionChoice.profile("other-usb"))
+        store.saveActiveSelections(applied)
+        store.saveActiveSelections(untouched)
+        val otherRevision = store.selectionRevision(other.id)
+        val targetRevision = store.selectionRevision(target.id)
+
+        assertEquals(target, store.resetProtectedSettingsSet(target.id))
+        assertEquals(target, store.settingsSets().single { it.id == target.id })
+        assertEquals(ActiveSetupSelections(target.id), store.activeSelections(target))
+        assertEquals(targetRevision + 1, store.selectionRevision(target.id))
+        assertEquals(untouched, store.activeSelections(other))
+        assertEquals(otherRevision, store.selectionRevision(other.id))
     }
 
     @Test

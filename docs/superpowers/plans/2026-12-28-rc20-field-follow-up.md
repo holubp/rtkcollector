@@ -69,6 +69,11 @@ This intentionally revises WF-BUILTIN-SETTINGS-001 for the dedicated base set.
   and output; this is not independent position-accuracy evidence.
 - The diagnostic ZIP records two setup-specific USB start rejections between
   the M8T and UM980 sessions. It does not show a mid-recording disconnect.
+- M8T emitted onboard DGPS fixes from the beginning of both RTKLIB trials.
+  The UM980 plain-rover session had 2,624 initial BESTNAVB insufficient-
+  observation records. The first valid SINGLE fix was at 14:01:42.050 UTC,
+  about 134 seconds into the recording; the LED state does not establish a
+  valid position before then.
 - Affected plaintext entries use regular system trust but retain the legacy
   transport-choice guard. Sourcetable discovery fails before a network dial;
   reading a saved password does not authorize the transport. Keep the guard
@@ -90,3 +95,8 @@ This intentionally revises WF-BUILTIN-SETTINGS-001 for the dedicated base set.
 - Private logs, commands and backup remain out of Git and hosted CI. Use
   synthetic fixtures and document separately what the field evidence cannot
   establish.
+- Hosted run 52319779797 compiled successfully and found a regression
+  fixture issue: the test replaced the whole caster list, so its follow-up
+  read also migrated a missing default, incrementing the setup revision.
+  Keep the default in the fixture; the assertion that discovery-only edits
+  preserve both revisions remains unchanged. Assurance was not qualified.

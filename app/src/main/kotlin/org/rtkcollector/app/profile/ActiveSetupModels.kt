@@ -237,6 +237,10 @@ data class ActiveSetupSelections(
 
     internal fun onFreshActivation(set: RecordingSettingsSet): ActiveSetupSelections {
         require(set.id == settingsSetId) { "Selection belongs to another settings set." }
+        if (set.isProtected && set.id == RecordingSettingsSet.TEMPORARY_BASE_CASTING_ID &&
+            set.baseCasterUploadEnabled && uploadSelection?.enabled == false) {
+            return copy(uploadSelection = uploadSelection.copy(enabled = true))
+        }
         if (!M8tDefaults.clearsSourceOnActivation(set) || set.isOptionLocked(ActiveSetupOptionKey.NTRIP_MOUNTPOINT)) {
             return this
         }

@@ -36,7 +36,13 @@ class ProfileStoresTest {
         assertTrue(defaults.map { it.id }.containsAll(roverIds))
         defaults.forEach { profile ->
             val commands = profile.runtimeScript.lines().filter { it.startsWith("CONFIG RTK RELIABILITY") }
-            val expected = if (profile.id in roverIds) listOf("CONFIG RTK RELIABILITY 3 3") else emptyList()
+            val expected = when {
+                profile.id in roverIds -> listOf("CONFIG RTK RELIABILITY 3 3")
+                profile.id == "um980-binary-reliability-recommended" -> listOf("CONFIG RTK RELIABILITY 4 3")
+                profile.id in setOf("um980-binary-reliability-max-5", "um980-binary-reliability-max-15") ->
+                    listOf("CONFIG RTK RELIABILITY 4 4")
+                else -> emptyList()
+            }
             assertEquals(expected, commands, profile.id)
         }
     }
@@ -663,7 +669,15 @@ class ProfileStoresTest {
         for (original in listOf(customized, customized.copy(isProtected = false))) {
             val first = ProfileStoreMigrations.settingsSets(listOf(original), defaults)
             assertEquals(original, first.single { it.id == original.id })
-            assertEquals(defaults.map { it.id }.toSet(), first.map { it.id }.toSet())
+            val officialRtklib = first.filter { it.id != original.id && it.isProtected && it.name == base.name }
+            if (original.isProtected) {
+                assertTrue(officialRtklib.isEmpty())
+                assertEquals(defaults.map { it.id }.toSet(), first.map { it.id }.toSet())
+            } else {
+                val restored = officialRtklib.single()
+                assertEquals(base, restored.copy(id = base.id))
+                assertTrue(M8tDefaults.clearsSourceOnActivation(restored))
+            }
             val serialized = first.map { RecordingSettingsSet.fromJson(it.toJson()) }
             assertEquals(first, ProfileStoreMigrations.settingsSets(serialized, defaults))
         }

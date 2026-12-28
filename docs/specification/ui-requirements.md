@@ -27,7 +27,7 @@ Status: Normative
 
 Home MUST replace the state text between Mock GPS and Menu with a non-action
 icon, tooltip and accessible name. In priority order: Recording (red ring
-and dot), Starting (blue arc), Ready (matching USB present, green circled
+and dot), Starting (blue arc), Ready (supported serial USB device present, green circled
 check), USB receiver disconnected (amber separated plug). Use reference A
 light/dark pairs, 22 dp glyph, 32 dp fixed square and 8 dp corners. Preserve
 logo and full RtkCollector title. Neither state nor subtitle may shift
@@ -37,6 +37,9 @@ wrap controls to a second line. Never overlap text or hit targets.
 Refresh presence on USB attach, detach, setup change and app resume,
 without opening USB or prompting for permission. STARTING and RECORDING MUST
 take priority; unplugging MUST NOT imply that the service stopped.
+The idle presence icon MUST be independent of the selected setup or Device
+filter. It does not assert that a device matches the selected recording profile
+or has granted USB permission; Start MUST still validate both independently.
 
 Verification:
 - Automated: matching, missing and busy badge state tests.
@@ -440,6 +443,12 @@ Status: Normative
 The settings hub MUST show the currently active settings set and current
 workflow near the top of the menu. Activating a settings set MUST be separate
 from editing a settings-set profile.
+Home MUST retain the settings-set display name while recording and distinguish
+modified sets from built-in labels. Both the Home settings chooser and the
+settings list MUST distinguish built-in and modified rows and allow a confirmed
+reset of a built-in row's local overrides. Reset MUST clear both persisted local
+overrides and applied choices for that set only; it MUST NOT change an active
+recording. Menu management actions MUST be visually identifiable buttons.
 
 Verification:
 - Automated: active setup resolver and settings-set persistence tests.
@@ -909,6 +918,10 @@ and state strip, joined Current caster / All casters (default Current caster wit
 locks), position and cache age, Allow using device position as fallback,
 progress bar with caster, ordinal, count, Cancel and failures. With no
 resolved caster offer All without guessing. Keep rows usable during refresh.
+Display each caster failure even without a position. Caster settings MUST
+allow disabling inclusion in All casters. All casters mode MUST offer a
+shortcut to change these same caster preferences with checkboxes. Keep the
+current caster checked and non-editable in the shortcut.
 
 Use compact separated rows, right-aligned km, locality, advertised GPS,
 GAL, GLO, BDS then extras and RTCM version. Highlight the connected row

@@ -90,8 +90,20 @@ internal class UsbCompletionQueue<T : Any>(
         return finished.await(timeoutMillis, java.util.concurrent.TimeUnit.MILLISECONDS)
     }
 
-    fun requireRetirable() = synchronized(pending) {
-        check(pending.isEmpty() && cancelling.isEmpty()) { "USB cancellation is still active; retry retirement." }
+    fun requireRetirable(cancellationWaitMillis: Long = 0) {
+        require(cancellationWaitMillis >= 0)
+        val message = "USB cancellation is still active; retry retirement."
+        val outstanding = synchronized(pending) {
+            check(pending.isEmpty()) { message }
+            cancelling.values.toList()
+        }
+        val started = System.nanoTime()
+        val budget = java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(cancellationWaitMillis)
+        for (finished in outstanding) {
+            val remaining = (budget - (System.nanoTime() - started)).coerceAtLeast(0)
+            check(finished.await(remaining, java.util.concurrent.TimeUnit.NANOSECONDS)) { message }
+        }
+        synchronized(pending) { check(pending.isEmpty() && cancelling.isEmpty()) { message } }
     }
 
     private fun deliver(request: T) = synchronized(pending) {

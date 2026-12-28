@@ -1703,6 +1703,7 @@ class RecordingAlarmServiceTest {
             await("acknowledgment did not silence episode") { alarms().audio == null && notification() == null }
             repeat(2) { retry ->
                 await("reinit did not replay both commands") { state().txToReceiverBytes == initTx.size.toLong() * (retry + 2) }
+                await("completed reinit still owns USB recovery") { field("usbReconnectThread").get(service) == null }
                 inject(version)
                 advance(10_001)
             }

@@ -171,7 +171,16 @@ class ReceiverRecoveryOwnershipTest {
             ready.add(1)
             reader.get(1, TimeUnit.SECONDS)
             assertThrows(IllegalStateException::class.java) { queue.requireRetirable() }
+            assertThrows(IllegalStateException::class.java) { queue.requireRetirable(20) }
+            val retiring = CountDownLatch(1)
+            val boundedRetirement = pool.submit {
+                retiring.countDown()
+                queue.requireRetirable(2_000)
+            }
+            assertTrue(retiring.await(1, TimeUnit.SECONDS))
+            assertFalse(boundedRetirement.isDone)
             release.countDown()
+            boundedRetirement.get(2, TimeUnit.SECONDS)
             assertTrue(queue.awaitCancellation(1, 2_000))
             queue.requireRetirable()
         } finally { release.countDown(); pool.shutdownNow() }

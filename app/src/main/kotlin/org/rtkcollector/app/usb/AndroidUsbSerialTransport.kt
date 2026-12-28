@@ -69,7 +69,9 @@ class AndroidUsbSerialTransport(
     private fun closeHandle() {
         ready = false
         val opened = connection ?: return
-        completions?.requireRetirable()
+        // An IN/OUT waiter can exit just before its asynchronously cancelled URB returns.
+        // Give that cancellation one bounded grace interval before retrying retirement.
+        completions?.requireRetirable(cancellationWaitMillis = 250)
         val iface = claimedInterface
         val releaseFailure = if (iface != null) runCatching { opened.releaseInterface(iface) }.exceptionOrNull() else null
         try { opened.close() } catch (failure: Throwable) {

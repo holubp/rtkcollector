@@ -350,6 +350,10 @@ class RecordingAlarmServiceTest {
                 startWithUsb(service, snapshot)
                 await("capture worker not started") { (field("captureThread").get(service) as? Thread)?.isAlive == true }
                 await("alarm policy not ready") { alarms().generation == field("alarmGeneration").getLong(service) }
+                await("recording session not published") {
+                    val state = field("state").get(service) as RecordingServiceState
+                    state.lifecycle == RecordingLifecycleState.RECORDING && state.sessionPath != null
+                }
                 val raw = java.io.File((field("state").get(service) as RecordingServiceState).sessionPath!!, "receiver-rx.raw")
                 org.rtkcollector.app.ui.common.StopRecordingConfirmation.show(activity, "home")
                 val dialog = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()

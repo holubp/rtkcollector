@@ -464,6 +464,28 @@ class NtripClientTest {
     }
 
     @Test
+    fun `binding invalidated during durable dial preparation retires without opening a socket`() {
+        var current = true
+        var opens = 0
+        val retired = mutableListOf<Long>()
+        val client = NtripClient(defaultRequest(), object : NtripSocketConnector {
+            override fun connect(policy: NtripEndpointSecurityPolicy): NtripSocket {
+                opens++
+                error("A superseded caster must not be contacted.")
+            }
+        }, NtripReconnectPolicy(maxAttempts = 3, delayMillis = 0), authorizeDial = { current },
+            dialLifecycle = object : CorrectionDialLifecycle {
+                override fun beginDial(): Long { current = false; return 73L }
+                override fun onPayload(generation: Long, bytes: ByteArray) = Unit
+                override fun endDial(generation: Long) { retired += generation }
+            })
+        val result = client.runWithReconnect() as NtripConnectionResult.Failure
+        assertEquals(NtripFailureKind.DIAL_OWNERSHIP_FAILED, result.failure.kind)
+        assertEquals(0, opens)
+        assertEquals(listOf(73L), retired)
+    }
+
+    @Test
     fun `redacted metadata does not expose plaintext credentials`() {
         val request = NtripRequest(
             host = "caster.example",

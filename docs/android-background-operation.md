@@ -23,14 +23,20 @@ correction writes. Recoverable reconnect failures remain paced retries in the
 same session until Stop. Reopening a port does not reset protocol/correction
 health or prove receiver-byte recovery.
 
-On USB recovery the capture worker can save bytes from an open replacement
-before its initialization completes. Those transitional bytes are not sent to
-live consumers. Stop can close the primary RX artifact after this reader
-retires, even if an independent TX or correction writer still has a lease.
+Once the USB port and primary session storage are ready, the capture worker
+can save bytes while initial or replacement receiver commands are still being
+audited. Those transitional bytes are not sent to live consumers. A later
+attachment can also capture while a detached port's audit is finishing; the
+retired port cannot transmit. Stop can close the primary RX artifact after the
+reader retires, and report a close failure, even if another producer still
+holds a writer lease.
 
 The optional correction RTCM3 mirror has its own bounded background writer.
 Correction ingestion and replay indexing use the authoritative raw stream, not
 the mirror. A lagging mirror can be incomplete without losing raw evidence.
+Indexed correction intake opens its own storage and establishes the durable
+boundary before dialing. A blocked index delays corrections, not raw USB RX;
+the intended caster is rechecked after index I/O.
 
 Screen-off/watch delivery, USB detach/reattach, DND/routes and foreground-type
 transitions require device testing. Do not claim coverage after process death.

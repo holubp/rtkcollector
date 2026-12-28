@@ -495,6 +495,10 @@ class NtripClient(
         }
         fun attempt(): NtripConnectionResult {
             state(CorrectionStatus(NtripConnectionState.CONNECTING))
+            // Preparing a durable journal boundary can wait on storage. Check the
+            // same owner again before opening anything, not just before sending auth.
+            if (cancelled.get()) return stoppedBeforeConnection()
+            if (!authorizeDial()) return ownershipFailure(::state)
             val owner = try {
                 SocketOwner(connector.connect(activeRequest.policy)).also { activeSocket = it }
             } catch (exception: Exception) {

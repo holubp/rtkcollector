@@ -14,6 +14,35 @@ import org.robolectric.RuntimeEnvironment
 @RunWith(RobolectricTestRunner::class)
 class ActiveSelectionsStoreTest {
     @Test
+    fun upgradedM8tBackupIncludesMissingFactoryDependenciesWithoutWritingPreferences() {
+        val prefs = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
+        assertTrue(prefs.edit().clear().commit())
+        val store = ProfileStores(context)
+        val preferred = M8tDefaults.preferredMockPolicy
+        val custom = preferred.copy(id = "operator-mock-policy", name = "Operator mock policy", isProtected = false)
+        val savedSolutions = store.solutionPolicyProfiles().filterNot { it.id == preferred.id } + custom
+        val savedSolvers = store.rtklibProfiles().filterNot { it.id == ProfileStores.RTKLIB_ROVER_KINEMATIC_PROFILE_ID }
+        store.saveSolutionPolicyProfiles(savedSolutions)
+        store.saveRtklibProfiles(savedSolvers)
+        store.saveSettingsSets(store.settingsSets())
+        val before = prefs.all.toMap()
+        val backup = store.buildCommittedBackup(SettingsSetExportOptions()) {
+            error("Default export must not read passwords")
+        }
+        val restored = SettingsBackupFile.fromJson(org.json.JSONObject(backup.portableJson()))
+
+        assertEquals(savedSolutions + preferred, restored.solutionPolicyProfiles)
+        assertEquals(savedSolvers, restored.rtklibProfiles.filterNot {
+            it.id == ProfileStores.RTKLIB_ROVER_KINEMATIC_PROFILE_ID
+        })
+        assertTrue(restored.rtklibProfiles.single { it.id == ProfileStores.RTKLIB_ROVER_KINEMATIC_PROFILE_ID }.enabled)
+        assertEquals(preferred.id, restored.settingsSets.single { it.id == "ublox-m8t-raw-rtklib-mock" }
+            .solutionPolicyProfileRef?.id)
+        assertTrue(restored.plaintextPasswordsBySecretId.isEmpty())
+        assertEquals(before, prefs.all.toMap())
+    }
+
+    @Test
     fun committedCasterRevisionRetiresQueuedDiscoveryAcrossOwnerChanges() {
         val prefs = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
         val secretPrefs = context.getSharedPreferences("ntrip-secrets", Context.MODE_PRIVATE)

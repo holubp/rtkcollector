@@ -152,6 +152,9 @@ compacts the Home Mock GPS control. The supplied session confirms RTKLIB
 accuracy was available and its GGA altitude and geoid fields were absent.
 The fixes need fresh hosted qualification and a device retest. No private
 session or runtime archive is part of the checkout or CI fixtures.
+An upgraded install also exposed a missing built-in solution-policy dependency
+in settings export. The fix supplements missing canonical policy/solver IDs
+on read without changing saved profiles or weakening portable-backup checks.
 
 **In progress.** [Switching design](specs/2026-12-27-ntrip-switching-design.md)
 and [accepted visual reference, revised A](specs/references/rc20-ntrip-switching.html).

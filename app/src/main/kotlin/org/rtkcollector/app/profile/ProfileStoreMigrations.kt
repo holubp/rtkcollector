@@ -79,6 +79,14 @@ internal object ProfileStoreMigrations {
             }
         }.withMissingDefaults(defaults, RecordingPolicyProfile::id)
 
+    fun rtklibProfiles(profiles: List<RtklibProfile>, defaults: List<RtklibProfile>): List<RtklibProfile> =
+        profiles.withMissingDefaults(defaults, RtklibProfile::id)
+
+    fun solutionPolicyProfiles(
+        profiles: List<SolutionPolicyProfile>,
+        defaults: List<SolutionPolicyProfile>,
+    ): List<SolutionPolicyProfile> = profiles.withMissingDefaults(defaults, SolutionPolicyProfile::id)
+
     fun storageProfiles(
         profiles: List<StorageProfile>,
         defaults: List<StorageProfile>,

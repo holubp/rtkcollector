@@ -593,7 +593,7 @@ class ProfileStores(context: Context) {
             key = "rtklibProfiles",
             defaults = ::defaultRtklibProfiles,
             decode = RtklibProfile::fromJson,
-            encode = RtklibProfile::toJson,
+            migrate = ProfileStoreMigrations::rtklibProfiles,
         )
 
     fun saveRtklibProfiles(profiles: List<RtklibProfile>) =
@@ -607,7 +607,8 @@ class ProfileStores(context: Context) {
             key = "solutionPolicyProfiles",
             defaults = ::defaultSolutionPolicyProfiles,
             decode = SolutionPolicyProfile::fromJson,
-            encode = SolutionPolicyProfile::toJson,
+            // Supplement built-ins on read; never rewrite the graph during export.
+            migrate = ProfileStoreMigrations::solutionPolicyProfiles,
         )
 
     fun saveSolutionPolicyProfiles(profiles: List<SolutionPolicyProfile>) =

@@ -796,13 +796,12 @@ clear the password instead. Saving never switches a running correction stream.
 
 The NTRIP mountpoint editor includes the same refresh action for the currently
 selected caster, so a stale list can be updated without leaving the mountpoint
-configuration screen. If the refreshed or selected caster list does not contain
-the current mountpoint text, the editor preserves the text, marks the field as
-invalid, and blocks saving until a compatible caster or mountpoint is selected.
-
-Mountpoint profile lists show suspect saved profiles with an orange warning and
-the text `Suspect invalid mountpoint`. The main-screen mountpoint selector shows
-the same profile-level suspect state with a compact warning marker.
+configuration screen. Choose a listed name or enter it manually. A name missing
+from a current table remains editable and can be saved if it is otherwise valid.
+When selecting an unlisted saved mountpoint, choose **Refresh** or **Use
+anyway**. Not being listed does not prove a mountpoint is broken, and a stale or
+missing table does not count as a rejection. Workflow locks and compatibility
+checks still apply.
 
 PPP status is shown only from explicit PPP receiver logs such as `PPPNAVB` or
 `PPPNAVA`: no PPP log means `n/a`; PPP logs with insufficient observations mean

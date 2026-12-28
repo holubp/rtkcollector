@@ -534,6 +534,24 @@ class DashboardStateTest {
     }
 
     @Test
+    fun `factory tiles follow displayed profile ids and do not badge an off upload`() {
+        val factory = org.rtkcollector.app.profile.NtripMountpointProfile("factory-base", "Factory", "caster", "BASE",
+            isProtected = true)
+        val custom = factory.copy(id = "user-copy", isProtected = false)
+        val upload = org.rtkcollector.app.profile.NtripCasterUploadProfile("factory-upload", "Built-in upload",
+            isProtected = true)
+        val graph = org.rtkcollector.app.profile.ActiveSetupProfileGraph(
+            ntripMountpointProfiles = listOf(factory, custom), ntripCasterUploadProfiles = listOf(upload))
+        val live = mapOf(ActiveSetupOptionKey.NTRIP_MOUNTPOINT to factory.id,
+            ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD to upload.id)
+        assertEquals(setOf(DashboardSetupItem.MOUNTPOINT), factoryDashboardTiles(graph, live, false, false))
+        assertEquals(setOf(DashboardSetupItem.SETTINGS, DashboardSetupItem.UPLOAD),
+            factoryDashboardTiles(graph, live + (ActiveSetupOptionKey.NTRIP_MOUNTPOINT to custom.id), true, true))
+        assertEquals(emptySet<DashboardSetupItem>(),
+            factoryDashboardTiles(graph, mapOf(ActiveSetupOptionKey.NTRIP_MOUNTPOINT to "temporary"), false, false))
+    }
+
+    @Test
     fun `stopped service state keeps planned configuration chips`() {
         val serviceState = DashboardState.planned(
             workflow = "n/a",

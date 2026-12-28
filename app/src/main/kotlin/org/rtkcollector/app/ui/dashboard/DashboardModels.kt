@@ -337,6 +337,28 @@ enum class DashboardSetupItem(val label: String) {
     SESSIONS("Sessions"),
 }
 
+internal fun factoryDashboardTiles(
+    graph: org.rtkcollector.app.profile.ActiveSetupProfileGraph,
+    ids: Map<ActiveSetupOptionKey, String?>,
+    settingsSetFactory: Boolean,
+    uploadShown: Boolean,
+): Set<DashboardSetupItem> = buildSet {
+    if (settingsSetFactory) add(DashboardSetupItem.SETTINGS)
+    if (graph.isFactoryProfile(ActiveSetupOptionKey.NTRIP_MOUNTPOINT, ids[ActiveSetupOptionKey.NTRIP_MOUNTPOINT])) {
+        add(DashboardSetupItem.MOUNTPOINT)
+    }
+    if (graph.isFactoryProfile(ActiveSetupOptionKey.RECEIVER_COMMAND, ids[ActiveSetupOptionKey.RECEIVER_COMMAND])) {
+        add(DashboardSetupItem.INIT_PROFILES)
+    }
+    if (uploadShown && graph.isFactoryProfile(
+            ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD, ids[ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD],
+        )
+    ) add(DashboardSetupItem.UPLOAD)
+    if (graph.isFactoryProfile(ActiveSetupOptionKey.STORAGE, ids[ActiveSetupOptionKey.STORAGE])) {
+        add(DashboardSetupItem.STORAGE)
+    }
+}
+
 internal val defaultDashboardSetupItems: List<DashboardSetupItem> = listOf(
     DashboardSetupItem.DEVICE,
     DashboardSetupItem.SETTINGS,

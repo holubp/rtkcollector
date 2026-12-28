@@ -285,6 +285,9 @@ class ProfileStores(context: Context) {
     }
 
     internal fun resetProtectedSettingsSet(id: String): RecordingSettingsSet = withRecoveredConfiguration {
+        require(RecordingSettingsSet.builtInDefaults().any { it.id == id }) {
+            "The original built-in settings baseline is unavailable."
+        }
         validatePriorProfileGraph()
         val sets = settingsSets()
         val set = requireNotNull(sets.singleOrNull { it.id == id && it.isProtected }) {

@@ -17,6 +17,8 @@ class ProfileListModelsTest {
         assertTrue(factory.showFactoryBadge)
         assertTrue(modified.showFactoryBadge)
         assertFalse(custom.showFactoryBadge)
+        assertFalse(modified.canResetFactorySettings)
+        assertTrue(modified.copy(hasFactoryResetBaseline = true).canResetFactorySettings)
     }
 
     @Test
@@ -183,7 +185,7 @@ class ProfileListModelsTest {
     }
 
     @Test
-    fun `editable mountpoint field revalidates against selected caster options`() {
+    fun `unlisted is advisory but invalid mountpoint syntax blocks save`() {
         val field = EditableProfileField(
             key = "mountpoint",
             label = "Mountpoint",
@@ -191,19 +193,31 @@ class ProfileListModelsTest {
             optionGroups = mapOf(
                 "caster-a" to listOf(EditableProfileOption("TUBO00CZE0", "TUBO00CZE0")),
                 "caster-b" to listOf(EditableProfileOption("GOPE00CZE0", "GOPE00CZE0")),
+                "empty" to emptyList(),
             ),
+            confirmedOptionGroups = setOf("caster-a", "caster-b", "empty"),
         )
 
         val valid = field.withRuntimeProfileValidation(
             mapOf("casterProfileId" to "caster-a", "mountpoint" to "TUBO00CZE0"),
         )
-        val invalid = field.withRuntimeProfileValidation(
+        val unlisted = field.withRuntimeProfileValidation(
             mapOf("casterProfileId" to "caster-b", "mountpoint" to "TUBO00CZE0"),
         )
 
         assertFalse(valid.hasError)
-        assertTrue(invalid.hasError)
-        assertEquals(listOf("GOPE00CZE0"), invalid.optionItems.map { it.value })
+        assertFalse(unlisted.hasError)
+        assertTrue(unlisted.helperText.orEmpty().contains("Not listed"))
+        assertEquals(listOf("GOPE00CZE0"), unlisted.optionItems.map { it.value })
+        assertTrue(field.withRuntimeProfileValidation(
+            mapOf("casterProfileId" to "empty", "mountpoint" to "TUBO00CZE0"),
+        ).helperText.orEmpty().contains("Not listed"))
+        assertTrue(field.withRuntimeProfileValidation(
+            mapOf("casterProfileId" to "stale", "mountpoint" to "TUBO00CZE0"),
+        ).helperText.orEmpty().contains("No current"))
+        assertTrue(field.withRuntimeProfileValidation(
+            mapOf("casterProfileId" to "caster-b", "mountpoint" to "Bad name"),
+        ).hasError)
     }
 
     @Test

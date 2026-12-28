@@ -15,46 +15,21 @@ The owner approved all six exact requirement digests under
 `codex/rc21-field-fixes` starts with `fb4b575`: requirement approvals,
 RC21 signing dispatch/version code 21, and an intentionally red station-carrier
 fixture. [Actions run 52383482272](https://github.com/holubp/rtkcollector/actions/runs/52383482272)
-is the test-first checkpoint; inspect Kotlin and assurance jobs separately.
-Next: verify the carrier failure, then add carrier parsing and private cache
-round-trip without changing eligibility, and tackle the observed band,
-credential, USB and UI checkpoints. Capability-map approval, full
-qualification and publication remain pending.
-The first hosted assurance job reports stale evidence on the draft candidate;
-refresh only after implementation and independent review. Carrier cache
-round-trip and revision fencing now have a pending test. USB compatibility is
-being implemented independently on `codex/rc21-usb-compatibility` without
-local builds; integrate only after inspecting its service and UI changes.
-Typed sourcetable outcomes are being implemented independently on
-`codex/rc21-sourcetable-outcomes`; the controller will wire the shared outcome
-into the editors. The strict RTCM observation fixture now covers a
-CRC-valid frame lacking measurements, unknown CRC, bad CRC and GPS L1/L5.
-Native replay and browser visual reference passed on the first development
-run; neither proves the new Kotlin behavior. The assurance failure includes
-the new unclassified plan file and stale evidence, not a change to the
-release policy.
-The next development checkpoint parses bounded sourcetable carrier codes,
-round-trips them through the existing revision-bound table cache, and decodes
-strict MSM band evidence separately from mask-only monitoring. End-to-end
-accepted-generation observation publication, persistent observed summaries
-and discovery rendering are still open. No release gate has been passed for
-this new Kotlin code.
-The first hosted Kotlin run confirmed the deliberate unresolved carrier API
-on the test-only SHA. Typed sourcetable outcomes (including shared editor
-publication and redacted diagnostics) and USB attachment compatibility have
-now been integrated for the next Actions checkpoint. Hosted regressions still
-need to qualify them. The correction-caster editor now has revision-bound
-saved-password consent and explicit legacy transport selection; hosted tests
-and in-place upgrade evidence are pending. Home UI polish is staged on
-`codex/rc21-profile-ui` only and still needs effective-profile badges and
-layout/action verification. Unlisted picker behavior and full observed-band
-persistence/display are open.
-The next checkpoint wires accepted-generation MSM evidence to a bounded
-asynchronous, revision-bound history and adds live/seen/advertised labels
-and constellation details in discovery. Model regressions cover stale
-epochs, case-sensitive station names, credential revisions and eviction.
-The Kotlin/native/visual jobs passed for `6221666`; the newer credential and
-band code is not yet verified, and its final safety audit remains open.
+confirmed the expected test-first compilation failure. Subsequent commits
+implemented advertised carrier metadata, typed editor/discovery refresh,
+redacted diagnostics and USB compatibility. Kotlin, native, both release
+variants and the visual jobs passed at `6221666`; assurance did not.
+Revision-bound correction-password consent and accepted-generation station
+band history were then implemented. The newer code compiled and 1,605 of
+1,606 hosted unit tests passed on `6768be0`.
+The no-band details sheet was 40 dp too tall; the correction places the
+unreported status inside the existing GNSS row and retains the original
+geometry and raster checks. The newest checkpoint also includes Home and
+picker badges, guarded reset, and explicit unlisted-mountpoint advice.
+Next: hosted requalification, complete the capability map and request its
+approval, final independent safety audit, then exact-SHA signing and
+publication. Hardware smoke tests and a real in-place RC20 upgrade are not
+claimed. No assurance or release gate is waived.
 
 ## RC20 public-release field follow-up (2026-12-28)
 

@@ -190,6 +190,7 @@ class NtripSwitchingRenderTest {
         compose.onNodeWithText(row.key.mountpoint, substring = false).performClick()
         compose.onNodeWithText("69.9 km closer than CPAR00CZE0").assertIsDisplayed()
         compose.onNodeWithContentDescription("Close details").assertIsDisplayed()
+        compose.onNodeWithText("Bands: Not reported").assertIsDisplayed()
         val inSheet = hasAnyAncestor(hasTestTag("ntrip-source-details"))
         for ((label, value) in listOf("Corrections" to "RTCM 3.3", "GNSS" to "GPS, GAL, GLO")) {
             val labelBounds = compose.onNode(hasText(label) and inSheet).assertIsDisplayed()

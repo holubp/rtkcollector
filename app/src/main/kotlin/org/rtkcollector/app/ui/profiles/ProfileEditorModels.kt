@@ -1,7 +1,7 @@
 package org.rtkcollector.app.ui.profiles
 
 const val RefreshNtripCasterMountpointsLabel = "Refresh mountpoints from caster"
-const val SuspectInvalidMountpointWarning = "Suspect invalid mountpoint"
+const val SuspectInvalidMountpointWarning = "Not listed in the last table for this caster"
 
 /** Preserve command and credential bytes while normalizing ordinary scalar input. */
 fun profileEditorSubmissionValues(

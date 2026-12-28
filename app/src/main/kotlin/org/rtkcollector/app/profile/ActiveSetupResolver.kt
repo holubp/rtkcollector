@@ -150,6 +150,22 @@ data class ActiveSetupProfileGraph(
     val storageProfiles: List<StorageProfile> = emptyList(),
     val baseCoordinates: List<AcceptedBaseCoordinate> = emptyList(),
 ) {
+    fun isFactoryProfile(key: ActiveSetupOptionKey, id: String?): Boolean {
+        if (id == null) return false
+        return when (key) {
+            ActiveSetupOptionKey.RECEIVER_COMMAND -> commandProfiles.singleOrNull { it.id == id }?.isProtected
+            ActiveSetupOptionKey.USB_BAUD -> usbBaudProfiles.singleOrNull { it.id == id }?.isProtected
+            ActiveSetupOptionKey.NTRIP_CASTER -> ntripCasterProfiles.singleOrNull { it.id == id }?.isProtected
+            ActiveSetupOptionKey.NTRIP_MOUNTPOINT -> ntripMountpointProfiles.singleOrNull { it.id == id }?.isProtected
+            ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD -> ntripCasterUploadProfiles.singleOrNull { it.id == id }?.isProtected
+            ActiveSetupOptionKey.RTKLIB -> rtklibProfiles.singleOrNull { it.id == id }?.isProtected
+            ActiveSetupOptionKey.SOLUTION_POLICY -> solutionPolicyProfiles.singleOrNull { it.id == id }?.isProtected
+            ActiveSetupOptionKey.RECORDING_OUTPUT -> recordingOutputProfiles.singleOrNull { it.id == id }?.isProtected
+            ActiveSetupOptionKey.STORAGE -> storageProfiles.singleOrNull { it.id == id }?.isProtected
+            ActiveSetupOptionKey.WORKFLOW, ActiveSetupOptionKey.BASE_COORDINATE -> false
+        } == true
+    }
+
     fun referenceFor(key: ActiveSetupOptionKey, id: String): ProfileReference? {
         val entries = when (key) {
             ActiveSetupOptionKey.RECEIVER_COMMAND -> commandProfiles.map { it.id to it.name }

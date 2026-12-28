@@ -306,7 +306,7 @@ private fun ProfileListItem(
             }
             if (row.hasWarning) {
                 Text(
-                    text = "! ${row.warningText ?: "Selection is outside the active device filter."}",
+                    text = row.warningText ?: "Selection is outside the active device filter.",
                     style = MaterialTheme.typography.labelSmall,
                     color = if (row.outsideFilter) MaterialTheme.colorScheme.onErrorContainer else WarningOrange,
                 )
@@ -478,16 +478,18 @@ internal fun profileDeleteActionLabel(row: ProfileListRow): String =
 
 @Composable
 private fun BuiltInLabel() {
+    FactoryProfileBadge()
+}
+
+@Composable
+internal fun FactoryProfileBadge(modifier: Modifier = Modifier) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
         shape = MaterialTheme.shapes.small,
+        modifier = modifier,
     ) {
-        Text(
-            text = "Built-in",
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Icon(painterResource(R.drawable.ic_factory_profile), contentDescription = "Built-in profile",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp).padding(1.dp))
     }
 }
 
@@ -547,7 +549,7 @@ internal fun ProfileSelectorDialog(
                     ) {
                         items(rows.inPresentationOrder(reorder?.order.orEmpty()), key = { it.id }) { row ->
                             ProfileSelectorRow(row = row, onSelect = onSelect,
-                                onReset = if (onResetSettings != null && row.isProtected && row.hasLocalOverrides)
+                                onReset = if (onResetSettings != null && row.canResetFactorySettings)
                                     ({ resetTarget = row }) else null)
                         }
                     }
@@ -562,7 +564,9 @@ internal fun ProfileSelectorDialog(
             text = { Text("Reset all local overrides for settings set ${row.name}?") },
             confirmButton = { TextButton(onClick = {
                 resetTarget = null
-                onResetSettings?.invoke(row.id)
+                if (rows.singleOrNull { it.id == row.id }?.canResetFactorySettings == true) {
+                    onResetSettings?.invoke(row.id)
+                }
             }) { Text("Reset settings set") } },
             dismissButton = { TextButton(onClick = { resetTarget = null }) { Text("Cancel") } },
         )
@@ -592,11 +596,15 @@ private fun ProfileSelectorRow(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = if (row.hasWarning) "! ${row.displayName}" else row.displayName,
+                    text = row.displayName,
                     color = if (row.hasWarning && !row.isSelected) WarningOrange else foreground,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                row.warningText?.let { warning ->
+                    Text(warning, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall)
+                }
                 row.appliedChoicesLabel?.let { label ->
                     Text(label, style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -695,6 +703,7 @@ fun ProfileEditorScreen(
     var visibleSecrets by remember { mutableStateOf(emptySet<String>()) }
     var revealingSavedPassword by remember(data) { mutableStateOf(false) }
     var expandedOptions by remember { mutableStateOf(emptySet<String>()) }
+    var manualMountpoint by remember { mutableStateOf(false) }
     var showUnsavedPrompt by remember { mutableStateOf(false) }
     var pendingDestructiveAction by remember { mutableStateOf<ProfileEditorAction?>(null) }
     val runtimeFields = data.fields
@@ -929,7 +938,7 @@ fun ProfileEditorScreen(
                         }
                         ProfileFieldError(field)
                     }
-                } else if (field.editorOptions().isNotEmpty()) {
+                } else if (field.editorOptions().isNotEmpty() && (field.key != "mountpoint" || !manualMountpoint)) {
                     val optionItems = field.editorOptions()
                     val expanded = field.key in expandedOptions && !field.readOnly
                     val selectedLabel = optionItems.firstOrNull { it.value == field.value }?.label
@@ -965,6 +974,13 @@ fun ProfileEditorScreen(
                             expanded = expanded,
                             onDismissRequest = { expandedOptions = expandedOptions - field.key },
                         ) {
+                            if (field.key == "mountpoint") DropdownMenuItem(
+                                text = { Text("Enter mountpoint manually") },
+                                onClick = {
+                                    manualMountpoint = true
+                                    expandedOptions = expandedOptions - field.key
+                                },
+                            )
                             optionItems.forEach { option ->
                                 DropdownMenuItem(
                                     text = {
@@ -988,6 +1004,9 @@ fun ProfileEditorScreen(
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(field.label, style = MaterialTheme.typography.labelLarge)
+                        if (field.key == "mountpoint" && field.optionItems.isNotEmpty() && !field.readOnly) {
+                            TextButton(onClick = { manualMountpoint = false }) { Text("Choose from sourcetable") }
+                        }
                         if (field.hasSavedCredential) {
                             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                                 Text("Password saved", style = MaterialTheme.typography.labelSmall,

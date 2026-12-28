@@ -1,6 +1,7 @@
 package org.rtkcollector.app.ui.profiles
 
 import org.rtkcollector.app.profile.RecordingSettingsSet
+import org.rtkcollector.app.profile.StationKey
 import org.rtkcollector.app.profile.effectiveCommandProfileRef
 import org.rtkcollector.app.profile.effectiveNtripMountpointProfileRef
 import org.rtkcollector.app.profile.effectiveStorageProfileRef
@@ -27,8 +28,10 @@ data class ProfileListRow(
     val outsideFilter: Boolean = false,
     val distanceLabel: String? = null,
     val appliedChoicesLabel: String? = null,
+    val hasFactoryResetBaseline: Boolean = false,
 ) {
     val showFactoryBadge: Boolean get() = isProtected
+    val canResetFactorySettings: Boolean get() = isProtected && hasFactoryResetBaseline && hasLocalOverrides
     val displayName: String = name.withSettingsModificationMarker(hasLocalOverrides)
     val tone: ProfileRowTone
         get() = when {
@@ -47,7 +50,7 @@ data class ProfileListRow(
     val editActionLabel: String = if (isProtected) "View" else "Edit"
     val canRename: Boolean = !isProtected
     val canCopy: Boolean = true
-    val canDelete: Boolean = !isProtected || hasLocalOverrides
+    val canDelete: Boolean = !isProtected || canResetFactorySettings
     val hasWarning: Boolean get() = outsideFilter || !warningText.isNullOrBlank()
 }
 
@@ -55,6 +58,8 @@ data class SettingsSetListState(
     val rows: List<ProfileListRow>,
 ) {
     companion object {
+        private val factoryIds by lazy { RecordingSettingsSet.builtInDefaults().mapTo(hashSetOf()) { it.id } }
+
         fun from(settingsSets: List<RecordingSettingsSet>, selectedId: String): SettingsSetListState =
             SettingsSetListState(
                 rows = settingsSets.map { set ->
@@ -65,6 +70,7 @@ data class SettingsSetListState(
                         hasLocalOverrides = set.hasLocalOverrides,
                         isSelected = set.id == selectedId,
                         summary = settingsSetSummary(set),
+                        hasFactoryResetBaseline = set.isProtected && set.id in factoryIds,
                     )
                 },
             )
@@ -92,6 +98,7 @@ data class EditableProfileField(
     val options: List<String> = emptyList(),
     val optionItems: List<EditableProfileOption> = options.map { EditableProfileOption(it, it) },
     val optionGroups: Map<String, List<EditableProfileOption>> = emptyMap(),
+    val confirmedOptionGroups: Set<String> = emptySet(),
     val readOnly: Boolean = false,
     val readOnlyList: List<String> = emptyList(),
     val errorText: String? = null,
@@ -205,11 +212,17 @@ private fun EditableProfileField.withRuntimeMountpointValidation(
     val selectedCasterId = values["casterProfileId"].orEmpty()
     val runtimeOptions = optionGroups[selectedCasterId] ?: optionItems
     val knownMountpoints = runtimeOptions.map { it.value }.filter(String::isNotBlank)
-    val runtimeError = currentValue
-        .takeIf(String::isNotBlank)
-        ?.takeIf { knownMountpoints.isNotEmpty() && it !in knownMountpoints }
-        ?.let { "Mountpoint is not in the selected caster sourcetable." }
-    return copy(value = currentValue, optionItems = runtimeOptions, errorText = runtimeError)
+    val runtimeError = if (currentValue.isNotBlank() && selectedCasterId.isNotBlank() &&
+        runCatching { StationKey(selectedCasterId, currentValue.trim().removePrefix("/")) }.isFailure
+    ) "Enter a valid NTRIP mountpoint name." else null
+    val advice = when {
+        currentValue.isBlank() || runtimeError != null -> null
+        selectedCasterId !in confirmedOptionGroups -> "No current sourcetable. Refresh to check this mountpoint."
+        currentValue.trim().removePrefix("/") !in knownMountpoints ->
+            "Not listed in the last table for this caster. You can refresh or keep this name."
+        else -> null
+    }
+    return copy(value = currentValue, optionItems = runtimeOptions, errorText = runtimeError, helperText = advice)
 }
 
 private fun EditableProfileField.withRuntimeSourceUploadUsernameState(

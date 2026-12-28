@@ -166,6 +166,9 @@ import org.rtkcollector.app.profile.UploadSelection
 import org.rtkcollector.app.profile.ConfigurationReadiness
 import org.rtkcollector.app.profile.correctionCasterRestrictionRef
 import org.rtkcollector.app.profile.CasterCredentialReuse
+import org.rtkcollector.app.profile.CachedStations
+import org.rtkcollector.app.profile.MountpointListing
+import org.rtkcollector.app.profile.mountpointListing
 import org.rtkcollector.app.ui.profiles.settingsSetSelectionPolicyFields
 import org.rtkcollector.app.ui.profiles.withSettingsSetSelectionPolicies
 import org.rtkcollector.app.recording.RecordingSetupBridge
@@ -245,6 +248,7 @@ import org.rtkcollector.app.ui.dashboard.UploadSelectorOffProfileId
 import org.rtkcollector.app.ui.dashboard.dashboardStateFromRecordingIntent
 import org.rtkcollector.app.ui.dashboard.dashboardStorageConfigurationResolved
 import org.rtkcollector.app.ui.dashboard.fixedDashboardSetupItems
+import org.rtkcollector.app.ui.dashboard.factoryDashboardTiles
 import org.rtkcollector.app.ui.dashboard.formatBytes
 import org.rtkcollector.app.ui.dashboard.isNtripCasterUploadProfileSelected
 import org.rtkcollector.app.ui.dashboard.isMissingDashboardValue
@@ -671,6 +675,10 @@ fun RtkCollectorApp(
         settingsSets.firstOrNull { it.id == selectedSettingsSetId }
             ?.let { profileStore.resolvedActiveSetup(it, selectedWorkflowId).resolvedProfiles }
     }
+    val factoryProfileGraph = remember(currentProfileRevision) {
+        runCatching { profileStore.ownershipProfileGraph() }
+            .getOrElse { org.rtkcollector.app.profile.ActiveSetupProfileGraph() }
+    }
     val matchedReceivers = remember(usbDeviceChoices, receiverSetup) {
         usbDeviceChoices.filter { it.serialCandidate }.matchingReceivers(receiverSetup?.usbBaud)
     }
@@ -689,12 +697,26 @@ fun RtkCollectorApp(
     }
     val latestState = rememberUpdatedState(state)
     var pickerDistances by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var pickerCatalogs by remember { mutableStateOf<Map<String, CachedStations>>(emptyMap()) }
+    var pendingUnlistedStation by remember { mutableStateOf<Pair<NtripMountpointProfile, CasterRevision>?>(null) }
     val showingMountpoints = dashboardSelector == DashboardSelector.MOUNTPOINT ||
-        screen == AppScreen.NTRIP_MOUNTPOINT_PROFILES || screen == AppScreen.MOUNTPOINT_SELECTOR
+        screen == AppScreen.NTRIP_MOUNTPOINT_PROFILES || screen == AppScreen.MOUNTPOINT_SELECTOR ||
+        (screen == AppScreen.PROFILE_EDITOR && profileEditorTarget?.kind == ProfileKind.NTRIP_MOUNTPOINT)
     LaunchedEffect(showingMountpoints, profileRevision) {
         pickerDistances = emptyMap()
+        pickerCatalogs = emptyMap()
         if (showingMountpoints) {
-            val saved = withContext(Dispatchers.IO) { runCatching { profileStore.ntripMountpointProfiles() }.getOrDefault(emptyList()) }
+            val saved = withContext(Dispatchers.IO) {
+                runCatching { profileStore.ntripMountpointProfiles() }.getOrDefault(emptyList())
+            }
+            pickerCatalogs = withContext(Dispatchers.IO) {
+                runCatching {
+                    val cache = profileStore.stationCache()
+                    profileStore.ntripCasterProfiles().mapNotNull { caster ->
+                        profileStore.casterRevision(caster.id)?.let(cache::read)?.let { caster.id to it }
+                    }.toMap()
+                }.getOrDefault(emptyMap())
+            }
             while (true) {
                 val latest = latestState.value
                 val now = android.os.SystemClock.elapsedRealtime()
@@ -1067,7 +1089,16 @@ fun RtkCollectorApp(
             Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         }
     }
-    fun selectNtripMountpoint(profile: NtripMountpointProfile) = applyCorrectionChoice(profile)
+    fun selectNtripMountpoint(profile: NtripMountpointProfile) {
+        val cached = pickerCatalogs[profile.casterProfileId]
+        if (cached != null && cached.mountpointListing(profile.mountpoint.trim().removePrefix("/"),
+                System.currentTimeMillis()) == MountpointListing.NOT_LISTED
+        ) {
+            if (!rejectFixedOption(ActiveSetupOptionKey.NTRIP_MOUNTPOINT)) {
+                pendingUnlistedStation = profile to cached.key
+            }
+        } else applyCorrectionChoice(profile)
+    }
     fun reapplySelectedSettingsSet() {
         val set = settingsSets.firstOrNull { it.id == selectedSettingsSetId } ?: return
         profileStore.resetActiveSelections(set, selectedWorkflowId)
@@ -1597,6 +1628,20 @@ fun RtkCollectorApp(
         delete()
         refreshProfileUi()
     }
+    fun resetFactorySettingsSet(id: String) {
+        if (state.isRecording || startInProgress) return
+        runCatching { profileStore.resetProtectedSettingsSet(id) }.onSuccess { reset ->
+            if (id == selectedSettingsSetId) {
+                selectedWorkflowId = profileStore.resolvedActiveSetup(reset)
+                    .option(ActiveSetupOptionKey.WORKFLOW).effectiveValueId
+                manualBaseCoordinate = null
+            }
+            refreshProfileUi(profileStore.settingsSets())
+        }.onFailure {
+            Toast.makeText(context, "Could not reset local settings overrides.", Toast.LENGTH_LONG).show()
+        }
+    }
+
     fun deleteSettingsSet(id: String) {
         if (!canChangeActiveSetup(state.isRecording, startInProgress) && id == selectedSettingsSetId) {
             Toast.makeText(context, "Stop recording before deleting the active settings set.", Toast.LENGTH_LONG).show()
@@ -1604,16 +1649,7 @@ fun RtkCollectorApp(
         }
         val item = settingsSets.firstOrNull { it.id == id } ?: return
         if (item.isProtected) {
-            runCatching { profileStore.resetProtectedSettingsSet(id) }.onSuccess { reset ->
-                if (id == selectedSettingsSetId) {
-                    selectedWorkflowId = profileStore.resolvedActiveSetup(reset)
-                        .option(ActiveSetupOptionKey.WORKFLOW).effectiveValueId
-                    manualBaseCoordinate = null
-                }
-                refreshProfileUi(profileStore.settingsSets())
-            }.onFailure {
-                Toast.makeText(context, "Could not reset local settings overrides.", Toast.LENGTH_LONG).show()
-            }
+            resetFactorySettingsSet(id)
             return
         }
         val updated = settingsSets.filterNot { it.id == id }
@@ -2185,11 +2221,33 @@ fun RtkCollectorApp(
                     }
                     val homeState = projectedState.withCurrentMockStatus(processMockStatus, RecordingSetupBridge.current())
                     val displayedSetupSessionId = dashboardSetupSessionId
+                    val acceptedSetup = RecordingSetupBridge.current()?.takeIf {
+                        state.isRecording && it.sessionId == displayedSetupSessionId
+                    }
                     val runningDeferredCasting = state.isRecording &&
                         RecordingSetupBridge.current()?.defersUploadToFixedBase == true
                     val displayState = if (runningDeferredCasting) homeState.copy(status = homeState.status.copy(
                         upload = plannedState.status.upload, uploadAvailable = false, uploadEnabled = false,
                     )) else homeState
+                    val factoryTiles = if (state.isRecording) {
+                        acceptedSetup?.let { accepted ->
+                            factoryDashboardTiles(
+                                factoryProfileGraph, accepted.profileIds,
+                                settingsSets.singleOrNull { it.id == accepted.settingsSetId }?.isProtected == true,
+                                displayState.status.uploadEnabled,
+                            )
+                        }.orEmpty()
+                    } else factoryDashboardTiles(
+                        factoryProfileGraph,
+                        mapOf(
+                            ActiveSetupOptionKey.NTRIP_MOUNTPOINT to receiverSetup?.source?.id,
+                            ActiveSetupOptionKey.RECEIVER_COMMAND to receiverSetup?.command?.id,
+                            ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD to receiverSetup?.upload?.id,
+                            ActiveSetupOptionKey.STORAGE to receiverSetup?.storage?.id,
+                        ),
+                        settingsSets.singleOrNull { it.id == selectedSettingsSetId }?.isProtected == true,
+                        displayState.status.uploadEnabled,
+                    )
                     val firmwareWarning = firmwareEvidence?.takeIf {
                         it.eligible(firmwareConnection, dismissedFirmwareEvidence, suppressedFirmwareVersions)
                     }
@@ -2197,6 +2255,7 @@ fun RtkCollectorApp(
                         HomeDashboard(
                             state = displayState,
                             receiverPresent = usbDeviceChoices.any { it.serialCandidate },
+                            factorySetupItems = factoryTiles,
                             usbCompatibilityWarning = if (state.isRecording || startInProgress) null else
                                 usbDeviceChoices.recordingUsbMismatch(
                                     receiverSetup?.usbBaud, receiverSetup?.command?.receiverFamily,
@@ -2730,7 +2789,8 @@ fun RtkCollectorApp(
                     reorder = profileReorder(DisplayFamily.NTRIP_MOUNTPOINT),
                     title = "NTRIP mountpoints",
                     rows = profileStore.ntripMountpointProfiles().map {
-                        it.profileRow(profileStore.ntripCasterProfiles()).copy(distanceLabel = pickerDistances[it.id])
+                        it.profileRow(profileStore.ntripCasterProfiles(), catalog = pickerCatalogs[it.casterProfileId])
+                            .copy(distanceLabel = pickerDistances[it.id])
                     },
                     onSelect = {},
                     onEdit = { id ->
@@ -3121,7 +3181,8 @@ fun RtkCollectorApp(
                     reorder = profileReorder(DisplayFamily.NTRIP_MOUNTPOINT, OrderViewScope.ACTIVE_MOUNTPOINTS),
                     title = "Select NTRIP mountpoint",
                     rows = savedMountpointRows(profileStore, settingsSets.firstOrNull { it.id == selectedSettingsSetId },
-                        state.isRecording, RecordingSetupBridge.current()).map { it.copy(distanceLabel = pickerDistances[it.id]) },
+                        state.isRecording, RecordingSetupBridge.current(), pickerCatalogs)
+                        .map { it.copy(distanceLabel = pickerDistances[it.id]) },
                     onSelect = { id ->
                         if (startInProgress || rejectFixedOption(ActiveSetupOptionKey.NTRIP_MOUNTPOINT)) {
                             if (startInProgress) {
@@ -3634,6 +3695,7 @@ fun RtkCollectorApp(
                             hasPassword = secretStore::hasPassword,
                             usbDeviceChoices = usbDeviceChoices,
                             baseCoordinates = baseCoordinateStore.coordinates(),
+                            pickerCatalogs = pickerCatalogs,
                         )
                         fun commitProfileEdit(values: Map<String, String>, reuse: CasterCredentialReuse? = null) {
                             confirmSharedEdit(data.title, profileUsers(target)) {
@@ -3945,7 +4007,8 @@ fun RtkCollectorApp(
                             val outside = key == ActiveSetupOptionKey.RECEIVER_COMMAND &&
                                 graph.commandProfiles.firstOrNull { it.id == ref.id }
                                     ?.let { !selectedDeviceFilter.matchesCommandProfile(it) } == true
-                            add(ProfileListRow(ref.id, ref.name, false, false, isSelected = selected == ref.id, outsideFilter = outside))
+                            add(ProfileListRow(ref.id, ref.name, graph.isFactoryProfile(key, ref.id), false,
+                                isSelected = selected == ref.id, outsideFilter = outside))
                         }
                     },
                     onSelect = { id ->
@@ -4051,7 +4114,7 @@ fun RtkCollectorApp(
                 ProfileSelectorDialog(
                     title = selector.title,
                     onResetSettings = if (selector == DashboardSelector.SETTINGS_SET && !state.isRecording && !startInProgress)
-                        ::deleteSettingsSet else null,
+                        ::resetFactorySettingsSet else null,
                     reorder = when (selector) {
                         DashboardSelector.SETTINGS_SET -> profileReorder(DisplayFamily.SETTINGS_SET, OrderViewScope.DEVICE)
                         DashboardSelector.WORKFLOW -> profileReorder(DisplayFamily.WORKFLOW, OrderViewScope.DEVICE)
@@ -4069,6 +4132,7 @@ fun RtkCollectorApp(
                         deviceFilter = selectedDeviceFilter,
                         recording = state.isRecording,
                         live = if (selector == DashboardSelector.MOUNTPOINT && state.isRecording) RecordingSetupBridge.current() else null,
+                        pickerCatalogs = pickerCatalogs,
                     ).let { rows ->
                         if (selector == DashboardSelector.MOUNTPOINT) rows.map { it.copy(distanceLabel = pickerDistances[it.id]) }
                         else rows
@@ -4131,6 +4195,38 @@ fun RtkCollectorApp(
                         "No ${selectedDeviceFilter.displayName} profiles. Switch Device to Any or create/copy a matching profile."
                     } else {
                         "No selectable profiles."
+                    },
+                )
+            }
+            pendingUnlistedStation?.let { (station, revision) ->
+                AlertDialog(
+                    onDismissRequest = { pendingUnlistedStation = null },
+                    title = { Text("Mountpoint not listed") },
+                    text = { Text("${station.mountpoint} was not listed in the last table for this caster. " +
+                        "A saved mountpoint can still work. Refresh the table or use the saved name.") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            pendingUnlistedStation = null
+                            val current = profileStore.ntripMountpointProfiles().singleOrNull { it.id == station.id }
+                            if (!startInProgress && current == station) applyCorrectionChoice(station, requiredRevision = revision)
+                            else Toast.makeText(context, "The setup changed. Select the mountpoint again.", Toast.LENGTH_LONG).show()
+                        }) { Text("Use anyway") }
+                    },
+                    dismissButton = {
+                        Row {
+                            TextButton(onClick = { pendingUnlistedStation = null }) { Text("Cancel") }
+                            TextButton(onClick = {
+                                pendingUnlistedStation = null
+                                refreshNtripCasterMountpointsForProfileId(context, station.casterProfileId, profileStore,
+                                    runtimeDiagnostics, onSuccess = {
+                                        refreshProfileUi()
+                                        dashboardSelector = DashboardSelector.MOUNTPOINT
+                                    }, onFailure = { message ->
+                                        Toast.makeText(context, "Mountpoint refresh failed: $message", Toast.LENGTH_LONG).show()
+                                        dashboardSelector = DashboardSelector.MOUNTPOINT
+                                    })
+                            }) { Text("Refresh") }
+                        }
                     },
                 )
             }
@@ -5322,6 +5418,7 @@ private fun ProfileStores.profileEditorData(
     hasPassword: (String) -> Boolean,
     usbDeviceChoices: List<UsbDeviceChoice> = emptyList(),
     baseCoordinates: List<AcceptedBaseCoordinate> = emptyList(),
+    pickerCatalogs: Map<String, CachedStations> = emptyMap(),
 ): ProfileEditorData {
     val presentation = displayOrders()
     return when (target.kind) {
@@ -5565,16 +5662,12 @@ private fun ProfileStores.profileEditorData(
             ).asProtectedProfileView(profile.isProtected)
         }
         ProfileKind.NTRIP_MOUNTPOINT -> ntripMountpointProfiles().first { it.id == target.id }.let { profile ->
+            val fresh = pickerCatalogs.filterValues { it.freshAt(System.currentTimeMillis()) }
             val mountpointOptionsByCaster = ntripCasterProfiles().associate { caster ->
-                caster.id to caster.sourcetableMountpoints.map { EditableProfileOption(it, it) }
+                caster.id to (fresh[caster.id]?.rows?.map { it.mountpoint } ?: caster.sourcetableMountpoints)
+                    .map { EditableProfileOption(it, it) }
             }
             val selectedCasterMountpoints = mountpointOptionsByCaster[profile.casterProfileId].orEmpty()
-            val mountpointError = profile.mountpoint
-                .takeIf(String::isNotBlank)
-                ?.takeIf { mountpoint ->
-                    selectedCasterMountpoints.isNotEmpty() && selectedCasterMountpoints.none { it.value == mountpoint }
-                }
-                ?.let { "Mountpoint is not in the selected caster sourcetable." }
             ProfileEditorData(
                 title = "Edit NTRIP mountpoint",
                 fields = listOf(
@@ -5591,7 +5684,7 @@ private fun ProfileStores.profileEditorData(
                         value = profile.mountpoint,
                         optionItems = selectedCasterMountpoints,
                         optionGroups = mountpointOptionsByCaster,
-                        errorText = mountpointError,
+                        confirmedOptionGroups = fresh.keys,
                     ),
                     EditableProfileField("ggaUploadPolicy", "GGA upload policy", profile.ggaUploadPolicy),
                     EditableProfileField(
@@ -7818,11 +7911,11 @@ private fun NtripMountpointProfile.profileRow(isSelected: Boolean = false): Prof
 private fun NtripMountpointProfile.profileRow(
     casters: List<NtripCasterProfile>,
     isSelected: Boolean = false,
+    catalog: CachedStations? = null,
 ): ProfileListRow {
     val caster = casters.firstOrNull { it.id == casterProfileId }
-    val suspect = mountpoint.isNotBlank() &&
-        caster?.sourcetableMountpoints?.isNotEmpty() == true &&
-        mountpoint !in caster.sourcetableMountpoints
+    val suspect = mountpoint.isNotBlank() && catalog.mountpointListing(mountpoint.trim().removePrefix("/"),
+        System.currentTimeMillis()) == MountpointListing.NOT_LISTED
     return ProfileListRow(
         id = id,
         name = name,
@@ -7981,6 +8074,7 @@ private fun filteredSettingsSetRows(
     }
 }
 
+
 private fun filteredCommandProfileRows(
     profiles: List<CommandProfile>,
     selectedCommandProfileId: String?,
@@ -8005,6 +8099,7 @@ private fun savedMountpointRows(
     set: RecordingSettingsSet?,
     recording: Boolean,
     live: SetupBridgeState?,
+    pickerCatalogs: Map<String, CachedStations> = emptyMap(),
 ): List<ProfileListRow> {
     val source = ActiveSetupOptionKey.NTRIP_MOUNTPOINT
     if (recording && live == null) return emptyList()
@@ -8013,7 +8108,7 @@ private fun savedMountpointRows(
     val casters = store.ntripCasterProfiles()
     return store.ntripMountpointProfiles()
         .filter { restriction == null || restriction == it.casterProfileId }
-        .map { it.profileRow(casters = casters, isSelected = it.id == selected) }
+        .map { it.profileRow(casters = casters, isSelected = it.id == selected, catalog = pickerCatalogs[it.casterProfileId]) }
 }
 
 private fun dashboardSelectorRows(
@@ -8024,6 +8119,7 @@ private fun dashboardSelectorRows(
     deviceFilter: ProfileDeviceFilter,
     recording: Boolean,
     live: SetupBridgeState?,
+    pickerCatalogs: Map<String, CachedStations> = emptyMap(),
 ): List<ProfileListRow> {
     val selectedSettingsSet = settingsSets.firstOrNull { it.id == selectedSettingsSetId }
     return when (selector) {
@@ -8051,7 +8147,7 @@ private fun dashboardSelectorRows(
                 isSelected = filter == deviceFilter,
             )
         }
-        DashboardSelector.MOUNTPOINT -> savedMountpointRows(profileStore, selectedSettingsSet, recording, live)
+        DashboardSelector.MOUNTPOINT -> savedMountpointRows(profileStore, selectedSettingsSet, recording, live, pickerCatalogs)
         DashboardSelector.INIT_PROFILES -> filteredCommandProfileRows(
             profiles = profileStore.commandProfiles(),
             selectedCommandProfileId = profileStore.activeProfileId(selectedSettingsSet, ActiveSetupOptionKey.RECEIVER_COMMAND),

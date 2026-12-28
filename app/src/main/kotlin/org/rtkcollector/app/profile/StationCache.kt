@@ -19,6 +19,15 @@ internal data class CachedStations(val key: CasterRevision, val rows: List<Stati
         nowMillis >= fetchedAtMillis && nowMillis - fetchedAtMillis < 24 * 60 * 60 * 1000L
 }
 
+internal enum class MountpointListing { LISTED, NOT_LISTED, NO_CURRENT_TABLE }
+
+internal fun CachedStations?.mountpointListing(mountpoint: String, nowMillis: Long): MountpointListing =
+    when {
+        this == null || !freshAt(nowMillis) -> MountpointListing.NO_CURRENT_TABLE
+        rows.any { it.mountpoint == mountpoint } -> MountpointListing.LISTED
+        else -> MountpointListing.NOT_LISTED
+    }
+
 internal class StationCache(
     private val directory: Path,
     private val sync: (FileOutputStream) -> Unit = { it.fd.sync() },

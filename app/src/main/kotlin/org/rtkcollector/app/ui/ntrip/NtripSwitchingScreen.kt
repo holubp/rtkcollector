@@ -340,22 +340,21 @@ private fun SwitchingDetails(state: SwitchingState, row: StationView, colors: Sw
                 Text(row.candidate.advertised?.rtcmVersion?.let { "RTCM $it" } ?: "Unknown",
                     fontSize = 14.sp, fontWeight = FontWeight.Bold)
             }
-            DetailRule("GNSS", colors) {
+            DetailRule("GNSS", colors, note = "Bands: Not reported".takeIf { row.bands == null }) {
                 Text(stationSystemsLabel(row).joinToString(", ").ifEmpty { "Unknown" },
                     fontSize = 14.sp, fontWeight = FontWeight.Bold)
             }
-            DetailRule("Bands", colors) {
+            row.bands?.let { bands -> DetailRule("Bands", colors) {
                 Column(horizontalAlignment = Alignment.End) {
-                    val bands = row.bands
-                    Text(bands?.let { "${it.compactLabel} · ${it.provenance}" } ?: "Not reported",
+                    Text("${bands.compactLabel} · ${bands.provenance}",
                         fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    bands?.byConstellation?.groupBy({ it.first }, { it.second })?.forEach { (system, signalBands) ->
+                    bands.byConstellation.groupBy({ it.first }, { it.second }).forEach { (system, signalBands) ->
                         Text("${system.name}: ${signalBands.sorted().joinToString(", ") { stationBandName(system, it) }}",
                             color = colors.secondary, fontSize = 12.sp)
                     }
-                    if (bands != null) Text("Other bands may be present.", color = colors.secondary, fontSize = 11.sp)
+                    Text("Other bands may be present.", color = colors.secondary, fontSize = 11.sp)
                 }
-            }
+            } }
             val savedCount = row.candidate.saved.size
             DetailRule("Profile", colors, minimum = 48) {
                 if (savedCount == 0) TextButton(onClick = { onAction(SwitchingAction.Save(row)) },
@@ -403,11 +402,17 @@ private fun SwitchingDetails(state: SwitchingState, row: StationView, colors: Sw
 }
 
 @Composable
-private fun DetailRule(label: String, colors: SwitchingPalette, minimum: Int = 39, value: @Composable () -> Unit) {
+private fun DetailRule(
+    label: String, colors: SwitchingPalette, minimum: Int = 39, note: String? = null,
+    value: @Composable () -> Unit,
+) {
     HorizontalDivider(color = colors.divider)
     Row(Modifier.fillMaxWidth().heightIn(min = minimum.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(label, Modifier.weight(1f), color = colors.secondary, fontSize = 14.sp)
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, color = colors.secondary, fontSize = 14.sp)
+            note?.let { Text(it, Modifier.padding(start = 4.dp), color = colors.secondary, fontSize = 9.sp, lineHeight = 12.sp) }
+        }
         Box(Modifier.weight(1.7f), contentAlignment = Alignment.CenterEnd) { value() }
     }
 }

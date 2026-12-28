@@ -115,6 +115,7 @@ fun HomeDashboard(
     setupExpandedPreference: Boolean = DefaultDashboardSetupExpanded,
     startInProgress: Boolean = false,
     receiverPresent: Boolean = false,
+    factorySetupItems: Set<DashboardSetupItem> = emptySet(),
     usbCompatibilityWarning: String? = null,
     recordingReliabilityWarning: String? = null,
     loggingAdvisory: String? = null,
@@ -240,6 +241,7 @@ fun HomeDashboard(
                     RailDashboard(
                         state = state,
                         status = state.status,
+                        factorySetupItems = factorySetupItems,
                         distanceUnitPreference = distanceUnitPreference,
                         satelliteMonitorThemePreference = satelliteMonitorThemePreference,
                         setupExpanded = setupExpanded,
@@ -275,6 +277,7 @@ fun HomeDashboard(
                     CompactDashboard(
                         state = state,
                         status = state.status,
+                        factorySetupItems = factorySetupItems,
                         distanceUnitPreference = distanceUnitPreference,
                         satelliteMonitorThemePreference = satelliteMonitorThemePreference,
                         setupExpanded = setupExpanded,
@@ -561,6 +564,7 @@ private fun dashboardSecondaryButtonColors() = ButtonDefaults.buttonColors(
 private fun CompactDashboard(
     state: DashboardState,
     status: DashboardStatus,
+    factorySetupItems: Set<DashboardSetupItem>,
     distanceUnitPreference: DashboardDistanceUnitPreference,
     satelliteMonitorThemePreference: SatelliteMonitorCardThemePreference,
     setupExpanded: Boolean,
@@ -604,6 +608,7 @@ private fun CompactDashboard(
         mockRecoveryContent()
         SetupStrip(
             status = status,
+            factorySetupItems = factorySetupItems,
             expanded = setupExpanded,
             needsAttention = setupNeedsAttention,
             onToggleExpanded = onToggleSetupExpanded,
@@ -651,6 +656,7 @@ private fun CompactDashboard(
 private fun RailDashboard(
     state: DashboardState,
     status: DashboardStatus,
+    factorySetupItems: Set<DashboardSetupItem>,
     distanceUnitPreference: DashboardDistanceUnitPreference,
     satelliteMonitorThemePreference: SatelliteMonitorCardThemePreference,
     setupExpanded: Boolean,
@@ -720,6 +726,7 @@ private fun RailDashboard(
                             active = item == DashboardSetupItem.WORKFLOW,
                             enabled = enabled,
                             fixed = item in status.fixedSetupItems,
+                            factory = item in factorySetupItems,
                             warningReason = status.setupWarningReason(item),
                             modifier = Modifier.fillMaxWidth(),
                             onClick = when (item) {
@@ -888,6 +895,7 @@ private fun ErrorStrip(
 @Composable
 private fun SetupStrip(
     status: DashboardStatus,
+    factorySetupItems: Set<DashboardSetupItem>,
     expanded: Boolean,
     needsAttention: Boolean,
     onToggleExpanded: () -> Unit,
@@ -922,6 +930,7 @@ private fun SetupStrip(
                                     value = status.valueFor(item),
                                     enabled = enabled,
                                     fixed = item in status.fixedSetupItems,
+                                    factory = item in factorySetupItems,
                                     warningReason = status.setupWarningReason(item),
                                     modifier = Modifier.weight(1f),
                                     onClick = when (item) {
@@ -1017,6 +1026,7 @@ private fun SetupTile(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     fixed: Boolean = false,
+    factory: Boolean = false,
     warningReason: String? = null,
     onClick: () -> Unit,
 ) {
@@ -1068,6 +1078,7 @@ private fun SetupTile(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (factory) org.rtkcollector.app.ui.profiles.FactoryProfileBadge()
                 if (fixed) Text("🔒", style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -1101,6 +1112,7 @@ private fun SetupRailItem(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     fixed: Boolean = false,
+    factory: Boolean = false,
     warningReason: String? = null,
     onClick: () -> Unit,
 ) {
@@ -1165,6 +1177,7 @@ private fun SetupRailItem(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (factory) org.rtkcollector.app.ui.profiles.FactoryProfileBadge()
                     if (fixed) Text("🔒", style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }

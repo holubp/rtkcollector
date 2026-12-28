@@ -108,7 +108,7 @@ class AlarmRtklibEpochTracker {
     private var last: Long? = null
     private var revision = 0L
     @Synchronized fun accept(epochMillis: Long): Long? {
-        if (epochMillis <= 0 || epochMillis == last) return null
+        if (epochMillis <= 0 || last?.let { epochMillis <= it } == true) return null
         last = epochMillis
         return ++revision
     }

@@ -42,6 +42,8 @@ internal data class SolutionSavingAssessment(
 internal class SolutionRecordingHealth(private val solutionOnly: Boolean) {
     private var recordingFailed = false
 
+    @Synchronized fun hasFailed(): Boolean = recordingFailed
+
     @Synchronized
     fun observe(paths: List<SolutionPath>): SolutionSavingAssessment {
         val state = savingState(paths)

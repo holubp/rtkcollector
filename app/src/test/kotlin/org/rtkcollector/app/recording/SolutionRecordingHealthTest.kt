@@ -59,6 +59,17 @@ class SolutionRecordingHealthTest {
         assertFalse(assessment.newFailure)
     }
 
+    @Test
+    fun `finalization sees producer failure without a dashboard tick`() {
+        val health = SolutionRecordingHealth(solutionOnly = true)
+        val path = SolutionPath(POS, writerUsable = true, producerRecoverable = true)
+        assertFalse(health.hasFailed())
+        health.observe(listOf(path.copy(producerRecoverable = false)))
+        assertTrue(health.hasFailed())
+        health.observe(listOf(path))
+        assertTrue(health.hasFailed())
+    }
+
     private companion object {
         val POS = SessionArtifactFile.RTKLIB_SOLUTION_POS
         val NMEA = SessionArtifactFile.RECEIVER_SOLUTION_NMEA

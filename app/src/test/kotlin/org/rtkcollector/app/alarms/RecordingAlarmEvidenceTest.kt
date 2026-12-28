@@ -40,7 +40,9 @@ class RecordingAlarmEvidenceTest {
         val tracker = AlarmRtklibEpochTracker()
         assertEquals(1L, tracker.accept(1_000))
         assertNull(tracker.accept(1_000))
-        assertEquals(2L, tracker.accept(900))
+        assertNull(tracker.accept(900))
+        assertNull(tracker.accept(1_000))
+        assertEquals(2L, tracker.accept(1_100))
         assertNull(tracker.accept(0))
     }
     @Test fun `selected engine is respected independently of mock publishing`() {

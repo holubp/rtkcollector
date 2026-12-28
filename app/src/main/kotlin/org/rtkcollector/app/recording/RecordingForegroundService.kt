@@ -902,12 +902,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun broadcastAlarmState() {
         alarmStateBroadcaster?.offer(alarmBroadcast)
     }
-    private fun offerAlarmPosition(candidate: org.rtkcollector.core.solution.SolutionCandidate) {
+    private fun offerAlarmPosition(candidate: SolutionCandidate, receivedElapsedMillis: Long) {
         if (!running.get() || !alarmSourceSelector.accept(candidate.sourceId)) return
-        offerSelectedAlarmPosition(candidate)
+        offerSelectedAlarmPosition(candidate, receivedElapsedMillis)
     }
-    private fun offerSelectedAlarmPosition(candidate: org.rtkcollector.core.solution.SolutionCandidate) {
-        alarmSolutionEvidence.accept(candidate, alarmPositionSequence.incrementAndGet(), SystemClock.elapsedRealtime(),
+    private fun offerSelectedAlarmPosition(candidate: SolutionCandidate, receivedElapsedMillis: Long) {
+        alarmSolutionEvidence.accept(candidate, alarmPositionSequence.incrementAndGet(), receivedElapsedMillis,
             screenSolutionPolicy, alarmSettingsSnapshot.positionLossDelayMillis)?.let {
             alarmController?.post(AlarmCommand.Position(alarmGeneration, it))
         }
@@ -1866,8 +1866,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     // Called with usbReadFence held, without session admission or controller calls.
     private fun invalidateReceiverRead() {
-        val read = receiverRead
+            val read = receiverRead
         receiverRead = null
+        solutionCandidates.entries.removeIf { it.key != "RTKLIB" }
         if (read?.mockStamp?.retire() == true) dashboardPublicationEpoch.incrementAndGet()
     }
 
@@ -2769,18 +2770,26 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             lateinit var worker: RtklibWorker
             fun ownsSolver() = running.get() && if (generation == null) rtklibWorker === worker
                 else correctionSolver?.worker === worker
+            val savingHealth = solutionRecordingHealth
             worker = RtklibWorker(
                 backendFactory = rtklibBackendFactory(),
                 outputWriters = RtklibOutputWriters.fromCallbacks(
                     appendNmeaLine = if (outputNmea) ({ if (ownsSolver()) solutions.offer(SessionArtifactFile.RTKLIB_SOLUTION_NMEA, it) }) else null,
                     appendPosLine = if (outputPos) ({ if (ownsSolver()) solutions.offer(SessionArtifactFile.RTKLIB_SOLUTION_POS, it) }) else null,
                 ),
-                statusSink = { snapshot -> if (ownsSolver()) appendRtklibStatus(solutions, snapshot) },
+                statusSink = { snapshot ->
+                    if (rtklibWorker === worker && liveSolutionWriters === solutions &&
+                        snapshot.state == RtklibEngineState.FAILED
+                    ) savingHealth?.observe(solutionPaths(solutions.health(), solverRecoverable = false))
+                    if (ownsSolver()) appendRtklibStatus(solutions, snapshot)
+                },
             )
             rtklibWorker = worker
             correctionSolver = generation?.let { CorrectionSolver(it, worker) }
             val admission = worker.startAsync(config)
             val snapshot = worker.snapshot()
+            if (snapshot.state == RtklibEngineState.FAILED)
+                savingHealth?.observe(solutionPaths(solutions.health(), solverRecoverable = false))
             state = state.copy(rtklibState = snapshot.state.name, rtklibRoutePlan = routePlanText,
                 rtklibSnapshotId = snapshotId, rtklibLastError = snapshot.lastError ?: admission.message)
             // A solver rejection is advisory; the accepted correction can still reach a receiver.
@@ -3838,6 +3847,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 essential.seal()
             }
         }
+        val producerFailed = rtklibWorker?.snapshot()?.state == RtklibEngineState.FAILED
+        solutionRecordingHealth?.observe(solutionPaths(liveSolutionWriters?.health().orEmpty(), !producerFailed))
+        val savingFailed = solutionRecordingHealth?.hasFailed() == true
         val closed = closeRecordingSessionWriters(writers, essential, solutions = liveSolutionWriters)
         val indexRequired = activeSessionMetadata?.correctionIndexVersion != null
         val correctionIntegrity = if (indexRequired && closed.outcome == "FINALIZED") {
@@ -3878,14 +3890,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 )
             }
             val outcome = if (finalization.outcome == "FINALIZED" &&
-                (state.solutionSavingFailed || (indexRequired && correctionIntegrity == null)))
+                (savingFailed || (indexRequired && correctionIntegrity == null)))
                 "EVIDENCE_INCOMPLETE" else finalization.outcome
             if (outcome == "EVIDENCE_INCOMPLETE") {
                 recordRuntimeDiagnostic(DiagnosticCategory.SERVICE, "DEGRADED", {
                     when {
                         finalization.pendingSolutions.isNotEmpty() -> "Healthy streams closed; still finalizing " +
                             finalization.pendingSolutions.joinToString { it.fileName } + "."
-                        state.solutionSavingFailed -> NO_POSITIONS_SAVING_MESSAGE
+                        savingFailed -> NO_POSITIONS_SAVING_MESSAGE
                         else -> "Essential evidence is incomplete; recording streams finalized independently."
                     }
                 })
@@ -4509,7 +4521,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             solution?.let { rtklibSolution ->
                 val newAlarmEpoch = if (running.get()) alarmRtklibEpoch.accept(rtklibSolution.timestampMillis) != null else false
                 candidate?.let {
-                    if (newAlarmEpoch) offerSelectedAlarmPosition(it)
+                    val age = System.currentTimeMillis() - rtklibSolution.timestampMillis
+                    if (newAlarmEpoch && age in 0L..alarmSettingsSnapshot.positionLossDelayMillis) {
+                        offerSelectedAlarmPosition(it, SystemClock.elapsedRealtime() - age)
+                    }
                     solutionCandidates[it.sourceId] = it
                 }
                 offerSatelliteMonitorObservations(
@@ -4548,34 +4563,37 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         sendDashboard(state, epoch)
     }
 
-    private fun updateSolutionSavingHealth(outputs: Map<SessionArtifactFile, SolutionWriterHealth>, rtklibState: RtklibEngineState?) {
-        if (!running.get() || state.lifecycle != RecordingLifecycleState.RECORDING) return
-        val health = solutionRecordingHealth ?: return
-        val paths = outputs.mapNotNull { (file, writer) ->
+    private fun solutionPaths(outputs: Map<SessionArtifactFile, SolutionWriterHealth>, solverRecoverable: Boolean) =
+        outputs.mapNotNull { (file, writer) ->
             when (file) {
                 SessionArtifactFile.RTKLIB_SOLUTION_POS, SessionArtifactFile.RTKLIB_SOLUTION_NMEA ->
-                    SolutionPath(file, writer.usable,
-                        rtklibProducerCanRecover(rtklibState, waitingForCorrectionOwner = correctionSolverStart != null))
+                    SolutionPath(file, writer.usable, solverRecoverable)
                 SessionArtifactFile.RECEIVER_SOLUTION_NMEA, SessionArtifactFile.RECEIVER_SOLUTION_JSONL,
                 SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL -> SolutionPath(file, writer.usable, true)
                 else -> null
             }
         }
-        val assessment = health.observe(paths)
+
+    private fun updateSolutionSavingHealth(outputs: Map<SessionArtifactFile, SolutionWriterHealth>, rtklibState: RtklibEngineState?) {
+        if (!running.get() || state.lifecycle != RecordingLifecycleState.RECORDING) return
+        val health = solutionRecordingHealth ?: return
+        val assessment = health.observe(solutionPaths(outputs,
+            rtklibProducerCanRecover(rtklibState, waitingForCorrectionOwner = correctionSolverStart != null)))
         val failedFiles = assessment.failedFiles.map { it.fileName }
         if (state.failedSolutionFiles == failedFiles && state.solutionSavingFailed == assessment.recordingFailed) return
-        val generation = synchronized(runtimeLock) {
+        val (generation, newlyShownFailure) = synchronized(runtimeLock) {
             if (health !== solutionRecordingHealth || !running.get() ||
                 state.lifecycle != RecordingLifecycleState.RECORDING) return
+            val newlyShownFailure = assessment.recordingFailed && !state.solutionSavingFailed
             state = state.copy(
                 solutionSavingFailed = assessment.recordingFailed,
                 failedSolutionFiles = failedFiles,
             )
-            if (assessment.newFailure) sessionDiagnostics?.record("solution-saving-failed", NO_POSITIONS_SAVING_MESSAGE,
+            if (newlyShownFailure) sessionDiagnostics?.record("solution-saving-failed", NO_POSITIONS_SAVING_MESSAGE,
                 critical = true, fields = mapOf("artifacts" to failedFiles.joinToString()))
-            alarmGeneration
+            alarmGeneration to newlyShownFailure
         }
-        if (assessment.newFailure) {
+        if (newlyShownFailure) {
             alarmController?.post(AlarmCommand.CauseRaised(generation, RecordingAlarmEvidence.SOLUTION_SAVING,
                 NO_POSITIONS_SAVING_MESSAGE, SystemClock.elapsedRealtime()))
             if (health === solutionRecordingHealth) updateForegroundNotification(force = true)
@@ -5005,26 +5023,28 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         // Only decoded device navigation (GGA, BESTNAV or NAV-PVT) reaches here.
         // VERSION replies, NTRIP and RTKLIB output cannot clear the loss episode.
         val read = mockRead.context
-        publishReceiverHealth(read.origin) {
-            if (receiverAlarmRecovery.navigationFrame(read.receivedMillis)) recoverAlarm(RecordingAlarmEvidence.CONNECTION)
-        }
+        val receipt = mockRead.receiverFrameReceivedMillis ?: return
+        val age = SystemClock.elapsedRealtime() - receipt
+        if (age !in 0L..5_000L) return
+        val receivedCandidate = candidate?.copy(updatedAtMillis = nowMillis - age)
+        if (!publishReceiverHealth(read.origin) {
+            if (receiverAlarmRecovery.navigationFrame(receipt)) recoverAlarm(RecordingAlarmEvidence.CONNECTION)
+            if (receivedCandidate == null) solutionCandidates.remove(sourceId)
+            else {
+                solutionCandidates[receivedCandidate.sourceId] = receivedCandidate
+                offerAlarmPosition(receivedCandidate, receipt)
+            }
+        }) return
         if (isPrimaryScreenSource(sourceId, activeReceiverFamily)) {
             synchronized(coordinateAveragingController) {
                 if (running.get()) {
-                    coordinateAveragingController.onPrimarySolution(candidate, nowMillis)?.let { result ->
+                    coordinateAveragingController.onPrimarySolution(receivedCandidate, nowMillis)?.let { result ->
                         updateCoordinateAverageState(result)
                     }
                 }
             }
         }
-        if (candidate == null) {
-            solutionCandidates.remove(sourceId)
-            applyTickStateDelta(BestSolutionTickLogic.compute(solutionCandidates.values, nowMillis, screenSolutionPolicy), nowMillis)
-            return
-        }
-        mockRead.offer(candidate, mockTime)
-        offerAlarmPosition(candidate)
-        solutionCandidates[candidate.sourceId] = candidate
+        if (receivedCandidate != null) mockRead.offer(receivedCandidate, mockTime)
         applyTickStateDelta(BestSolutionTickLogic.compute(solutionCandidates.values, nowMillis, screenSolutionPolicy), nowMillis)
     }
 
@@ -5349,9 +5369,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                         pppStatus = telemetry.pppStatusLabel() ?: state.pppStatus,
                                     )
                                     val now = System.currentTimeMillis()
-                                    telemetry.toPppCandidate(now)?.let {
-                                        mockRead.offer(it) { MockDeviceTime.unicoreBinary(record.bytes) }
-                                        solutionCandidates[it.sourceId] = it
+                                    val receipt = mockRead.receiverFrameReceivedMillis
+                                    val age = receipt?.let { SystemClock.elapsedRealtime() - it }
+                                    if (age != null && age in 0L..5_000L) {
+                                        telemetry.toPppCandidate(now - age)?.let {
+                                            if (publishReceiverHealth(mockRead.context.origin) {
+                                                solutionCandidates[it.sourceId] = it
+                                            }) mockRead.offer(it) { MockDeviceTime.unicoreBinary(record.bytes) }
+                                        }
                                     }
                                 }
                                 Um980BinaryParser.parseRtkstatusb(record.bytes)?.let { telemetry ->

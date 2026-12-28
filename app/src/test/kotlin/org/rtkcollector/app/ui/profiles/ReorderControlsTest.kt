@@ -4,10 +4,15 @@ import androidx.activity.ComponentActivity
 import androidx.compose.material3.Text
 import androidx.compose.material3.Button
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -41,7 +46,7 @@ class ReorderControlsTest {
         }
         compose.onNodeWithContentDescription("Reorder").performClick()
         compose.onNodeWithContentDescription("Sort A-Z").performClick()
-        compose.onNodeWithText("Save").performClick()
+        compose.onNodeWithContentDescription("Save").performClick()
         compose.runOnIdle {
             assertEquals(listOf("a", "z"), saved)
             assertEquals(0, selections)
@@ -67,8 +72,8 @@ class ReorderControlsTest {
                     true
                 }, onReload = {}, onCancel = { editing.value = false })
             }
-            compose.onNodeWithText("Save").performClick()
-            compose.onNodeWithText("Close").performClick()
+            compose.onNodeWithContentDescription("Save").performClick()
+            compose.onNodeWithContentDescription("Close").performClick()
             compose.onNodeWithText("Stop recording").performClick()
             compose.runOnIdle {
                 assertTrue(saveStarted)
@@ -76,6 +81,37 @@ class ReorderControlsTest {
                 assertTrue(stopped)
             }
         } finally { release.complete(Unit) }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h400dp-mdpi")
+    fun headerActionsRemainVisibleAndFixedWhileListScrollsAtLargeFont() {
+        val labels = (0 until 30).associate { "id$it" to "Profile $it" }
+        val rows = labels.map { (id, name) -> ProfileListRow(id, name, false, false) }
+        val draft = OrderDraft(DisplayFamily.COMMANDS, labels.keys.toList(), labels.keys.toList(), labels, "full", 0)
+        var cancelled = false
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f, 1.8f)) {
+                ReorderControls(draft, rows, onSave = { true }, onReload = {}, onCancel = { cancelled = true })
+            }
+        }
+        val names = listOf("Sort A-Z", "Sort Z-A", "Cancel", "Save")
+        val before = names.map { compose.onNodeWithContentDescription(it).fetchSemanticsNode().boundsInWindow }
+        val listBounds = compose.onNodeWithTag("reorder-list").fetchSemanticsNode().boundsInWindow
+        before.forEach { bounds ->
+            assertTrue("minimum touch size: $bounds", bounds.width >= 48f && bounds.height >= 48f)
+            assertTrue("action inside screen: $bounds", bounds.left >= 0f && bounds.right <= 320f &&
+                bounds.top >= 0f && bounds.bottom <= 400f)
+            assertTrue("header above list: $bounds / $listBounds", bounds.bottom <= listBounds.top)
+        }
+        before.zipWithNext().forEach { (left, right) -> assertTrue(left.right <= right.left) }
+        compose.onNodeWithTag("reorder-list").performScrollToIndex(29)
+        names.forEachIndexed { index, name ->
+            assertEquals("$name moved while scrolling", before[index],
+                compose.onNodeWithContentDescription(name).fetchSemanticsNode().boundsInWindow)
+        }
+        compose.onNodeWithContentDescription("Cancel").performClick()
+        compose.runOnIdle { assertTrue(cancelled) }
     }
 
     @Test

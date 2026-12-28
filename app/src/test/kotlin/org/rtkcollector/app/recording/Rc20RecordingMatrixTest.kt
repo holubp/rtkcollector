@@ -46,6 +46,7 @@ import org.rtkcollector.app.mocklocation.ProcessMockGps
 import org.rtkcollector.app.profile.NtripMountpointProfile
 import org.rtkcollector.app.profile.ProfileStores
 import org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry
+import org.rtkcollector.app.sessions.SessionArchiveManager
 import org.rtkcollector.core.correction.JavaNtripSocketConnector
 import org.rtkcollector.core.correction.NtripEndpointSecurityPolicy
 import org.rtkcollector.core.correction.NtripSocket
@@ -55,6 +56,7 @@ import org.rtkcollector.core.correction.RoverEpoch
 import org.rtkcollector.core.correction.Rtcm3Extractor
 import org.rtkcollector.core.session.SegmentDecision
 import org.rtkcollector.core.rtklib.*
+import org.rtkcollector.receiver.ublox.UbloxStreamParser
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], shadows = [
@@ -114,6 +116,7 @@ class Rc20RecordingMatrixTest {
         saf: Boolean = false, allowMock: Boolean = true, failPos: Boolean = false, switchWhileMockBlocked: Boolean = false,
         blockPosClose: Boolean = false) {
         val correction = msm(System.currentTimeMillis())
+        val excludedCorrection = msm(System.currentTimeMillis() - 45_000L)
         val nextCorrection = AtomicReference<ByteArray>()
         val dials = AtomicInteger()
         val allowCorrections = CountDownLatch(1)
@@ -129,7 +132,10 @@ class Rc20RecordingMatrixTest {
             } else {
                 check(dial == 2 && switchWhileMockBlocked && request.startsWith("GET /BASE-B ")) { "Unexpected switch mountpoint" }
                 check(allowSwitchProof.await(12, TimeUnit.SECONDS)) { "test did not release switch proof" }
-                send(socket, msm(System.currentTimeMillis()).also(nextCorrection::set))
+                val proof = msm(System.currentTimeMillis())
+                nextCorrection.set(proof)
+                send(socket, excludedCorrection + proof.copyOf(9))
+                socket.getOutputStream().apply { write(proof.copyOfRange(9, proof.size)); flush() }
             }
             while (socket.getInputStream().read() != -1) Unit
         }.use { casterSocket ->
@@ -214,23 +220,28 @@ class Rc20RecordingMatrixTest {
                         .putExtra(RecordingForegroundService.EXTRA_SETUP_TOKEN, token), 0, 3)
                     await { dials.get() == 2 && state().ntripSwitchPending }
                     val unowned = MockRoverEpochsTest.rawx(2300, 1.5)
+                    val crossing = MockRoverEpochsTest.rawx(2300, 1.75)
+                    val prefix = crossing.copyOf(9)
+                    val suffix = crossing.copyOfRange(prefix.size, crossing.size)
                     io.incoming.add(unowned)
-                    await { state().receiverRxBytes == (receiver.size + unowned.size).toLong() }
+                    io.incoming.add(prefix)
+                    await { state().receiverRxBytes == (receiver.size + unowned.size + prefix.size).toLong() }
                     allowSwitchProof.countDown()
                     await { RecordingSetupBridge.result(request.requestId)?.correctionGeneration == 2L &&
                         newSink.correctionSeen.get() }
                     val admitted = MockRoverEpochsTest.rawx(2300, 2.0)
+                    io.incoming.add(suffix)
                     io.incoming.add(admitted)
                     await {
                         service.onStartCommand(Intent(RecordingForegroundService.ACTION_QUERY), 0, 4)
                         solved.get() == 2 && newSink.roverSeen.get() &&
                             state().rtklibOutputNmeaLines >= 2 && state().rtklibOutputPosLines >= 2 &&
-                            state().receiverRxBytes == (receiver.size + unowned.size + admitted.size).toLong()
+                            state().receiverRxBytes == (receiver.size + unowned.size + crossing.size + admitted.size).toLong()
                     }
                     assertEquals(2, engines.get())
                     assertEquals(1L, checkNotNull(blocked).release.count)
                     assertTrue(location.published.isEmpty())
-                    unowned + admitted
+                    unowned + crossing + admitted
                 } else byteArrayOf()
                 val retainedPos = if (failPos) {
                     await { artifact("rtklib-solution.pos")?.isNotEmpty() == true }
@@ -299,7 +310,8 @@ class Rc20RecordingMatrixTest {
                 }
                 if (raw) assertArrayEquals(receiver + switchedRx, artifact("receiver-rx.raw"))
                 if (solver && raw) {
-                    assertArrayEquals(correction + (nextCorrection.get() ?: byteArrayOf()), artifact("correction-input.raw"))
+                    val second = nextCorrection.get()?.let { excludedCorrection + it } ?: byteArrayOf()
+                    assertArrayEquals(correction + second, artifact("correction-input.raw"))
                 } else if (raw) {
                     // Raw sessions retain the legacy empty correction sidecar, but never fill it without NTRIP.
                     assertEquals(0, artifact("correction-input.raw")?.size ?: 0)
@@ -313,6 +325,27 @@ class Rc20RecordingMatrixTest {
                 assertTrue(transmitted.isNotEmpty()) // Native init and shutdown commands are still sent.
                 assertTrue(Rtcm3Extractor(validateCrc = true).accept(transmitted).isEmpty())
                 assertArrayEquals(transmitted, artifact("tx-to-receiver.raw"))
+                if (switchWhileMockBlocked) {
+                    val root = directory.toPath()
+                    val beforePacking = requireNotNull(verifyIndexedCorrection(root))
+                    val archived = SessionArchiveManager.archiveSession(root)
+                    val restored = SessionArchiveManager.restoreArchive(archived)
+                    val evidence = requireNotNull(verifyIndexedCorrection(restored))
+                    val scratch = java.nio.file.Files.createTempDirectory(restored.parent, "verified-rc20-staging-")
+                    try {
+                        assertEquals(beforePacking.spans, evidence.spans)
+                        assertEquals(listOf(1L, 2L), evidence.spans.map { it.generation })
+                        val staged = SegmentedReplay.stageRover(evidence.rover, "UBX_RXM_RAWX_SFRBX", evidence.spans, scratch)
+                        assertEquals(1L, staged.crossingObservations)
+                        for ((index, engine) in listOf(sink, newSink).withIndex()) {
+                            val bytes = java.nio.file.Files.readAllBytes(requireNotNull(staged.observations[index]))
+                            assertArrayEquals(engine.decodedRover.single(), bytes)
+                            val base = ByteArrayOutputStream()
+                            SegmentedReplay.stageBase(evidence.corrections, evidence.spans[index], base)
+                            assertArrayEquals(engine.correctionBytes.toByteArray(), base.toByteArray())
+                        }
+                    } finally { scratch.toFile().deleteRecursively() }
+                }
             } finally {
                 io.release.countDown()
                 allowCorrections.countDown()
@@ -329,6 +362,9 @@ class Rc20RecordingMatrixTest {
     private class M8tPresetSolver(private val solved: AtomicInteger) : RtklibBackend, RtklibBackendFactory {
         val correctionSeen = AtomicBoolean()
         val roverSeen = AtomicBoolean()
+        val decodedRover = java.util.concurrent.CopyOnWriteArrayList<ByteArray>()
+        val correctionBytes = ByteArrayOutputStream()
+        private val framing = UbloxStreamParser()
         @Volatile private var last: RtklibSolutionSnapshot? = null
         override fun create() = this
         override fun start(config: RtklibConfig) = RtklibStartResult.started()
@@ -336,9 +372,13 @@ class Rc20RecordingMatrixTest {
         override fun snapshot() = RtklibEngineSnapshot(state = RtklibEngineState.RUNNING, latestSolution = last)
         override fun feed(chunk: RtklibInputChunk): RtklibNativeOutputBatch {
             if (chunk.streamKind == RtklibInputStreamKind.CORRECTION) {
+                correctionBytes.write(chunk.bytes)
                 correctionSeen.set(true)
                 return RtklibNativeOutputBatch()
             }
+            val observation = framing.accept(chunk.bytes).singleOrNull { it.kind == "ubx" &&
+                it.bytes[2] == 2.toByte() && it.bytes[3] == 0x15.toByte() } ?: return RtklibNativeOutputBatch()
+            decodedRover.add(observation.bytes)
             val sequence = solved.incrementAndGet()
             val epoch = MockRoverEpochsTest.gpst(2300, sequence * 1_000L)
             val solution = RtklibSolutionSnapshot(RtklibFixClass.RTK_FIXED, epoch, 50.0 + sequence, 14.0, 300.0,

@@ -488,6 +488,18 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
             const auto raw_a = epochs("paired-solver-base-0.raw.pos");
             const auto raw_b = epochs("paired-solver-base-1.raw.pos");
             const auto raw_restored = epochs("paired-solver-base-2.raw.pos");
+            if (raw_a.size() < 3 || raw_a.size() != raw_restored.size()) {
+                fprintf(stderr, "raw fix/float counts A=%zu B=%zu A2=%zu\n",
+                        raw_a.size(), raw_b.size(), raw_restored.size());
+                for (const char *name : {"paired-solver-base-0.raw.pos",
+                                         "paired-solver-base-0.raw.pos.base.nav"}) {
+                    std::ifstream in(name);
+                    std::string line;
+                    fprintf(stderr, "first lines of %s:\n", name);
+                    for (int i = 0; i < 30 && std::getline(in, line); ++i)
+                        fprintf(stderr, "%s\n", line.c_str());
+                }
+            }
             assert(raw_a.size() >= 3 && raw_a.size() == raw_restored.size());
             for (size_t i = 0; i < raw_a.size(); ++i) {
                 assert(raw_a[i].time == raw_restored[i].time && raw_a[i].quality == raw_restored[i].quality &&

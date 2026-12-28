@@ -68,9 +68,23 @@ A separate, later direction from `human:holubp` authorizes Codex to execute
 the 22-task plan at `ff77cda` and to bind the final capability-map digest only
 to changes strictly necessary to implement or verify those 34 approved
 requirements. This is advance authorization of scope, not human inspection
-of the final digest. The exact final digest still has to be bound after
-reviewing the actual mapping. No unrelated requirement change, waiver of
-verification, merge to main, tag, or release was authorized.
+of the final digest. Codex bound the inventory at
+`sha256:622a9f4877dfcb908c76b3f1c27d82c19eabadcb7aa7a132daa2f45d58a176ed`
+under `2026-12-27-rc20-contracts-advance-map-scope` on 2026-12-28T00:34:41Z. The timestamp
+records the binding, not a new human review. The exact digest was emitted
+by the [hosted assurance review context](https://github.com/holubp/rtkcollector/actions/runs/52191644340)
+for the unchanged inventory. Comparing with `ff77cda` found 59 added
+implementation links, all within the 34 approved IDs, no removed links,
+and two tooling classifications for the hosted visual checks. No unrelated
+requirement change, waiver of verification, merge to main, tag, or release
+was authorized. This binding does not attest to test results, implementation
+compliance, field readiness or the independently required safety review.
+
+The [next hosted review context](https://github.com/holubp/rtkcollector/actions/runs/52195249578)
+provided the implementation and supporting digests used to refresh 321
+pending or blocked receipt bindings. The runtime and supporting realization
+were unchanged from that checkpoint; no test, manual or review receipt was
+promoted. In particular, the separate Play publication blocker stays blocked.
 
 | Requirement | Change | Subject | Requirement digest |
 | --- | --- | --- | --- |

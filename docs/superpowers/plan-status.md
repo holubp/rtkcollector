@@ -19,13 +19,13 @@ on `codex/rc20-contract-review`. The owner separately approved the
 [34 exact requirement digests](../specification/source-ledger.md#rc20-requirement-digests)
 at `f4f733a` (`2026-12-27-rc20-contracts`). The owner authorized execution
 through verification on dedicated development branches, including the scope
-of necessary capability-map changes in advance. The final exact map still
-needs to be bound to that decision; it has not been personally inspected by
-the owner. No integration merge, tag or release is authorized.
+of necessary capability-map changes in advance. The [exact inventory binding](../specification/source-ledger.md#rc20-requirement-digests)
+records Codex's scope check and digest, not a personal inspection of that
+digest by the owner. No integration merge, tag or release is authorized.
 See [T1 change impact](../specification/traceability.md#rc20-change-impact).
-Capability-map approval, implementation, the final independent Astra xhigh safety
-review, GitHub Actions, native visual comparisons and hardware runs remain
-separate gates. No RC20 release is authorized by design approval.
+Capability-map binding, implementation, the final independent Astra xhigh
+safety review, GitHub Actions, native visual comparisons and hardware runs
+are separate gates. No RC20 release is authorized by design approval.
 
 Development is on `codex/rc20-implementation`. The solver-boundary,
 dashboard/Mock GPS, v3 settings, replay-format, M8T presets, profile-order

@@ -99,9 +99,8 @@ acknowledgement and presentation isolation cases; confirm the entire set on
 the current candidate. Pending receipt digests were refreshed from hosted
 context without promoting unrun evidence or changing the Play publication blocker.
 See the [named evidence and open cases](plans/2026-12-27-rc20.md#executed-evidence-and-open-cases).
-Exact qualification, focused independent re-review and physical hardware
-acceptance remain open. The live/packed byte comparison and the independent
-native numeric solves still use distinct fixtures.
+Exact qualification, independent semantic review and physical hardware
+acceptance remain open.
 
 The [next development run at `7e3c4ce`](https://github.com/holubp/rtkcollector/actions/runs/52228855173)
 passed 1,539 tests per Android variant, 550 core/receiver tests, 37 native
@@ -121,6 +120,16 @@ without discarding raw input. The [field-check handoff](plans/2026-12-27-rc20.md
 still requires the exact reviewed candidate, physical P30 Pro/M8T/UM980
 checks and controlled caster/SAF observations. None of these development
 commits is a release.
+
+The [hosted replay check at `51c7f0b`](https://github.com/holubp/rtkcollector/actions/runs/52234199032/job/161528651286)
+uses generated USB-format rover and RTCM bytes derived from the pinned public
+RTKLIB fixture. Normal session writers retain three chronological A/B/A
+intervals; prior to and after archive restore, Android replay stages those
+exact rover and admitted base bytes, excluding an unadmitted frame. The real
+host RTKLIB conversion and solver reproduced all 119 independently solved
+POS epochs in both runs. Corrupt retained input did not invoke the solver
+or replace the last valid result. This checks same-capture host replay, not
+Android JNI, live hardware timing or the separate locked-screen field trial.
 
 ## Manual NTRIP switching (RC20)
 

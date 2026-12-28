@@ -144,6 +144,9 @@ class SegmentedReplayTest {
                         invoked.add(id)
                         assertArrayEquals(bases[(id - 1).toInt()], Files.readAllBytes(request.correctionRtcm3))
                         assertArrayEquals(measurements[(id - 1).toInt()] + navigation, Files.readAllBytes(request.receiverRxRaw))
+                        if (id == 3L && corrupt == "navigation-nul") {
+                            return RtklibPostprocessResult.failed("RTKLIB could not read complete converted RINEX navigation")
+                        }
                         if (id == 3L) return RtklibPostprocessResult.failed("No paired base observations").copy(insufficientData = true)
                         if (failLast && id == 4L) return RtklibPostprocessResult.failed("Segment solver fault")
                         if (request.writePos) Files.write(request.outputPos, (posHeader + when {
@@ -164,6 +167,13 @@ class SegmentedReplayTest {
         assertFalse(run(failLast = true).success)
         assertEquals(listOf(1L, 3L, 4L), invoked)
         assertEquals("previous pos", String(Files.readAllBytes(output)))
+        invoked.clear()
+        val navigationFailure = run(failLast = false, format = RtklibFileFormat.BOTH, corrupt = "navigation-nul")
+        assertFalse(navigationFailure.success)
+        assertTrue(navigationFailure.message, navigationFailure.message?.contains("RINEX navigation") == true)
+        assertEquals(listOf(1L, 3L), invoked)
+        assertEquals("previous pos", output.toFile().readText())
+        assertEquals("previous nmea", nmea.toFile().readText())
         for (defect in listOf("truncated-pos", "epoch-mismatch", "missing-gga")) {
             invoked.clear()
             val failure = run(failLast = false, format = RtklibFileFormat.BOTH, corrupt = defect)

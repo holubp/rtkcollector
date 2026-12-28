@@ -453,6 +453,16 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
                 damaged[15] = '\0';
                 assert(complete_navigation_fields(field, 0, 1));
                 assert(!complete_navigation_fields(damaged, 0, 1));
+                {
+                    std::ofstream gn("embedded-nul-glonass.nav", std::ios::binary);
+                    gn << std::string(60, ' ') << "RINEX VERSION / TYPE\n";
+                    gn << std::string(60, ' ') << "END OF HEADER\n";
+                    gn << "R01 2026 12 28 00 00 00" << field << field << field << '\n';
+                    gn << "    " << field << field << field << field << '\n';
+                    gn << "    " << field << damaged << field << field << '\n';
+                    gn << "    " << field << field << field << field << '\n';
+                }
+                assert(inspect_navigation("embedded-nul-glonass.nav") == RinexObservations::UNREADABLE);
             }
             // Same thread, two sessions: hold course only within the first one.
             sol_t position{};

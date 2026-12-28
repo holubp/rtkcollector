@@ -44,7 +44,9 @@ class CaptureRuntime(
 
     private fun readReceiverBytesOnce(maxBytes: Int, stamp: Long, publishAdvisory: Boolean = true): ByteArray {
         require(maxBytes > 0) { "maxBytes must be positive" }
-        val origin = if (publishAdvisory) advisoryOriginBeforeRead() else null
+        val origin = if (publishAdvisory && admittedAdvisoryFanout != null) {
+            runCatching(advisoryOriginBeforeRead)
+        } else null
         val bytes = transport.readAvailable(maxBytes)
         if (bytes.isEmpty()) {
             return bytes
@@ -54,10 +56,11 @@ class CaptureRuntime(
         val receivedMillis = if (stampedAdvisoryFanout != null || admittedAdvisoryFanout != null) elapsedMillis() else 0L
         if (recordObservations) recorder.appendReceiverBytes(bytes)
         if (!publishAdvisory) return bytes
+        origin?.exceptionOrNull()?.let { recordEvent("advisory-origin-error", "Could not attribute receiver advisory input.", it) }
         runAdvisory("advisory-fanout-error") {
             when {
                 admittedAdvisoryFanout != null ->
-                    admittedAdvisoryFanout.invoke(bytes, checkNotNull(admission), stamp, receivedMillis, origin)
+                    admittedAdvisoryFanout.invoke(bytes, checkNotNull(admission), stamp, receivedMillis, origin?.getOrNull())
                 stampedAdvisoryFanout != null -> stampedAdvisoryFanout.invoke(bytes, stamp, receivedMillis)
                 else -> advisoryFanout?.accept(bytes)
             }

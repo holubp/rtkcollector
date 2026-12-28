@@ -1150,7 +1150,7 @@ class RecordingAlarmServiceTest {
             await("receiver did not promote while raw append was open") { state().lifecycle == RecordingLifecycleState.RECORDING }
             io.rawWriteRelease.countDown()
             io.incoming.add(split.copyOfRange(2, split.size) + live)
-            await("not all RTCM frames were processed") { state().rtcmFrames == 3 }
+            await("not all RTCM frames were processed") { state().rtcmFrames == 3L }
             service.onStartCommand(confirmedStopForTest(service), 0, 3)
             awaitStop(service)
             assertArrayEquals(early + split + live, io.streams.getValue("receiver-rx.raw").toByteArray())

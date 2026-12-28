@@ -128,6 +128,10 @@ class SettingsHubSourceTest {
 
         assertTrue(management.contains("rows = profileStore.ntripMountpointProfiles().map"))
         assertFalse(management.contains("selectableNtripMountpoints"))
-        assertTrue(selection.contains("selectableNtripMountpoints"))
+        assertTrue(selection.contains("rows = savedMountpointRows("))
+        val pickerProjection = source.substringAfter("private fun savedMountpointRows(")
+            .substringBefore("private fun dashboardSelectorRows(")
+        assertTrue(pickerProjection.contains("if (recording) live?.casterRestrictionId else"))
+        assertTrue(pickerProjection.contains("restriction == null || restriction == it.casterProfileId"))
     }
 }

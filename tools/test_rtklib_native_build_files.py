@@ -314,13 +314,15 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
             const auto first = measurements.data[0].time;
             const auto last = measurements.data[measurements.n - 1].time;
             const double shift = 4.0;
-            for (int base = 0; base < 2; ++base) {
+            for (int run = 0; run < 3; ++run) {
+                // The third conversion is a new physical session at A after running B.
+                const int base = run % 2;
                 static rtcm_t caster;
                 assert(init_rtcm(&caster));
                 caster.staid = base + 1;
                 std::copy(station.pos, station.pos + 3, caster.sta.pos);
                 caster.sta.pos[1] += base * shift;
-                const std::string prefix = "paired-solver-base-" + std::to_string(base);
+                const std::string prefix = "paired-solver-base-" + std::to_string(run);
                 const std::string raw_path = prefix + ".rtcm3";
                 FILE *out = fopen(raw_path.c_str(), "wb");
                 assert(out && gen_rtcm3(&caster, 1005, 0, 0));
@@ -359,6 +361,8 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
 
             struct Epoch {
                 std::string time;
+                int quality;
+                int satellites;
                 double east_axis;
             };
             const auto epochs = [](const char *path) {
@@ -368,19 +372,27 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
                 while (std::getline(pos, row)) {
                     if (row.empty() || row[0] == '%') continue;
                     double llh[3]{}, ecef[3]{};
-                    int quality{};
-                    assert(std::sscanf(row.c_str(), "%*s %*s %lf %lf %lf %d",
-                                       llh, llh + 1, llh + 2, &quality) == 4);
+                    int quality{}, satellites{};
+                    assert(std::sscanf(row.c_str(), "%*s %*s %lf %lf %lf %d %d",
+                                       llh, llh + 1, llh + 2, &quality, &satellites) == 5);
                     if (quality != SOLQ_FIX && quality != SOLQ_FLOAT) continue;
                     llh[0] *= D2R;
                     llh[1] *= D2R;
                     pos2ecef(llh, ecef);
-                    out.push_back({row.substr(0, 23), ecef[1]});
+                    out.push_back({row.substr(0, 23), quality, satellites, ecef[1]});
                 }
                 return out;
             };
             const auto first_base = epochs("paired-solver-base-0.pos");
             const auto second_base = epochs("paired-solver-base-1.pos");
+            const auto restored_base = epochs("paired-solver-base-2.pos");
+            assert(first_base.size() >= 3 && first_base.size() == restored_base.size());
+            for (size_t i = 0; i < first_base.size(); ++i) {
+                const auto &a = first_base[i];
+                const auto &restored = restored_base[i];
+                assert(a.time == restored.time && a.quality == restored.quality &&
+                       a.satellites == restored.satellites && std::fabs(a.east_axis - restored.east_axis) < .001);
+            }
             std::vector<double> shifts;
             for (const auto &a : first_base) {
                 for (const auto &b : second_base) {

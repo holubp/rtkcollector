@@ -16,6 +16,7 @@ class CaptureRuntime(
     private val admittedAdvisoryFanout: ((ByteArray, RxAdmission, Long, Long) -> Unit)? = null,
     private val recordObservations: Boolean = true,
     private val physicalReadGeneration: Long? = null,
+    private val appendTxAudit: ((ByteArray) -> Unit)? = null,
 ) {
     init {
         require(admittedAdvisoryFanout == null || rxAdmission != null)
@@ -61,11 +62,13 @@ class CaptureRuntime(
         return bytes
     }
 
-    fun sendToReceiver(bytes: ByteArray) {
+    fun sendToReceiver(bytes: ByteArray, current: () -> Boolean = { true }) {
         if (bytes.isEmpty()) {
             return
         }
-        recorder.appendTransmittedBytes(bytes)
+        check(current()) { "Receiver TX no longer owns its connection." }
+        if (appendTxAudit == null) recorder.appendTransmittedBytes(bytes) else appendTxAudit.invoke(bytes)
+        check(current()) { "Receiver TX ownership changed while recording the attempted bytes." }
         transport.write(bytes)
     }
 

@@ -2168,8 +2168,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             val txResult = if (sendCorrectionsToReceiver) {
                 runCatching {
                     val expected = runtime ?: error("USB runtime is not available.")
-                    receiverTx.run({ current() && !usbRecoveryNeeded.get() && runtime === expected }) {
-                        expected.sendToReceiver(bytes)
+                    val ownsTx = { current() && !usbRecoveryNeeded.get() && runtime === expected }
+                    receiverTx.run(ownsTx) {
+                        expected.sendToReceiver(bytes, ownsTx)
                     }
                 }
             } else {
@@ -3430,8 +3431,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun verifyActiveReceiverConnection(captureRuntime: CaptureRuntime) {
         if (awaitActiveReply(captureRuntime, 300, ::isPlausibleUm980MaintenanceResponse)) return
-        receiverTx.run({ running.get() && runtime === captureRuntime }) {
-            captureRuntime.sendToReceiver(um980VersionProbeBytes())
+        val current = { running.get() && runtime === captureRuntime && !usbRecoveryNeeded.get() }
+        receiverTx.run(current) {
+            captureRuntime.sendToReceiver(um980VersionProbeBytes(), current)
         }
         require(awaitActiveReply(captureRuntime, 1_200, ::isPlausibleUm980MaintenanceResponse)) {
             "Receiver did not respond after host baud reconfiguration."
@@ -4058,7 +4060,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         compiled.forEach { command ->
             receiverTx.run(current) {
                 budget?.requireTime(SystemClock.elapsedRealtime())
-                captureRuntime.sendToReceiver(command.payload)
+                captureRuntime.sendToReceiver(command.payload, current)
                 if (phase == CompilePhase.STOP) Thread.sleep(100)
                 else if (!sessionCancellation.awaitDelay(100) || !current()) throw ReceiverOperationCancelledException()
             }

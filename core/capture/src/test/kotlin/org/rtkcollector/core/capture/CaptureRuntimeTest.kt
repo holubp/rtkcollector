@@ -13,6 +13,26 @@ import java.util.concurrent.atomic.AtomicReference
 
 class CaptureRuntimeTest {
     @Test
+    fun `retired transmit owner keeps the attempt audit but does not touch the wire`() {
+        val serial = FakeSerialTransport()
+        val attempted = ByteArray(3) { (it + 1).toByte() }
+        var current = true
+        val audit = mutableListOf<ByteArray>()
+        val runtime = CaptureRuntime(serial, object : RawRecorder {
+            override fun appendReceiverBytes(bytes: ByteArray) = Unit
+            override fun appendCorrectionInputBytes(bytes: ByteArray) = Unit
+            override fun appendTransmittedBytes(bytes: ByteArray): Unit = error("wrong TX audit owner")
+            override fun close() = Unit
+        }, MemoryEvents(), appendTxAudit = { bytes -> audit.add(bytes); current = false })
+        runtime.open()
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException::class.java) {
+            runtime.sendToReceiver(attempted) { current }
+        }
+        assertArrayEquals(attempted, audit.single())
+        assertTrue(serial.writtenBytes().isEmpty())
+    }
+
+    @Test
     fun `solution-only capture still delivers admissions and audits outgoing bytes`() {
         val receiver = byteArrayOf(11, 12, 13)
         val command = byteArrayOf(21, 22)

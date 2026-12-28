@@ -214,7 +214,7 @@ private fun HeaderActionButton(label: String, enabled: Boolean, confirm: Boolean
         tooltip = { PlainTooltip { Text(label) } },
         state = rememberTooltipState(),
     ) {
-        IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.semantics { contentDescription = label }) {
+        IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp).semantics { contentDescription = label }) {
             val color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else .38f)
             Canvas(Modifier.size(20.dp)) {
                 val stroke = 1.8.dp.toPx()
@@ -239,7 +239,7 @@ private fun SortOrderButton(descending: Boolean, enabled: Boolean, onClick: () -
         tooltip = { PlainTooltip { Text(label) } },
         state = rememberTooltipState(),
     ) {
-        IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.semantics { contentDescription = label }) {
+        IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp).semantics { contentDescription = label }) {
             val color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else .38f)
             Canvas(Modifier.size(20.dp)) {
                 val w = size.width

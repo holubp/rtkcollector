@@ -36,6 +36,7 @@ data class ActiveRecordingConfig(
     val recording: ActiveRecordingOutputConfig,
     val storage: ActiveStorageConfig,
     val nativeUbloxOnly: Boolean = false,
+    val defersUploadToFixedBase: Boolean = false,
 ) {
     val expectedSessionArtifactNames: List<String> by lazy {
         buildSet {
@@ -56,6 +57,9 @@ data class ActiveRecordingConfig(
     }
 
     fun validateForStart() {
+        require(!defersUploadToFixedBase || !casterUpload.enabled) {
+            "The temporary-base casting template cannot transmit before the fixed-base handoff."
+        }
         validateObservationStorage()
         if (commandReceiverFamily.equals("ublox-m8t", ignoreCase = true) ||
             receiverProfileId.equals("ublox-m8t", ignoreCase = true)) {
@@ -170,7 +174,7 @@ data class ActiveRecordingConfig(
                 usbBaudProfile = checkNotNull(profiles.usbBaud),
                 ntripCasterProfile = profiles.caster,
                 ntripMountpointProfile = profiles.source,
-                ntripCasterUploadProfile = profiles.upload,
+                ntripCasterUploadProfile = profiles.upload.takeUnless { setup.defersUploadToFixedBase },
                 recordingPolicyProfile = checkNotNull(profiles.output),
                 storageProfile = checkNotNull(profiles.storage),
                 rtklibProfile = profiles.rtklib,
@@ -377,6 +381,7 @@ data class ActiveRecordingConfig(
                 recording = recordingOutput,
                 storage = storage,
                 nativeUbloxOnly = usbBaudProfile.nativeUbloxOnly,
+                defersUploadToFixedBase = settingsSet.prepareFixedBaseCasting && settingsSet.workflowId == WORKFLOW_BASE_CALIBRATION,
             )
         }
     }

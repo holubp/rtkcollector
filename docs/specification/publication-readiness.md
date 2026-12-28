@@ -158,9 +158,10 @@ this declaration may suppress the MockLocation lint check. It MUST NOT grant
 itself authorization: publishing requires Android's user selection and
 enabled recording-scoped mock output. Denial MUST NOT interrupt raw recording.
 
-Optional nearby-station ranking MAY request foreground coarse location
-only under ANDROID-DISCOVERY-001. No precise or background location
-permission for ranking. Document opt-in, local-only processing and denial
+Optional nearby-station ranking MAY request foreground coarse location under
+ANDROID-DISCOVERY-001 and foreground precise location only after an explicit
+eligible retry. No background location permission for ranking. Document
+opt-in, local-only processing and denial
 in operator, privacy and Play materials before shipping; it does not change
 GGA or resolve the separate PLAY-DATA-001 publication blocker.
 

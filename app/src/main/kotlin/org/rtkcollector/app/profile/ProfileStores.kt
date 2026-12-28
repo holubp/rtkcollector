@@ -789,6 +789,11 @@ class ProfileStores(context: Context) {
         require(plan.targetSet.workflowId == "fixed-base" && plan.targetSet.workflowActivationPolicyProblem() == null) {
             "Fixed-base workflow policy must be reviewed before handoff."
         }
+        plan.handoffUpload?.let { upload ->
+            require(ntripCasterUploadProfiles().any { it == upload }) {
+                "The planned upload profile changed. Review the fixed-base handoff again."
+            }
+        }
         val selectedCommand = requireNotNull(plan.commands.firstOrNull { it.id == plan.targetSet.commandProfileRef.id })
         FixedBaseCommandValidator.validateSelectedCoordinateMatchesProfile(selectedCommand, plan.coordinate)
         plan.overwritesCommandId?.let { overwrittenId ->

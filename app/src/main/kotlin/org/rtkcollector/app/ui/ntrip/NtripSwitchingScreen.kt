@@ -115,7 +115,7 @@ internal fun NtripSwitchingScreen(state: SwitchingState, onAction: (SwitchingAct
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     StationGlyph("target", colors.action, Modifier.size(19.dp))
                     Text(state.position?.let {
-                        val origin = if (it.fromPhone) "Phone (approximate)" else "Rover"
+                        val origin = if (!it.fromPhone) "Rover" else if (it.approximate) "Phone (approximate)" else "Phone"
                         "$origin · ${it.ageMs / 1000} s ago"
                     } ?: "No position", Modifier.weight(1f), color = colors.ink, fontSize = 14.sp,
                         lineHeight = 17.sp, fontWeight = FontWeight.Bold)
@@ -169,6 +169,11 @@ internal fun NtripSwitchingScreen(state: SwitchingState, onAction: (SwitchingAct
                     }
                     state.phoneFallbackNotice?.let {
                         Text(it, color = colors.secondary, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    }
+                    if (state.offerPrecisePhoneRetry) {
+                        TextButton(onClick = { onAction(SwitchingAction.RequestPrecisePhonePosition) }) {
+                            Text("Retry with precise phone location")
+                        }
                     }
                     TextButton(onClick = { onAction(SwitchingAction.OpenSaved) }) { Text("Saved mountpoints") }
                 }

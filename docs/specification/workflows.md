@@ -240,12 +240,17 @@ Evidence obligations: EV-WF-UPLOAD-UI-001-AUTO, EV-WF-UPLOAD-UI-001-REVIEW
 Status: Normative
 
 Ordinary built-in rover and base settings sets MUST NOT enable NTRIP source upload by
-default. The dedicated UM980 temporary-base casting template requests upload on
-application, but contains no upload profile. Start MUST require an explicitly
-chosen valid upload profile, correction mountpoint, accepted base coordinate
-and suitable RTCM output commands with a matching fixed-coordinate MODE BASE
-line. A survey-in line cannot authorize this upload. Applying the template MUST NOT start
-recording or transmission. Every built-in rover settings set MUST have no NTRIP source-upload
+default. The dedicated UM980 temporary-base casting template stages a user
+selected upload profile for handoff but MUST NOT send it to the temporary
+recording runtime. Start in temporary mode requires the configured correction
+source and designated upload profile; it does not require an accepted
+coordinate. The user may accept the current fix or a stable average through
+Base. That explicit handoff MUST stop temporary recording, transfer the
+staged upload choice to the fixed base without overriding locked settings,
+and apply the accepted coordinate to the fixed-base command profile. An
+explicit subsequent Start, subject to all fixed-base and uploader preflight
+checks, is required before transmission. Applying the template MUST NOT
+start recording or transmission. Every built-in rover settings set MUST have no NTRIP source-upload
 profile selected. A settings set MAY reference an NTRIP correction-download
 caster where the workflow uses corrections, but the built-in `UM980 rover +
 NTRIP` settings set MUST NOT contain a fixed correction mountpoint. Selecting or

@@ -183,7 +183,6 @@ import org.rtkcollector.app.profile.withWorkflowActivationMode
 import org.rtkcollector.app.profile.withAcceptedBaseCoordinate
 import org.rtkcollector.app.profile.workflowActivationMode
 import org.rtkcollector.app.profile.workflowIdAfterSettingsSetActivation
-import org.rtkcollector.app.profile.requiresMatchingBaseCommand
 import org.rtkcollector.app.profile.withSettingsModificationMarker
 import org.rtkcollector.app.profile.workflowIdForActiveSetup
 import org.rtkcollector.core.solution.SolutionSourcePolicy
@@ -1149,7 +1148,8 @@ fun RtkCollectorApp(
             resetFixedBaseHandoff()
             refreshProfileUi(plan.settingsSets)
             Toast.makeText(context,
-                "Fixed-base settings selected. Choose Upload if needed, then press Start.",
+                if (plan.handoffUpload == null) "Fixed-base settings selected. Choose Upload if needed, then press Start."
+                else "Fixed-base settings and upload selected. Press Start to begin casting.",
                 Toast.LENGTH_LONG).show()
         }.onFailure { error ->
             pendingFixedBasePublication = null
@@ -1157,6 +1157,15 @@ fun RtkCollectorApp(
             Toast.makeText(context, error.message ?: "Cannot publish fixed-base settings.", Toast.LENGTH_LONG).show()
         }
     }
+    fun stagedFixedBaseUpload(): NtripCasterUploadProfile? {
+        val sourceId = if (state.isRecording) RecordingSetupBridge.current()?.settingsSetId else selectedSettingsSetId
+        val source = settingsSets.firstOrNull { it.id == sourceId && it.prepareFixedBaseCasting }
+            ?: return null
+        val setup = profileStore.resolvedActiveSetup(source)
+        if (!setup.defersUploadToFixedBase || setup.uploadSelection?.enabled != true) return null
+        return requireNotNull(setup.resolvedProfiles?.upload) { "Select a valid Upload profile for the fixed base." }
+    }
+
     fun commitFixedBaseHandoff(coordinate: AcceptedBaseCoordinate) {
         runCatching {
             val sets = profileStore.settingsSets()
@@ -1171,7 +1180,7 @@ fun RtkCollectorApp(
                 ?: error("Selected fixed-base settings set is no longer available.")
             FixedBaseHandoffPlanner.prepare(candidate, sets, commands, coordinate,
                 profileStore.duplicateId("settings"), profileStore.duplicateId("commands"),
-                pendingFixedBaseCommandAction)
+                pendingFixedBaseCommandAction, handoffUpload = stagedFixedBaseUpload())
         }.onSuccess { plan ->
             if (state.isRecording || ActiveRecordingSessionRegistry.isAnyActive()) {
                 pendingFixedBasePublication = plan
@@ -2094,12 +2103,17 @@ fun RtkCollectorApp(
                         else -> state
                     }
                     val homeState = projectedState.withCurrentMockStatus(processMockStatus, RecordingSetupBridge.current())
+                    val runningDeferredCasting = state.isRecording &&
+                        RecordingSetupBridge.current()?.defersUploadToFixedBase == true
+                    val displayState = if (runningDeferredCasting) homeState.copy(status = homeState.status.copy(
+                        upload = plannedState.status.upload, uploadAvailable = false, uploadEnabled = false,
+                    )) else homeState
                     val firmwareWarning = firmwareEvidence?.takeIf {
                         it.eligible(firmwareConnection, dismissedFirmwareEvidence, suppressedFirmwareVersions)
                     }
                     Box(modifier = Modifier.weight(1f)) {
                         HomeDashboard(
-                            state = homeState,
+                            state = displayState,
                             receiverPresent = usbDeviceChoices.any { it.serialCandidate },
                             layoutPreference = dashboardLayout,
                             distanceUnitPreference = dashboardDistanceUnits,
@@ -4017,6 +4031,9 @@ fun RtkCollectorApp(
                         )
                     FixedBaseProfileSelectionMode.CONFIRM -> {
                         val candidate = selectedCandidate
+                        val upload = remember(profileRevision, pendingFixedBaseSettingsSetId, state.isRecording, selectedSettingsSetId) {
+                            runCatching { stagedFixedBaseUpload() }
+                        }
                         AlertDialog(
                             onDismissRequest = { fixedBaseProfileSelectionMode = FixedBaseProfileSelectionMode.SETTINGS_SET },
                             title = { Text("Switch to fixed base?") },
@@ -4060,12 +4077,14 @@ fun RtkCollectorApp(
                                         Text("Selected fixed-base settings set is no longer available.")
                                     }
                                     Text("Recording will stop. The app will be ready for Start; Upload is not started automatically.")
+                                    upload.getOrNull()?.let { Text("Upload after Start: ${it.name}") }
+                                    upload.exceptionOrNull()?.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                                 }
                             },
                             confirmButton = {
                                 TextButton(
                                     onClick = { commitFixedBaseHandoff(coordinate) },
-                                    enabled = candidate != null,
+                                    enabled = candidate != null && upload.isSuccess,
                                 ) {
                                     Text(if (candidate?.affectedSettingsSetIds?.isNotEmpty() == true &&
                                         pendingFixedBaseCommandAction == FixedBaseCommandAction.UPDATE_EXISTING)
@@ -6588,9 +6607,7 @@ private fun buildValidatedDashboardStartIntent(
             lockedOptions = setup.options.values.filter { it.applicable &&
                 it.policy == org.rtkcollector.app.profile.SettingsSetOptionPolicy.LOCKED }.mapTo(linkedSetOf()) { it.key },
             casterRestrictionId = settingsSet.correctionCasterRestrictionRef()?.id,
-        ), basePosition = activeBaseCoordinate.takeIf {
-            requiresMatchingBaseCommand(workflowId, settingsSet.id, activeConfig.casterUpload.enabled)
-        },
+        ), basePosition = activeBaseCoordinate.takeIf { workflowId == WORKFLOW_FIXED_BASE },
             selectionLease = selectionLease, dial = dial)
     }.getOrElse {
         val detail = if (it is IllegalArgumentException) it.message else null
@@ -7262,6 +7279,7 @@ private fun ProfileStores.plannedDashboardState(
     val rtklibProfile = owners?.rtklib
     val casterUploadProfile = owners?.upload
     val casterUploadRequested = setup?.snapshot()?.uploadEnabled == true
+    val uploadAfterHandoff = setup?.defersUploadToFixedBase == true && setup.uploadSelection?.enabled == true
     val casterUploadEnabled = casterUploadRequested && casterUploadProfile != null
     val uploadConfigurationResolved = ready(ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD)
     val mockEnabled = recordingPolicyProfile?.enableMockLocation ?: false
@@ -7283,13 +7301,13 @@ private fun ProfileStores.plannedDashboardState(
             enabled = setup?.uploadSelection?.enabled.takeUnless {
                 setup?.option(ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD)?.selectionPresent == false
             },
-            profileName = casterUploadProfile?.name,
+            profileName = casterUploadProfile?.name?.let { if (uploadAfterHandoff) "$it (after Base)" else it },
         ),
         uploadAvailable = workflowId == WORKFLOW_FIXED_BASE || workflowId == WORKFLOW_BASE_CALIBRATION,
         fixedSetupItems = selectedOriginal?.fixedDashboardSetupItems().orEmpty(),
         fixedMockGps = selectedOriginal?.isOptionLocked(ActiveSetupOptionKey.RECORDING_OUTPUT) == true,
         mountpointRequired = mountpointRequired,
-        uploadEnabled = casterUploadRequested,
+        uploadEnabled = casterUploadRequested || uploadAfterHandoff,
         correctionTransport = owners?.caster?.transportMode.takeIf { mountpointRequired },
         uploadTransport = casterUploadProfile?.transportMode.takeIf { casterUploadRequested },
         settingsSetResolved = selectedOriginal != null,

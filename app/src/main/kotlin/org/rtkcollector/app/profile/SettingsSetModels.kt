@@ -219,6 +219,7 @@ data class RecordingSettingsSet(
     val optionPolicies: SettingsSetOptionPolicies = SettingsSetOptionPolicies.defaults(),
     val overrides: SettingsSetOverrides = SettingsSetOverrides(),
     val isProtected: Boolean = false,
+    val prepareFixedBaseCasting: Boolean = false,
 ) {
     val hasLocalOverrides: Boolean get() = overrides.hasChanges
 
@@ -277,8 +278,8 @@ data class RecordingSettingsSet(
                 builtInTemporaryBase().copy(
                     id = TEMPORARY_BASE_CASTING_ID,
                     name = "UM980 temporary base + NTRIP + casting",
-                    commandProfileRef = ProfileReference(ProfileStores.UM980_BASE_CONFIG_PROFILE_ID, "UM980 base config"),
                     baseCasterUploadEnabled = true,
+                    prepareFixedBaseCasting = true,
                 ),
                 builtInPlainRover().withUm980Mock(),
                 builtInRoverNtrip().withUm980Mock(),
@@ -439,6 +440,7 @@ object SettingsSetJson {
         .putNullable("ntripMountpointProfile", settingsSet.ntripMountpointProfileRef?.toJson())
         .putNullable("ntripCasterUploadProfile", settingsSet.ntripCasterUploadProfileRef?.toJson())
         .put("baseCasterUploadEnabled", settingsSet.baseCasterUploadEnabled)
+        .put("prepareFixedBaseCasting", settingsSet.prepareFixedBaseCasting)
         .putNullable("rtklibProfile", settingsSet.rtklibProfileRef?.toJson())
         .putNullable("solutionPolicyProfile", settingsSet.solutionPolicyProfileRef?.toJson())
         .put("recordingOutputProfile", settingsSet.recordingOutputProfileRef.toJson())
@@ -471,6 +473,7 @@ object SettingsSetJson {
         ntripMountpointProfileRef = json.optJSONObject(KEY_NTRIP_MOUNTPOINT)?.let(ProfileReference::fromJson),
         ntripCasterUploadProfileRef = json.optJSONObject(KEY_NTRIP_CASTER_UPLOAD)?.let(ProfileReference::fromJson),
         baseCasterUploadEnabled = json.optBoolean("baseCasterUploadEnabled", false),
+        prepareFixedBaseCasting = json.optBoolean("prepareFixedBaseCasting", false),
         rtklibProfileRef = json.optJSONObject(KEY_RTKLIB)?.let(ProfileReference::fromJson),
         solutionPolicyProfileRef = json.optJSONObject(KEY_SOLUTION_POLICY)?.let(ProfileReference::fromJson),
         recordingOutputProfileRef = ProfileReference.fromJson(json.getJSONObject(KEY_RECORDING_OUTPUT)),

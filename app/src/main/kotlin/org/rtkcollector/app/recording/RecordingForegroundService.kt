@@ -942,8 +942,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             "The selected USB profile requires a native u-blox device."
         }
         val baseId = snapshot.profileIds[ActiveSetupOptionKey.BASE_COORDINATE]
-        val basePosition = if (org.rtkcollector.app.profile.requiresMatchingBaseCommand(
-                config.workflowId, snapshot.settingsSetId, config.casterUpload.enabled)) {
+        val basePosition = if (config.workflowId == "fixed-base") {
             val selectedBaseId = baseId?.takeIf(String::isNotBlank)
                 ?: throw IllegalArgumentException("Accepted base coordinate does not match the validated setup.")
             RecordingSetupBridge.serviceBasePosition(snapshot.sessionId)?.also { coordinate ->

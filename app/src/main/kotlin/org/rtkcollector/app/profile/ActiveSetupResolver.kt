@@ -21,6 +21,7 @@ data class ActiveSetup(
     val defaultUploadSelection: UploadSelection? = null,
     val validationMessages: List<ActiveSetupValidationMessage> = emptyList(),
     val resolvedProfiles: ResolvedActiveSetupProfiles? = null,
+    val defersUploadToFixedBase: Boolean = false,
 ) {
     fun option(key: ActiveSetupOptionKey): EffectiveSetupOption =
         options.getValue(key)
@@ -40,9 +41,13 @@ data class ActiveSetup(
 
     fun snapshot(): ActiveSetupSnapshot = ActiveSetupSnapshot(
         settingsSetId = settingsSetId,
-        profileIds = options.mapValues { (_, option) -> option.effectiveValueId.takeIf { option.dependencyActive } } +
-            (ActiveSetupOptionKey.NTRIP_CASTER to resolvedProfiles?.caster?.id),
-        uploadEnabled = option(ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD).applicable && uploadSelection?.enabled == true,
+        profileIds = options.mapValues { (key, option) ->
+            option.effectiveValueId.takeIf {
+                option.dependencyActive && !(key == ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD && defersUploadToFixedBase)
+            }
+        } + (ActiveSetupOptionKey.NTRIP_CASTER to resolvedProfiles?.caster?.id),
+        uploadEnabled = !defersUploadToFixedBase &&
+            option(ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD).applicable && uploadSelection?.enabled == true,
     )
 
     fun displayProjection(
@@ -89,7 +94,7 @@ data class ActiveSetup(
             ntripCasterPolicyNeedsReview = settingsSet.correctionCasterPolicyProblem() != null,
             ntripMountpointProfileRef = reference(ActiveSetupOptionKey.NTRIP_MOUNTPOINT,
                 settingsSet.ntripMountpointProfileRef),
-            ntripCasterUploadProfileRef = reference(ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD,
+            ntripCasterUploadProfileRef = if (defersUploadToFixedBase) null else reference(ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD,
                 settingsSet.ntripCasterUploadProfileRef),
             baseCasterUploadEnabled = snapshot().uploadEnabled,
             rtklibProfileRef = reference(ActiveSetupOptionKey.RTKLIB, settingsSet.rtklibProfileRef),
@@ -248,7 +253,7 @@ data class ActiveSetupProfileGraph(
             normalizeSourceUploadMountpoint(it.mountpoint)
             it.toCore(false)
         } }
-        if (upload != null && command != null) {
+        if (upload != null && command != null && !setup.defersUploadToFixedBase) {
             val commands = (command.initScript + "\n" + command.runtimeScript).lineSequence().toList()
             val sanity = Um980RtcmBaseOutputSanity.validateCommands(commands)
             if (!sanity.canUpload) problem(ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD,
@@ -281,11 +286,9 @@ data class ActiveSetupProfileGraph(
             }
         }
         base?.let { checked(ActiveSetupOptionKey.BASE_COORDINATE, it::validate) }
-        if (requiresMatchingBaseCommand(workflowId, set.id, setup.snapshot().uploadEnabled) && command != null && base != null) {
+        if (workflowId == "fixed-base" && command != null && base != null) {
             checked(ActiveSetupOptionKey.BASE_COORDINATE) {
-                if (workflowId == "fixed-base") FixedBaseCommandValidator.validateSelectedCoordinateMatchesProfile(command, base)
-                else FixedBaseCommandValidator.validateCastingBaseCommands(command.receiverFamily,
-                    command.initScript.lines() + command.runtimeScript.lines(), base)
+                FixedBaseCommandValidator.validateSelectedCoordinateMatchesProfile(command, base)
             }
         }
         return setup.copy(validationMessages = setup.validationMessages + problems, resolvedProfiles = ResolvedActiveSetupProfiles(
@@ -293,10 +296,6 @@ data class ActiveSetupProfileGraph(
         ))
     }
 }
-
-internal fun requiresMatchingBaseCommand(workflowId: String?, settingsSetId: String, uploadEnabled: Boolean): Boolean =
-    workflowId == "fixed-base" || workflowId == "base-calibration" && uploadEnabled &&
-        settingsSetId == RecordingSettingsSet.TEMPORARY_BASE_CASTING_ID
 
 object ActiveSetupResolver {
     fun resolve(
@@ -319,6 +318,7 @@ object ActiveSetupResolver {
         val usesNtrip = workflowId in setOf("rover-ntrip", "rover-rtklib", "rover-ntrip-rtklib", "base-calibration")
         val usesRtklib = workflowId in setOf("rover-rtklib", "rover-ntrip-rtklib")
         val usesBase = workflowId in setOf("fixed-base", "base-calibration")
+        val deferredCasting = workflowId == "base-calibration" && settingsSet.prepareFixedBaseCasting
         val uploadPolicy = settingsSet.optionPolicies.policyFor(ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD)
         val defaultUpload = UploadSelection(settingsSet.baseCasterUploadEnabled,
             settingsSet.ntripCasterUploadProfileRef?.id?.let(SelectionChoice::profile) ?: SelectionChoice.none())
@@ -333,7 +333,8 @@ object ActiveSetupResolver {
                 ActiveSetupOptionKey.NTRIP_CASTER -> false
                 ActiveSetupOptionKey.NTRIP_MOUNTPOINT -> usesNtrip
                 ActiveSetupOptionKey.RTKLIB -> usesRtklib
-                ActiveSetupOptionKey.BASE_COORDINATE -> workflowId == "fixed-base" || usesBase && upload?.enabled == true
+                ActiveSetupOptionKey.BASE_COORDINATE -> workflowId == "fixed-base" ||
+                    usesBase && !deferredCasting && upload?.enabled == true
                 ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD -> usesBase
                 else -> true
             }
@@ -385,6 +386,7 @@ object ActiveSetupResolver {
             validationMessages = listOfNotNull(settingsSet.workflowActivationPolicyProblem()?.let {
                 ActiveSetupValidationMessage(ActiveSetupOptionKey.WORKFLOW, it)
             }),
+            defersUploadToFixedBase = deferredCasting,
         )
         return profileGraph?.resolve(settingsSet, setup) ?: setup
     }

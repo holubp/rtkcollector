@@ -233,7 +233,7 @@ For this app, explicitly review these facts in the current Data safety form:
 | App behaviour | Required review point |
 | --- | --- |
 | Receiver-derived precise position | Stored locally in session artifacts; optionally transmitted to a user-selected NTRIP caster as GGA for VRS. This is off-device collection when enabled. |
-| Approximate Android position | Optional foreground-only fallback on the NTRIP switching screen. The phone fix is used locally for distance ranking and is never retained or transmitted. |
+| Android phone position | Optional foreground-only fallback on the NTRIP switching screen. Approximate first; an explicit retry can request Precise. The phone fix is used locally for distance ranking and is never retained or transmitted. |
 | NTRIP username and password | Stored locally; transmitted to the selected caster for authentication. This is off-device collection when enabled. |
 | USB receiver identifiers and configuration | Stored locally in settings/session metadata for functionality. |
 | Session ZIPs and settings backups | Shared only when the user explicitly invokes Android sharing. Plaintext-password export is opt-in. |

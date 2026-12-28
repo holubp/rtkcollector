@@ -56,10 +56,18 @@ available for comparison. This checklist is not normative approval.
    publication and integration gates are satisfied. Keep any irreducible
    hardware checks narrow and report them separately.
 
-Decision: the dedicated temporary-base casting template requests upload on
-application, requires a valid user-chosen upload profile, and never starts
-recording or transmission by itself. Ordinary built-ins keep upload off.
-This intentionally revises WF-BUILTIN-SETTINGS-001 for the dedicated base set.
+Decision: the dedicated temporary-base casting template stages a user-selected
+upload profile. The temporary rover receives corrections and can record or
+average on site without an accepted coordinate and without sending anything
+to the upload caster. On explicit acceptance, Base prepares the fixed-base
+profile, carries the uploader, stops temporary recording and returns to Home.
+The user must then press Start. The final choice supersedes the earlier idea
+of transmitting directly from temporary-base mode. Ordinary built-ins keep
+upload off.
+
+Decision: approximate phone location remains the default fallback. Offer an
+explicit Precise retry only while eligible foreground acquisition has not
+produced a fix, and never transmit or retain that location.
 
 ## Evidence and checkpoint
 
@@ -114,3 +122,5 @@ This intentionally revises WF-BUILTIN-SETTINGS-001 for the dedicated base set.
   policy. Preserve the existing exact-shape migration under both policy labels.
   Firmware and active phone-fallback changes are subsequent; test them in the
   next hosted run rather than reusing earlier results.
+- Hosted run 52323798345 found a compile error in the obsolete status callback
+  on the AndroidX location listener. Remove that override and retest.

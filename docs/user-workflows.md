@@ -816,6 +816,9 @@ allow approximate phone position as a fallback. With Mock GPS off,
 the app asks Android for location while the screen is visible. The app
 uses it only for ranking and does not send it to any caster. Without a position, you
 can still choose a saved mountpoint manually.
+If approximate location is unavailable, **Retry with precise phone location**
+lets you grant precise foreground access for ranking. You can decline and
+continue with manual selection or approximate location when available.
 
 Tap a row for station details. **Save** bookmarks the source without
 changing your recording or selection. **Select** changes the next
@@ -905,6 +908,15 @@ fallback averaging.
 
 Temporary base is not the same as final fixed-base operation. It records the
 data needed to produce one or more base-position candidates later.
+
+With **UM980 temporary base + NTRIP + casting**, select the upstream
+**Mountpoint** and the destination **Upload** profile before starting.
+The first recording receives corrections only; it does not open the upload
+connection. Wait for a suitable fix or use **Avg** once the position is stable.
+Press **Base**, accept the current or averaged position and confirm the fixed-
+base profile. The app stops the temporary recording and carries your upload
+choice into the fixed-base setup. Review the setup and press **Start** again
+to begin broadcasting from the accepted point.
 
 Required recording behaviour:
 

@@ -42,10 +42,12 @@ Declare the following data handling based on current V1 behaviour:
   Version queries work offline. No serial number, firmware version, position
   or credentials are sent to the archive. External links open in the browser.
 
-- Approximate Android location: optional foreground-only fallback for ranking
+- Android phone location: optional foreground-only fallback for ranking
   stations when the NTRIP switching screen is open without a fresh rover fix.
   The phone fix is not stored, sent to casters, used for GGA, or included in
-  settings backups or logs. Ordinary recording does not request this permission.
+  settings backups or logs. Requests approximate location first; a user-
+  initiated retry can request Precise. Ordinary recording does not request
+  either permission.
 - Precise location: processed locally from external receiver streams; stored in
   user-controlled session files; optionally transmitted to the selected NTRIP
   caster if GGA upload is enabled. Uploaded RTCM can also include the

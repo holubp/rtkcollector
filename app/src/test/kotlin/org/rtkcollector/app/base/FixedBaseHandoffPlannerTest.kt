@@ -2,6 +2,7 @@ package org.rtkcollector.app.base
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.rtkcollector.app.profile.CommandProfile
@@ -13,6 +14,7 @@ import org.rtkcollector.app.profile.SettingsSetOptionPolicies
 import org.rtkcollector.app.profile.SettingsSetOptionPolicy
 import org.rtkcollector.app.profile.SettingsSetOverrides
 import org.rtkcollector.app.profile.ActiveSetupSelections
+import org.rtkcollector.app.profile.NtripCasterUploadProfile
 import org.rtkcollector.app.profile.SelectionChoice
 import org.rtkcollector.app.profile.WorkflowActivationMode
 import org.rtkcollector.app.profile.withWorkflowActivationMode
@@ -20,6 +22,26 @@ import org.rtkcollector.app.profile.modelTestBaseCoordinate
 import java.util.Date
 
 class FixedBaseHandoffPlannerTest {
+    @Test
+    fun `confirmed handoff carries the uploader without changing a locked target choice`() {
+        val target = fixedBaseSet("target", "base-command")
+        val base = command("base-command", "MODE BASE 49 15 707")
+        val upload = NtripCasterUploadProfile("uplink", "Casting", host = "caster.invalid", mountpoint = "BASE")
+        fun plan(set: RecordingSettingsSet): FixedBaseHandoffPlan {
+            val candidates = FixedBaseHandoffPlanner.eligibleSettingsSets(listOf(set), listOf(base), ProfileDeviceFilter.ANY)
+            return FixedBaseHandoffPlanner.prepare(candidates.single(), listOf(set), listOf(base),
+                modelTestBaseCoordinate(), "derived", "copied", FixedBaseCommandAction.COPY_COMMAND,
+                handoffUpload = upload)
+        }
+        val accepted = plan(target)
+        assertEquals(upload, accepted.handoffUpload)
+        assertEquals(upload.id, accepted.selections.uploadSelection?.profile?.profileId)
+        assertTrue(accepted.selections.uploadSelection?.enabled == true)
+        val locked = target.copy(optionPolicies = target.optionPolicies.withPolicy(
+            ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD, SettingsSetOptionPolicy.LOCKED))
+        assertThrows(IllegalArgumentException::class.java) { plan(locked) }
+    }
+
     @Test
     fun `eligible settings sets are fixed-base only and require MODE BASE command profile`() {
         val candidates = FixedBaseHandoffPlanner.eligibleSettingsSets(

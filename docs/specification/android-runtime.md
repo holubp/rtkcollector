@@ -987,6 +987,10 @@ session's position or start USB, a solver or recording to browse. Only
 with device-local opt-in (default off) and no fresh rover position may
 a visible discovery or selection screen request foreground coarse
 location. Actively request updates without depending on another app.
+When approximate acquisition has not delivered a fix, offer a user-initiated
+precise retry. Never request precise location automatically or while the
+normal fallback is ineligible. A denial MUST leave coarse fallback and
+manual station selection available.
 Wait for Mock GPS output and pending cleanup to be off before requesting
 phone updates; do not change the Mock GPS setting. Reject mocked fixes
 and elapsed ages outside 0..30 s. Suspend

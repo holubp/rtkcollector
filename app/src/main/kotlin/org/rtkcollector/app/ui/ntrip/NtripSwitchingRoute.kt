@@ -62,13 +62,23 @@ internal fun NtripSwitchingRoute(
     var fallback by rememberSaveable { mutableStateOf(false) }
     var scope by rememberSaveable { mutableStateOf(SwitchingScope.CURRENT) }
     var permission by remember { mutableStateOf(canReadCoarsePhonePosition(context)) }
+    var precisePermission by remember { mutableStateOf(canReadPrecisePhonePosition(context)) }
+    var preciseRetryReady by remember { mutableStateOf(false) }
     var phoneLocationOn by remember { mutableStateOf(false) }
     var askedForPermission by remember { mutableStateOf(false) }
     val requestPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permission = it }
+    val requestPrecisePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        phone.close()
+        permission = canReadCoarsePhonePosition(context)
+        precisePermission = canReadPrecisePhonePosition(context)
+    }
     DisposableEffect(lifecycle, phone) {
         val observer = LifecycleEventObserver { _, _ ->
             visible = lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) == true
-            if (!visible) phone.close() else permission = canReadCoarsePhonePosition(context)
+            if (!visible) phone.close() else {
+                permission = canReadCoarsePhonePosition(context)
+                precisePermission = canReadPrecisePhonePosition(context)
+            }
         }
         lifecycle?.addObserver(observer)
         onDispose {
@@ -110,8 +120,17 @@ internal fun NtripSwitchingRoute(
     val latestRover by rememberUpdatedState(rover)
     val latestSession by rememberUpdatedState(activeSession)
     val roverAvailable = rover.freshFor(activeSession, SystemClock.elapsedRealtime()) != null
+    val waitingForCoarse = visible && fallback && permission && !precisePermission && phoneLocationOn &&
+        !phoneFallbackBlocked && !roverAvailable && position == null
+    LaunchedEffect(waitingForCoarse) {
+        preciseRetryReady = false
+        if (waitingForCoarse) {
+            delay(12_000)
+            preciseRetryReady = true
+        }
+    }
     // Restart at the availability transition, not on every high-rate publication.
-    LaunchedEffect(visible, fallback, permission, phoneFallbackBlocked, roverAvailable, activeSession) {
+    LaunchedEffect(visible, fallback, permission, precisePermission, phoneFallbackBlocked, roverAvailable, activeSession) {
         do {
             val elapsed = SystemClock.elapsedRealtime()
             val roverNow = latestRover
@@ -205,6 +224,7 @@ internal fun NtripSwitchingRoute(
             !phoneLocationOn -> "Turn on Location in Android settings."
             else -> "Waiting for a fresh phone location."
         },
+        offerPrecisePhoneRetry = waitingForCoarse && preciseRetryReady,
         message = liveMessage ?: notice ?: if (scope == SwitchingScope.CURRENT && singleCaster == null)
             "No current caster. Choose All casters or a saved mountpoint." else null)
 
@@ -258,6 +278,11 @@ internal fun NtripSwitchingRoute(
             is SwitchingAction.Fallback -> {
                 fallback = action.enabled
                 if (!fallback) { phone.close(); askedForPermission = false }
+            }
+            SwitchingAction.RequestPrecisePhonePosition -> {
+                if (ui.offerPrecisePhoneRetry && latestRover.freshFor(latestSession, SystemClock.elapsedRealtime()) == null) {
+                    requestPrecisePermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                }
             }
             is SwitchingAction.Details -> {
                 details = action.row

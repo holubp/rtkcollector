@@ -34,12 +34,13 @@ to Android while recording. Other apps with location access can receive these
 positions instead of the phone's GPS fix. Turn Mock GPS off or stop recording
 to end this output. It does not require an NTRIP connection.
 
-## Optional Approximate Phone Position
+## Optional Phone Position
 
 Nearby NTRIP stations are ranked locally. If no fresh external rover fix is
 available, you can opt in to using approximate phone position on the NTRIP
-switching screen. The app requests Android's approximate location permission
-only for that fallback. It does not collect position in the background, store
+switching screen. If Android does not deliver a fix, you can explicitly retry
+with precise phone location. The optional foreground permissions are only
+for that fallback. It does not collect position in the background, store
 the phone fix, or send it to a caster, as GGA, in a log, or in a backup.
 The caster receives only the ordinary sourcetable request, not the position
 used to sort the list.

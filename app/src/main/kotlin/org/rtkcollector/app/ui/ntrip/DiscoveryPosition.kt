@@ -7,7 +7,6 @@ import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
 import android.os.Build
-import android.os.Bundle
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationListenerCompat
 import androidx.core.location.LocationManagerCompat
@@ -15,7 +14,12 @@ import androidx.core.location.LocationRequestCompat
 import org.rtkcollector.app.mocklocation.MockGpsPhase
 
 internal data class RoverDiscoveryPosition(val sessionId: String, val coordinates: StationCoordinates, val receivedMs: Long)
-internal data class PhoneDiscoveryPosition(val coordinates: StationCoordinates, val receivedMs: Long, val mocked: Boolean)
+internal data class PhoneDiscoveryPosition(
+    val coordinates: StationCoordinates,
+    val receivedMs: Long,
+    val mocked: Boolean,
+    val approximate: Boolean = true,
+)
 
 internal fun interface PhonePositionSource {
     fun listen(update: (provider: String, sample: PhoneDiscoveryPosition?) -> Unit): AutoCloseable?
@@ -64,7 +68,7 @@ internal class DiscoveryPosition(private val phone: PhonePositionSource) : AutoC
         return roverSample?.let { PositionSample(it.coordinates, elapsedMs - it.receivedMs, false, false) }
             ?: lastPhone.values.asSequence().filter { validAge(elapsedMs, it.receivedMs, PHONE_MAX_AGE_MS) }
                 .maxByOrNull(PhoneDiscoveryPosition::receivedMs)
-                ?.let { PositionSample(it.coordinates, elapsedMs - it.receivedMs, true, true) }
+                ?.let { PositionSample(it.coordinates, elapsedMs - it.receivedMs, approximate = it.approximate, fromPhone = true) }
     }
 
     override fun close() {
@@ -87,6 +91,9 @@ internal class DiscoveryPosition(private val phone: PhonePositionSource) : AutoC
 internal fun canReadCoarsePhonePosition(context: Context): Boolean =
     ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
+internal fun canReadPrecisePhonePosition(context: Context): Boolean =
+    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
 internal fun isPhoneLocationOn(context: Context): Boolean =
     context.getSystemService(LocationManager::class.java)?.let(LocationManagerCompat::isLocationEnabled) ?: false
 
@@ -107,8 +114,6 @@ internal class AndroidPhonePositionSource(private val context: Context) : PhoneP
                 override fun onLocationChanged(location: Location) { update(provider, location.sample()) }
                 override fun onProviderEnabled(provider: String) = Unit
                 override fun onProviderDisabled(provider: String) { update(provider, null) }
-                @Deprecated("Required for older Android versions")
-                override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
             }
             runCatching {
                 // Ask the providers for an active fix; Android still limits delivery to granted accuracy.
@@ -127,6 +132,7 @@ internal class AndroidPhonePositionSource(private val context: Context) : PhoneP
     private fun Location.sample(): PhoneDiscoveryPosition? =
         stationCoordinates(latitude, longitude)?.let {
             PhoneDiscoveryPosition(it, elapsedRealtimeNanos / 1_000_000L,
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) isMock else isFromMockProvider)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) isMock else isFromMockProvider,
+                approximate = !canReadPrecisePhonePosition(context))
         }
 }

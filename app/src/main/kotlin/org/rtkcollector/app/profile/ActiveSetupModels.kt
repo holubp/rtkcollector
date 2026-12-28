@@ -237,7 +237,7 @@ data class ActiveSetupSelections(
 
     internal fun onFreshActivation(set: RecordingSettingsSet): ActiveSetupSelections {
         require(set.id == settingsSetId) { "Selection belongs to another settings set." }
-        if (set.isProtected && set.id == RecordingSettingsSet.TEMPORARY_BASE_CASTING_ID &&
+        if (set.prepareFixedBaseCasting &&
             set.baseCasterUploadEnabled && uploadSelection?.enabled == false) {
             return copy(uploadSelection = uploadSelection.copy(enabled = true))
         }

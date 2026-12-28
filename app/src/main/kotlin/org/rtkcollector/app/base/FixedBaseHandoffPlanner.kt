@@ -7,6 +7,8 @@ import org.rtkcollector.app.profile.ActiveSetupOptionKey
 import org.rtkcollector.app.profile.ActiveSetupSelections
 import org.rtkcollector.app.profile.ProfileReference
 import org.rtkcollector.app.profile.SelectionChoice
+import org.rtkcollector.app.profile.NtripCasterUploadProfile
+import org.rtkcollector.app.profile.UploadSelection
 import org.rtkcollector.app.profile.withAcceptedBaseCoordinate
 import org.rtkcollector.app.profile.reapplied
 import org.rtkcollector.app.profile.isOptionLocked
@@ -44,6 +46,7 @@ data class FixedBaseHandoffPlan(
     val coordinate: AcceptedBaseCoordinate,
     val overwritesCommandId: String?,
     val confirmedAffectedSettingsSetIds: Set<String>,
+    val handoffUpload: NtripCasterUploadProfile? = null,
 )
 
 enum class FixedBaseCommandAction { UPDATE_EXISTING, COPY_COMMAND }
@@ -59,6 +62,7 @@ object FixedBaseHandoffPlanner {
         newSetId: String,
         newCommandId: String,
         commandAction: FixedBaseCommandAction,
+        handoffUpload: NtripCasterUploadProfile? = null,
     ): FixedBaseHandoffPlan {
         coordinate.validate()
         val sourceSet = candidate.settingsSet
@@ -103,6 +107,15 @@ object FixedBaseHandoffPlanner {
         ).forEach { (key, id) ->
             if (!target.isOptionLocked(key)) selections = selections.choose(target, key, SelectionChoice.profile(id))
         }
+        if (handoffUpload != null) {
+            if (target.isOptionLocked(ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD)) {
+                require(target.baseCasterUploadEnabled && target.ntripCasterUploadProfileRef?.id == handoffUpload.id) {
+                    "This fixed-base settings set locks a different upload choice. Select another settings set."
+                }
+            } else {
+                selections = selections.chooseUpload(target, UploadSelection(true, SelectionChoice.profile(handoffUpload.id)))
+            }
+        }
         return FixedBaseHandoffPlan(
             settingsSets, commandProfiles,
             if (deriveSet) settingsSets + target else settingsSets.map { if (it.id == target.id) target else it },
@@ -112,6 +125,7 @@ object FixedBaseHandoffPlanner {
             target, selections, coordinate,
             sourceCommand.id.takeUnless { deriveCommand },
             if (deriveCommand) emptySet() else candidate.affectedSettingsSetIds,
+            handoffUpload,
         )
     }
 

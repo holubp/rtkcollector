@@ -1222,6 +1222,11 @@
       "reason": "RC20 planning or reference material; not implementation or verification evidence."
     },
     {
+      "pattern": "docs/superpowers/plans/2026-12-28-rc20-field-follow-up.md",
+      "category": "documentation",
+      "reason": "Follow-up plan and verification checkpoint; not implementation or verification evidence."
+    },
+    {
       "pattern": "docs/superpowers/specs/2026-12-27-m8t-recording-and-profile-order-design.md",
       "category": "documentation",
       "reason": "RC20 planning or reference material; not implementation or verification evidence."
@@ -2237,6 +2242,12 @@
           ]
         },
         {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/Um980ReliabilityProfiles.kt",
+          "requirement_ids": [
+            "WF-BUILTIN-SETTINGS-001"
+          ]
+        },
+        {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/CorrectionChoice.kt",
           "requirement_ids": [
             "WF-SETTINGS-DEPENDENCY-001",
@@ -2866,6 +2877,26 @@
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/receiver/FirmwareArchive.kt",
           "requirement_ids": [
             "UI-FIRMWARE-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/receiver/FirmwareHomeAdvisory.kt",
+          "requirement_ids": [
+            "UI-FIRMWARE-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/dashboard/HomeDashboard.kt",
+          "requirement_ids": [
+            "UI-FIRMWARE-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/Um980ReliabilityProfiles.kt",
+          "requirement_ids": [
+            "RX-UM980-PROFILES-001",
+            "RX-UM980-FREQUENCY-001",
+            "RX-UM980-RTK-001"
           ]
         },
         {
@@ -3648,7 +3679,8 @@
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/LegacyProfileMigrationPlanner.kt",
           "requirement_ids": [
             "SEC-IMPORT-006",
-            "SEC-NTRIP-TLS-001"
+            "SEC-NTRIP-TLS-001",
+            "SEC-NTRIP-OWNER-001"
           ]
         },
         {

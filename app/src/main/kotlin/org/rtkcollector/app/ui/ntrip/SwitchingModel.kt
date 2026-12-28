@@ -60,6 +60,7 @@ internal data class SwitchingState(
     val casterOptionsOpen: Boolean = false,
     val casterOptionsSaving: Boolean = false,
     val phoneFallbackNotice: String? = null,
+    val offerPrecisePhoneRetry: Boolean = false,
 ) {
     val currentRow get() = ranked.firstOrNull { it.key == current }
 
@@ -86,6 +87,7 @@ internal sealed interface SwitchingAction {
     data object Dismiss : SwitchingAction
     data class Scope(val value: SwitchingScope) : SwitchingAction
     data class Fallback(val enabled: Boolean) : SwitchingAction
+    data object RequestPrecisePhonePosition : SwitchingAction
     data class Details(val row: StationView) : SwitchingAction
     data class Save(val row: StationView) : SwitchingAction
     data class SavedIdentity(val id: String) : SwitchingAction

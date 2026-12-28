@@ -10,20 +10,6 @@ import org.rtkcollector.app.profile.RecordingSettingsSet
 
 class FixedBaseCommandValidatorTest {
     @Test
-    fun `casting cannot publish survey-in or override a matching coordinate with another mode`() {
-        val fixed = "MODE BASE 49.4637593130 15.4512544790 707.8000"
-        val survey = "MODE BASE TIME 120 2.5"
-        assertDoesNotThrow {
-            FixedBaseCommandValidator.validateCastingBaseCommands("um980-n4", listOf(fixed), sampleCoordinate())
-        }
-        listOf(listOf(survey), listOf(fixed, survey), listOf("MODE ROVER SURVEY", fixed)).forEach { commands ->
-            assertThrows(IllegalArgumentException::class.java) {
-                FixedBaseCommandValidator.validateCastingBaseCommands("um980-n4", commands, sampleCoordinate())
-            }
-        }
-    }
-
-    @Test
     fun `fixed base materialization rejects non um980 receiver family`() {
         val error = assertThrows(IllegalArgumentException::class.java) {
             FixedBaseCommandValidator.requireSupportedReceiverFamily("ublox-m8t")

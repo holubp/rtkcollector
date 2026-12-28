@@ -8,6 +8,26 @@ import org.rtkcollector.core.correction.NtripTransportMode
 
 class ActiveRecordingConfigCasterUploadTest {
     @Test
+    fun `deferred casting accepts rover commands but cannot start with base mode or transmit`() {
+        val initial = activeConfig(
+            workflowId = "plain-rover",
+            hasAcceptedBaseCoordinate = false,
+            baseCasterUploadEnabled = false,
+            runtimeScript = "MODE ROVER SURVEY",
+        ).copy(workflowId = "base-calibration", defersUploadToFixedBase = true)
+        initial.validateForStart()
+        assertTrue("BASE_CASTER_UPLOAD_RTCM3" !in initial.expectedSessionArtifactNames)
+        val wrongMode = assertThrows(IllegalArgumentException::class.java) {
+            initial.copy(modeCommands = listOf("MODE BASE 49.46 15.45 707.8")).validateForStart()
+        }
+        assertTrue(wrongMode.message.orEmpty().contains("MODE BASE"))
+        val prematureUpload = assertThrows(IllegalArgumentException::class.java) {
+            initial.copy(casterUpload = initial.casterUpload.copy(enabled = true)).validateForStart()
+        }
+        assertTrue(prematureUpload.message.orEmpty().contains("cannot transmit"))
+    }
+
+    @Test
     fun `active upload retains selected plaintext policy`() {
         val config = activeConfig(
             workflowId = "fixed-base",

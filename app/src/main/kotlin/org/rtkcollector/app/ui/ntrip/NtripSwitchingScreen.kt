@@ -69,14 +69,17 @@ internal fun NtripSwitchingScreen(state: SwitchingState, onAction: (SwitchingAct
             val connected = state.connected && !state.switching && state.handoverPhase == null
             val activeColor = if (connected) colors.good else colors.action
             Row(Modifier.fillMaxWidth().heightIn(min = 58.dp)
-                .background(if (connected) colors.green else colors.hint).padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(11.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (showSourceGlyph) StationGlyph(if (state.switching) "refresh" else "tower", activeColor, Modifier.size(24.dp))
-                Column(Modifier.weight(1f)) {
+                .background(if (connected) colors.green else colors.hint)
+                .padding(horizontal = if (compact) 10.dp else 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 11.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (showSourceGlyph) StationGlyph(if (state.switching) "refresh" else "tower", activeColor,
+                    Modifier.size(if (compact) 19.dp else 24.dp))
+                Column(Modifier.weight(1f).testTag("ntrip-active-label")) {
                     val heading = if (connected) "Connected" else if (state.recording) "Previous source" else "Selected source"
                     Text(listOfNotNull(heading, state.currentRow?.candidate?.casterName).joinToString(" · "),
-                        color = activeColor, fontSize = 12.sp, lineHeight = 16.sp)
-                    Text(state.current?.mountpoint ?: "None", color = activeColor, fontSize = 16.sp,
+                        color = activeColor, fontSize = if (compact) 11.sp else 12.sp, lineHeight = 16.sp)
+                    Text(state.current?.mountpoint ?: "None", color = activeColor, fontSize = if (compact) 15.sp else 16.sp,
                         lineHeight = 20.sp, fontWeight = FontWeight.Bold)
                 }
                 Column(horizontalAlignment = Alignment.End) {

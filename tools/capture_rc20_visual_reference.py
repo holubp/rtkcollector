@@ -31,6 +31,7 @@ def measure(screen):
         screen: bounds(screen),
         header: bounds(screen.querySelector('.top')),
         active: bounds(screen.querySelector('.status')),
+        activeLabel: bounds(screen.querySelector('.status b')),
         rows: [...screen.querySelectorAll('.dense-item')].map(row => ({
           label:row.querySelector('strong').innerText,
           bounds:bounds(row), text:bounds(row.querySelector('.inspect')),

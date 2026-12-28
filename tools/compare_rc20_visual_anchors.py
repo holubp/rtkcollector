@@ -37,6 +37,9 @@ def match(reference, native, width, height):
         for field, value in (("top", expected_anchor["y"] - y), ("height", expected_anchor["h"])):
             if not math.isclose(value, native[anchor][field], abs_tol=2, rel_tol=0):
                 raise ValueError(f"{width}dp {anchor} {field}: {native[anchor][field]} vs {value}")
+    expected_label_left = reference["activeLabel"]["x"] - x
+    if not math.isclose(expected_label_left, native["active"]["labelLeft"], abs_tol=2, rel_tol=0):
+        raise ValueError(f"{width}dp active label inset: {native['active']['labelLeft']} vs {expected_label_left}")
     if [row["label"] for row in expected] != [row["label"] for row in native["rows"]]:
         raise ValueError(f"{width}dp: visible row count or ordering differs")
     for row, observed in zip(expected, native["rows"]):
@@ -78,6 +81,15 @@ def main():
                     raise
             else:
                 raise ValueError("Comparison accepted a deliberately incorrect row height")
+            perturbed = copy.deepcopy(native)
+            perturbed["active"]["labelLeft"] = reference["activeLabel"]["x"] - reference["screen"]["x"] + 8
+            try:
+                match(reference, perturbed, width, height)
+            except ValueError as error:
+                if "label inset:" not in str(error):
+                    raise
+            else:
+                raise ValueError("Comparison accepted a deliberately incorrect active label inset")
             comparisons.append({"width_dp": width, "height_dp": height, "theme": theme,
                                 "visible_rows": len(native["rows"]), "negative_fixture_rejected": True,
                                 "browser_scenarios_captured": list(BROWSER_SCENARIOS),

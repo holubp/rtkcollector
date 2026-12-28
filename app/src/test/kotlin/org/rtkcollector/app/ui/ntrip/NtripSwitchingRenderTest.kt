@@ -291,6 +291,7 @@ class NtripSwitchingRenderTest {
         val back = compose.onNodeWithContentDescription("Back").fetchSemanticsNode().boundsInRoot
         val stripColor = if (mode == "dark") 0xff13342b.toInt() else 0xffe8f5e9.toInt()
         val leftStrip = (0 until 222).filter { bitmap.getPixel(0, it) == stripColor }
+        val activeLabel = compose.onNodeWithTag("ntrip-active-label").fetchSemanticsNode().boundsInRoot
         val rightStrip = (0 until 222).filter { bitmap.getPixel(bitmap.width - 1, it) == stripColor }
         assertTrue("Connected strip must fill the width", leftStrip.isNotEmpty() && leftStrip == rightStrip)
         assertEquals(leftStrip.last() - leftStrip.first() + 1, leftStrip.size)
@@ -309,7 +310,8 @@ class NtripSwitchingRenderTest {
         File("build/reports/rc20-visual/ntrip-$width-$mode.json").writeText(JSONObject()
             .put("contentWidth", width).put("contentHeight", height).put("rows", rows)
             .put("header", JSONObject().put("top", (back.top - content.top).toDouble()).put("height", back.height.toDouble()))
-            .put("active", JSONObject().put("top", leftStrip.first()).put("height", leftStrip.size)).toString())
+            .put("active", JSONObject().put("top", leftStrip.first()).put("height", leftStrip.size)
+                .put("labelLeft", (activeLabel.left - content.left).toDouble())).toString())
         assertEquals(expectedVisible, rows.length())
         for (index in 0 until rows.length()) {
             val row = rows.getJSONObject(index)

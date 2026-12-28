@@ -423,6 +423,17 @@ class ProfileStores(context: Context) {
         return (0 until entries.length()).map { NtripCasterProfile.fromJson(entries.getJSONObject(it)) }
     }
 
+    internal fun readSavedCasterPassword(id: String, upload: Boolean): StoredNtripPassword =
+        withRecoveredConfiguration {
+            val binding = if (upload) {
+                readProfiles("ntripCasterUploadProfiles", ::defaultNtripCasterUploadProfiles, NtripCasterUploadProfile::fromJson)
+                    .singleOrNull { it.id == id }?.secretId
+            } else {
+                readCommittedCasters().singleOrNull { it.id == id }?.secretId
+            }
+            binding?.takeIf(String::isNotBlank)?.let(ownerSecrets::readPassword) ?: StoredNtripPassword.Missing
+        }
+
     private fun readCasterRevisions(): Map<String, Long> =
         JSONObject(preferences.getString("casterDialRevisions", null) ?: "{}").let { values ->
             values.keys().asSequence().associateWith { key -> values.getLong(key).also { require(it >= 0L) } }

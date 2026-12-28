@@ -102,11 +102,18 @@ MUST traverse only committed, reachable profiles and MUST exclude staged or
 orphan secret bindings. Existing explicit consent and sensitive-data warnings
 remain required for that export exception.
 
+Profile editors MUST distinguish replacement text from the saved password.
+An explicit Show saved password action MAY read only the committed profile's
+binding. Display it in a screenshot-protected, transient dialog that closes
+on dismissal, timeout or backgrounding. Never prefill it into editable,
+saved-instance, clipboard or export state through this action.
+
 Verification:
 - Automated: secret binding precedence/collision, reachable-only export and
   profile/session/diagnostic redaction tests.
 - Review: runtime credential lookup uses only the committed owner binding.
 - Manual: credential collision migration and consented password export.
+- Automated: verify on-demand reveal is separate from edit submission.
 
 Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md
 

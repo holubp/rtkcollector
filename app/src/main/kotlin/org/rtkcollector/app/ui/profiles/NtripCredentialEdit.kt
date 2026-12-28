@@ -6,9 +6,10 @@ import org.rtkcollector.app.profile.NtripCasterUploadProfile
 import org.rtkcollector.core.correction.NtripEndpoint
 
 internal fun credentialEditorFields(label: String, hasSaved: Boolean): List<EditableProfileField> = buildList {
-    add(EditableProfileField("password", label, "", secret = true, helperText = if (hasSaved)
-        "Leave blank to keep the saved password. Re-enter it to repair it or change the server, account or transport."
-        else null))
+    add(EditableProfileField("password", if (hasSaved) "Replacement ${label.lowercase()}" else label, "",
+        secret = true, hasSavedCredential = hasSaved, helperText = if (hasSaved)
+            "Leave blank to keep the saved password for the same server, account and transport."
+            else null))
     if (hasSaved) add(EditableProfileField("clearPassword", "Clear saved password", "false", boolean = true))
 }
 

@@ -1027,8 +1027,9 @@ To move accounts to another phone:
    Android folders, check the selected profile and test each connection.
    Delete all plaintext copies from both devices and the transfer service.
 
-Password fields start empty even for saved accounts. Leave the field blank
-to keep a saved password on the same server and account. Enter a replacement
+Password fields start empty even for saved accounts. Use **Show saved password**
+to view it briefly, or leave the replacement field blank to keep it on the
+same server and account. Enter a replacement
 to repair an unreadable entry, or select **Clear saved password**. Changing
 host, port, account or transport requires a replacement or explicit clearing.
 Save changed caster settings before refreshing mountpoints.

@@ -1,5 +1,6 @@
 package org.rtkcollector.app.ui.profiles
 
+import android.content.ContextWrapper
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.Editable
@@ -42,6 +43,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,9 +55,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.rtkcollector.app.secrets.StoredNtripPassword
 import org.rtkcollector.app.ui.common.ProfileSingleLineTextField
 
 private val ActiveProfileBackground = Color(0xFFE8F5E9)
@@ -627,6 +640,7 @@ fun ProfileEditorScreen(
     onBack: () -> Unit,
     onSave: (Map<String, String>) -> Unit,
     actions: List<ProfileEditorAction> = emptyList(),
+    readSavedPassword: (() -> StoredNtripPassword)? = null,
 ) {
     val activeActions = if (data.readOnly) emptyList() else actions
     val destructiveActions = activeActions.filter { it.destructive }
@@ -635,6 +649,7 @@ fun ProfileEditorScreen(
         mutableStateOf(data.fields.associate { it.key to it.value })
     }
     var visibleSecrets by remember { mutableStateOf(emptySet<String>()) }
+    var revealingSavedPassword by remember(data) { mutableStateOf(false) }
     var expandedOptions by remember { mutableStateOf(emptySet<String>()) }
     var showUnsavedPrompt by remember { mutableStateOf(false) }
     var pendingDestructiveAction by remember { mutableStateOf<ProfileEditorAction?>(null) }
@@ -669,6 +684,9 @@ fun ProfileEditorScreen(
         action.onClickWithValues?.invoke(profileEditorSubmissionValues(data.fields, values)) ?: action.onClick()
     }
     BackHandler(onBack = leaveEditor)
+    if (revealingSavedPassword && readSavedPassword != null) {
+        SavedPasswordDialog(readSavedPassword) { revealingSavedPassword = false }
+    }
     if (showUnsavedPrompt) {
         AlertDialog(
             onDismissRequest = { showUnsavedPrompt = false },
@@ -926,6 +944,15 @@ fun ProfileEditorScreen(
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(field.label, style = MaterialTheme.typography.labelLarge)
+                        if (field.hasSavedCredential) {
+                            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                Text("Password saved", style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.weight(1f))
+                                if (readSavedPassword != null) {
+                                    TextButton(onClick = { revealingSavedPassword = true }) { Text("Show saved password") }
+                                }
+                            }
+                        }
                         if (field.multiline) {
                             ScriptTextField(
                                 value = field.value,
@@ -939,6 +966,7 @@ fun ProfileEditorScreen(
                             ProfileSingleLineTextField(
                                 value = field.value,
                                 onValueChange = { value ->
+                                    if (field.secret && value.isEmpty()) visibleSecrets = visibleSecrets - field.key
                                     values = updatedNtripSecurityEditorValues(values, field.key, value)
                                 },
                                 modifier = Modifier.fillMaxWidth(),
@@ -947,7 +975,7 @@ fun ProfileEditorScreen(
                                 secretHidden = field.secret && field.key !in visibleSecrets,
                                 secret = field.secret,
                             )
-                            if (field.secret) {
+                            if (field.secret && field.value.isNotEmpty()) {
                                 TextButton(
                                     onClick = {
                                         visibleSecrets = if (field.key in visibleSecrets) {
@@ -957,7 +985,7 @@ fun ProfileEditorScreen(
                                         }
                                     },
                                 ) {
-                                    Text(if (field.key in visibleSecrets) "Hide" else "Show")
+                                    Text(if (field.key in visibleSecrets) "Hide typed password" else "Show typed password")
                                 }
                             }
                         }
@@ -967,6 +995,56 @@ fun ProfileEditorScreen(
             }
         }
     }
+}
+
+@Composable
+private fun SavedPasswordDialog(read: () -> StoredNtripPassword, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val lifecycle = remember(context) {
+        generateSequence(context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<LifecycleOwner>().firstOrNull()?.lifecycle
+    }
+    val dismiss by rememberUpdatedState(onDismiss)
+    var result by remember { mutableStateOf<StoredNtripPassword?>(null) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                result = null
+                dismiss()
+            }
+        }
+        lifecycle?.addObserver(observer)
+        onDispose { lifecycle?.removeObserver(observer) }
+    }
+    LaunchedEffect(lifecycle) {
+        if (lifecycle == null || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            dismiss()
+            return@LaunchedEffect
+        }
+        val password = withContext(Dispatchers.IO) { runCatching(read).getOrDefault(StoredNtripPassword.Unreadable) }
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            dismiss()
+            return@LaunchedEffect
+        }
+        result = password
+        delay(30_000L)
+        result = null
+        dismiss()
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        title = { Text("Saved password") },
+        text = {
+            Text(when (val password = result) {
+                null -> "Reading saved password..."
+                StoredNtripPassword.Missing -> "No saved password for this profile."
+                StoredNtripPassword.Unreadable -> "The saved password cannot be read. Enter a replacement to repair it."
+                is StoredNtripPassword.Available -> password.value
+            }, modifier = Modifier.fillMaxWidth())
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Hide") } },
+    )
 }
 
 @Composable

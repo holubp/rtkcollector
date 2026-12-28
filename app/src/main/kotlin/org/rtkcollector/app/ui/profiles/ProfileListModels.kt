@@ -98,6 +98,7 @@ data class EditableProfileField(
     val danger: Boolean = false,
     val plaintextGgaUploadEnabled: Boolean = false,
     val hidden: Boolean = false,
+    val hasSavedCredential: Boolean = false,
 ) {
     val hasError: Boolean get() = !errorText.isNullOrBlank()
     val hasHelper: Boolean get() = !helperText.isNullOrBlank()

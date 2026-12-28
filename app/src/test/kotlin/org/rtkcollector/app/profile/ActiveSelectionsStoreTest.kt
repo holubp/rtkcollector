@@ -14,6 +14,30 @@ import org.robolectric.RuntimeEnvironment
 @RunWith(RobolectricTestRunner::class)
 class ActiveSelectionsStoreTest {
     @Test
+    fun revealLooksUpOnlyTheSelectedCommittedCasterBinding() {
+        val profiles = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
+        val secrets = context.getSharedPreferences("ntrip-secrets", Context.MODE_PRIVATE)
+        assertTrue(profiles.edit().clear().commit())
+        assertTrue(secrets.edit().clear().commit())
+        val store = ProfileStores(context)
+        val caster = NtripCasterProfile("view-caster", "Caster", host = "example.invalid", secretId = "committed-view")
+        val uploader = NtripCasterUploadProfile("view-caster", "Source", host = "example.invalid", mountpoint = "BASE",
+            secretId = "upload-view")
+        store.saveNtripCasterProfiles(listOf(caster))
+        store.saveNtripCasterUploadProfiles(listOf(uploader))
+        assertTrue(secrets.edit().putString("committed-view.iv", "test-partial-entry").commit())
+        val missing = org.rtkcollector.app.secrets.StoredNtripPassword.Missing
+        val unreadable = org.rtkcollector.app.secrets.StoredNtripPassword.Unreadable
+        assertEquals(unreadable, store.readSavedCasterPassword(caster.id, upload = false))
+        assertEquals(missing, store.readSavedCasterPassword(caster.id, upload = true))
+        assertEquals(missing, store.readSavedCasterPassword("committed-view", upload = false))
+        assertTrue(secrets.edit().putString("upload-view.iv", "test-partial-entry").commit())
+        store.saveNtripCasterProfiles(listOf(caster.copy(secretId = "replacement-view")))
+        assertEquals(missing, store.readSavedCasterPassword(caster.id, upload = false))
+        assertEquals(unreadable, store.readSavedCasterPassword(caster.id, upload = true))
+    }
+
+    @Test
     fun upgradedM8tBackupIncludesMissingFactoryDependenciesWithoutWritingPreferences() {
         val prefs = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
         assertTrue(prefs.edit().clear().commit())

@@ -155,6 +155,9 @@ session or runtime archive is part of the checkout or CI fixtures.
 An upgraded install also exposed a missing built-in solution-policy dependency
 in settings export. The fix supplements missing canonical policy/solver IDs
 on read without changing saved profiles or weakening portable-backup checks.
+The caster editors now distinguish saved and replacement passwords. Explicit
+reveal reads only the committed profile and uses a time-limited protected
+dialog; hosted verification and the device retest are pending.
 
 **In progress.** [Switching design](specs/2026-12-27-ntrip-switching-design.md)
 and [accepted visual reference, revised A](specs/references/rc20-ntrip-switching.html).

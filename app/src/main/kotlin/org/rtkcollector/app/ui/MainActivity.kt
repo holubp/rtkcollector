@@ -3466,6 +3466,10 @@ fun RtkCollectorApp(
                         )
                         ProfileEditorScreen(
                             data = data,
+                            readSavedPassword = if (target.kind == ProfileKind.NTRIP_CASTER ||
+                                target.kind == ProfileKind.NTRIP_CASTER_UPLOAD) {
+                                { profileStore.readSavedCasterPassword(target.id, target.kind == ProfileKind.NTRIP_CASTER_UPLOAD) }
+                            } else null,
                             actions = buildList {
                                 if (target.kind == ProfileKind.SETTINGS_SET && !data.readOnly &&
                                     profileStore.migrationRecovery()[target.id]?.issues?.any {

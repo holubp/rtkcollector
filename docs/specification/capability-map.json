@@ -3794,9 +3794,28 @@
           ]
         },
         {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/ProfileStores.kt",
+          "requirement_ids": [
+            "SEC-SECRETS-002"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/MainActivity.kt",
+          "requirement_ids": [
+            "SEC-SECRETS-002"
+          ]
+        },
+        {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/profiles/ProfileListModels.kt",
           "requirement_ids": [
-            "SEC-NTRIP-TLS-001"
+            "SEC-NTRIP-TLS-001",
+            "SEC-SECRETS-002"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/profiles/ProfileScreens.kt",
+          "requirement_ids": [
+            "SEC-SECRETS-002"
           ]
         },
         {

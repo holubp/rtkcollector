@@ -1076,6 +1076,58 @@ class RecordingAlarmServiceTest {
     }
 
     @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class, StartupDocumentsShadow::class])
+    fun `replacement USB records while reinitialization audit waits and Stop closes only raw`() {
+        val io = StartupIo("replacement-audit").apply { blockReconnectedTxOpen = true }
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val tree = Uri.parse("content://recording-test/tree/root")
+        service.contentResolver.takePersistableUriPermission(tree,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+        val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            config = base.config.copy(storage = base.config.storage.copy(kind = "SAF_TREE", treeUri = tree.toString()),
+                profileBaud = 230400, serialBaud = 230400, initCommands = listOf("UNLOG COM1"),
+                baudSwitchCommands = emptyList(), modeCommands = emptyList(), shutdownCommands = emptyList()))
+        val payload = byteArrayOf(21, 22, 23, 24)
+        fun await(label: String, condition: () -> Boolean) {
+            val expires = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (!condition() && System.nanoTime() < expires) {
+                shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+                Thread.sleep(10)
+            }
+            assertTrue(label, condition())
+        }
+        try {
+            startWithUsb(service, snapshot)
+            assertTrue((field("startupOwner").get(service) as RecordingStartupOwner).awaitStopped(10_000))
+            val device = (service.getSystemService(Context.USB_SERVICE) as UsbManager).deviceList.values.single()
+            io.disconnected = true
+            service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
+            await("disconnect never entered recovery") { io.openFailures.get() > 0 }
+            io.disconnected = false
+            await("replacement never entered TX audit") { io.entered.count == 0L }
+            io.incoming.add(payload)
+            await("replacement RX not retained while audit was blocked") {
+                io.streams["receiver-rx.raw"]?.toByteArray()?.contentEquals(payload) == true
+            }
+            assertTrue((field("usbRecoveryNeeded").get(service) as java.util.concurrent.atomic.AtomicBoolean).get())
+            service.onStartCommand(confirmedStopForTest(service), 0, 3)
+            await("raw did not close independently of replacement TX") { "receiver-rx.raw" in io.closedDocuments }
+            assertTrue((field("stopping").get(service) as java.util.concurrent.atomic.AtomicBoolean).get())
+            assertFalse("tx-to-receiver.raw" in io.closedDocuments)
+            io.release.countDown()
+            awaitStop(service)
+            assertArrayEquals(payload, io.streams.getValue("receiver-rx.raw").toByteArray())
+            assertEquals("UNLOG COM1\r\n", io.serialTx.toString("US-ASCII"))
+        } finally {
+            io.disconnected = false; io.release.countDown(); controller.destroy(); awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId); startupIo = null
+        }
+    }
+
+    @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
     fun `Stop preserves persistent command writer until its actual USB write returns`() {
         val io = StartupIo("CONFIG"); startupIo = io
@@ -1357,6 +1409,7 @@ class RecordingAlarmServiceTest {
         @Volatile var failRawClose = false
         @Volatile var failOpenArtifact: String? = null
         @Volatile var blockOpenArtifact: String? = null
+        @Volatile var blockReconnectedTxOpen = false
         @Volatile var failWriteArtifact: String? = null
         @Volatile var blockCloseArtifact: String? = null
         @Volatile var canceled = false
@@ -1461,6 +1514,7 @@ class RecordingAlarmServiceTest {
                     io.openedDocuments.add(name)
                     if (name == "receiver-rx.raw" && io.phase == "storage-open") io.block()
                     if (name == io.blockOpenArtifact) io.block()
+                    if (io.blockReconnectedTxOpen && name.startsWith("tx-to-receiver-generation-")) io.block()
                     if (name == io.failOpenArtifact) throw java.nio.channels.ClosedChannelException()
                     object : java.io.ByteArrayOutputStream() {
                         @Synchronized override fun write(bytes: ByteArray, offset: Int, length: Int) {

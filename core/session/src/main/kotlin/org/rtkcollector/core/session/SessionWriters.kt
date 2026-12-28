@@ -59,8 +59,13 @@ class SessionWriters private constructor(
 
     fun appendCorrectionInput(bytes: ByteArray) {
         correctionInput.write(bytes)
-        correctionInputRtcm3.writeBestEffort(bytes)
+        if (!solutionOwnership.owns(SessionArtifactFile.CORRECTION_INPUT_RTCM3)) {
+            correctionInputRtcm3.writeBestEffort(bytes)
+        }
     }
+
+    fun appendCorrectionMirror(bytes: ByteArray) =
+        checkNotNull(correctionInputRtcm3) { "Correction mirror is disabled." }.write(bytes)
 
     fun appendCorrectionBoundary(record: String) {
         val index = checkNotNull(correctionIndex) { "Correction index storage is not enabled." }
@@ -88,6 +93,7 @@ class SessionWriters private constructor(
         SessionArtifactFile.RTKLIB_STATUS_JSONL to rtklibStatus,
         SessionArtifactFile.QUALITY_LIVE_JSONL to qualityLive,
         SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3 to baseCasterUploadRtcm3,
+        SessionArtifactFile.CORRECTION_INPUT_RTCM3 to (correctionInputRtcm3 ?: UnselectedSolutionStream),
         SessionArtifactFile.RTCM_EXTRACTED_RTCM3 to extractedRtcm,
     ))
 
@@ -146,7 +152,7 @@ class SessionWriters private constructor(
         receiverRx.flush()
         txToReceiver.flush()
         correctionInput.flush()
-        correctionInputRtcm3.flushBestEffort()
+        if (!solutionOwnership.owns(SessionArtifactFile.CORRECTION_INPUT_RTCM3)) correctionInputRtcm3.flushBestEffort()
         correctionIndex?.flush()
         if (!solutionOwnership.owns(SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3)) baseCasterUploadRtcm3.flush()
         events.flush()
@@ -335,6 +341,7 @@ val independentlyOwnedSolutionFiles: Set<SessionArtifactFile> = setOf(
 
 val independentlyOwnedBinaryFiles: Set<SessionArtifactFile> = setOf(
     SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3, SessionArtifactFile.RTCM_EXTRACTED_RTCM3,
+    SessionArtifactFile.CORRECTION_INPUT_RTCM3,
 )
 
 fun receiverTxGenerationFile(generation: Long): String {

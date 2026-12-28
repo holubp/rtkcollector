@@ -36,6 +36,7 @@ internal interface RecordingSessionWriters : Closeable {
     fun appendTxToReceiver(bytes: ByteArray)
     fun appendReconnectedTx(generation: Long, bytes: ByteArray)
     fun appendCorrectionInput(bytes: ByteArray)
+    fun appendCorrectionMirror(bytes: ByteArray)
     fun appendCorrectionBoundary(record: String): Unit = error("Correction index storage is not enabled.")
     fun appendBaseCasterUploadRtcm(bytes: ByteArray)
     fun appendEventJson(json: String)
@@ -108,7 +109,12 @@ internal class PathRecordingSessionWriters private constructor(
 
     override fun appendCorrectionInput(bytes: ByteArray) {
         delegate.appendCorrectionInput(bytes)
-        count(bytes.size * 2L)
+        count(bytes.size.toLong())
+    }
+
+    override fun appendCorrectionMirror(bytes: ByteArray) {
+        delegate.appendCorrectionMirror(bytes)
+        count(bytes.size.toLong())
     }
 
     override fun appendCorrectionBoundary(record: String) {
@@ -254,6 +260,7 @@ internal class SafRecordingSessionWriters(
     )
     private val binarySidecars = mapOf(
         SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3 to baseCasterUploadRtcm3,
+        SessionArtifactFile.CORRECTION_INPUT_RTCM3 to (correctionInputRtcm3 ?: UnselectedSolutionStream),
         SessionArtifactFile.RTCM_EXTRACTED_RTCM3 to extractedRtcm,
     )
     private val solutionOwnership = SessionSolutionOwnership(solutionStreams + binarySidecars)
@@ -304,9 +311,16 @@ internal class SafRecordingSessionWriters(
 
     override fun appendCorrectionInput(bytes: ByteArray) {
         correctionInput.write(bytes)
-        correctionInputRtcm3.writeBestEffort(bytes)
         count(bytes.size)
-        if (correctionInputRtcm3 != null) count(bytes.size)
+        if (correctionInputRtcm3 != null && !solutionOwnership.owns(SessionArtifactFile.CORRECTION_INPUT_RTCM3)) {
+            correctionInputRtcm3.writeBestEffort(bytes)
+            count(bytes.size)
+        }
+    }
+
+    override fun appendCorrectionMirror(bytes: ByteArray) {
+        checkNotNull(correctionInputRtcm3) { "Correction mirror is disabled." }.write(bytes)
+        count(bytes.size)
     }
 
     override fun appendCorrectionBoundary(record: String) {
@@ -379,11 +393,13 @@ internal class SafRecordingSessionWriters(
         receiverRx.flush()
         txToReceiver.flush()
         correctionInput.flush()
-        correctionInputRtcm3.flushBestEffort()
+        if (!solutionOwnership.owns(SessionArtifactFile.CORRECTION_INPUT_RTCM3)) correctionInputRtcm3.flushBestEffort()
         correctionIndex?.flush()
         events.flush()
         (solutionStreams + binarySidecars).forEach { (artifact, stream) ->
-            if (!solutionOwnership.owns(artifact)) synchronized(stream) { stream.flush() }
+            if (artifact != SessionArtifactFile.CORRECTION_INPUT_RTCM3 && !solutionOwnership.owns(artifact)) {
+                synchronized(stream) { stream.flush() }
+            }
         }
     }
 
@@ -422,13 +438,6 @@ internal class SafRecordingSessionWriters(
             issues = issues,
         )
         closeOptionalStream(
-            stream = correctionInputRtcm3,
-            artifact = SessionArtifactFile.CORRECTION_INPUT_RTCM3,
-            category = SessionWriterIssueCategory.BINARY_SIDECAR,
-            severity = SessionWriterIssueSeverity.DEGRADED,
-            issues = issues,
-        )
-        closeOptionalStream(
             stream = correctionIndex,
             artifact = SessionArtifactFile.CORRECTION_SEGMENTS_JSONL,
             category = SessionWriterIssueCategory.STRUCTURED_SIDECAR,
@@ -436,7 +445,8 @@ internal class SafRecordingSessionWriters(
             issues = issues,
         )
         (solutionStreams + binarySidecars).forEach { (artifact, stream) ->
-            if (!solutionOwnership.owns(artifact)) closeStream(
+            if (!solutionOwnership.owns(artifact) && (artifact != SessionArtifactFile.CORRECTION_INPUT_RTCM3 ||
+                    correctionInputRtcm3 != null)) closeStream(
                 stream, artifact, if (artifact in independentlyOwnedBinaryFiles) SessionWriterIssueCategory.BINARY_SIDECAR
                     else SessionWriterIssueCategory.LINE_SIDECAR, SessionWriterIssueSeverity.DEGRADED, issues,
             )

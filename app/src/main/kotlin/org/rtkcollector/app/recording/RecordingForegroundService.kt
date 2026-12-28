@@ -551,7 +551,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         override fun onReceive(context: Context, intent: Intent) {
             val device = intent.platformUsbDevice() ?: return
             usbConsent.detached(device.deviceId)
-            if (running.get() && usbIdentity.matches(device.deviceId)) {
+            if (running.get() && (usbIdentity.matches(device.deviceId) || reconnectTransport?.deviceId == device.deviceId)) {
                 usbReadFence.detached {
                     provisionalUsbRx = null
                     invalidateReceiverRead()
@@ -1462,15 +1462,23 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     catch (failure: Throwable) { throw RawRecordingStorageException("Unable to write base-position.json.", failure,
                         artifact = "base-position.json", operation = "write") }
                 }
+            lateinit var solutions: LiveSolutionWriters
+            val mirrorLagReported = java.util.concurrent.atomic.AtomicBoolean()
             val recorder = SessionRawRecorder(
                 writers = sessionWriters,
                 savesObservations = savesObservations,
                 recordCorrectionInput = savesObservations && intent.getBooleanExtra(EXTRA_RECORD_NTRIP_CORRECTION_INPUT, true),
                 initialFlushElapsedRealtimeMillis = SystemClock.elapsedRealtime(),
+                offerCorrectionMirror = { bytes ->
+                    if (!solutions.offerBytes(SessionArtifactFile.CORRECTION_INPUT_RTCM3, bytes) &&
+                        mirrorLagReported.compareAndSet(false, true)) {
+                        essentialLog.record("correction-mirror-backpressure",
+                            "Optional RTCM mirror fell behind; use the authoritative correction-input.raw.")
+                    }
+                },
             )
             if (snapshot.config.ntrip.enabled) recorder.enableCorrectionIngress(essentialLog)
             activeRecorder = recorder
-            lateinit var solutions: LiveSolutionWriters
             if (!startupOwner.retainForCleanup(lease) {
                 val selected = sessionSolutionFiles(intent, savesObservations)
                 val outputLease = ownership.retain()
@@ -1491,6 +1499,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         appendBytes = { file, bytes ->
                             when (file) {
                                 SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3 -> sessionWriters.appendBaseCasterUploadRtcm(bytes)
+                                SessionArtifactFile.CORRECTION_INPUT_RTCM3 -> sessionWriters.appendCorrectionMirror(bytes)
                                 SessionArtifactFile.RTCM_EXTRACTED_RTCM3 -> sessionWriters.appendExtractedRtcm(bytes)
                                 else -> error("Not an independently owned RTCM artifact.")
                             }
@@ -2056,7 +2065,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         }
                         captureRuntime.open()
                         check(usbReadFence.publish(reconnectRevision, current) {
-                            provisionalUsbRx = captureRuntime
+                            if (plan.steps.any { it !is Um980BaudStep.OpenHostAtProfileBaud }) {
+                                provisionalUsbRx = captureRuntime
+                            }
                         }) { "Recording stopped during USB reconnect." }
                         executeBaudTransition(plan, captureRuntime, usbTransport, current,
                             drainTransition = {
@@ -3754,6 +3765,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                             shutdownStopped = shutdownTx?.await(CAPTURE_SHUTDOWN_RETRY_MILLIS) != false
                             if (shutdownStopped) recordSessionEvent("shutdown-commands-finished", "Receiver shutdown TX returned.")
                         }
+                        if (!captureWorkerStopped) {
+                            captureWorkerStopped = tryStopCapture(CAPTURE_SHUTDOWN_RETRY_MILLIS)
+                        }
+                        if (!usbRecoveryWorkerStopped) {
+                            usbRecoveryWorkerStopped = tryStopUsbReconnect(CAPTURE_SHUTDOWN_RETRY_MILLIS)
+                        }
                         if (!reconnectCoordinatorStopped) {
                             reconnectCoordinatorStopped = tryStopNtripReconnect(
                                 NTRIP_RECONNECT_SHUTDOWN_RETRY_MILLIS,
@@ -3764,12 +3781,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                 activeNtripController,
                                 NTRIP_SHUTDOWN_RETRY_MILLIS,
                             )
-                        }
-                        if (!captureWorkerStopped) {
-                            captureWorkerStopped = tryStopCapture(CAPTURE_SHUTDOWN_RETRY_MILLIS)
-                        }
-                        if (!usbRecoveryWorkerStopped) {
-                            usbRecoveryWorkerStopped = tryStopUsbReconnect(CAPTURE_SHUTDOWN_RETRY_MILLIS)
                         }
                         if (!persistentStopped) {
                             persistentStopped = tryStopPersistentWrite(
@@ -4407,6 +4418,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         if (savesObservations) {
             add(SessionArtifactFile.RTCM_EXTRACTED_RTCM3)
             add(SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3)
+            add(SessionArtifactFile.CORRECTION_INPUT_RTCM3)
         }
         if (intent.getBooleanExtra(EXTRA_EXPORT_NMEA, true)) add(SessionArtifactFile.RECEIVER_SOLUTION_NMEA)
         if (intent.getBooleanExtra(EXTRA_EXPORT_JSON_SOLUTION, true)) {
@@ -5731,6 +5743,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         private val recordCorrectionInput: Boolean,
         initialFlushElapsedRealtimeMillis: Long,
         private val rawFlushPolicy: RawRecordingFlushPolicy = RawRecordingFlushPolicy(),
+        private val offerCorrectionMirror: (ByteArray) -> Unit = {},
     ) : RawRecorder {
         private val correctionSourceRefs = mutableMapOf<Pair<org.rtkcollector.app.profile.CasterRevision, String>, String>()
 
@@ -5780,6 +5793,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             if (recordCorrectionInput) {
                 writers.appendCorrectionInput(bytes)
                 correctionInputBytes += bytes.size
+                offerCorrectionMirror(bytes)
             }
         }
 
@@ -5788,6 +5802,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             correctionIngress = IndexedCorrectionIngress(admission, recordCorrectionInput, { bytes ->
                 writers.appendCorrectionInput(bytes)
                 correctionInputBytes += bytes.size
+                offerCorrectionMirror(bytes)
             }, writers::appendCorrectionBoundary, observeCorrection = { correctionBytesReceived += it },
                 observeOmittedTransition = { transition ->
                     diagnostics?.record("correction-dial", "Correction inputs not retained.", critical = true,

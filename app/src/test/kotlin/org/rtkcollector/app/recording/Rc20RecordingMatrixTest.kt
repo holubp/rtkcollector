@@ -116,9 +116,14 @@ class Rc20RecordingMatrixTest {
         verifyM8tPreset(M8tDefaults.RAW_RTKLIB_ID, raw = true, solver = true, mock = false,
             format = RtklibFileFormat.BOTH, saf = true, blockExtractedRtcmOpen = true)
 
+    @Test fun pendingSafCorrectionMirrorDoesNotHoldAuthoritativeInputOrSolver() =
+        verifyM8tPreset(M8tDefaults.RAW_RTKLIB_ID, raw = true, solver = true, mock = false,
+            format = RtklibFileFormat.BOTH, saf = true, blockCorrectionMirrorOpen = true)
+
     private fun verifyM8tPreset(id: String, raw: Boolean, solver: Boolean, mock: Boolean, format: RtklibFileFormat,
         saf: Boolean = false, allowMock: Boolean = true, failPos: Boolean = false, switchWhileMockBlocked: Boolean = false,
-        blockPosClose: Boolean = false, blockExtractedRtcmOpen: Boolean = false) {
+        blockPosClose: Boolean = false, blockExtractedRtcmOpen: Boolean = false,
+        blockCorrectionMirrorOpen: Boolean = false) {
         val correction = msm(System.currentTimeMillis())
         val excludedCorrection = msm(System.currentTimeMillis() - 45_000L)
         val nextCorrection = AtomicReference<ByteArray>()
@@ -146,7 +151,13 @@ class Rc20RecordingMatrixTest {
             ReflectionHelpers.setStaticField(ProcessMockGps::class.java, "owner", null)
             val io = RecordingAlarmServiceTest.StartupIo("rc20-m8t").also { RecordingAlarmServiceTest.startupIo = it }
             val extractedFile = "rtcm-extracted.rtcm3"
-            if (blockExtractedRtcmOpen) io.blockOpenArtifact = extractedFile
+            val mirrorFile = "correction-input.rtcm3"
+            val blockedOpen = when {
+                blockExtractedRtcmOpen -> extractedFile
+                blockCorrectionMirrorOpen -> mirrorFile
+                else -> null
+            }
+            if (blockedOpen != null) io.blockOpenArtifact = blockedOpen
             val helpers = RecordingAlarmServiceTest()
             val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
             val service = controller.get()
@@ -199,7 +210,7 @@ class Rc20RecordingMatrixTest {
                 allowCorrections.countDown()
                 await { state().lifecycle == RecordingLifecycleState.RECORDING && (!solver || sink.correctionSeen.get()) }
                 val receiverRtcm = if (blockExtractedRtcmOpen) msm(System.currentTimeMillis()) else byteArrayOf()
-                if (blockExtractedRtcmOpen) assertTrue(io.entered.await(5, TimeUnit.SECONDS))
+                if (blockedOpen != null) assertTrue(io.entered.await(5, TimeUnit.SECONDS))
                 val receiver = receiverRtcm + MockRoverEpochsTest.rawx(2300, 1.0)
                 receiver.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
                 await {
@@ -283,12 +294,12 @@ class Rc20RecordingMatrixTest {
                 val metadata = JSONObject(String(checkNotNull(artifact("session.json")), Charsets.UTF_8))
                 assertEquals(when {
                     failPos -> "CLOSE_FAILED"
-                    blockPosClose || blockExtractedRtcmOpen -> "EVIDENCE_INCOMPLETE"
+                    blockPosClose || blockedOpen != null -> "EVIDENCE_INCOMPLETE"
                     else -> "FINALIZED"
                 }, metadata.getString("stopOutcome"))
-                if (blockPosClose || blockExtractedRtcmOpen) {
+                if (blockPosClose || blockedOpen != null) {
                     val location = checkNotNull(io.sessionUri)
-                    val blockedFile = if (blockPosClose) "rtklib-solution.pos" else extractedFile
+                    val blockedFile = if (blockPosClose) "rtklib-solution.pos" else checkNotNull(blockedOpen)
                     assertFalse(ActiveRecordingSessionRegistry.isActive(location))
                     assertTrue("receiver-rx.raw" in io.closedDocuments)
                     assertTrue("tx-to-receiver.raw" in io.closedDocuments)
@@ -307,6 +318,7 @@ class Rc20RecordingMatrixTest {
                     val reopened = JSONObject(String(checkNotNull(artifact("session.json")), Charsets.UTF_8))
                     assertEquals("EVIDENCE_INCOMPLETE", reopened.getString("stopOutcome"))
                     if (blockExtractedRtcmOpen) assertArrayEquals(receiverRtcm, artifact(extractedFile))
+                    if (blockCorrectionMirrorOpen) assertArrayEquals(correction, artifact(mirrorFile))
                 }
                 if (retainedPos != null) assertArrayEquals(retainedPos, artifact("rtklib-solution.pos"))
                 for ((name, expected) in mapOf(

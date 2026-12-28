@@ -30,6 +30,7 @@ class AndroidUsbSerialTransport(
         get() = ready
 
     internal val hasPendingConnection: Boolean get() = connection != null
+    internal val deviceId: Int get() = device.deviceId
 
     override fun open() = io.exclusive {
         if (isOpen) return@exclusive

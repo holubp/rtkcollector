@@ -20,6 +20,32 @@ class CorrectionHandoverDialTest {
     private val streaming = CorrectionStatus(NtripConnectionState.STREAMING)
 
     @Test
+    fun casterRotationDuringFinalJournalWriteCancelsUnpublishedProof() {
+        val index = StringBuilder()
+        var currentOwner = 1L
+        val ingress = IndexedCorrectionIngress(RoverAdmission(), true, {}, { record ->
+            index.append(record)
+            if (record.contains("\"outcome\":\"admit\"")) currentOwner++
+        })
+        val dial = CorrectionHandoverDial(
+            "opaque-a", ingress, { 10L }, { now }, { null }, { currentOwner == 1L }, { true }, { true }, 15_000L,
+            commit = { _, _ -> error("Rotated caster must not publish the source") }, retire = {},
+            deliver = { _, _ -> error("Rotated caster must not route RTCM") }, onState = { _, _ -> },
+            withDialAuthority = { release -> currentOwner == 1L && release() },
+        )
+        val generation = dial.beginDial()
+        try {
+            dial.onPayload(generation, msm(epoch))
+            fail("Expected the pinned owner to reject the proof")
+        } catch (_: IllegalStateException) {
+            assertNull(ingress.acceptedGeneration())
+        } finally {
+            dial.endDial(generation)
+        }
+        assertEquals(SegmentDecision.Cancel, readCorrectionSpans(index.toString().byteInputStream()).single().decision)
+    }
+
+    @Test
     fun restorationAuthFailureCannotBecomeOrdinaryRetryAfterSocketCloses() {
         val restoration = LiveCorrectionAttempt { _, _ -> error("No proof on this socket.") }
         restoration.observe(NtripRuntimeSnapshot(NtripRuntimeState.AUTH_ERROR, true, false))

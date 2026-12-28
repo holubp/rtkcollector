@@ -22,6 +22,7 @@ data class NtripRuntimeConfig(
     val authorizeDial: () -> Boolean = { true },
     val sourceRef: String? = null,
     val expectedStationId: Int? = null,
+    val withDialAuthority: ((() -> Boolean) -> Boolean)? = null,
 )
 
 data class NtripRuntimeSnapshot(

@@ -2140,6 +2140,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         }
                     },
                     expectedStationId = runtimeConfig.expectedStationId,
+                    withDialAuthority = runtimeConfig.withDialAuthority,
                 )
                 DefaultNtripRuntimeClient(
                     NtripClient(
@@ -2902,7 +2903,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val authorization = { stores.ifCurrentCaster(owner.key) { true } == true }
         require(authorization()) { "The correction caster changed. Select the source again." }
         val expected = stationId?.trim()?.toIntOrNull()?.takeIf { it in 0..4095 }
-        return NtripRuntimeConfig(bound, ggaLines, authorization, recorder.sourceReference(owner.key, bound.mountpoint), expected)
+        return NtripRuntimeConfig(bound, ggaLines, authorization, recorder.sourceReference(owner.key, bound.mountpoint),
+            expected, withDialAuthority = { release -> stores.ifCurrentCaster(owner.key, release) == true })
     }
 
     private fun casterUploadRuntimeConfig(intent: Intent): NtripCasterUploadRuntimeConfig? {

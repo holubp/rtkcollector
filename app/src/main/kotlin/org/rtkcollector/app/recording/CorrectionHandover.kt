@@ -74,6 +74,7 @@ internal class CorrectionHandoverDial(
     private val deliver: (Long, ByteArray) -> Unit,
     private val onState: (Long, CorrectionStatus) -> Unit,
     private val expectedStationId: Int? = null,
+    private val withDialAuthority: ((() -> Boolean) -> Boolean)? = null,
 ) : CorrectionDialLifecycle {
     private class Dial(val generation: Long, val probe: CorrectionProbe?, var accepted: Boolean = false)
 
@@ -136,10 +137,18 @@ internal class CorrectionHandoverDial(
             proof?.admittedFrames?.map { FrameRange(it.start, it.endExclusive) }.orEmpty(),
             proof?.resumeAt ?: ingress.correctionOffset(),
         ), publish = false)
-        check(sessionCurrent() && mayDial() &&
-            (proof == null || checkNotNull(dial.probe).stillEligible(proof, elapsed(), utc(), roverEpoch())) &&
-            commit(dial.generation, proof)) { "Correction admission expired or was cancelled." }
-        ingress.publish(dial.generation)
+        val release = {
+            if (!sessionCurrent() ||
+                (proof != null && !checkNotNull(dial.probe).stillEligible(proof, elapsed(), utc(), roverEpoch())) ||
+                !commit(dial.generation, proof)
+            ) false else {
+                ingress.publish(dial.generation)
+                true
+            }
+        }
+        check(withDialAuthority?.invoke(release) ?: (mayDial() && release())) {
+            "Correction admission expired or was cancelled."
+        }
         if (proof != null) ingress.rememberObservation(sourceRef, dial.generation, proof.epochUtcMs)
         dial.accepted = true
     }

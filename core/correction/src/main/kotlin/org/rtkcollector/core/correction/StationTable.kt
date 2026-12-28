@@ -6,6 +6,9 @@ enum class StationService { PHYSICAL, VIRTUAL, NEAR, UNKNOWN }
 
 enum class StationGga { NOT_REQUIRED, REQUIRED, UNKNOWN }
 
+/** Legacy sourcetable phase advertisement, not an inventory of actual signals. */
+enum class StationCarrier { NO_PHASE, L1, L1_L2 }
+
 data class StationRow(
     val mountpoint: String,
     val locality: String,
@@ -17,6 +20,7 @@ data class StationRow(
     val gga: StationGga,
     val isRtcm3: Boolean,
     val rtcmVersion: String? = null,
+    val advertisedCarrier: StationCarrier? = null,
 ) {
     val canRank: Boolean
         get() = service == StationService.PHYSICAL && gga == StationGga.NOT_REQUIRED &&
@@ -36,7 +40,19 @@ internal fun parseStationRows(text: String): List<StationRow> {
         if (fields.size < 13) continue
         val name = fields[1]
         if (name.length !in 1..100 || name.any { it !in '!'..'~' || it in "/?#" }) continue
-        if (stations.containsKey(name)) continue
+        val carrier = when (fields[5].trim()) {
+            "0" -> StationCarrier.NO_PHASE
+            "1" -> StationCarrier.L1
+            "2" -> StationCarrier.L1_L2
+            else -> null
+        }
+        val previous = stations[name]
+        if (previous != null) {
+            if (previous.advertisedCarrier != carrier) {
+                stations[name] = previous.copy(advertisedCarrier = null)
+            }
+            continue
+        }
         val latitude = fields[9].trim().toDoubleOrNull()?.takeIf { it in -90.0..90.0 }
         val longitude = fields[10].trim().toDoubleOrNull()
             ?.takeIf { it in -360.0..360.0 }
@@ -65,6 +81,7 @@ internal fun parseStationRows(text: String): List<StationRow> {
             },
             isRtcm3 = rtcm3Format.matches(fields[3].trim()),
             rtcmVersion = advertisedRtcmVersion.find(fields[3].trim())?.groupValues?.get(1),
+            advertisedCarrier = carrier,
         )
     }
     return stations.values.toList()

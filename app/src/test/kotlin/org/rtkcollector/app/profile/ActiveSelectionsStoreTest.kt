@@ -770,6 +770,31 @@ class ActiveSelectionsStoreTest {
     }
 
     @Test
+    fun stationCacheRoundTripsCarrierWithinTheCurrentOwnerRevision() {
+        val directory = java.nio.file.Files.createTempDirectory("station-carrier-cache")
+        val initial = CasterRevision("carrier-fixture-caster", 1)
+        var current = initial
+        fun cache() = StationCache(directory) { expected, action -> expected == current && action() }
+        val rows = org.rtkcollector.core.correction.NtripSourcetableParser.stations(
+            "STR;BASE;Station;RTCM 3.2;1077(1);2;GPS;NET;CZE;50;15;0;0;X;N;N;0;\n" +
+                "STR;base;Station;RTCM 3.2;1077(1);;GPS;NET;CZE;50;15;0;0;X;N;N;0;",
+        )
+        try {
+            assertTrue(cache().replaceIfCurrent(initial, rows, 100L))
+            val stored = requireNotNull(cache().read(initial))
+            assertEquals(listOf("BASE", "base"), stored.rows.map { it.mountpoint })
+            assertEquals(listOf(org.rtkcollector.core.correction.StationCarrier.L1_L2, null),
+                stored.rows.map { it.advertisedCarrier })
+            current = initial.copy(revision = 2)
+            assertEquals(null, cache().read(initial))
+            assertEquals(null, cache().read(current))
+            assertFalse(cache().replaceIfCurrent(initial, rows, 110L))
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun failedStationCacheRenamePreservesAskEveryTimeAnswerAndRevision() {
         assertTrue(context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE).edit().clear().commit())
         val store = ProfileStores(context)

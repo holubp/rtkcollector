@@ -4,15 +4,41 @@ Last reviewed: 2026-12-28
 
 ## RC21 field fixes
 
-**Open.** The owner approved the revised station-band design: show observed,
+**In progress.** The owner approved the revised station-band design: show observed,
 previously observed and advertised bands distinctly, with no background
 candidate-stream probes. See the [RC21 checklist](plans/2026-12-28-rc21-field-fixes.md)
 for that change and the RC20 caster, USB and UI follow-up. The independent
 Astra xhigh plan review added regression gates for stale consent, USB at
 open, incomplete RTCM observations, refresh publication and picker actions.
 The owner approved all six exact requirement digests under
-`2026-12-28-rc21-field-fixes`. Capability-map approval, implementation,
-GitHub Actions verification and publication remain pending.
+`2026-12-28-rc21-field-fixes`. The development branch
+`codex/rc21-field-fixes` starts with `fb4b575`: requirement approvals,
+RC21 signing dispatch/version code 21, and an intentionally red station-carrier
+fixture. [Actions run 52383482272](https://github.com/holubp/rtkcollector/actions/runs/52383482272)
+is the test-first checkpoint; inspect Kotlin and assurance jobs separately.
+Next: verify the carrier failure, then add carrier parsing and private cache
+round-trip without changing eligibility, and tackle the observed band,
+credential, USB and UI checkpoints. Capability-map approval, full
+qualification and publication remain pending.
+The first hosted assurance job reports stale evidence on the draft candidate;
+refresh only after implementation and independent review. Carrier cache
+round-trip and revision fencing now have a pending test. USB compatibility is
+being implemented independently on `codex/rc21-usb-compatibility` without
+local builds; integrate only after inspecting its service and UI changes.
+Typed sourcetable outcomes are being implemented independently on
+`codex/rc21-sourcetable-outcomes`; the controller will wire the shared outcome
+into the editors. The strict RTCM observation fixture now covers a
+CRC-valid frame lacking measurements, unknown CRC, bad CRC and GPS L1/L5.
+Native replay and browser visual reference passed on the first development
+run; neither proves the new Kotlin behavior. The assurance failure includes
+the new unclassified plan file and stale evidence, not a change to the
+release policy.
+The next development checkpoint parses bounded sourcetable carrier codes,
+round-trips them through the existing revision-bound table cache, and decodes
+strict MSM band evidence separately from mask-only monitoring. End-to-end
+accepted-generation observation publication, persistent observed summaries
+and discovery rendering are still open. No release gate has been passed for
+this new Kotlin code.
 
 ## RC20 public-release field follow-up (2026-12-28)
 

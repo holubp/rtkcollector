@@ -7,6 +7,51 @@ import org.junit.jupiter.api.Test
 
 class Rtcm3MsmParserTest {
     @Test
+    fun `band evidence needs a verified frame and complete measurement cells`() {
+        val builder = RtcmMsmTestFrameBuilder(messageType = 1077, stationId = 321)
+            .satellite(12).signal(2).signal(22)
+            .cell(satellite = 12, signal = 2, cn0DbHz = 42.0)
+            .cell(satellite = 12, signal = 22, cn0DbHz = 37.5)
+        val full = builder.build()
+        val truncated = builder.build(includeMeasurements = false)
+        assertEquals(true, truncated.crcValid)
+        assertEquals(
+            setOf(
+                SatelliteConstellation.GPS to SatelliteFrequencyBand.L1,
+                SatelliteConstellation.GPS to SatelliteFrequencyBand.L5,
+            ),
+            Rtcm3MsmParser.observedBands(full),
+        )
+        assertEquals(emptySet<Pair<SatelliteConstellation, SatelliteFrequencyBand>>(),
+            Rtcm3MsmParser.observedBands(truncated))
+        assertTrueNoBands(full.copy(crcValid = false))
+        assertTrueNoBands(full.copy(crcValid = null))
+        assertTrueNoBands(builder.build(validRanges = false))
+    }
+
+    @Test
+    fun `band evidence keeps Galileo E5 and E6 distinct`() {
+        val frame = RtcmMsmTestFrameBuilder(messageType = 1096, stationId = 15)
+            .satellite(4).signal(8).signal(14).signal(18).signal(22)
+            .cell(satellite = 4, signal = 8, cn0DbHz = 40.0)
+            .cell(satellite = 4, signal = 14, cn0DbHz = 40.0)
+            .cell(satellite = 4, signal = 18, cn0DbHz = 40.0)
+            .cell(satellite = 4, signal = 22, cn0DbHz = 40.0)
+            .build()
+        assertEquals(
+            setOf(SatelliteFrequencyBand.L5, SatelliteFrequencyBand.L6,
+                SatelliteFrequencyBand.L7, SatelliteFrequencyBand.L8)
+                .map { SatelliteConstellation.GALILEO to it }.toSet(),
+            Rtcm3MsmParser.observedBands(frame),
+        )
+    }
+
+    private fun assertTrueNoBands(frame: Rtcm3Frame) {
+        assertEquals(emptySet<Pair<SatelliteConstellation, SatelliteFrequencyBand>>(),
+            Rtcm3MsmParser.observedBands(frame))
+    }
+
+    @Test
     fun `parses gps msm signal masks into visible bands`() {
         val frame = RtcmMsmTestFrameBuilder(messageType = 1074, stationId = 321)
             .satellite(12)
@@ -187,7 +232,7 @@ private class RtcmMsmTestFrameBuilder(
         cells += Cell(satellite, signal, cn0DbHz)
     }
 
-    fun build(): Rtcm3Frame {
+    fun build(includeMeasurements: Boolean = true, validRanges: Boolean = true): Rtcm3Frame {
         val payload = RtcmBitWriter()
             .unsigned(messageType.toLong(), 12)
             .unsigned(stationId.toLong(), 12)
@@ -202,7 +247,7 @@ private class RtcmMsmTestFrameBuilder(
             .mask64(satellites)
             .mask32(signals)
             .cellMask(satellites, signals, cells)
-            .msmCellPayload(messageType, satellites, signals, cells)
+            .apply { if (includeMeasurements) msmCellPayload(messageType, satellites, signals, cells, validRanges) }
             .toByteArray()
 
         val bytes = ByteArray(3 + payload.size + 3)
@@ -252,6 +297,7 @@ private class RtcmMsmTestFrameBuilder(
             satellites: List<Int>,
             signals: List<Int>,
             cells: List<Cell>,
+            validRanges: Boolean,
         ): RtcmBitWriter {
             val kind = messageType % 10
             val cellCn0 = cells.associate { (it.satellite to it.signal) to it.cn0DbHz }
@@ -269,7 +315,9 @@ private class RtcmMsmTestFrameBuilder(
             when (kind) {
                 4, 5 -> {
                     unsigned(0, if (kind == 4) 18 * satellites.size else 36 * satellites.size)
-                    unsigned(0, (15 + 22 + 4 + 1) * activeCn0.size)
+                    repeat(activeCn0.size) { unsigned(if (validRanges) 0 else 1L shl 14, 15) }
+                    repeat(activeCn0.size) { unsigned(if (validRanges) 0 else 1L shl 21, 22) }
+                    unsigned(0, (4 + 1) * activeCn0.size)
                     activeCn0.forEach { cn0 ->
                         unsigned((cn0?.coerceIn(0.0, 63.0) ?: 0.0).toLong(), 6)
                     }
@@ -277,8 +325,10 @@ private class RtcmMsmTestFrameBuilder(
                 }
 
                 6, 7 -> {
-                    unsigned(0, if (kind == 6) 22 * satellites.size else 36 * satellites.size)
-                    unsigned(0, (20 + 24 + 10 + 1) * activeCn0.size)
+                    unsigned(0, if (kind == 6) 18 * satellites.size else 36 * satellites.size)
+                    repeat(activeCn0.size) { unsigned(if (validRanges) 0 else 1L shl 19, 20) }
+                    repeat(activeCn0.size) { unsigned(if (validRanges) 0 else 1L shl 23, 24) }
+                    unsigned(0, (10 + 1) * activeCn0.size)
                     activeCn0.forEach { cn0 ->
                         val encoded = cn0?.let { (it * 16.0).toInt().coerceIn(0, 1023) } ?: 0
                         unsigned(encoded.toLong(), 10)

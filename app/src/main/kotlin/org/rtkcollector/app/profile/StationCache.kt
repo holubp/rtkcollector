@@ -9,6 +9,7 @@ import java.security.MessageDigest
 import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
+import org.rtkcollector.core.correction.StationCarrier
 import org.rtkcollector.core.correction.StationGga
 import org.rtkcollector.core.correction.StationRow
 import org.rtkcollector.core.correction.StationService
@@ -144,6 +145,7 @@ private fun StationRow.toCacheJson(ownerId: String): JSONObject {
         .put("systems", JSONArray(systems.filter { it.matches(Regex("[A-Z0-9]{1,12}")) }.distinct().take(16)))
         .put("service", service.name).put("gga", gga.name).put("rtcm3", isRtcm3)
         .put("rtcmVersion", rtcmVersion?.takeIf { it.matches(Regex("3(?:\\.\\d{1,2})?")) } ?: JSONObject.NULL)
+        .put("carrier", advertisedCarrier?.name ?: JSONObject.NULL)
 }
 
 private fun JSONObject.stationRow(ownerId: String): StationRow {
@@ -156,7 +158,8 @@ private fun JSONObject.stationRow(ownerId: String): StationRow {
         lat.takeIf { lon != null }, lon.takeIf { lat != null },
         List(minOf(16, systems.length())) { systems.getString(it) }.filter { it.matches(Regex("[A-Z0-9]{1,12}")) },
         StationService.valueOf(getString("service")), StationGga.valueOf(getString("gga")), getBoolean("rtcm3"),
-        optString("rtcmVersion").takeIf { it.matches(Regex("3(?:\\.\\d{1,2})?")) })
+        optString("rtcmVersion").takeIf { it.matches(Regex("3(?:\\.\\d{1,2})?")) },
+        StationCarrier.entries.firstOrNull { it.name == optString("carrier") })
 }
 
 private fun String.safeStationLabel(): String =

@@ -4,6 +4,8 @@ import java.io.ByteArrayOutputStream
 import java.io.StringWriter
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.Paths
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
@@ -22,6 +24,8 @@ import org.rtkcollector.core.rtklib.RtklibPostprocessResult
 import org.rtkcollector.core.session.FrameRange
 import org.rtkcollector.core.session.InputCursor
 import org.rtkcollector.core.session.SegmentDecision
+import org.rtkcollector.core.session.SessionFilePlan
+import org.rtkcollector.core.session.SessionWriters
 import org.rtkcollector.receiver.ublox.UbloxFrame
 
 class SegmentedReplayTest {
@@ -211,7 +215,137 @@ class SegmentedReplayTest {
         assertTrue(invoked.isEmpty())
         assertEquals(posHeader + a + restored, reopened.resolve(output.fileName).toFile().readText())
         assertEquals(aNmea + restoredNmea, reopened.resolve(nmea.fileName).toFile().readText())
+        System.getenv("RTKCOLLECTOR_NATIVE_REPLAY_FIXTURE")?.let { fixture ->
+            verifySameCaptureWithNativeSolver(Paths.get(fixture))
+        }
     }
+
+    private fun verifySameCaptureWithNativeSolver(fixture: Path) {
+        val publicRover = Files.readAllBytes(fixture.resolve("paired-solver-rover.ubx"))
+        val starts = mutableListOf(0)
+        while (starts.last() < publicRover.size) {
+            val at = starts.last()
+            check(at + 8 <= publicRover.size && publicRover[at] == 0xb5.toByte() &&
+                publicRover[at + 1] == 0x62.toByte() && publicRover[at + 2] == 2.toByte() &&
+                publicRover[at + 3] == 0x15.toByte()) { "Expected a whole fixture RAWX frame" }
+            val payload = (publicRover[at + 4].toInt() and 255) + ((publicRover[at + 5].toInt() and 255) shl 8)
+            starts += at + 8 + payload
+        }
+        val epochs = starts.size - 1
+        assertEquals(publicRover.size, starts.last())
+        assertTrue("fixture must have enough epochs in each interval", epochs >= 30)
+        val roverBySpan = List(3) { index ->
+            publicRover.copyOfRange(starts[index * epochs / 3], starts[(index + 1) * epochs / 3])
+        }
+        val baseBySpan = List(3) { index ->
+            Files.readAllBytes(fixture.resolve("paired-solver-base-$index.shifted.rtcm3"))
+        }
+        val work = folder.newFolder("native-capture").toPath()
+        val session = work.resolve("session")
+        val exportedPos = "rtklib-postprocessed-combined.pos"
+        val executable = fixture.resolve("build/rtkcollector_rtklib").toAbsolutePath()
+        assertTrue("native solver executable unavailable", Files.isExecutable(executable))
+        val excluded = frame(1074, 17)
+        val receivedCorrections = ByteArrayOutputStream()
+
+        SessionWriters.openNew(session, filePlan = SessionFilePlan.raw(indexedCorrections = true)).use { writer ->
+            val journal = CorrectionSegmentIndex(writer::appendCorrectionBoundary)
+            var rxEnd = 0L
+            for ((index, base) in baseBySpan.withIndex()) {
+                val generation = index + 1L
+                val offset = receivedCorrections.size().toLong()
+                val setupLength = 6 + ((base[1].toInt() and 3) shl 8) + (base[2].toInt() and 255)
+                val setup = base.copyOfRange(0, setupLength)
+                assertEquals(1005, Rtcm3Extractor().accept(setup).single().messageType)
+                journal.begin(generation, if (index == 1) "fixture-B" else "fixture-A", InputCursor(rxEnd, offset))
+                val preface = setup + excluded
+                receivedCorrections.write(preface)
+                writer.appendCorrectionInput(preface)
+                journal.decide(generation, SegmentDecision.Admit(listOf(FrameRange(offset, offset + setupLength)),
+                    offset + preface.size), InputCursor(rxEnd, offset + preface.size))
+                val body = base.copyOfRange(setupLength, base.size)
+                receivedCorrections.write(body)
+                writer.appendCorrectionInput(body)
+                writer.appendReceiverRx(roverBySpan[index])
+                rxEnd += roverBySpan[index].size
+                journal.end(generation, InputCursor(rxEnd, receivedCorrections.size().toLong()))
+            }
+            writer.writeSessionJson(JSONObject().put("stopOutcome", "FINALIZED").put("stopReason", "USER")
+                .put("stoppedAt", "2026-12-28T00:01:00Z").put("receiverDriverId", "ublox-m8t")
+                .put("observationStorage", "RAW").put("correctionIndexVersion", 1).apply {
+                    for ((key, filename) in listOf("indexedReceiver" to "receiver-rx.raw",
+                        "indexedCorrection" to "correction-input.raw", "correctionIndex" to "correction-segments.jsonl")) {
+                        val digest = Files.newInputStream(session.resolve(filename)).use(::fingerprintCorrectionInput)
+                        put("${key}Bytes", digest.lengthBytes).put("${key}Sha256", digest.sha256)
+                    }
+                }.toString())
+        }
+
+        fun solve(rover: Path, base: Path, result: Path): List<String> {
+            val log = work.resolve("native-solver.log").toFile()
+            val worker = ProcessBuilder(executable.toString(), "solve-staged", rover.toAbsolutePath().toString(),
+                base.toAbsolutePath().toString(), result.toAbsolutePath().toString())
+                .directory(work.toFile()).redirectErrorStream(true).redirectOutput(log).start()
+            if (!worker.waitFor(60, TimeUnit.SECONDS)) {
+                worker.destroyForcibly()
+                fail("Native replay fixture timed out.")
+            }
+            assertEquals(log.readText().takeLast(4_000), 0, worker.exitValue())
+            val solutions = solutionRows(result)
+            assertTrue("segment did not produce precise native solution: ${result.fileName}", solutions.any { row ->
+                row.trim().split(Regex("\\s+")).getOrNull(5) in setOf("1", "2")
+            })
+            return solutions
+        }
+
+        val independent = roverBySpan.indices.flatMap { index ->
+            solve(Files.write(work.resolve("expected-$index.ubx"), roverBySpan[index]),
+                Files.write(work.resolve("expected-$index.rtcm3"), baseBySpan[index]), work.resolve("expected-$index.pos"))
+        }
+        val seen = mutableListOf<Long>()
+        val backend = object : RtklibPostprocessBackend {
+            override fun postprocess(request: RtklibPostprocessRequest): RtklibPostprocessResult {
+                val id = checkNotNull(request.segmentGeneration)
+                val index = id.toInt() - 1
+                assertEquals("UBX_RXM_RAWX_SFRBX", request.roverFormat)
+                assertEquals(1, request.frequencyCount)
+                assertTrue(request.writePos && !request.writeNmea)
+                assertArrayEquals(roverBySpan[index], Files.readAllBytes(request.receiverRxRaw))
+                assertArrayEquals(baseBySpan[index], Files.readAllBytes(request.correctionRtcm3))
+                solve(request.receiverRxRaw, request.correctionRtcm3, request.outputPos)
+                seen += id
+                return RtklibPostprocessResult.success()
+            }
+        }
+        fun regen(path: Path) = RtklibSessionPostprocessor.postprocessFilesystemSession(
+            path, RtklibPostprocessMode.FORWARD_BACKWARD, backend, RtklibFileFormat.POS_ONLY)
+        val originalIndex = requireNotNull(verifyIndexedCorrection(session)).spans
+        fun checkReplay(path: Path) {
+            assertArrayEquals(publicRover, Files.readAllBytes(path.resolve("receiver-rx.raw")))
+            assertArrayEquals(receivedCorrections.toByteArray(), Files.readAllBytes(path.resolve("correction-input.raw")))
+            assertEquals(originalIndex, verifyIndexedCorrection(path)?.spans)
+            seen.clear()
+            val result = regen(path)
+            assertTrue(result.message, result.success)
+            assertEquals(emptyList<Any>(), result.segmentGaps)
+            assertEquals(listOf(1L, 2L, 3L), seen)
+            assertEquals(independent, solutionRows(path.resolve(exportedPos)))
+        }
+        checkReplay(session)
+        val packed = SessionArchiveManager.archiveSession(session)
+        val restored = SessionArchiveManager.restoreArchive(packed)
+        checkReplay(restored)
+        seen.clear()
+        Files.write(restored.resolve("correction-input.raw"), receivedCorrections.toByteArray().copyOf(receivedCorrections.size() - 1))
+        assertFalse(regen(restored).success)
+        assertTrue("corrupt authoritative input invoked native solver", seen.isEmpty())
+        assertEquals(independent, solutionRows(restored.resolve(exportedPos)))
+        Files.write(fixture.resolve("android-replay-verified.txt"),
+            "A/B/A captured, packed and regenerated: ${independent.size} native POS epochs\n".toByteArray(Charsets.US_ASCII))
+    }
+
+    private fun solutionRows(path: Path): List<String> = Files.readAllLines(path)
+        .filter { it.isNotBlank() && !it.startsWith('%') }
 
     private fun group(clock: String, date: String, altitude: Int): String {
         fun sentence(body: String): String {

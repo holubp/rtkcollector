@@ -162,6 +162,15 @@ jobs:
           ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
 
+      - name: Set up JDK 21 for the hosted replay test
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle for the hosted replay test
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Provision pinned RTKLIB-EX source
         shell: bash
         run: |
@@ -181,6 +190,7 @@ jobs:
           "$NATIVE_TEST_PYTHON" -m pip install --disable-pip-version-check "pytest==9.1.1"
           export RTKCOLLECTOR_NATIVE_TEST_SOURCE_DIR="$GITHUB_WORKSPACE/third_party/rtklib-ex/upstream/src"
           "$NATIVE_TEST_PYTHON" -m pytest -q --junitxml="$RUNNER_TEMP/native.xml" \
+            --basetemp "$RUNNER_TEMP/rc20-native-fixture" \
             tools/test_rtklib_native_build_files.py \
             tools/test_rtklib_native_server_backend.py
           "$NATIVE_TEST_PYTHON" - "$RUNNER_TEMP/native.xml" <<'PY'
@@ -192,12 +202,26 @@ jobs:
               raise SystemExit("Required native tests missing or skipped")
           PY
 
+      - name: Verify the same captured bytes through native replay and archive restore
+        shell: bash
+        run: |
+          fixture="$(find "$RUNNER_TEMP/rc20-native-fixture" -type f -name paired-solver-rover.ubx -printf '%h\n')"
+          test -x "$fixture/build/rtkcollector_rtklib"
+          export RTKCOLLECTOR_NATIVE_REPLAY_FIXTURE="$fixture"
+          sh gradlew :app:testGooglePlayDebugUnitTest --tests org.rtkcollector.app.recording.SegmentedReplayTest \
+            --no-parallel --no-build-cache
+          test -s "$fixture/android-replay-verified.txt"
+          cp "$fixture/android-replay-verified.txt" "$RUNNER_TEMP/android-replay-verified.txt"
+
       - name: Upload native test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: native-test-reports
-          path: ${{ runner.temp }}/native.xml
+          path: |
+            ${{ runner.temp }}/native.xml
+            ${{ runner.temp }}/android-replay-verified.txt
+            app/build/test-results/testGooglePlayDebugUnitTest/TEST-org.rtkcollector.app.recording.SegmentedReplayTest.xml
           if-no-files-found: error
 
   release-variant:

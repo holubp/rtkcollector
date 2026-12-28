@@ -321,8 +321,8 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
                 int week = 0;
                 const double tow = time2gpst(time, &week);
                 // RTCM 1019 expands its 10-bit week using the host clock.
-                // Move this 2005 public sample one GPS rollover to 2024.
-                week += 1024;
+                // Align the fixture with the same era resolution on any host.
+                week = adjgpsweek(week % 1024);
                 std::memcpy(payload.data(), &tow, sizeof(tow));
                 payload[8] = week & 255; payload[9] = (week >> 8) & 255;
                 payload[13] = 1;

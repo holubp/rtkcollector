@@ -6,6 +6,16 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class Um980MaintenanceConnectionCheckTest {
+    @Test
+    fun `persistent save requires its own complete acknowledgement`() {
+        val unrelated = "\$command,CONFIG COM1 230400,response: OK*21\r\n"
+        assertFalse(isUm980SaveConfigOkResponse(unrelated.toByteArray()))
+        assertFalse(isUm980SaveConfigOkResponse("\$command,saveconfig,response: OK".toByteArray()))
+        assertFalse(isUm980SaveConfigOkResponse("\$command,saveconfig,response: ERROR*55\r\n".toByteArray()))
+        val chunks = listOf(unrelated, "\$command,save", "config,response: ", "OK*55\r\n").iterator()
+        assertTrue(awaitUm980Reply(100, { chunks.next().toByteArray() }, ::isUm980SaveConfigOkResponse))
+    }
+
     @Test fun `split version response after unrelated acknowledgments is recognized`() {
         val chunks = listOf(",response: OK", "x".repeat(60) + "#VER", "SIONA,COM1").iterator()
         assertTrue(awaitUm980Reply(1200, { chunks.next().toByteArray() }, ::isPlausibleUm980MaintenanceResponse))

@@ -54,7 +54,7 @@ import org.rtkcollector.app.profile.storageValue
 import org.rtkcollector.app.profile.validateUm980OutputFrequenciesForStart
 import org.rtkcollector.app.profile.validateWorkflowModeCommandsForStart
 import org.rtkcollector.app.receiver.isPlausibleUm980MaintenanceResponse
-import org.rtkcollector.app.receiver.isUm980CommandOkResponse
+import org.rtkcollector.app.receiver.isUm980SaveConfigOkResponse
 import org.rtkcollector.app.receiver.um980VersionProbeBytes
 import org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry
 import org.rtkcollector.app.sessions.SessionWriterLease
@@ -1567,12 +1567,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 transport = usbTransport,
                 recorder = recorder,
                 eventSink = eventSink,
-                advisoryReceiverBytes = { bytes -> receiverReply.get()?.observe(firstRead.physicalGeneration, bytes) },
                 advisoryReadStamp = firstRead::readTag,
                 rxAdmission = recorder.admission,
                 physicalReadGeneration = firstRead.physicalGeneration,
                 recordObservations = savesObservations,
                 admittedAdvisoryFanout = { bytes, admission, tag, received ->
+                    receiverReply.get()?.observe(admission, bytes)
                     asyncAdvisoryFanout.accept(bytes, tag, firstRead.origin(), received,
                         continuityOrigin = firstRead, admission = admission)
                 },
@@ -1999,12 +1999,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     try {
                         val readStamp = resumedRead
                         val captureRuntime = CaptureRuntime(usbTransport, recorder, eventSink,
-                            advisoryReceiverBytes = { bytes -> receiverReply.get()?.observe(readStamp.physicalGeneration, bytes) },
                             advisoryReadStamp = readStamp::readTag,
                             rxAdmission = recorder.admission,
                             physicalReadGeneration = readStamp.physicalGeneration,
                             recordObservations = recorder.savesObservations,
                             admittedAdvisoryFanout = { bytes, admission, tag, received ->
+                                receiverReply.get()?.observe(admission, bytes)
                                 fanout.accept(bytes, tag, readStamp.origin(), received,
                                     continuityOrigin = readStamp, admission = admission)
                             },
@@ -3453,7 +3453,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun sendPersistentCommandLines(captureRuntime: CaptureRuntime, commands: List<String>) {
         commands.forEach { command ->
             if (command.trim().equals("SAVECONFIG", ignoreCase = true)) {
-                require(awaitActiveReply(captureRuntime, SAVE_CONFIG_OK_TIMEOUT_MILLIS, ::isUm980CommandOkResponse) { arm ->
+                require(awaitActiveReply(captureRuntime, SAVE_CONFIG_OK_TIMEOUT_MILLIS, ::isUm980SaveConfigOkResponse) { arm ->
                     sendCommandLines(captureRuntime, listOf(command), beforeWire = arm)
                 }) { "SAVECONFIG was not acknowledged by receiver." }
             } else sendCommandLines(captureRuntime, listOf(command))
@@ -3473,17 +3473,21 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         matches: (ByteArray) -> Boolean, transmit: (() -> Unit) -> Unit): Boolean {
         val read = checkNotNull(receiverRead) { "No active receiver for command reply." }
         val current = { running.get() && runtime === captureRuntime && receiverRead === read && !usbRecoveryNeeded.get() }
-        val tap = ReceiverReplyTap(read.physicalGeneration)
+        val recorder = checkNotNull(activeRecorder)
+        var tap: ReceiverReplyTap? = null
         return try {
             transmit {
-                check(current() && receiverReply.compareAndSet(null, tap)) { "Receiver command reply is no longer available." }
+                val armed = ReceiverReplyTap(read.physicalGeneration, recorder.admission.observedEnd())
+                check(current() && receiverReply.compareAndSet(null, armed)) { "Receiver command reply is no longer available." }
+                tap = armed
             }
+            val armed = checkNotNull(tap)
             awaitUm980Reply(timeoutMillis, read = {
                 check(current()) { "Receiver operation canceled." }
-                tap.read()
+                armed.read()
             }, matches = matches, waitForInput = { sessionCancellation.awaitDelay(50) })
         } finally {
-            receiverReply.compareAndSet(tap, null)
+            tap?.let { receiverReply.compareAndSet(it, null) }
         }
     }
 

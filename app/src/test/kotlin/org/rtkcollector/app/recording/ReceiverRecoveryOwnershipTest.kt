@@ -415,6 +415,16 @@ class ReceiverRecoveryOwnershipTest {
             assertFalse(sent.get())
         } finally { release.countDown(); workers.shutdownNow() }
     }
+    @Test fun `reply audit ignores already admitted bytes and retired ports`() {
+        val tap = ReceiverReplyTap(7L, 10L)
+        val data = byteArrayOf(1, 2, 3)
+        tap.observe(org.rtkcollector.core.capture.RxAdmission(9, 12, 7, null), data)
+        tap.observe(org.rtkcollector.core.capture.RxAdmission(10, 13, 6, null), data)
+        assertTrue(tap.read().isEmpty())
+        tap.observe(org.rtkcollector.core.capture.RxAdmission(10, 13, 7, null), data)
+        assertTrue(data.contentEquals(tap.read()))
+    }
+
     @Test fun `whole baud transition excludes correction and normal retirement waits for TX`() {
         val gate = ReceiverTxGate()
         val between = CountDownLatch(1); val resume = CountDownLatch(1)

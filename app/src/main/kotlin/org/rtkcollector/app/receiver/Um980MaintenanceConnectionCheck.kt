@@ -40,3 +40,10 @@ fun isUm980CommandOkResponse(bytes: ByteArray): Boolean {
         .replace(" ", "")
     return normalized.contains(",response:OK", ignoreCase = true)
 }
+
+private val saveConfigOk = Regex(
+    """(?:^|[\r\n])\${'$'}command,[ \t]*SAVECONFIG[ \t]*,[ \t]*response:[ \t]*OK\*[0-9A-F]{2}[\r\n]""",
+    RegexOption.IGNORE_CASE,
+)
+
+fun isUm980SaveConfigOkResponse(bytes: ByteArray): Boolean = saveConfigOk.containsMatchIn(bytes.toString(Charsets.US_ASCII))

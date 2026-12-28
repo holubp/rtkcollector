@@ -168,12 +168,12 @@ internal class ReceiverTxOwners<T : Any> {
 }
 
 /** Bounded tap for a single command's reply; only the normal RX owner reads the wire. */
-internal class ReceiverReplyTap(val generation: Long) {
+internal class ReceiverReplyTap(val generation: Long, private val firstRxOffset: Long) {
     private val chunks = java.util.concurrent.ArrayBlockingQueue<ByteArray>(32)
     private val lost = AtomicBoolean()
 
-    fun observe(owner: Long, bytes: ByteArray) {
-        if (owner == generation && !chunks.offer(bytes)) lost.set(true)
+    fun observe(read: org.rtkcollector.core.capture.RxAdmission, bytes: ByteArray) {
+        if (read.usbGeneration == generation && read.rxStart >= firstRxOffset && !chunks.offer(bytes)) lost.set(true)
     }
 
     fun read(): ByteArray {

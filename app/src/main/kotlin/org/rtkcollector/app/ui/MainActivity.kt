@@ -187,7 +187,7 @@ import org.rtkcollector.app.profile.workflowIdForActiveSetup
 import org.rtkcollector.core.solution.SolutionSourcePolicy
 import org.rtkcollector.app.receiver.PersistentReceiverWriteRoute
 import org.rtkcollector.app.receiver.isPlausibleUm980MaintenanceResponse
-import org.rtkcollector.app.receiver.isUm980CommandOkResponse
+import org.rtkcollector.app.receiver.isUm980SaveConfigOkResponse
 import org.rtkcollector.app.receiver.persistentBaudCommands
 import org.rtkcollector.app.receiver.persistentReceiverCommands
 import org.rtkcollector.app.receiver.persistentReceiverWriteRoute
@@ -7040,7 +7040,7 @@ private fun waitForMaintenanceCommandOk(
     commandLabel: String,
 ) {
     require(awaitUm980Reply(PERSISTENT_RECEIVER_SAVE_OK_TIMEOUT_MILLIS,
-        { transport.readAvailable(4096) }, ::isUm980CommandOkResponse)) {
+        { transport.readAvailable(4096) }, ::isUm980SaveConfigOkResponse)) {
         "$commandLabel was not acknowledged by receiver."
     }
 }

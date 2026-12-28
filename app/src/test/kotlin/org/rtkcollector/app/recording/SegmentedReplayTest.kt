@@ -9,6 +9,7 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.rtkcollector.app.sessions.SessionArchiveManager
 import org.rtkcollector.core.correction.Rtcm3Extractor
 import org.rtkcollector.core.session.CorrectionSpan
 import org.rtkcollector.core.session.CorrectionSegmentIndex
@@ -94,7 +95,9 @@ class SegmentedReplayTest {
         val directory = folder.newFolder().toPath()
         val navigation = UbloxFrame.build(2, 0x13, byteArrayOf(91))
         val measurements = (1..4).map { UbloxFrame.build(2, 0x15, byteArrayOf(it.toByte())) }
-        val bases = (1..4).map { referenceFrame(it * 300) + frame(1074, it) }
+        val bases = listOf(300, 600, 900, 300).mapIndexed { index, east ->
+            referenceFrame(east) + frame(1074, index + 1)
+        }
         val rover = ByteArrayOutputStream().apply { write(navigation); measurements.forEach { write(it) } }.toByteArray()
         val correction = ByteArrayOutputStream().apply { bases.forEach { write(it) } }.toByteArray()
         val records = StringBuilder()
@@ -132,7 +135,9 @@ class SegmentedReplayTest {
         val posHeader = "%  GPST latitude longitude height Q ns\n"
         val a = "2026/12/27 23:59:59.950 49.0 15.0 300.0 1 11\n"
         val restored = "2026/12/28 00:00:00.050 49.0 15.0 300.0 2 10\n"
-        fun run(failLast: Boolean, path: Path = directory): RtklibPostprocessResult =
+        val aNmea = "\$GNRMC,235959.95,A,,,,,,,271226,,,A*00\n\$GNGGA,235959.95,A*00\n"
+        val restoredNmea = "\$GNRMC,000000.05,A,,,,,,,281226,,,A*00\n\$GNGGA,000000.05,A*00\n"
+        fun run(failLast: Boolean, path: Path = directory, format: RtklibFileFormat = RtklibFileFormat.POS_ONLY): RtklibPostprocessResult =
             RtklibSessionPostprocessor.postprocessFilesystemSession(path, RtklibPostprocessMode.FORWARD_BACKWARD,
                 object : RtklibPostprocessBackend {
                     override fun postprocess(request: RtklibPostprocessRequest): RtklibPostprocessResult {
@@ -142,10 +147,11 @@ class SegmentedReplayTest {
                         assertArrayEquals(measurements[(id - 1).toInt()] + navigation, Files.readAllBytes(request.receiverRxRaw))
                         if (id == 3L) return RtklibPostprocessResult.failed("No paired base observations").copy(insufficientData = true)
                         if (failLast && id == 4L) return RtklibPostprocessResult.failed("Segment solver fault")
-                        Files.write(request.outputPos, (posHeader + if (id == 1L) a else restored).toByteArray())
+                        if (request.writePos) Files.write(request.outputPos, (posHeader + if (id == 1L) a else restored).toByteArray())
+                        if (request.writeNmea) Files.write(request.outputNmea, (if (id == 1L) aNmea else restoredNmea).toByteArray())
                         return RtklibPostprocessResult.success()
                     }
-                }, RtklibFileFormat.POS_ONLY)
+                }, format)
 
         assertFalse(run(failLast = true).success)
         assertEquals(listOf(1L, 3L, 4L), invoked)
@@ -159,11 +165,26 @@ class SegmentedReplayTest {
         assertEquals("previous nmea", String(Files.readAllBytes(nmea)))
         assertArrayEquals(rover, Files.readAllBytes(directory.resolve("receiver-rx.raw")))
         assertArrayEquals(correction, Files.readAllBytes(directory.resolve("correction-input.raw")))
+        val verified = CompactSessionExports.verifySegments(directory)
+        val archived = SessionArchiveManager.archiveSession(directory)
+        val reopened = SessionArchiveManager.restoreArchive(archived)
+        assertEquals(verified, CompactSessionExports.verifySegments(reopened))
+        assertArrayEquals(indexBytes, Files.readAllBytes(reopened.resolve("correction-segments.jsonl")))
+        assertArrayEquals(rover, Files.readAllBytes(reopened.resolve("receiver-rx.raw")))
+        assertArrayEquals(correction, Files.readAllBytes(reopened.resolve("correction-input.raw")))
         invoked.clear()
-        Files.write(directory.resolve("correction-input.raw"), correction.copyOf(correction.size - 1))
-        assertFalse(run(failLast = false).success)
+        val afterRestore = run(failLast = false, path = reopened, format = RtklibFileFormat.BOTH)
+        assertTrue(afterRestore.message, afterRestore.success)
+        assertEquals(listOf(1L, 3L, 4L), invoked)
+        assertEquals(done.segmentGaps, afterRestore.segmentGaps)
+        assertEquals(posHeader + a + restored, Files.readString(reopened.resolve(output.fileName)))
+        assertEquals(aNmea + restoredNmea, Files.readString(reopened.resolve(nmea.fileName)))
+        invoked.clear()
+        Files.write(reopened.resolve("correction-input.raw"), correction.copyOf(correction.size - 1))
+        assertFalse(run(failLast = false, path = reopened, format = RtklibFileFormat.BOTH).success)
         assertTrue(invoked.isEmpty())
-        assertEquals(posHeader + a + restored, String(Files.readAllBytes(output)))
+        assertEquals(posHeader + a + restored, Files.readString(reopened.resolve(output.fileName)))
+        assertEquals(aNmea + restoredNmea, Files.readString(reopened.resolve(nmea.fileName)))
     }
 
     private fun referenceFrame(east: Int): ByteArray {

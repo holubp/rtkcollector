@@ -61,6 +61,53 @@ internal fun runUsbReconnectAttempt(active: () -> Boolean, failed: (Throwable) -
     }
 }
 
+/** Reinit TX may wait on storage. Keep one in-flight attempt and only the newest pending port. */
+internal class UsbReinitializationOwner {
+    private val lock = Any()
+    private var worker: Thread? = null
+    private var pending: (() -> Unit)? = null
+    val isBusy: Boolean get() = synchronized(lock) { worker != null }
+
+    fun submit(active: () -> Boolean, initialize: () -> Unit): Boolean = synchronized(lock) {
+        if (!active()) return@synchronized false
+        pending = initialize
+        if (worker != null) return@synchronized true
+        val started = Thread({
+            while (true) {
+                val next = synchronized(lock) {
+                    pending.also {
+                        pending = null
+                        if (it == null) worker = null
+                    }
+                } ?: break
+                runCatching(next)
+            }
+        }, "rtkcollector-usb-reinit").apply { isDaemon = true }
+        worker = started
+        try {
+            started.start()
+            true
+        } catch (_: Throwable) {
+            worker = null
+            pending = null
+            false
+        }
+    }
+
+    fun awaitStopped(timeoutMillis: Long): Boolean {
+        val active = synchronized(lock) {
+            pending = null
+            worker
+        } ?: return true
+        if (active === Thread.currentThread()) return false
+        try { active.join(timeoutMillis) } catch (_: InterruptedException) {
+            Thread.interrupted()
+            return false
+        }
+        return !active.isAlive
+    }
+}
+
 data class UsbConnectionLease(val generation: Long, val deviceId: Int)
 
 internal fun reconnectDeviceId(current: Int, siblings: Set<Int>, matches: List<Int>,

@@ -1112,6 +1112,17 @@ class RecordingAlarmServiceTest {
             await("replacement RX not retained while audit was blocked") {
                 io.streams["receiver-rx.raw"]?.toByteArray()?.contentEquals(payload) == true
             }
+            val opens = io.successfulOpens.get()
+            service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
+            await("second replacement could not open while first replacement TX was pending") {
+                io.successfulOpens.get() > opens
+            }
+            val nextPayload = byteArrayOf(31, 32, 33)
+            io.incoming.add(nextPayload)
+            await("second replacement RX depends on the retired TX audit") {
+                io.streams["receiver-rx.raw"]?.toByteArray()?.contentEquals(payload + nextPayload) == true
+            }
+            assertEquals(1L, io.release.count)
             assertTrue((field("usbRecoveryNeeded").get(service) as java.util.concurrent.atomic.AtomicBoolean).get())
             service.onStartCommand(confirmedStopForTest(service), 0, 3)
             await("raw did not close independently of replacement TX") { "receiver-rx.raw" in io.closedDocuments }
@@ -1119,7 +1130,7 @@ class RecordingAlarmServiceTest {
             assertFalse("tx-to-receiver.raw" in io.closedDocuments)
             io.release.countDown()
             awaitStop(service)
-            assertArrayEquals(payload, io.streams.getValue("receiver-rx.raw").toByteArray())
+            assertArrayEquals(payload + nextPayload, io.streams.getValue("receiver-rx.raw").toByteArray())
             assertEquals("UNLOG COM1\r\n", io.serialTx.toString("US-ASCII"))
         } finally {
             io.disconnected = false; io.release.countDown(); controller.destroy(); awaitStop(service)

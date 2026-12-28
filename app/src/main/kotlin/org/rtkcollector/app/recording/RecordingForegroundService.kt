@@ -353,6 +353,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private val startupOwner = RecordingStartupOwner()
     private var receiverConnectionLease: java.io.Closeable? = null
     @Volatile private var retainedStorageFailureReport = SessionWriterCloseReport()
+    private val earlyRawCloseFailure = AtomicBoolean(false)
     @Volatile private var sessionCancellation = RecordingCancellation()
     private val captureThreadLock = Any()
     private val ntripOperationLock = Any()
@@ -366,6 +367,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     @Volatile private var provisionalUsbRx: CaptureRuntime? = null
     private val usbReconnectLock = Any()
     @Volatile private var usbReconnectThread: Thread? = null
+    private val usbReinitialization = UsbReinitializationOwner()
     private var writers: RecordingSessionWriters? = null
     @Volatile private var liveSolutionWriters: LiveSolutionWriters? = null
     @Volatile private var solutionRecordingHealth: SolutionRecordingHealth? = null
@@ -1072,6 +1074,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             return
         }
         retainedStorageFailureReport = SessionWriterCloseReport()
+        earlyRawCloseFailure.set(false)
         synchronized(coordinateAveragingController) {
             coordinateAveragingController.beginSession(System.currentTimeMillis())
             updateCoordinateAverageState(null)
@@ -2045,12 +2048,21 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     }) { "USB changed before reopening." }
                     transport?.close()
                     reconnectTransport?.close()
-                    reconnectTransport = null
                     val usbTransport = AndroidUsbSerialTransport(
                         usbManager = usbManager, device = device, options = UsbSerialOpenOptions(activeProfileBaud),
                     )
-                    reconnectTransport = usbTransport
+                    synchronized(usbReconnectLock) { reconnectTransport = usbTransport }
                     var promoted = false
+                    var assigned = false
+                    fun retireCandidate() {
+                        usbReadFence.publish(reconnectRevision) {
+                            if (reconnectTransport === usbTransport) provisionalUsbRx = null
+                        }
+                        if (!promoted) usbTransport.close()
+                        synchronized(usbReconnectLock) {
+                            if (reconnectTransport === usbTransport) reconnectTransport = null
+                        }
+                    }
                     try {
                         val readStamp = resumedRead
                         val captureRuntime = CaptureRuntime(usbTransport, recorder, eventSink,
@@ -2070,49 +2082,66 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                 usbReadFence.beforeRead() == reconnectRevision
                         }
                         captureRuntime.open()
+                        val needsTx = plan.steps.any { it !is Um980BaudStep.OpenHostAtProfileBaud }
                         check(usbReadFence.publish(reconnectRevision, current) {
-                            if (plan.steps.any { it !is Um980BaudStep.OpenHostAtProfileBaud }) {
-                                provisionalUsbRx = captureRuntime
-                            }
+                            if (needsTx) provisionalUsbRx = captureRuntime
                         }) { "Recording stopped during USB reconnect." }
-                        executeBaudTransition(plan, captureRuntime, usbTransport, current,
-                            drainTransition = {
-                                // The capture worker alone drains RX while initialization owns TX.
-                                if (!sessionCancellation.awaitDelay(PROFILE_DRAIN_MILLIS) || !current()) {
-                                    throw ReceiverOperationCancelledException()
+                        val initialize: () -> Unit = {
+                            try {
+                                runUsbReconnectAttempt(current, { error ->
+                                    if (current()) {
+                                        usbRecoveryStatus("retry-after-failure",
+                                            "USB reinitialization failed; retrying. ${error.message ?: error.javaClass.simpleName}")
+                                        recordSessionEvent("usb-reconnect-failed", error.message ?: error.javaClass.simpleName)
+                                    }
+                                }) {
+                                    executeBaudTransition(plan, captureRuntime, usbTransport, current,
+                                        drainTransition = {
+                                            // The capture worker alone drains RX while initialization owns TX.
+                                            if (!sessionCancellation.awaitDelay(PROFILE_DRAIN_MILLIS) || !current()) {
+                                                throw ReceiverOperationCancelledException()
+                                            }
+                                        })
+                                    usbReadFence.publish(reconnectRevision, current) {
+                                        promoted = usbIdentity.promote(lease, device.deviceId) {
+                                            activeSerialBaud = activeTargetBaud
+                                            transport = usbTransport
+                                            runtime = captureRuntime
+                                            readStamp.promote()
+                                            receiverRead = readStamp
+                                            provisionalUsbRx = null
+                                            val reopenedAt = SystemClock.elapsedRealtime()
+                                            recordingHealthMonitor.receiverReopened(reopenedAt)
+                                            receiverAlarmRecovery.reopened(
+                                                plan.steps.any { it is Um980BaudStep.SendCommands }, reopenedAt)
+                                            state = state.awaitReceiverBytesAfterReconnect(alarmProtocolLost.get())
+                                            usbRecoveryNeeded.set(false)
+                                        }
+                                    }
+                                    check(promoted) { "Recording stopped during USB promotion." }
+                                    sessionDiagnostics?.record("receiver-tx-generation",
+                                        "Receiver reinitialization uses an independent TX audit.",
+                                        fields = mapOf("generation" to readStamp.physicalGeneration))
+                                    recordSessionEvent("usb-reconnect-succeeded",
+                                        "USB receiver reconnected and receiver profile was re-applied.")
+                                    recordRuntimeDiagnostic(DiagnosticCategory.USB, "NOTICE",
+                                        { "USB recovery: receiver reopened; awaiting receiver bytes." })
+                                    broadcastState()
+                                    true
                                 }
-                            })
-                        check(current()) { "Recording stopped during USB reconnect." }
-                        usbReadFence.publish(reconnectRevision, running::get) {
-                            promoted = usbIdentity.promote(lease, device.deviceId) {
-                                activeSerialBaud = activeTargetBaud
-                                transport = usbTransport
-                                runtime = captureRuntime
-                                readStamp.promote()
-                                receiverRead = readStamp
-                                provisionalUsbRx = null
-                                val reopenedAt = SystemClock.elapsedRealtime()
-                                recordingHealthMonitor.receiverReopened(reopenedAt)
-                                receiverAlarmRecovery.reopened(plan.steps.any { it is Um980BaudStep.SendCommands },
-                                    reopenedAt)
-                                state = state.awaitReceiverBytesAfterReconnect(alarmProtocolLost.get())
-                                usbRecoveryNeeded.set(false)
-                            }
+                            } finally { retireCandidate() }
                         }
-                        check(promoted) { "Recording stopped during USB promotion." }
+                        if (needsTx) {
+                            check(usbReinitialization.submit(current, initialize)) { "USB reinitialization worker unavailable." }
+                            assigned = true
+                        } else {
+                            assigned = true
+                            initialize()
+                        }
                     } finally {
-                        usbReadFence.publish(reconnectRevision) { provisionalUsbRx = null }
-                        if (!promoted) usbTransport.close()
-                        if (reconnectTransport === usbTransport) reconnectTransport = null
+                        if (!assigned) retireCandidate()
                     }
             }
-            check(running.get() && usbIdentity.isCurrent(lease)) { "Recording stopped during USB reconnect." }
-            sessionDiagnostics?.record("receiver-tx-generation", "Receiver reinitialization uses an independent TX audit.",
-                fields = mapOf("generation" to receiverRead?.physicalGeneration))
-            recordSessionEvent("usb-reconnect-succeeded", "USB receiver reconnected and receiver profile was re-applied.")
-            recordRuntimeDiagnostic(DiagnosticCategory.USB, "NOTICE",
-                { "USB recovery: receiver reopened; awaiting receiver bytes." })
-            broadcastState()
             true
         })
     }
@@ -3613,6 +3642,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             transport == null &&
             reconnectTransport == null &&
             usbReconnectThread == null &&
+            !usbReinitialization.isBusy &&
             captureThread == null &&
             persistentWriteThread == null &&
             ntripReconnectThread == null &&
@@ -3840,7 +3870,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 if (thread.isAlive) return@await false
                 synchronized(captureThreadLock) { if (captureThread === thread) captureThread = null }
             }
-            writers?.closeRaw()
+            val rawClose = writers?.closeRaw()
+            if (rawClose?.hasFatalIssue == true && earlyRawCloseFailure.compareAndSet(false, true)) {
+                stopContext.request(RecordingStopReason.WRITER_CLOSE_FAILURE)
+                state = state.copy(lastError = rawClose.userMessage ?: "Unable to finalize receiver-rx.raw.",
+                    errorCategory = RecordingErrorCategory.STORAGE, errorSeverity = RecordingErrorSeverity.FATAL,
+                    rawRecordingActive = false)
+                runCatching { broadcastState() }
+            }
             true
         },
     )
@@ -3864,12 +3901,15 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun tryStopUsbReconnect(timeoutMillis: Long): Boolean = retireAfterCaptureBarrier(
         retire = { retireUsbConnectionsForStop(timeoutMillis) },
         awaitProducer = await@{
-            val thread = synchronized(usbReconnectLock) { usbReconnectThread } ?: return@await true
-            if (thread === Thread.currentThread()) return@await false
-            try { thread.join(timeoutMillis) } catch (_: InterruptedException) {
-                Thread.interrupted(); return@await false
+            val thread = synchronized(usbReconnectLock) { usbReconnectThread }
+            if (thread != null) {
+                if (thread === Thread.currentThread()) return@await false
+                try { thread.join(timeoutMillis) } catch (_: InterruptedException) {
+                    Thread.interrupted(); return@await false
+                }
+                if (thread.isAlive) return@await false
             }
-            !thread.isAlive
+            usbReinitialization.awaitStopped(timeoutMillis)
         },
     )
 

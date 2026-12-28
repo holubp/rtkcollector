@@ -123,7 +123,8 @@ internal object ProfileStoreMigrations {
             val canonical = defaults.firstOrNull { it.id == normalized.id && it.isProtected }
                 ?.takeIf { normalized.recognizesProtectedDefault(it) }
             val repaired = normalized.repairRtklibWorkflow(enabledRtklibIds, normalized.id in settingsSetIdsWithWorkflowChoices)
-            if (canonical != null) repaired.restoreProtectedDefault(canonical) else repaired
+            val refreshed = if (repaired == normalized) repaired else M8tDefaults.migrateFactorySetName(repaired)
+            if (canonical != null) refreshed.restoreProtectedDefault(canonical) else refreshed
         }.withMissingDefaults(defaults, RecordingSettingsSet::id)
 }
 

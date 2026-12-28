@@ -633,6 +633,15 @@ class ProfileStoresTest {
         assertEquals(factory, ProfileStoreMigrations.settingsSets(listOf(legacyFactory), emptyList()).single())
         assertEquals(legacyFactory, ProfileStoreMigrations.settingsSets(listOf(legacyFactory), emptyList(),
             settingsSetIdsWithWorkflowChoices = setOf(factory.id)).single())
+        val previousLabel = "M8T Raw + RTKLIB"
+        val previousFactory = legacyFactory.copy(name = previousLabel,
+            recordingOutputProfileRef = legacyFactory.recordingOutputProfileRef.copy(name = previousLabel))
+        val firstPass = ProfileStoreMigrations.settingsSets(listOf(previousFactory), emptyList())
+        assertEquals(listOf(factory), firstPass)
+        assertEquals(firstPass, ProfileStoreMigrations.settingsSets(firstPass, emptyList()))
+        val source = ActiveSetupOptionKey.NTRIP_MOUNTPOINT
+        val selections = ActiveSetupSelections(factory.id).choose(factory, source, SelectionChoice.profile("previous"))
+        assertEquals(emptyMap<ActiveSetupOptionKey, SelectionChoice>(), selections.onFreshActivation(firstPass.single()).activeChoices)
         val customPlain = set.copy(id = "user-plain-m8t", isProtected = false)
         assertEquals(customPlain, ProfileStoreMigrations.settingsSets(listOf(customPlain), emptyList()).single())
         assertEquals(set, ProfileStoreMigrations.settingsSets(listOf(set), emptyList(), enabledRtklibIds = emptySet()).single())

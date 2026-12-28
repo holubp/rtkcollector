@@ -214,16 +214,18 @@ internal class ReceiverTxOwners<T : Any> {
         synchronized(gates) { gates.getOrPut(connection, ::ReceiverTxGate) }
 }
 
-/** Bounded tap for a single command's reply; only the normal RX owner reads the wire. */
+/** Only complete frames beginning in the current live interval may be uploaded. */
 internal class ReceiverUploadBoundary {
     private var firstLiveOffset: Long? = null
     fun reset() { firstLiveOffset = null }
     fun observe(start: Long, live: Boolean) {
-        if (live && firstLiveOffset == null) firstLiveOffset = start
+        if (!live) reset()
+        else if (firstLiveOffset == null) firstLiveOffset = start
     }
     fun ownsFrame(start: Long): Boolean = firstLiveOffset?.let { start >= it } == true
 }
 
+/** Bounded tap for a single command's reply; only the normal RX owner reads the wire. */
 internal class ReceiverReplyTap(val generation: Long, private val firstRxOffset: Long, private val framedOnly: Boolean = false) {
     private val chunks = java.util.concurrent.ArrayBlockingQueue<ByteArray>(32)
     private val lost = AtomicBoolean()

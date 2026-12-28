@@ -440,6 +440,10 @@ class ReceiverRecoveryOwnershipTest {
         repeat(200) { boundary.observe(12L + it, live = true) }
         assertFalse(boundary.ownsFrame(10))
         assertTrue(boundary.ownsFrame(12))
+        boundary.observe(212, live = false)
+        boundary.observe(216, live = true)
+        assertFalse(boundary.ownsFrame(212))
+        assertTrue(boundary.ownsFrame(216))
         boundary.reset()
         assertFalse(boundary.ownsFrame(12))
         boundary.observe(220, live = true)

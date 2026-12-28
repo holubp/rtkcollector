@@ -51,9 +51,14 @@ class Um980MaintenanceConnectionCheckTest {
         assertFalse(port.acknowledgedSaveSince(fence))
         port.read()
         assertTrue(port.acknowledgedSaveSince(fence))
-        val afterGap = listOf(ack, rtcm, ack).iterator()
+        val commandBody = "COMMAND,CONFIG COM1 230400,response: OK"
+        val commandCrc = commandBody.fold(0) { crc, ch -> crc xor ch.code }
+        val checksummedCommand = "\$${commandBody}*${"%02X".format(commandCrc)}\r\n".encodeToByteArray()
+        assertTrue(org.rtkcollector.receiver.unicore.ReceiverProtocolHealth.isValidNmea(checksummedCommand))
+        val afterGap = listOf(checksummedCommand, ack, rtcm, ack).iterator()
         val gapped = Um980MaintenanceReplyStream(afterGap::next)
         gapped.discardPartialFrame()
+        gapped.read()
         val armedAfterGap = gapped.rxEnd
         gapped.read()
         assertFalse(gapped.acknowledgedSaveSince(armedAfterGap))

@@ -6446,10 +6446,10 @@ private class MockAdvisoryRead(private val session: RecordingMockSession?) {
             }
         }
         context = read
+        uploadBoundary.observe(inputStart, read.admission != null && read.origin is ReceiverAdvisoryRead)
         if (read.admission != null) {
             if (receiverClockReceipts.size == 128) receiverClockReceipts.removeFirst()
             receiverClockReceipts.addLast(Receipt(inputStart, read.receivedMillis))
-            uploadBoundary.observe(inputStart, read.origin is ReceiverAdvisoryRead)
         }
         if (generation == 0L || session?.accepted?.enabled != true) {
             receipts.clear()

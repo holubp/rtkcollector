@@ -14,8 +14,9 @@ internal class DisplayOrderPersistence(
     private val file: Path,
     private val legacyOrder: () -> String?,
     private val sync: (FileOutputStream) -> Unit = { it.fd.sync() },
+    private val moveCommitted: (Path, Path) -> Unit = ::replaceAtomically,
     private val replace: (Path, Path) -> Unit = { from, to ->
-        Files.move(from, to, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        replaceAtomically(from, to)
     },
 ) {
     class Prepared internal constructor(
@@ -34,11 +35,11 @@ internal class DisplayOrderPersistence(
 
     fun allValues(): Map<String, String> {
         committing[publicationKey]?.let { return it }
-        val values = readFile()
+        val values = durableValues()
         return committing[publicationKey] ?: values
     }
 
-    private fun readFile(): Map<String, String> {
+    fun durableValues(): Map<String, String> {
         if (Files.notExists(file)) return legacyOrder()?.let { mapOf(DISPLAY_ORDERS_KEY to it) }.orEmpty()
         require(Files.size(file) <= MAX_BYTES) { "Oversized display order file." }
         val json = JSONObject(String(Files.readAllBytes(file), Charsets.UTF_8))
@@ -51,7 +52,7 @@ internal class DisplayOrderPersistence(
     /** Stage and sync storage before taking the configuration publication lock. */
     fun prepare(changes: Map<String, StoredPreferenceValue?>): Prepared? {
         require(changes.keys.all(displayOrderKeys::contains))
-        val previous = allValues()
+        val previous = durableValues()
         val updated = previous.toMutableMap()
         changes.forEach { (key, value) ->
             when (value) {
@@ -74,7 +75,7 @@ internal class DisplayOrderPersistence(
                 val staged = Files.createTempFile(file.parent, ".display-order-candidate-", ".tmp")
                 candidate = staged
                 Prepared(previous, updated.toMap(), { replace(temporary, staged) }, {
-                    Files.move(staged, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                    moveCommitted(staged, file)
                 }, {
                     runCatching { Files.deleteIfExists(temporary) }
                     runCatching { Files.deleteIfExists(staged) }
@@ -96,7 +97,7 @@ internal class DisplayOrderPersistence(
     }
 
     fun publishIfCurrent(prepared: Prepared, scopeCurrent: () -> Boolean = { true }): Boolean = synchronized(PUBLICATION_LOCK) {
-        if (allValues() != prepared.previous || !scopeCurrent()) return false
+        if (durableValues() != prepared.previous || !scopeCurrent()) return false
         if (prepared.previous == prepared.updated) return true
         prepared.stage()
         // The slow install affects only an unreferenced candidate. Authorize and
@@ -126,6 +127,10 @@ internal class DisplayOrderPersistence(
 
 private val displayOrderKeys = setOf(DISPLAY_ORDERS_KEY, DISPLAY_ORDER_REVISIONS_KEY)
 
+private fun replaceAtomically(from: Path, to: Path) {
+    Files.move(from, to, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+}
+
 /** Include isolated order changes in a backup restore's existing cross-store rollback. */
 internal class GraphWithDisplayOrders(
     private val graph: PreferenceCommitTarget,
@@ -133,12 +138,12 @@ internal class GraphWithDisplayOrders(
     private val invalidateOrderScope: () -> Unit = {},
 ) : PreferenceCommitTarget {
     override fun allValues(): Map<String, *> =
-        graph.allValues().filterKeys { it !in displayOrderKeys } + order.allValues()
+        graph.allValues().filterKeys { it !in displayOrderKeys } + order.durableValues()
 
     override fun snapshotForChanges(keys: Set<String>): Map<String, *> =
         if (keys.any(displayOrderKeys::contains)) allValues() else graph.allValues().filterKeys { it !in displayOrderKeys }
 
-    override fun value(key: String): Any? = if (key in displayOrderKeys) order.allValues()[key] else graph.value(key)
+    override fun value(key: String): Any? = if (key in displayOrderKeys) order.durableValues()[key] else graph.value(key)
 
     override fun commit(changes: Map<String, StoredPreferenceValue?>): Boolean {
         val graphChanges = changes.filterKeys { it !in displayOrderKeys }

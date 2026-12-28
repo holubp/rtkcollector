@@ -73,7 +73,8 @@ internal class Um980SaveReplyFraming {
 }
 
 internal fun validUm980Telemetry(record: Um980StreamRecord): Boolean = when (record.kind) {
-    "nmea" -> ReceiverProtocolHealth.isValidNmea(record.bytes)
+    "nmea" -> record.text?.startsWith("\$command,", ignoreCase = true) != true &&
+        ReceiverProtocolHealth.isValidNmea(record.bytes)
     "unicore_ascii" -> ReceiverProtocolHealth.isValidUnicoreAscii(record.bytes)
     "unicore_binary" -> true
     else -> false

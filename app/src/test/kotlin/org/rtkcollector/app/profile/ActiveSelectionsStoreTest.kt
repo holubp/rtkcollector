@@ -317,6 +317,63 @@ class ActiveSelectionsStoreTest {
     }
 
     @Test
+    fun failingFinalOrderMoveCannotLeakIntoBackupOrGraphRecovery() {
+        assertTrue(context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE).edit().clear().commit())
+        val store = ProfileStores(context)
+        val path = context.filesDir.resolve("display-orders.json").toPath()
+        val ids = store.commandProfiles().take(2).map { it.id }
+        assertEquals(2, ids.size)
+        val before = mapOf(DisplayFamily.COMMANDS to ids).displayOrdersJson().toString()
+        val after = mapOf(DisplayFamily.COMMANDS to ids.reversed()).displayOrdersJson().toString()
+        val canonical = DisplayOrderPersistence(path, legacyOrder = { null })
+        assertTrue(canonical.commit(mapOf(DISPLAY_ORDERS_KEY to StoredPreferenceValue.StringValue(before))))
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val failing = DisplayOrderPersistence(path, legacyOrder = { null }, moveCommitted = { _, _ ->
+            entered.countDown()
+            check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            throw java.io.IOException("No space for final rename")
+        })
+        val pending = java.util.concurrent.FutureTask {
+            failing.commit(mapOf(DISPLAY_ORDERS_KEY to StoredPreferenceValue.StringValue(after)))
+        }
+        val graphValues = mutableMapOf("settingsSets" to "saved setup")
+        val graph = object : PreferenceCommitTarget {
+            override fun allValues(): Map<String, *> = graphValues.toMap()
+            override fun commit(changes: Map<String, StoredPreferenceValue?>): Boolean {
+                changes.forEach { (key, value) ->
+                    if (value == null) graphValues.remove(key)
+                    else graphValues[key] = (value as StoredPreferenceValue.StringValue).value
+                }
+                return true
+            }
+        }
+        class Death : Error()
+        val worker = Thread(pending, "failing-final-order-publish").apply { isDaemon = true; start() }
+        try {
+            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(after, failing.allValues()[DISPLAY_ORDERS_KEY])
+            val backup = store.buildCommittedBackup(SettingsSetExportOptions())
+            assertEquals(ids, backup.displayOrders?.get(DisplayFamily.COMMANDS))
+            assertThrows(Death::class.java) {
+                ProfileGraphJournal(GraphWithDisplayOrders(graph, canonical)).publish(
+                    mapOf("settingsSets" to "imported", DISPLAY_ORDERS_KEY to "{}"),
+                ) { throw Death() }
+            }
+            release.countDown()
+            assertFalse(pending.get(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(ProfileGraphJournal(GraphWithDisplayOrders(graph, canonical)).requireRecovered())
+            assertEquals(before, canonical.durableValues()[DISPLAY_ORDERS_KEY])
+            assertEquals("saved setup", graphValues["settingsSets"])
+            assertFalse(ProfileGraphJournal.JOURNAL_KEY in graphValues)
+        } finally {
+            release.countDown()
+            worker.join(5_000)
+            java.nio.file.Files.deleteIfExists(path)
+        }
+    }
+
+    @Test
     fun liveMountpointOrderUsesTheRecordingCasterAndCannotOutliveThatScope() {
         assertTrue(context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE).edit().clear().commit())
         val store = ProfileStores(context)

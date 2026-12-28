@@ -838,7 +838,7 @@ class ProfileStores(context: Context) {
         val scope = withRecoveredConfiguration { ORDER_SCOPE_GENERATION.get() }
         // Presentation storage is outside caster authority. Recheck the graph
         // epoch so a concurrent import cannot produce a mixed backup.
-        val orders = readDisplayOrders()
+        val orders = readDisplayOrders(orderPersistence.durableValues())
         val snapshot = withRecoveredConfiguration {
             if (ORDER_SCOPE_GENERATION.get() != scope) return@withRecoveredConfiguration null
             validatePriorProfileGraph()

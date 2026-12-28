@@ -4,8 +4,12 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.Base64
 import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -19,10 +23,12 @@ import org.rtkcollector.app.profile.CachedStations
 import org.rtkcollector.app.profile.CasterDialSnapshot
 import org.rtkcollector.app.profile.CasterRevision
 import org.rtkcollector.app.profile.StationCache
+import org.rtkcollector.core.correction.NtripCredentials
 import org.rtkcollector.core.correction.NtripEndpointSecurityPolicy
 import org.rtkcollector.core.correction.NtripSocket
 import org.rtkcollector.core.correction.NtripSocketConnector
 import org.rtkcollector.core.correction.NtripSourcetableParser
+import org.rtkcollector.core.correction.NtripTransportMode
 
 class StationRefreshTest {
     @Test
@@ -85,6 +91,94 @@ class StationRefreshTest {
         assertEquals(0, dialCount.get())
         assertFalse(cache.replaceIfCurrent(old, NtripSourcetableParser.stations(row("wrong")), 100))
         assertNull(cache.read(next))
+    }
+
+    @Test
+    fun rotatedOwnerNeverDialsStaleEndpointOrPublishesItsLateTable(@TempDir directory: Path) {
+        val loopback = InetAddress.getByName("127.0.0.1")
+        val old = CasterRevision("A", 7, "old-secret-version")
+        val next = CasterRevision("A", 8, "new-secret-version")
+        val current = AtomicReference(old)
+        val cache = StationCache(directory) { requested, action -> requested == current.get() && action() }
+        ServerSocket(0, 1, loopback).use { a ->
+            ServerSocket(0, 1, loopback).use { b ->
+                val oldCredentials = NtripCredentials("test-old", "sentinel-old")
+                val newCredentials = NtripCredentials("test-new", "sentinel-new")
+                val oldSnapshot = loopbackOwner(old, a.localPort, oldCredentials)
+                val newSnapshot = loopbackOwner(next, b.localPort, newCredentials)
+                val refresh = StationRefresh(cache, { key -> when (key) {
+                    old -> oldSnapshot
+                    next -> newSnapshot
+                    else -> null
+                } }, { it == current.get() })
+                // The old request already owns its connection. Rotate only after its headers
+                // arrive, before treating the returned table as an authorized publication.
+                val aReply = reply(a, oldCredentials, "retired") { current.set(next) }
+                val bReply = reply(b, newCredentials, "current") {}
+                val aResult = runRefresh(refresh, old)
+                assertTrue(aReply.get(6, TimeUnit.SECONDS))
+                assertNull(aResult.table)
+                assertNull(cache.read(old))
+                val bResult = runRefresh(refresh, next)
+                assertTrue(bReply.get(6, TimeUnit.SECONDS))
+                assertEquals(listOf("current"), bResult.table?.rows?.map { it.mountpoint })
+                assertEquals(listOf("current"), cache.read(next)?.rows?.map { it.mountpoint })
+
+                // A stale queued snapshot must stop before any socket opens, even if a resolver
+                // delivered it. Returning a fake socket makes an unwanted dial observable.
+                val dials = AtomicInteger()
+                val stale = StationRefresh(cache, { oldSnapshot }, { it == current.get() }, connector = {
+                    object : NtripSocketConnector {
+                        override fun connect(policy: NtripEndpointSecurityPolicy): NtripSocket {
+                            dials.incrementAndGet()
+                            return socket(row("wrong") + "\r\nENDSOURCETABLE\r\n")
+                        }
+                    }
+                })
+                assertNull(runRefresh(stale, old).table)
+                assertEquals(0, dials.get())
+                val diagnostics = listOf(aResult, bResult, oldSnapshot, newSnapshot, cache.read(next)).joinToString()
+                assertFalse(diagnostics.contains(oldCredentials.password))
+                assertFalse(diagnostics.contains(newCredentials.password))
+            }
+        }
+    }
+
+    private fun loopbackOwner(key: CasterRevision, port: Int, auth: NtripCredentials): CasterDialSnapshot =
+        CasterDialSnapshot(key, "Test caster", NtripEndpointSecurityPolicy.systemTrust("127.0.0.1", port)
+            .copy(transport = NtripTransportMode.PLAINTEXT), "NTRIP_V2_ONLY", auth)
+
+    private fun runRefresh(refresh: StationRefresh, revision: CasterRevision): RefreshProgress.Result {
+        val finished = CountDownLatch(1)
+        val result = AtomicReference<RefreshProgress.Result>()
+        refresh.start(listOf(revision), true) {
+            if (it is RefreshProgress.Result) result.set(it)
+            if (it == RefreshProgress.Finished) finished.countDown()
+        }.use { assertTrue(finished.await(7, TimeUnit.SECONDS)) }
+        return checkNotNull(result.get()) { "No station result" }
+    }
+
+    private fun reply(server: ServerSocket, auth: NtripCredentials, name: String, onRequest: () -> Unit): FutureTask<Boolean> {
+        val task = FutureTask {
+            server.soTimeout = 8_000
+            server.accept().use { socket ->
+                socket.soTimeout = 5_000
+                val reader = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
+                val headers = generateSequence(reader::readLine).takeWhile(String::isNotEmpty).take(16).toList()
+                val token = Base64.getEncoder().encodeToString("${auth.username}:${auth.password}".toByteArray(Charsets.US_ASCII))
+                val valid = headers.firstOrNull() == "GET / HTTP/1.1" &&
+                    headers.filter { it.startsWith("Authorization:") } == listOf("Authorization: Basic $token")
+                onRequest()
+                socket.getOutputStream().apply {
+                    write(("SOURCETABLE 200 OK\r\n\r\n" + row(name) + "\r\nENDSOURCETABLE\r\n")
+                        .toByteArray(Charsets.US_ASCII))
+                    flush()
+                }
+                valid
+            }
+        }
+        Thread(task, "fake-caster-$name").apply { isDaemon = true; start() }
+        return task
     }
 
     private fun owner(key: CasterRevision): CasterDialSnapshot =

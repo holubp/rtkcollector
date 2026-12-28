@@ -4,9 +4,25 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import org.rtkcollector.core.rtklib.RtklibEngineState
 import org.rtkcollector.core.session.SessionArtifactFile
 
 class SolutionRecordingHealthTest {
+    @Test
+    fun `waiting for a correction owner cannot falsely latch failure in solution only mode`() {
+        val health = SolutionRecordingHealth(solutionOnly = true)
+        fun observe(state: RtklibEngineState?, waiting: Boolean) = health.observe(
+            listOf(SolutionPath(POS, writerUsable = true, producerRecoverable = rtklibProducerCanRecover(state, waiting))),
+        )
+        assertEquals(SavingState.AVAILABLE, observe(null, waiting = true).state)
+        assertFalse(observe(RtklibEngineState.STARTING, waiting = true).recordingFailed)
+        assertFalse(observe(RtklibEngineState.LAGGING, waiting = true).recordingFailed)
+        assertFalse(observe(null, waiting = true).recordingFailed)
+        assertTrue(observe(RtklibEngineState.FAILED, waiting = true).newFailure)
+        assertTrue(observe(null, waiting = true).recordingFailed)
+        assertFalse(rtklibProducerCanRecover(null, waitingForCorrectionOwner = false))
+    }
+
     @Test
     fun `an open POS file does not keep a recording viable after its producer dies`() {
         val deadPos = SolutionPath(POS, writerUsable = true, producerRecoverable = false)

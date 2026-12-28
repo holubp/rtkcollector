@@ -4493,7 +4493,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val rtklibOwner = receivingRtklib()
         val rtklib = rtklibOwner?.snapshot()
         val outputs = liveSolutionWriters?.health().orEmpty()
-        updateSolutionSavingHealth(outputs, rtklib?.state)
+        val activeSolverState = rtklib?.takeIf { rtklibOwner === receivingRtklib() }?.state
+        updateSolutionSavingHealth(outputs, activeSolverState)
         if (rtklib != null) synchronized(rtklibPresentationLock) {
             if (rtklibOwner !== receivingRtklib()) return@synchronized
             val snapshot = rtklib
@@ -4553,8 +4554,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val paths = outputs.mapNotNull { (file, writer) ->
             when (file) {
                 SessionArtifactFile.RTKLIB_SOLUTION_POS, SessionArtifactFile.RTKLIB_SOLUTION_NMEA ->
-                    SolutionPath(file, writer.usable, rtklibState != null &&
-                        rtklibState != RtklibEngineState.FAILED && rtklibState != RtklibEngineState.STOPPED)
+                    SolutionPath(file, writer.usable,
+                        rtklibProducerCanRecover(rtklibState, waitingForCorrectionOwner = correctionSolverStart != null))
                 SessionArtifactFile.RECEIVER_SOLUTION_NMEA, SessionArtifactFile.RECEIVER_SOLUTION_JSONL,
                 SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL -> SolutionPath(file, writer.usable, true)
                 else -> null

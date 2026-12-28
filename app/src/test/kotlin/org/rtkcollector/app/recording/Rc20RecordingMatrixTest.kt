@@ -2,6 +2,7 @@ package org.rtkcollector.app.recording
 
 import android.content.Intent
 import android.location.LocationManager
+import android.net.Uri
 import android.os.Looper
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
@@ -49,6 +50,7 @@ import org.rtkcollector.core.rtklib.*
     RecordingAlarmServiceTest.StartupUsbManagerShadow::class,
     RecordingAlarmServiceTest.StartupUsbConnectionShadow::class,
     RecordingAlarmServiceTest.StartupUsbRequestShadow::class,
+    RecordingAlarmServiceTest.StartupDocumentsShadow::class,
     MockGpsServiceTest.StrictGps::class,
 ])
 class Rc20RecordingMatrixTest {
@@ -78,11 +80,18 @@ class Rc20RecordingMatrixTest {
     @Test fun m8tRtklibAndMockWithoutRaw() =
         verifyM8tPreset("ublox-m8t-rtklib-mock-no-raw", raw = false, solver = true, mock = true, format = RtklibFileFormat.POS_ONLY)
 
-    private fun verifyM8tPreset(id: String, raw: Boolean, solver: Boolean, mock: Boolean, format: RtklibFileFormat) {
+    @Test fun m8tSolutionOnlySafDoesNotOpenRawWhenMockIsDenied() =
+        verifyM8tPreset("ublox-m8t-rtklib-mock-no-raw", raw = false, solver = true, mock = true,
+            format = RtklibFileFormat.BOTH, saf = true, allowMock = false)
+
+    private fun verifyM8tPreset(id: String, raw: Boolean, solver: Boolean, mock: Boolean, format: RtklibFileFormat,
+        saf: Boolean = false, allowMock: Boolean = true) {
         val correction = msm(System.currentTimeMillis())
         val dials = AtomicInteger()
+        val allowCorrections = CountDownLatch(1)
         LoopbackCaster { socket, _ ->
             dials.incrementAndGet()
+            check(allowCorrections.await(12, TimeUnit.SECONDS)) { "test did not release first caster response" }
             send(socket, correction)
             while (socket.getInputStream().read() != -1) Unit
         }.use { casterSocket ->
@@ -93,7 +102,7 @@ class Rc20RecordingMatrixTest {
             val service = controller.get()
             val sink = M8tPresetSolver()
             ReflectionHelpers.setField(service, "rtklibBackendFactory", { sink })
-            RecordingAlarmServiceTest.setMockAppOp(service, true)
+            RecordingAlarmServiceTest.setMockAppOp(service, allowMock)
             val location = org.robolectric.shadow.api.Shadow.extract<MockGpsServiceTest.StrictGps>(
                 service.getSystemService(LocationManager::class.java),
             )
@@ -106,8 +115,14 @@ class Rc20RecordingMatrixTest {
                 stores.recordingPolicyProfiles(), stores.storageProfiles())
             val choices = if (solver) mapOf(ActiveSetupOptionKey.NTRIP_MOUNTPOINT to SelectionChoice.profile(source.id))
                 else emptyMap()
-            val config = ActiveRecordingConfig.resolve(set, ActiveSetupSelections(id, transientChoices = choices),
+            val resolved = ActiveRecordingConfig.resolve(set, ActiveSetupSelections(id, transientChoices = choices),
                 graph, set.name, { null }, currentWorkflowId = set.workflowId, rtklibFileFormat = format)
+            val config = if (!saf) resolved else {
+                val tree = Uri.parse("content://recording-test/tree/root")
+                service.contentResolver.takePersistableUriPermission(tree,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                resolved.copy(storage = resolved.storage.copy(kind = "SAF_TREE", treeUri = tree.toString()))
+            }
             config.validateForStart()
             val output = stores.recordingPolicyProfiles().single { it.id == set.recordingOutputProfileRef?.id }
             val snapshot = RunningSetupSnapshot(UUID.randomUUID().toString(), 0, id, config, output,
@@ -118,6 +133,11 @@ class Rc20RecordingMatrixTest {
                 stores.saveNtripCasterProfiles(listOf(caster))
                 val owner = if (solver) requireNotNull(stores.bindCorrectionDial(config.ntrip)) else null
                 helpers.startWithUsb(service, snapshot, owner, nativeUblox = true)
+                await { state().lifecycle == RecordingLifecycleState.RECORDING && (!solver || dials.get() == 1) }
+                service.onStartCommand(Intent(RecordingForegroundService.ACTION_QUERY), 0, 2)
+                assertFalse(state().solutionSavingFailed)
+                assertFalse(sink.correctionSeen.get())
+                allowCorrections.countDown()
                 await { state().lifecycle == RecordingLifecycleState.RECORDING && (!solver || sink.correctionSeen.get()) }
                 val receiver = MockRoverEpochsTest.rawx(2300, 1.0)
                 io.incoming.add(receiver)
@@ -125,19 +145,22 @@ class Rc20RecordingMatrixTest {
                     if (solver) {
                         service.onStartCommand(Intent(RecordingForegroundService.ACTION_QUERY), 0, 2)
                         val state = state()
-                        sink.roverSeen.get() && (!mock || location.published.isNotEmpty()) &&
+                        sink.roverSeen.get() && (!(mock && allowMock) || location.published.isNotEmpty()) &&
                             (!format.nmea || state.rtklibOutputNmeaLines > 0) &&
                             (!format.pos || state.rtklibOutputPosLines > 0)
                     } else state().receiverRxBytes == receiver.size.toLong()
                 }
-                assertEquals(mock, location.published.isNotEmpty())
-                if (mock) assertEquals(51.0, location.published.first().first, .001)
+                assertEquals(mock && allowMock, location.published.isNotEmpty())
+                assertFalse(state().solutionSavingFailed)
+                if (mock && allowMock) assertEquals(51.0, location.published.first().first, .001)
                 val directory = java.io.File(requireNotNull(state().sessionPath))
+                fun artifact(name: String): ByteArray? = if (saf) io.streams[name]?.toByteArray()
+                    else directory.resolve(name).takeIf { it.isFile }?.readBytes()
                 service.onStartCommand(RecordingForegroundService.fixedBaseStopIntent(service, snapshot.sessionId), 0, 3)
                 helpers.awaitStop(service)
                 assertEquals(if (solver) 1 else 0, dials.get())
                 assertEquals(solver, sink.correctionSeen.get())
-                assertEquals("FINALIZED", JSONObject(directory.resolve("session.json").readText()).getString("stopOutcome"))
+                assertEquals("FINALIZED", JSONObject(String(checkNotNull(artifact("session.json")), Charsets.UTF_8)).getString("stopOutcome"))
                 for ((name, expected) in mapOf(
                     "receiver-rx.raw" to raw,
                     "correction-input.raw" to (solver && raw),
@@ -145,17 +168,19 @@ class Rc20RecordingMatrixTest {
                     "rtklib-solution.nmea" to (solver && format.nmea),
                     "rtklib-solution.pos" to (solver && format.pos),
                 )) {
-                    assertEquals(name, expected, directory.resolve(name).isFile)
+                    assertEquals(name, expected, artifact(name) != null)
+                    if (saf) assertEquals("open attempt for $name", expected, name in io.openedDocuments)
                 }
-                if (raw) assertArrayEquals(receiver, directory.resolve("receiver-rx.raw").readBytes())
-                if (solver && raw) assertArrayEquals(correction, directory.resolve("correction-input.raw").readBytes())
-                if (solver && format.nmea) assertTrue(directory.resolve("rtklib-solution.nmea").readText().contains("fixture: NMEA solution"))
-                if (solver && format.pos) assertTrue(directory.resolve("rtklib-solution.pos").readText().contains("fixture: POS solution"))
+                if (raw) assertArrayEquals(receiver, artifact("receiver-rx.raw"))
+                if (solver && raw) assertArrayEquals(correction, artifact("correction-input.raw"))
+                if (solver && format.nmea) assertTrue(artifact("rtklib-solution.nmea")?.decodeToString()?.contains("fixture: NMEA solution") == true)
+                if (solver && format.pos) assertTrue(artifact("rtklib-solution.pos")?.decodeToString()?.contains("fixture: POS solution") == true)
                 val transmitted = io.serialTx.toByteArray()
                 assertTrue(transmitted.isNotEmpty()) // Native init and shutdown commands are still sent.
                 assertTrue(Rtcm3Extractor(validateCrc = true).accept(transmitted).isEmpty())
-                assertArrayEquals(transmitted, directory.resolve("tx-to-receiver.raw").readBytes())
+                assertArrayEquals(transmitted, artifact("tx-to-receiver.raw"))
             } finally {
+                allowCorrections.countDown()
                 controller.destroy()
                 helpers.awaitStop(service)
                 RecordingSetupBridge.stop(snapshot.sessionId)

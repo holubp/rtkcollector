@@ -1,5 +1,6 @@
 package org.rtkcollector.app.recording
 
+import org.rtkcollector.core.rtklib.RtklibEngineState
 import org.rtkcollector.core.session.SessionArtifactFile
 
 internal const val NO_POSITIONS_SAVING_MESSAGE = "Recording failed: no positions are being saved"
@@ -13,6 +14,13 @@ internal data class SolutionPath(
 }
 
 internal enum class SavingState { AVAILABLE, DEGRADED, FAILED }
+
+internal fun rtklibProducerCanRecover(state: RtklibEngineState?, waitingForCorrectionOwner: Boolean): Boolean =
+    when (state) {
+        null -> waitingForCorrectionOwner
+        RtklibEngineState.FAILED, RtklibEngineState.STOPPED -> false
+        RtklibEngineState.STARTING, RtklibEngineState.RUNNING, RtklibEngineState.LAGGING -> true
+    }
 
 internal fun savingState(paths: List<SolutionPath>): SavingState {
     val usableCount = paths.count(SolutionPath::usable)

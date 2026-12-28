@@ -1342,6 +1342,7 @@ class RecordingAlarmServiceTest {
         val closeFailures = java.util.concurrent.atomic.AtomicInteger()
         @Volatile var failClaim = false
         val streams = java.util.concurrent.ConcurrentHashMap<String, java.io.ByteArrayOutputStream>()
+        val openedDocuments = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         @Volatile var interrupted = false
         @Volatile var failRawClose = false
         @Volatile var failOpenArtifact: String? = null
@@ -1444,6 +1445,7 @@ class RecordingAlarmServiceTest {
                 val io = requireNotNull(startupIo)
                 if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) io.sessionUri = uri.toString()
                 else shadowOf(resolver).registerOutputStreamSupplier(uri) {
+                    io.openedDocuments.add(name)
                     if (name == "receiver-rx.raw" && io.phase == "storage-open") io.block()
                     if (name == io.failOpenArtifact) throw java.nio.channels.ClosedChannelException()
                     object : java.io.ByteArrayOutputStream() {

@@ -12,6 +12,7 @@ import org.rtkcollector.core.correction.ProbeResult
 import org.rtkcollector.core.correction.RoverEpoch
 import org.rtkcollector.core.session.FrameRange
 import org.rtkcollector.core.session.SegmentDecision
+import org.rtkcollector.core.session.LiveCorrectionExtent
 
 /** Bridges a tentative socket worker and the service coordinator waiting for one answer. */
 internal class LiveCorrectionAttempt(
@@ -71,12 +72,12 @@ internal class CorrectionHandoverDial(
     private val maxCorrectionAgeMs: Long,
     private val commit: (Long, ProbeResult.Verified?) -> Boolean,
     private val retire: (Long) -> Unit,
-    private val deliver: (Long, ByteArray) -> Unit,
+    private val deliver: (Long, ByteArray) -> Boolean,
     private val onState: (Long, CorrectionStatus) -> Unit,
     private val expectedStationId: Int? = null,
     private val withDialAuthority: ((() -> Boolean) -> Boolean)? = null,
 ) : CorrectionDialLifecycle {
-    private class Dial(val generation: Long, val probe: CorrectionProbe?, var accepted: Boolean = false)
+    private class Dial(val generation: Long, val probe: CorrectionProbe?, var live: LiveCorrectionExtent? = null)
 
     @Volatile private var current: Dial? = null
 
@@ -97,7 +98,7 @@ internal class CorrectionHandoverDial(
     override fun onStatus(generation: Long, status: CorrectionStatus) {
         val dial = current?.takeIf { it.generation == generation } ?: return
         if (!sessionCurrent()) return
-        if (status.state == NtripConnectionState.STREAMING && !dial.accepted) {
+        if (status.state == NtripConnectionState.STREAMING && dial.live == null) {
             if (dial.probe != null) return // Accepted headers are not sufficient for a switch.
             admit(dial, null)
         }
@@ -108,8 +109,8 @@ internal class CorrectionHandoverDial(
         val dial = current?.takeIf { it.generation == generation } ?: return
         val range = ingress.payload(generation, bytes) ?: return
         if (!sessionCurrent()) return
-        if (dial.accepted) {
-            emit(dial, bytes)
+        if (dial.live != null) {
+            emitSuffix(dial, range.start, range.endExclusive, bytes)
             return
         }
         val probe = checkNotNull(dial.probe)
@@ -122,20 +123,26 @@ internal class CorrectionHandoverDial(
                 }
                 admit(dial, result)
                 if (sessionCurrent()) onState(generation, CorrectionStatus(NtripConnectionState.STREAMING))
-                result.admittedFrames.forEach { emit(dial, it.bytes) }
+                for (frame in result.admittedFrames) {
+                    if (!emit(dial, frame.bytes)) return
+                    val live = checkNotNull(dial.live)
+                    dial.live = live.copy(probeFrames = live.probeFrames + 1)
+                }
                 // The proof completed in this chunk; earlier excluded raw bytes never enter the router.
                 val suffix = result.resumeAt - range.start
                 check(suffix in 0..bytes.size.toLong()) { "Correction proof resumed outside its owning chunk." }
-                if (suffix < bytes.size) emit(dial, bytes.copyOfRange(suffix.toInt(), bytes.size))
+                if (suffix < bytes.size) emitSuffix(dial, result.resumeAt, range.endExclusive,
+                    bytes.copyOfRange(suffix.toInt(), bytes.size))
             }
         }
     }
 
     private fun admit(dial: Dial, proof: ProbeResult.Verified?) {
         check(sessionCurrent() && mayDial()) { "Correction admission is no longer authorized." }
+        val resume = proof?.resumeAt ?: ingress.correctionOffset()
         ingress.decide(dial.generation, SegmentDecision.Admit(
             proof?.admittedFrames?.map { FrameRange(it.start, it.endExclusive) }.orEmpty(),
-            proof?.resumeAt ?: ingress.correctionOffset(),
+            resume,
         ), publish = false)
         val release = {
             if (!sessionCurrent() ||
@@ -150,20 +157,22 @@ internal class CorrectionHandoverDial(
             "Correction admission expired or was cancelled."
         }
         if (proof != null) ingress.rememberObservation(sourceRef, dial.generation, proof.epochUtcMs)
-        dial.accepted = true
+        dial.live = LiveCorrectionExtent(0, resume)
     }
 
-    private fun emit(dial: Dial, bytes: ByteArray) {
-        if (sessionCurrent() && current === dial && ingress.acceptedGeneration() == dial.generation) {
-            deliver(dial.generation, bytes)
-        }
+    private fun emit(dial: Dial, bytes: ByteArray): Boolean =
+        sessionCurrent() && current === dial && ingress.acceptedGeneration() == dial.generation && deliver(dial.generation, bytes)
+
+    private fun emitSuffix(dial: Dial, start: Long, end: Long, bytes: ByteArray) {
+        val live = checkNotNull(dial.live)
+        if (live.suffixEnd == start && emit(dial, bytes)) dial.live = live.copy(suffixEnd = end)
     }
 
     override fun endDial(generation: Long) {
         val dial = current?.takeIf { it.generation == generation } ?: return
         current = null
         try {
-            ingress.end(generation, cancelled = !sessionCurrent())
+            ingress.end(generation, cancelled = !sessionCurrent(), liveExtent = dial.live)
         } finally {
             // End must not complete if a journal or previous receiver/solver dispatch still owns input.
             retire(dial.generation)

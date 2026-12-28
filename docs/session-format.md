@@ -211,7 +211,12 @@ has one ordered begin, decision, and end per physical connection, including
 failed or cancelled connections. Its records use opaque source references and
 half-open byte offsets into the observed RX and correction streams. Decisions
 identify the exact admitted probe frames and the continuous suffix; rejected
-bytes stay in the raw capture but are excluded from replay. An index includes
+bytes stay in the raw capture but are excluded from replay. New end records
+also record `liveProbeFrames` and `liveSuffixEnd` for published connections.
+These bound replay when Stop or handover fences routing during a raw append:
+the stored correction cursor still covers every captured byte, and only the
+delivered probe prefix and continuous admitted suffix are replayable. Older
+end records without these fields retain their original semantics. An index includes
 a `cancel-unpublished` record if a planned admission was written
 but never released. In that case the connection is replayed as cancelled;
 earlier and later verified connections remain usable. The final metadata

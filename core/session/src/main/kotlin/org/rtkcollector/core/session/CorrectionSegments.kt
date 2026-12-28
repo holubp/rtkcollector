@@ -24,6 +24,8 @@ sealed interface SegmentDecision {
     data object Cancel : SegmentDecision
 }
 
+data class LiveCorrectionExtent(val probeFrames: Int, val suffixEnd: Long)
+
 data class CorrectionSpan(
     val generation: Long,
     val sourceRef: String,
@@ -31,6 +33,7 @@ data class CorrectionSpan(
     val decision: SegmentDecision,
     val decisionAt: InputCursor,
     val end: InputCursor,
+    val liveExtent: LiveCorrectionExtent? = null,
 )
 
 data class StreamFingerprint(val lengthBytes: Long, val sha256: String) {
@@ -144,19 +147,32 @@ class CorrectionSegmentIndex(
     }
 
     @Synchronized
-    fun end(generation: Long, cursor: InputCursor) { finish(generation, cursor) }
+    fun end(generation: Long, cursor: InputCursor, liveExtent: LiveCorrectionExtent? = null) {
+        finish(generation, cursor, liveExtent)
+    }
 
-    internal fun finish(generation: Long, cursor: InputCursor): CorrectionSpan {
+    internal fun finish(generation: Long, cursor: InputCursor, liveExtent: LiveCorrectionExtent? = null): CorrectionSpan {
         val current = requireNotNull(active?.takeIf { it.generation == generation && it.decision != null }) {
             "Correction connection must have its own decision before ending."
         }
         val decisionAt = requireNotNull(current.decisionAt)
         require(cursor.follows(decisionAt)) { "Correction connection ends before the decision." }
-        publish("end", generation, cursor)
+        if (liveExtent != null) {
+            val admitted = requireNotNull(current.decision as? SegmentDecision.Admit) {
+                "Only a published correction connection can have live bytes."
+            }
+            require(liveExtent.probeFrames in 0..admitted.probeRanges.size && liveExtent.suffixEnd in admitted.resumeAt..cursor.correctionEnd &&
+                (liveExtent.probeFrames == admitted.probeRanges.size || liveExtent.suffixEnd == admitted.resumeAt)) {
+                "Live extent is outside the admitted correction stream."
+            }
+        }
+        publish("end", generation, cursor) {
+            liveExtent?.let { put("liveProbeFrames", it.probeFrames).put("liveSuffixEnd", it.suffixEnd) }
+        }
         active = null
         lastEnd = cursor
         lastGeneration = current.generation
-        return CorrectionSpan(generation, current.sourceRef, current.begin, requireNotNull(current.decision), decisionAt, cursor)
+        return CorrectionSpan(generation, current.sourceRef, current.begin, requireNotNull(current.decision), decisionAt, cursor, liveExtent)
     }
 
     @Synchronized
@@ -231,8 +247,14 @@ fun readCorrectionSpans(input: InputStream): List<CorrectionSpan> {
                 index.cancelUnpublishedAdmission(generation, cursor)
             }
             "end" -> {
-                record.requireFields()
-                completed += index.finish(generation, cursor)
+                val extent = if (record.has("liveProbeFrames") || record.has("liveSuffixEnd")) {
+                    record.requireFields("liveProbeFrames", "liveSuffixEnd")
+                    LiveCorrectionExtent(Math.toIntExact(record.exactLong("liveProbeFrames")), record.exactLong("liveSuffixEnd"))
+                } else {
+                    record.requireFields()
+                    null
+                }
+                completed += index.finish(generation, cursor, extent)
             }
             else -> throw IllegalArgumentException("Unrecognized correction index record.")
         }

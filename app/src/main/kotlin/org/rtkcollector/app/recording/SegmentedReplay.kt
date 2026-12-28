@@ -38,7 +38,7 @@ internal object SegmentedReplay {
             output.write(bytes, offset, size)
         }
         RandomAccessFile(raw.toFile(), "r").use { input ->
-            for (range in admission.probeRanges) {
+            for (range in admission.probeRanges.take(span.liveExtent?.probeFrames ?: admission.probeRanges.size)) {
                 notCancelled()
                 val count = range.endExclusive - range.start
                 check(count in 8..MAX_RTCM_FRAME.toLong()) { "Invalid admitted frame range." }
@@ -49,7 +49,7 @@ internal object SegmentedReplay {
                 write(frame, 0, frame.size)
             }
             input.seek(admission.resumeAt)
-            var unread = span.end.correctionEnd - admission.resumeAt
+            var unread = (span.liveExtent?.suffixEnd ?: span.end.correctionEnd) - admission.resumeAt
             val chunk = ByteArray(CHUNK + MAX_RTCM_FRAME)
             var retained = 0
             while (unread > 0) {

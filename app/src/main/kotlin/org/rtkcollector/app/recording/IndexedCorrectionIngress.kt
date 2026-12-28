@@ -8,6 +8,7 @@ import org.rtkcollector.core.session.CorrectionInputIntegrity
 import org.rtkcollector.core.session.CorrectionSegmentIndex
 import org.rtkcollector.core.session.FrameRange
 import org.rtkcollector.core.session.InputCursor
+import org.rtkcollector.core.session.LiveCorrectionExtent
 import org.rtkcollector.core.session.SegmentDecision
 import org.rtkcollector.core.session.StreamFingerprint
 import org.rtkcollector.core.session.StreamFingerprintAccumulator
@@ -129,7 +130,7 @@ internal class IndexedCorrectionIngress(
     }
 
     @Synchronized
-    fun end(generation: Long, cancelled: Boolean = false) {
+    fun end(generation: Long, cancelled: Boolean = false, liveExtent: LiveCorrectionExtent? = null) {
         val current = dial?.takeIf { it.generation == generation } ?: return
         val abandonedAdmission = attached == generation && admitted != generation
         val detached = if (attached == generation) {
@@ -144,7 +145,7 @@ internal class IndexedCorrectionIngress(
                 if (abandonedAdmission) index?.cancelUnpublishedAdmission(generation, at)
                 else if (current.decisionAt == null) index?.decide(generation,
                     if (cancelled) SegmentDecision.Cancel else SegmentDecision.Reject, at)
-                index?.end(generation, at)
+                index?.end(generation, at, liveExtent)
                 if (abandonedAdmission || current.decisionAt == null)
                     reportOmission(current, if (abandonedAdmission || cancelled) "cancel" else "reject", at)
                 reportOmission(current, "end", at)

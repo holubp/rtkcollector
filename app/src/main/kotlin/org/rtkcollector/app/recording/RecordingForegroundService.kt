@@ -2129,10 +2129,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         retireCorrectionGeneration(generation)
                     },
                     deliver = { generation, bytes ->
-                        if (current() && ingress.acceptedGeneration() == generation) {
+                        current() && ingress.acceptedGeneration() == generation &&
                             routeCorrectionBytes(generation, bytes, recorder, extractor, sendCorrectionsToReceiver,
                                 sourceRef, runtimeConfig.expectedStationId)
-                        }
                     },
                     onState = { _, status ->
                         if (status.state == NtripConnectionState.STREAMING) {
@@ -2174,7 +2173,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         sendCorrectionsToReceiver: Boolean,
         sourceRef: String,
         expectedStationId: Int?,
-    ) {
+    ): Boolean {
         val current = { running.get() && activeRecorder === recorder && recorder.correctionIngress?.acceptedGeneration() == generation }
         if (current()) {
             val healthEvents = recordingHealthMonitor.recordCorrectionBytes(
@@ -2193,7 +2192,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             } else {
                 Result.success(Unit)
             }
-            if (!current()) return
+            if (!current()) return true
             ntripRateWindowCorrectionBytes += bytes.size
             if (sendCorrectionsToReceiver && txResult.isSuccess) {
                 ntripRateWindowTxBytes += bytes.size
@@ -2216,7 +2215,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             handleRecordingHealthEvents(healthEvents)
             if (txResult.isFailure) broadcastState() else broadcastRoutineState()
             updateForegroundNotification()
+            return true
         }
+        return false
     }
 
     private fun processNtripCorrectionBytes(

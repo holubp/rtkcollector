@@ -20,6 +20,42 @@ class CorrectionHandoverDialTest {
     private val streaming = CorrectionStatus(NtripConnectionState.STREAMING)
 
     @Test
+    fun stopAfterRawCorrectionAppendDoesNotExtendLiveReplay() {
+        var running = true
+        val raw = ByteArrayOutputStream()
+        val delivered = ByteArrayOutputStream()
+        val index = StringBuilder()
+        val ingress = IndexedCorrectionIngress(RoverAdmission(), true, { bytes ->
+            if (raw.size() > 0) running = false
+            raw.write(bytes)
+        }, { index.append(it) })
+        val dial = CorrectionHandoverDial(
+            "opaque-a", ingress, { 10L }, { now }, { null }, { true }, { running }, { false }, 15_000L,
+            commit = { _, _ -> true }, retire = {}, deliver = { _, bytes -> delivered.write(bytes); true },
+            onState = { _, _ -> },
+        )
+        val generation = dial.beginDial()
+        dial.onStatus(generation, streaming)
+        val first = msm(epoch)
+        val withheld = msm(epoch + 100)
+        dial.onPayload(generation, first)
+        dial.onPayload(generation, withheld)
+        dial.endDial(generation)
+        assertArrayEquals(first, delivered.toByteArray())
+        assertArrayEquals(first + withheld, raw.toByteArray())
+        val span = readCorrectionSpans(index.toString().byteInputStream()).single()
+        assertEquals((first.size + withheld.size).toLong(), span.end.correctionEnd)
+        assertEquals(first.size.toLong(), span.liveExtent?.suffixEnd)
+        val path = java.nio.file.Files.createTempFile("correction-stop-race-", ".raw")
+        try {
+            java.nio.file.Files.write(path, raw.toByteArray())
+            val replay = ByteArrayOutputStream()
+            SegmentedReplay.stageBase(path, span, replay)
+            assertArrayEquals(first, replay.toByteArray())
+        } finally { java.nio.file.Files.deleteIfExists(path) }
+    }
+
+    @Test
     fun casterRotationDuringFinalJournalWriteCancelsUnpublishedProof() {
         val index = StringBuilder()
         var currentOwner = 1L
@@ -76,6 +112,7 @@ class CorrectionHandoverDialTest {
             }, retire = retired::add, deliver = { generation, bytes ->
                 assertEquals(savedGeneration, generation)
                 delivered.write(bytes)
+                true
             }, onState = { _, status -> if (status == streaming) assertNotNull(savedGeneration) },
         )
         val generation = dial.beginDial()
@@ -118,7 +155,7 @@ class CorrectionHandoverDialTest {
         val dial = CorrectionHandoverDial(
             "base-b", ingress, { 10L }, { now }, { null }, { true }, { running }, { true }, 15_000L,
             commit = { _, _ -> committed = true; true }, retire = {},
-            deliver = { _, _ -> routed = true }, onState = { _, _ -> },
+            deliver = { _, _ -> routed = true; true }, onState = { _, _ -> },
         )
         val generation = dial.beginDial()
         val payload = msm(epoch)

@@ -11,20 +11,28 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Looper
 import androidx.core.content.ContextCompat
+import org.rtkcollector.app.mocklocation.MockGpsPhase
 
 internal data class RoverDiscoveryPosition(val sessionId: String, val coordinates: StationCoordinates, val receivedMs: Long)
 internal data class PhoneDiscoveryPosition(val coordinates: StationCoordinates, val receivedMs: Long, val mocked: Boolean)
 
 internal fun interface PhonePositionSource {
-    fun listen(update: (PhoneDiscoveryPosition?) -> Unit): AutoCloseable?
+    fun listen(update: (provider: String, sample: PhoneDiscoveryPosition?) -> Unit): AutoCloseable?
 }
+
+internal fun blocksPhoneFallback(liveMockEnabled: Boolean, changePending: Boolean, processPhase: MockGpsPhase) =
+    liveMockEnabled || changePending || processPhase != MockGpsPhase.OFF
+
+internal fun RoverDiscoveryPosition?.freshFor(session: String?, elapsedMs: Long) =
+    this?.takeIf { session != null && it.sessionId == session && it.receivedMs in 0..elapsedMs &&
+        elapsedMs - it.receivedMs <= 5_000L }
 
 /** UI-thread-only lifetime object. Never shares or retains the phone fix outside this screen. */
 internal class DiscoveryPosition(private val phone: PhonePositionSource) : AutoCloseable {
     private var phoneLease: AutoCloseable? = null
     private var listening = false
     private var generation = 0L
-    private var lastPhone: PhoneDiscoveryPosition? = null
+    private val lastPhone = mutableMapOf<String, PhoneDiscoveryPosition>()
     private var nextListenMs = 0L
 
     fun current(
@@ -32,17 +40,19 @@ internal class DiscoveryPosition(private val phone: PhonePositionSource) : AutoC
         visible: Boolean, fallback: Boolean, permissionGranted: Boolean,
         mockOutputActive: Boolean = false,
     ): PositionSample? {
-        val roverSample = rover?.takeIf { activeSession != null && it.sessionId == activeSession &&
-            validAge(elapsedMs, it.receivedMs, ROVER_MAX_AGE_MS) }
+        val roverSample = rover.freshFor(activeSession, elapsedMs)
         if (!visible || !fallback || !permissionGranted || mockOutputActive || roverSample != null) {
             close()
         } else if (!listening && elapsedMs >= nextListenMs) {
             listening = true
             val leaseGeneration = ++generation
-            phoneLease = runCatching { phone.listen { sample ->
-                if (leaseGeneration == generation && sample == null) lastPhone = null
-                else if (leaseGeneration == generation && sample != null && !sample.mocked &&
-                    (lastPhone?.receivedMs ?: Long.MIN_VALUE) <= sample.receivedMs) lastPhone = sample
+            phoneLease = runCatching { phone.listen { provider, sample ->
+                if (leaseGeneration == generation) {
+                    if (sample == null || sample.mocked) lastPhone.remove(provider)
+                    else if ((lastPhone[provider]?.receivedMs ?: Long.MIN_VALUE) <= sample.receivedMs) {
+                        lastPhone[provider] = sample
+                    }
+                }
             } }.getOrNull()
             if (phoneLease == null) {
                 close()
@@ -51,7 +61,8 @@ internal class DiscoveryPosition(private val phone: PhonePositionSource) : AutoC
         }
         if (!visible) return null
         return roverSample?.let { PositionSample(it.coordinates, elapsedMs - it.receivedMs, false, false) }
-            ?: lastPhone?.takeIf { validAge(elapsedMs, it.receivedMs, PHONE_MAX_AGE_MS) }
+            ?: lastPhone.values.asSequence().filter { validAge(elapsedMs, it.receivedMs, PHONE_MAX_AGE_MS) }
+                .maxByOrNull(PhoneDiscoveryPosition::receivedMs)
                 ?.let { PositionSample(it.coordinates, elapsedMs - it.receivedMs, true, true) }
     }
 
@@ -59,7 +70,7 @@ internal class DiscoveryPosition(private val phone: PhonePositionSource) : AutoC
         if (listening) generation++
         listening = false
         nextListenMs = 0L
-        lastPhone = null
+        lastPhone.clear()
         phoneLease?.let { runCatching { it.close() } }
         phoneLease = null
     }
@@ -68,7 +79,6 @@ internal class DiscoveryPosition(private val phone: PhonePositionSource) : AutoC
         received in 0..now && now - received <= maxAge
 
     private companion object {
-        const val ROVER_MAX_AGE_MS = 5_000L
         const val PHONE_MAX_AGE_MS = 30_000L
     }
 }
@@ -78,28 +88,30 @@ internal fun canReadCoarsePhonePosition(context: Context): Boolean =
 
 internal class AndroidPhonePositionSource(private val context: Context) : PhonePositionSource {
     @SuppressLint("MissingPermission")
-    override fun listen(update: (PhoneDiscoveryPosition?) -> Unit): AutoCloseable? {
+    override fun listen(update: (String, PhoneDiscoveryPosition?) -> Unit): AutoCloseable? {
         if (!canReadCoarsePhonePosition(context)) return null
         val manager = context.getSystemService(LocationManager::class.java) ?: return null
-        val listener = object : LocationListener {
-            override fun onLocationChanged(location: Location) { location.sample()?.let(update) }
-            override fun onProviderEnabled(provider: String) = Unit
-            override fun onProviderDisabled(provider: String) { update(null) }
-            @Deprecated("Required for older Android versions")
-            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
-        }
         // The system fused provider predates its public constant (API 31).
         val providers = listOf("fused", LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER)
-        var registered = false
+        val registered = mutableListOf<LocationListener>()
         for (provider in providers) {
+            val listener = object : LocationListener {
+                override fun onLocationChanged(location: Location) { update(provider, location.sample()) }
+                override fun onProviderEnabled(provider: String) = Unit
+                override fun onProviderDisabled(provider: String) { update(provider, null) }
+                @Deprecated("Required for older Android versions")
+                override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+            }
             runCatching {
                 manager.requestLocationUpdates(provider, 1_000L, 0f, listener, Looper.getMainLooper())
-                registered = true
-                manager.getLastKnownLocation(provider)?.sample()?.let(update)
+                registered += listener
+                if (manager.isProviderEnabled(provider)) {
+                    manager.getLastKnownLocation(provider)?.sample()?.let { update(provider, it) }
+                }
             }
         }
-        if (!registered) return null
-        return AutoCloseable { manager.removeUpdates(listener) }
+        if (registered.isEmpty()) return null
+        return AutoCloseable { registered.forEach { runCatching { manager.removeUpdates(it) } } }
     }
 
     @Suppress("DEPRECATION")

@@ -2392,7 +2392,12 @@ fun RtkCollectorApp(
                             pendingSetupSelection?.let { it.option == ActiveSetupOptionKey.NTRIP_MOUNTPOINT && it.failure == null } == true,
                         handoverPhase = state.ntrip.handoverPhase,
                         activeSession = live?.sessionId, rover = rover, liveMessage = state.ntrip.switchMessage,
-                        phoneFallbackBlocked = state.mockGps.enabled || state.mockGps.changePending || state.mockGps.cleanupPending,
+                        phoneFallbackBlocked = org.rtkcollector.app.ui.ntrip.blocksPhoneFallback(
+                            liveMockEnabled = live?.mockEnabled ?: (state.isRecording && state.mockGps.enabled),
+                            changePending = startInProgress || pendingMockIdentity != null ||
+                                pendingSetupSelection?.option == ActiveSetupOptionKey.RECORDING_OUTPUT,
+                            processPhase = processMockStatus.phase,
+                        ),
                         onBack = { screen = if (switchingFromHome) AppScreen.HOME else AppScreen.SETTINGS },
                         onOpenSaved = { screen = AppScreen.MOUNTPOINT_SELECTOR },
                         onSelected = { choice, revision -> applyCorrectionChoice(choice.source, choice.savedId == null, revision) },

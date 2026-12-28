@@ -1067,11 +1067,19 @@
     },
     {
       "requirement_id": "UI-DASH-004",
-      "requirement_digest": "sha256:a23fabe907debdd3e3d71395cb3b8a14199107ee553e0d469f5f0873ac3aef9d",
+      "requirement_digest": "sha256:5bb49d70ed99e2467b55f671ba5fc3b4ab0a22f90a62d18a44c7072d855e12c0",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-26T16:21:31Z",
-      "decision_ref": "2026-12-26-mock-gps-lifecycle"
+      "approved_at": "2026-12-28T11:10:54Z",
+      "decision_ref": "2026-12-28-rc20-m8t-field-fixes",
+      "previous_approval": {
+        "requirement_id": "UI-DASH-004",
+        "requirement_digest": "sha256:a23fabe907debdd3e3d71395cb3b8a14199107ee553e0d469f5f0873ac3aef9d",
+        "state": "approved",
+        "approved_by": "human:holubp",
+        "approved_at": "2026-12-26T16:21:31Z",
+        "decision_ref": "2026-12-26-mock-gps-lifecycle"
+      }
     },
     {
       "requirement_id": "UI-DASH-005",
@@ -1547,18 +1555,26 @@
     },
     {
       "requirement_id": "WF-SOLUTION-001",
-      "requirement_digest": "sha256:c783ec7cf2bb949770436cc91dbf6647c1eb7f4ef620f504c09d4ae7e0951ff7",
+      "requirement_digest": "sha256:5239066c28c63210207059c67c1cef5e20c2ee4002cef9f0416b5486fbd6bedc",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-27T19:58:59Z",
-      "decision_ref": "2026-12-27-rc20-contracts",
+      "approved_at": "2026-12-28T11:10:54Z",
+      "decision_ref": "2026-12-28-rc20-m8t-field-fixes",
       "previous_approval": {
         "requirement_id": "WF-SOLUTION-001",
-        "requirement_digest": "sha256:d2893aa074180bfb84fdca65260285c83d53558a435e257df028a3e0d438a97b",
+        "requirement_digest": "sha256:c783ec7cf2bb949770436cc91dbf6647c1eb7f4ef620f504c09d4ae7e0951ff7",
         "state": "approved",
         "approved_by": "human:holubp",
-        "approved_at": "2026-09-23T14:02:05Z",
-        "decision_ref": "2026-09-23-specification-assurance-approval"
+        "approved_at": "2026-12-27T19:58:59Z",
+        "decision_ref": "2026-12-27-rc20-contracts",
+        "previous_approval": {
+          "requirement_id": "WF-SOLUTION-001",
+          "requirement_digest": "sha256:d2893aa074180bfb84fdca65260285c83d53558a435e257df028a3e0d438a97b",
+          "state": "approved",
+          "approved_by": "human:holubp",
+          "approved_at": "2026-09-23T14:02:05Z",
+          "decision_ref": "2026-09-23-specification-assurance-approval"
+        }
       }
     },
     {
@@ -1603,11 +1619,19 @@
     },
     {
       "requirement_id": "ANDROID-DISCOVERY-001",
-      "requirement_digest": "sha256:673a83761eac26bfc06af215841f389265b2d27ba4a9b3d497da90998807724c",
+      "requirement_digest": "sha256:85214e51895abf7cd84c613f8e35a06f04f6e7cfe49a69ff87e75a3630a9e42f",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-27T19:58:59Z",
-      "decision_ref": "2026-12-27-rc20-contracts"
+      "approved_at": "2026-12-28T11:10:54Z",
+      "decision_ref": "2026-12-28-rc20-m8t-field-fixes",
+      "previous_approval": {
+        "requirement_id": "ANDROID-DISCOVERY-001",
+        "requirement_digest": "sha256:673a83761eac26bfc06af215841f389265b2d27ba4a9b3d497da90998807724c",
+        "state": "approved",
+        "approved_by": "human:holubp",
+        "approved_at": "2026-12-27T19:58:59Z",
+        "decision_ref": "2026-12-27-rc20-contracts"
+      }
     },
     {
       "requirement_id": "ANDROID-DISCOVERY-002",
@@ -1683,11 +1707,19 @@
     },
     {
       "requirement_id": "UI-SWITCH-001",
-      "requirement_digest": "sha256:41701cb8981b983e70b0a805d74f6dc1cc5b7a5e389f71aa1b24298f8a0f63b2",
+      "requirement_digest": "sha256:1b72ce54f81fe731655c8b61c9706a4c1708bacc0ec0d6698c86236a2a52c4de",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-27T19:58:59Z",
-      "decision_ref": "2026-12-27-rc20-contracts"
+      "approved_at": "2026-12-28T11:10:54Z",
+      "decision_ref": "2026-12-28-rc20-m8t-field-fixes",
+      "previous_approval": {
+        "requirement_id": "UI-SWITCH-001",
+        "requirement_digest": "sha256:41701cb8981b983e70b0a805d74f6dc1cc5b7a5e389f71aa1b24298f8a0f63b2",
+        "state": "approved",
+        "approved_by": "human:holubp",
+        "approved_at": "2026-12-27T19:58:59Z",
+        "decision_ref": "2026-12-27-rc20-contracts"
+      }
     },
     {
       "requirement_id": "WF-ROVER-RTKLIB-001",

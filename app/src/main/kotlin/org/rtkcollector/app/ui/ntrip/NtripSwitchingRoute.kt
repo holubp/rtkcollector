@@ -107,19 +107,19 @@ internal fun NtripSwitchingRoute(
     val keys = filteredCasters.mapNotNull { input.revision[it.id] }
     val latestRover by rememberUpdatedState(rover)
     val latestSession by rememberUpdatedState(activeSession)
-    LaunchedEffect(visible, fallback, permission, phoneFallbackBlocked, rover, activeSession) {
-        val now = SystemClock.elapsedRealtime()
-        val fresh = rover?.let { it.sessionId == activeSession && now - it.receivedMs in 0..5_000L } == true
-        if (visible && fallback && !phoneFallbackBlocked && !permission && !askedForPermission && !fresh) {
-            askedForPermission = true
-            requestPermission.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
-        }
-    }
     LaunchedEffect(visible, fallback, permission, phoneFallbackBlocked) {
         do {
-            position = phone.current(latestRover, latestSession, SystemClock.elapsedRealtime(),
+            val elapsed = SystemClock.elapsedRealtime()
+            val roverNow = latestRover
+            val sessionNow = latestSession
+            position = phone.current(roverNow, sessionNow, elapsed,
                 visible, fallback, permission, phoneFallbackBlocked)
             if (!visible) break
+            if (fallback && !phoneFallbackBlocked && !permission && !askedForPermission &&
+                roverNow.freshFor(sessionNow, elapsed) == null) {
+                askedForPermission = true
+                requestPermission.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+            }
             delay(1_000L)
         } while (true)
     }

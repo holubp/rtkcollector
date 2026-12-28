@@ -2,8 +2,27 @@ package org.rtkcollector.app.ui.ntrip
 
 import org.junit.Assert.*
 import org.junit.Test
+import org.rtkcollector.app.mocklocation.MockGpsPhase
 
 class DiscoveryPositionTest {
+    @Test
+    fun liveMockAndRetiredProviderCleanupBlockPhoneFallback() {
+        assertFalse(blocksPhoneFallback(false, false, MockGpsPhase.OFF))
+        assertTrue(blocksPhoneFallback(true, false, MockGpsPhase.OFF))
+        assertTrue(blocksPhoneFallback(false, true, MockGpsPhase.OFF))
+        assertTrue(blocksPhoneFallback(false, false, MockGpsPhase.CLEANUP_PENDING))
+        assertTrue(blocksPhoneFallback(false, false, MockGpsPhase.RESET_REQUIRED))
+    }
+
+    @Test
+    fun elapsedTimeExpiresRoverWithoutAnotherPublication() {
+        val rover = RoverDiscoveryPosition("active", StationCoordinates(49.0, 15.0), 1_000L)
+        assertSame(rover, rover.freshFor("active", 6_000L))
+        assertNull(rover.freshFor("active", 6_001L))
+        assertNull(rover.freshFor("active", 999L))
+        assertNull(rover.freshFor("other", 1_000L))
+    }
+
     @Test
     fun sourceStripDefaultsToCurrentAndOnlyLabelsRealHandoverPrevious() {
         val state = SwitchingState(recording = true, current = null, connected = false)
@@ -18,7 +37,7 @@ class DiscoveryPositionTest {
     fun mockBlocksPhoneOnlyAndClearsCachedPhoneFix() {
         var starts = 0
         var stops = 0
-        lateinit var update: (PhoneDiscoveryPosition?) -> Unit
+        lateinit var update: (String, PhoneDiscoveryPosition?) -> Unit
         val position = DiscoveryPosition {
             starts++
             update = it
@@ -30,10 +49,10 @@ class DiscoveryPositionTest {
         assertNull(sample(true))
         assertEquals(0, starts)
         assertNull(sample(false))
-        update(PhoneDiscoveryPosition(coords, 499L, mocked = false))
+        update("fused", PhoneDiscoveryPosition(coords, 499L, mocked = false))
         assertTrue(requireNotNull(sample(false)).fromPhone)
         assertNull(sample(true))
-        update(PhoneDiscoveryPosition(coords, 500L, mocked = false))
+        update("fused", PhoneDiscoveryPosition(coords, 500L, mocked = false))
         assertNull(sample(true))
         assertEquals(1, stops)
         assertFalse(requireNotNull(sample(true, RoverDiscoveryPosition("session", coords, 500L))).fromPhone)
@@ -45,7 +64,7 @@ class DiscoveryPositionTest {
     fun roverFirstAndLocalOnly() {
         var calls = 0
         var closes = 0
-        var update: ((PhoneDiscoveryPosition?) -> Unit)? = null
+        var update: ((String, PhoneDiscoveryPosition?) -> Unit)? = null
         val controller = DiscoveryPosition(PhonePositionSource { callback ->
             calls++
             update = callback
@@ -60,23 +79,25 @@ class DiscoveryPositionTest {
 
         assertNull(controller.current(rover, "active", 7_000L, true, true, true))
         val oldCallback = requireNotNull(update)
-        oldCallback(PhoneDiscoveryPosition(loc, 7_000L, mocked = true))
+        oldCallback("fused", PhoneDiscoveryPosition(loc, 7_000L, mocked = true))
         assertNull(controller.current(null, "active", 8_000L, true, true, true))
-        oldCallback(PhoneDiscoveryPosition(loc, 7_200L, mocked = false))
+        oldCallback("fused", PhoneDiscoveryPosition(loc, 7_200L, mocked = false))
+        oldCallback("network", null)
+        oldCallback("gps", PhoneDiscoveryPosition(loc, 7_300L, mocked = true))
         assertNull(controller.current(null, "active", 7_199L, true, true, true))
         val approximate = requireNotNull(controller.current(null, "active", 7_300L, true, true, true))
         assertTrue(approximate.approximate)
         assertEquals(100L, approximate.ageMs)
-        oldCallback(null)
+        oldCallback("fused", null)
         assertNull(controller.current(null, "active", 7_300L, true, true, true))
-        oldCallback(PhoneDiscoveryPosition(loc, 7_200L, mocked = false))
+        oldCallback("fused", PhoneDiscoveryPosition(loc, 7_200L, mocked = false))
         assertNull(controller.current(null, "active", 37_201L, true, true, true))
 
         assertFalse(requireNotNull(controller.current(rover.copy(receivedMs = 37_200L), "active",
             37_201L, true, true, true)).fromPhone)
         assertEquals(1, closes)
         controller.current(null, "active", 40_000L, true, true, true)
-        oldCallback(PhoneDiscoveryPosition(loc, 40_000L, mocked = false))
+        oldCallback("fused", PhoneDiscoveryPosition(loc, 40_000L, mocked = false))
         assertNull(controller.current(null, "active", 40_000L, true, true, true))
         assertNull(controller.current(null, "active", 40_010L, false, true, true))
         assertEquals(2, closes)

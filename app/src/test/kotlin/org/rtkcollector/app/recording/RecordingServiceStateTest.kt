@@ -80,6 +80,10 @@ class RecordingServiceStateTest {
             latLon = "50.000000000, 14.000000000",
             ellipsoidalHeight = "300.000 m",
             altitude = "250.000 m",
+            latError = "0.011 m",
+            lonError = "0.022 m",
+            selectedRtklibLatError = "0.003 m",
+            selectedRtklibLonError = "0.004 m",
             baseCandidateLatDeg = 50.0,
             baseCandidateLonDeg = 14.0,
             baseCandidateEllipsoidalHeightM = 300.0,
@@ -104,6 +108,10 @@ class RecordingServiceStateTest {
         assertEquals("n/a", cleared.latLon)
         assertEquals("n/a", cleared.ellipsoidalHeight)
         assertEquals("n/a", cleared.altitude)
+        assertEquals("n/a", cleared.latError)
+        assertEquals("n/a", cleared.lonError)
+        assertNull(cleared.selectedRtklibLatError)
+        assertNull(cleared.selectedRtklibLonError)
         assertNull(cleared.baseCandidateLatDeg)
         assertNull(cleared.baseCandidateLonDeg)
         assertNull(cleared.baseCandidateEllipsoidalHeightM)

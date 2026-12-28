@@ -413,6 +413,22 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
                 malformed << std::string(60, ' ') << "RINEX VERSION / TYPE\n";
             }
             assert(inspect_observations("truncated-test.obs") == RinexObservations::UNREADABLE);
+            {
+                std::ofstream truncated("truncated-epoch-test.obs");
+                truncated << std::string(60, ' ') << "RINEX VERSION / TYPE\n";
+                truncated << std::string(60, ' ') << "END OF HEADER\n";
+                truncated << "> 2026 12 28 00 00 00.0000000  0  1\n";
+            }
+            assert(inspect_observations("truncated-epoch-test.obs") == RinexObservations::UNREADABLE);
+            assert(inspect_navigation("never-produced.nav") == RinexObservations::ABSENT);
+            assert(inspect_navigation(".") == RinexObservations::UNREADABLE);
+            {
+                std::ofstream truncated("truncated-body-test.nav");
+                truncated << std::string(60, ' ') << "RINEX VERSION / TYPE\n";
+                truncated << std::string(60, ' ') << "END OF HEADER\n";
+                truncated << "G01 2026 12 28 00 00 00" << std::string(57, ' ') << '\n';
+            }
+            assert(inspect_navigation("truncated-body-test.nav") == RinexObservations::UNREADABLE);
             // Same thread, two sessions: hold course only within the first one.
             sol_t position{};
             position.stat = SOLQ_FLOAT;

@@ -588,10 +588,6 @@ static bool file_non_empty(const std::string &path) {
     return size > 0;
 }
 
-static void add_existing_file(const std::string &path, std::vector<std::string> *files) {
-    if (!path.empty() && file_non_empty(path)) files->push_back(path);
-}
-
 static std::string postprocess_work_path(const std::string &output_pos, const char *suffix) {
     return output_pos + suffix;
 }
@@ -635,14 +631,23 @@ static const char *strict_segment_gap(const char *reason) {
 
 enum class RinexObservations { PRESENT, ABSENT, UNREADABLE };
 
-static RinexObservations inspect_observations(const std::string &path) {
-    // A successful convrnx removes .obs if it emitted no observations.
-    // Any file that remains must be readable and have a usable RINEX body.
+static RinexObservations rinex_path_status(const std::string &path) {
     struct stat status{};
     if (stat(path.c_str(), &status) != 0) {
         return errno == ENOENT ? RinexObservations::ABSENT : RinexObservations::UNREADABLE;
     }
-    if (!S_ISREG(status.st_mode)) return RinexObservations::UNREADABLE;
+    return S_ISREG(status.st_mode) ? RinexObservations::PRESENT : RinexObservations::UNREADABLE;
+}
+
+static bool rinex_satellite_line(const std::string &line) {
+    return line.size() >= 3 && std::strchr("GREJSCI", line[0]) && line[0] != '\0' &&
+        line[1] >= '0' && line[1] <= '9' && line[2] >= '0' && line[2] <= '9';
+}
+
+static RinexObservations inspect_observations(const std::string &path) {
+    // The pinned RINEX 3 writer emits one complete fixed-width line per satellite.
+    const auto status = rinex_path_status(path);
+    if (status != RinexObservations::PRESENT) return status;
     std::ifstream input(path);
     std::string line;
     if (!std::getline(input, line) || line.find("RINEX VERSION / TYPE", 60) == std::string::npos) {
@@ -650,17 +655,72 @@ static RinexObservations inspect_observations(const std::string &path) {
     }
     bool ended_header = false;
     bool found_epoch = false;
+    std::array<int, 128> field_counts{};
+    while (std::getline(input, line)) {
+        if (!ended_header) {
+            if (line.size() >= 79 && line.compare(60, 19, "SYS / # / OBS TYPES") == 0 && line[0] != ' ') {
+                const auto system = static_cast<unsigned char>(line[0]);
+                int count{};
+                if (system >= field_counts.size() || std::sscanf(line.c_str() + 1, "%3d", &count) != 1 ||
+                    count < 1 || count > MAXOBSTYPE || field_counts[system] != 0) return RinexObservations::UNREADABLE;
+                field_counts[system] = count;
+            }
+            ended_header = line.find("END OF HEADER", 60) != std::string::npos;
+            continue;
+        }
+        if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
+        int year{}, month{}, day{}, hour{}, minute{}, flag{}, count{};
+        double seconds{};
+        if (line.size() < 35 || line[0] != '>' ||
+            std::sscanf(line.c_str() + 1, "%d%d%d%d%d%lf%d%d", &year, &month, &day, &hour, &minute,
+                        &seconds, &flag, &count) != 8 || year < 1980 || month < 1 || month > 12 ||
+            day < 1 || day > 31 || hour < 0 || hour > 23 || minute < 0 || minute > 59 ||
+            !(seconds >= 0.0 && seconds < 61.0) || count < 0 || count > MAXOBS ||
+            (flag != 0 && flag != 1 && flag != 5) || (flag != 5 && count == 0)) {
+            return RinexObservations::UNREADABLE;
+        }
+        for (int i = 0; i < count; ++i) {
+            if (!std::getline(input, line)) return RinexObservations::UNREADABLE;
+            if (flag == 5) {
+                if (line.find("COMMENT", 60) == std::string::npos) return RinexObservations::UNREADABLE;
+                continue;
+            }
+            if (!rinex_satellite_line(line)) return RinexObservations::UNREADABLE;
+            const auto system = static_cast<unsigned char>(line[0]);
+            if (!field_counts[system] || line.size() < 3u + 16u * field_counts[system])
+                return RinexObservations::UNREADABLE;
+        }
+        found_epoch |= flag == 0 || flag == 1;
+    }
+    return ended_header && found_epoch && input.eof() && !input.bad() ?
+        RinexObservations::PRESENT : RinexObservations::UNREADABLE;
+}
+
+static RinexObservations inspect_navigation(const std::string &path) {
+    const auto status = rinex_path_status(path);
+    if (status != RinexObservations::PRESENT) return status;
+    std::ifstream input(path);
+    std::string line;
+    if (!std::getline(input, line) || line.find("RINEX VERSION / TYPE", 60) == std::string::npos)
+        return RinexObservations::UNREADABLE;
+    bool ended_header = false;
+    bool found_record = false;
     while (std::getline(input, line)) {
         if (!ended_header) {
             ended_header = line.find("END OF HEADER", 60) != std::string::npos;
             continue;
         }
-        // The RINEX 3.04 observation writer uses column 32 for the epoch flag.
-        if (line.size() >= 35 && line[0] == '>' && (line[31] == '0' || line[31] == '1')) {
-            found_epoch = true;
+        if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
+        // The converter emits RINEX 3.04: GLONASS/SBAS have four lines, other systems eight.
+        if (!rinex_satellite_line(line) || line.size() < 80) return RinexObservations::UNREADABLE;
+        const int continuation = line[0] == 'R' || line[0] == 'S' ? 3 : 7;
+        for (int i = 0; i < continuation; ++i) {
+            if (!std::getline(input, line) || line.size() < 23 || line.compare(0, 4, "    ") != 0)
+                return RinexObservations::UNREADABLE;
         }
+        found_record = true;
     }
-    return ended_header && found_epoch && input.eof() && !input.bad() ?
+    return ended_header && found_record && input.eof() && !input.bad() ?
         RinexObservations::PRESENT : RinexObservations::UNREADABLE;
 }
 
@@ -711,7 +771,7 @@ static bool convert_raw_to_rinex(
     }
 
     for (int i = 0; i <= 7; i++) {
-        if (file_non_empty(names[i])) output->generated_files.push_back(names[i]);
+        if (rinex_path_status(names[i]) == RinexObservations::PRESENT) output->generated_files.push_back(names[i]);
     }
     output->first_epoch = rnxopt.tstart;
     output->last_epoch = rnxopt.tend;
@@ -726,7 +786,15 @@ static bool convert_raw_to_rinex(
         *error = format == STRFMT_RTCM3 ? "RTKLIB base" : "RTKLIB rover";
         *error += " conversion produced no usable observation epochs. Check the recorded signals and frequency settings.";
     }
-    for (int i = 1; i <= 7; i++) add_existing_file(names[i], &output->navigation);
+    for (int i = 1; i <= 7; i++) {
+        const auto navigation = inspect_navigation(names[i]);
+        if (navigation == RinexObservations::UNREADABLE) {
+            *error = "RTKLIB could not read complete converted RINEX navigation";
+            output->no_observations = false;
+            return false;
+        }
+        if (navigation == RinexObservations::PRESENT) output->navigation.push_back(names[i]);
+    }
     return !output->observation.empty();
 }
 

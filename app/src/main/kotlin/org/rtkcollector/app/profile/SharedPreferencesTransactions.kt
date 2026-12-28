@@ -15,6 +15,7 @@ internal interface PreferenceCommitTarget {
     fun allValues(): Map<String, *>
     fun value(key: String): Any? = allValues()[key]
     fun snapshotForChanges(keys: Set<String>): Map<String, *> = allValues()
+    fun <T> withPublicationScope(keys: Set<String>, action: () -> T): T = action()
 
     /** Applies changes before returning, matching Android's process-visible commit(false) behavior. */
     fun commit(changes: Map<String, StoredPreferenceValue?>): Boolean

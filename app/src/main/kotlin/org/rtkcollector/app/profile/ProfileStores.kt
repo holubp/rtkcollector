@@ -788,7 +788,7 @@ class ProfileStores(context: Context) {
         selectedWorkflowId: String?,
         lastActiveNtripMountpointProfileId: String?,
         secretStore: NtripSecretStore,
-    ) = withRecoveredConfiguration {
+    ) = withSettingsOrderRestore {
         ActiveRecordingSessionRegistry.requireNoActiveRecording("import settings")
         val bindings = backup.committedNtripSecretIds()
         val owners = backup.ntripCasterProfiles.size + backup.ntripCasterUploadProfiles.size
@@ -838,7 +838,7 @@ class ProfileStores(context: Context) {
         val scope = withRecoveredConfiguration { ORDER_SCOPE_GENERATION.get() }
         // Presentation storage is outside caster authority. Recheck the graph
         // epoch so a concurrent import cannot produce a mixed backup.
-        val orders = readDisplayOrders(orderPersistence.durableValues())
+        val orders = readDisplayOrders()
         val snapshot = withRecoveredConfiguration {
             if (ORDER_SCOPE_GENERATION.get() != scope) return@withRecoveredConfiguration null
             validatePriorProfileGraph()
@@ -882,7 +882,7 @@ class ProfileStores(context: Context) {
         lastActiveNtripMountpointProfileId: String?,
         stageSecrets: () -> Unit,
         privateRecoveryRef: String? = null,
-    ) = withRecoveredConfiguration {
+    ) = withSettingsOrderRestore {
         ActiveRecordingSessionRegistry.requireNoActiveRecording("publish settings")
         validatePriorProfileGraph()
         require(settingsSets.any { it.id == selectedSettingsSetId }) {
@@ -931,9 +931,10 @@ class ProfileStores(context: Context) {
             )
         }
 
-        val previousOrders = readDisplayOrders()
+        val snapshot = orderPersistence.allValues()
+        val previousOrders = readDisplayOrders(snapshot)
         val restoredOrders = backup.ordersAfterRestore(previousOrders, settingsSets.map { it.id })
-        val orderRevisions = readDisplayOrderRevisions().toMutableMap()
+        val orderRevisions = readDisplayOrderRevisions(snapshot).toMutableMap()
         DisplayFamily.entries.filter { restoredOrders[it] != previousOrders[it] }.forEach { family ->
             orderRevisions[family] = Math.addExact(orderRevisions[family] ?: 0L, 1L)
         }
@@ -964,6 +965,10 @@ class ProfileStores(context: Context) {
         }
         journal.publish(changes, stageSecrets)
         transientSelections.invalidate(preferences)
+    }
+
+    private fun <T> withSettingsOrderRestore(action: () -> T): T = withRecoveredConfiguration {
+        DisplayOrderPersistence.withExclusivePublication(action)
     }
 
     private fun readSelectionRevisions(): Map<String, Long> {

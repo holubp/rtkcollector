@@ -262,7 +262,7 @@ class ActiveSelectionsStoreTest {
             assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
             worker.start()
             val expires = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(4)
-            fun awaitingOrderLock() = worker.state == Thread.State.BLOCKED &&
+            fun awaitingOrderLock() = worker.state in setOf(Thread.State.BLOCKED, Thread.State.WAITING) &&
                 worker.stackTrace.any { it.methodName == "publishIfCurrent" }
             while (!awaitingOrderLock() && System.nanoTime() < expires) Thread.sleep(5)
             assertTrue(awaitingOrderLock())
@@ -317,7 +317,7 @@ class ActiveSelectionsStoreTest {
     }
 
     @Test
-    fun failingFinalOrderMoveCannotLeakIntoBackupOrGraphRecovery() {
+    fun importDoesNotJournalAnInFlightOrderAndRetryKeepsTheDurableResult() {
         assertTrue(context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE).edit().clear().commit())
         val store = ProfileStores(context)
         val path = context.filesDir.resolve("display-orders.json").toPath()
@@ -327,16 +327,6 @@ class ActiveSelectionsStoreTest {
         val after = mapOf(DisplayFamily.COMMANDS to ids.reversed()).displayOrdersJson().toString()
         val canonical = DisplayOrderPersistence(path, legacyOrder = { null })
         assertTrue(canonical.commit(mapOf(DISPLAY_ORDERS_KEY to StoredPreferenceValue.StringValue(before))))
-        val entered = java.util.concurrent.CountDownLatch(1)
-        val release = java.util.concurrent.CountDownLatch(1)
-        val failing = DisplayOrderPersistence(path, legacyOrder = { null }, moveCommitted = { _, _ ->
-            entered.countDown()
-            check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
-            throw java.io.IOException("No space for final rename")
-        })
-        val pending = java.util.concurrent.FutureTask {
-            failing.commit(mapOf(DISPLAY_ORDERS_KEY to StoredPreferenceValue.StringValue(after)))
-        }
         val graphValues = mutableMapOf("settingsSets" to "saved setup")
         val graph = object : PreferenceCommitTarget {
             override fun allValues(): Map<String, *> = graphValues.toMap()
@@ -348,27 +338,49 @@ class ActiveSelectionsStoreTest {
                 return true
             }
         }
-        class Death : Error()
-        val worker = Thread(pending, "failing-final-order-publish").apply { isDaemon = true; start() }
         try {
-            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
-            assertEquals(after, failing.allValues()[DISPLAY_ORDERS_KEY])
-            val backup = store.buildCommittedBackup(SettingsSetExportOptions())
-            assertEquals(ids, backup.displayOrders?.get(DisplayFamily.COMMANDS))
-            assertThrows(Death::class.java) {
-                ProfileGraphJournal(GraphWithDisplayOrders(graph, canonical)).publish(
-                    mapOf("settingsSets" to "imported", DISPLAY_ORDERS_KEY to "{}"),
-                ) { throw Death() }
+            for (fails in listOf(true, false)) {
+                val durableBeforeMove = canonical.allValues()[DISPLAY_ORDERS_KEY]
+                val entered = java.util.concurrent.CountDownLatch(1)
+                val release = java.util.concurrent.CountDownLatch(1)
+                val publishing = DisplayOrderPersistence(path, legacyOrder = { null }, moveCommitted = { from, to ->
+                    entered.countDown()
+                    check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    if (fails) throw java.io.IOException("No space for final rename")
+                    java.nio.file.Files.move(from, to, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                })
+                val pending = java.util.concurrent.FutureTask {
+                    publishing.commit(mapOf(DISPLAY_ORDERS_KEY to StoredPreferenceValue.StringValue(after)))
+                }
+                val worker = Thread(pending, "in-flight-final-order-publish").apply { isDaemon = true; start() }
+                try {
+                    assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    assertEquals(durableBeforeMove, publishing.allValues()[DISPLAY_ORDERS_KEY])
+                    val backup = store.buildCommittedBackup(SettingsSetExportOptions()).copy(displayOrders = null)
+                    fun importWithoutOrder() = store.replaceImportedSettings(backup, backup.settingsSets,
+                        requireNotNull(backup.selectedSettingsSetId), backup.selectedWorkflowId,
+                        backup.lastActiveNtripMountpointProfileId)
+                    assertThrows(GraphPublicationException::class.java) { importWithoutOrder() }
+                    assertThrows(GraphPublicationException::class.java) {
+                        ProfileGraphJournal(GraphWithDisplayOrders(graph, canonical)).publish(
+                            mapOf("settingsSets" to "imported", DISPLAY_ORDERS_KEY to "{}"),
+                        ) { error("must refuse before staging or creating a journal") }
+                    }
+                    assertEquals(mapOf("settingsSets" to "saved setup"), graphValues)
+                    release.countDown()
+                    assertEquals(!fails, pending.get(5, java.util.concurrent.TimeUnit.SECONDS))
+                    importWithoutOrder()
+                    val saved = if (fails) ids else ids.reversed()
+                    assertEquals(saved, store.displayOrders()[DisplayFamily.COMMANDS]?.take(2))
+                    assertEquals(saved, store.buildCommittedBackup(SettingsSetExportOptions()).displayOrders
+                        ?.get(DisplayFamily.COMMANDS)?.take(2))
+                } finally {
+                    release.countDown()
+                    worker.join(5_000)
+                }
             }
-            release.countDown()
-            assertFalse(pending.get(5, java.util.concurrent.TimeUnit.SECONDS))
-            assertTrue(ProfileGraphJournal(GraphWithDisplayOrders(graph, canonical)).requireRecovered())
-            assertEquals(before, canonical.durableValues()[DISPLAY_ORDERS_KEY])
-            assertEquals("saved setup", graphValues["settingsSets"])
-            assertFalse(ProfileGraphJournal.JOURNAL_KEY in graphValues)
         } finally {
-            release.countDown()
-            worker.join(5_000)
             java.nio.file.Files.deleteIfExists(path)
         }
     }

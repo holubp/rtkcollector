@@ -4,7 +4,8 @@ import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import org.json.JSONObject
 
 internal const val DISPLAY_ORDER_REVISIONS_KEY = "displayOrderRevisions"
@@ -31,15 +32,7 @@ internal class DisplayOrderPersistence(
         override fun close() = cleanup()
     }
 
-    private val publicationKey = file.toAbsolutePath().normalize()
-
     fun allValues(): Map<String, String> {
-        committing[publicationKey]?.let { return it }
-        val values = durableValues()
-        return committing[publicationKey] ?: values
-    }
-
-    fun durableValues(): Map<String, String> {
         if (Files.notExists(file)) return legacyOrder()?.let { mapOf(DISPLAY_ORDERS_KEY to it) }.orEmpty()
         require(Files.size(file) <= MAX_BYTES) { "Oversized display order file." }
         val json = JSONObject(String(Files.readAllBytes(file), Charsets.UTF_8))
@@ -52,7 +45,7 @@ internal class DisplayOrderPersistence(
     /** Stage and sync storage before taking the configuration publication lock. */
     fun prepare(changes: Map<String, StoredPreferenceValue?>): Prepared? {
         require(changes.keys.all(displayOrderKeys::contains))
-        val previous = durableValues()
+        val previous = allValues()
         val updated = previous.toMutableMap()
         changes.forEach { (key, value) ->
             when (value) {
@@ -96,32 +89,32 @@ internal class DisplayOrderPersistence(
         false
     }
 
-    fun publishIfCurrent(prepared: Prepared, scopeCurrent: () -> Boolean = { true }): Boolean = synchronized(PUBLICATION_LOCK) {
-        if (durableValues() != prepared.previous || !scopeCurrent()) return false
+    fun publishIfCurrent(prepared: Prepared, scopeCurrent: () -> Boolean = { true }): Boolean = PUBLICATION_LOCK.withLock {
+        if (allValues() != prepared.previous || !scopeCurrent()) return false
         if (prepared.previous == prepared.updated) return true
         prepared.stage()
-        // The slow install affects only an unreferenced candidate. Authorize and
-        // publish to readers together; a later scope change observes the new order.
-        // A crash before durable publication still leaves the last saved order.
+        // The slow install affects only an unreferenced candidate. Authorization is
+        // serialized against graph scope changes; only the final rename is visible.
         synchronized(SCOPE_LOCK) {
             if (!scopeCurrent()) return false
-            committing[publicationKey] = prepared.updated
         }
-        try {
-            prepared.publish()
-        } finally {
-            committing.remove(publicationKey)
-        }
+        prepared.publish()
         true
     }
 
     companion object {
-        private val PUBLICATION_LOCK = Any()
+        private val PUBLICATION_LOCK = ReentrantLock()
         private val SCOPE_LOCK = Any()
-        private val committing = ConcurrentHashMap<Path, Map<String, String>>()
         private const val MAX_BYTES = 8 * 1024 * 1024L
 
         fun invalidateScope(invalidate: () -> Unit) = synchronized(SCOPE_LOCK) { invalidate() }
+
+        fun <T> withExclusivePublication(action: () -> T): T {
+            if (!PUBLICATION_LOCK.tryLock()) {
+                throw GraphPublicationException("A profile order is being saved. Try importing settings again.")
+            }
+            return try { action() } finally { PUBLICATION_LOCK.unlock() }
+        }
     }
 }
 
@@ -138,12 +131,15 @@ internal class GraphWithDisplayOrders(
     private val invalidateOrderScope: () -> Unit = {},
 ) : PreferenceCommitTarget {
     override fun allValues(): Map<String, *> =
-        graph.allValues().filterKeys { it !in displayOrderKeys } + order.durableValues()
+        graph.allValues().filterKeys { it !in displayOrderKeys } + order.allValues()
 
     override fun snapshotForChanges(keys: Set<String>): Map<String, *> =
         if (keys.any(displayOrderKeys::contains)) allValues() else graph.allValues().filterKeys { it !in displayOrderKeys }
 
-    override fun value(key: String): Any? = if (key in displayOrderKeys) order.durableValues()[key] else graph.value(key)
+    override fun value(key: String): Any? = if (key in displayOrderKeys) order.allValues()[key] else graph.value(key)
+
+    override fun <T> withPublicationScope(keys: Set<String>, action: () -> T): T =
+        if (keys.any(displayOrderKeys::contains)) DisplayOrderPersistence.withExclusivePublication(action) else action()
 
     override fun commit(changes: Map<String, StoredPreferenceValue?>): Boolean {
         val graphChanges = changes.filterKeys { it !in displayOrderKeys }

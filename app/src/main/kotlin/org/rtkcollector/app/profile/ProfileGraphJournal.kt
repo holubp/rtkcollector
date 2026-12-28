@@ -44,12 +44,14 @@ internal class ProfileGraphJournal(
             }
         }
         val restore = prior + (JOURNAL_KEY to null)
-        if (!commit(restore)) {
-            heldPrior[authorityKey] = prior
-            throw GraphRecoveryException("Unable to durably recover previous settings.")
+        target.withPublicationScope(restore.keys) {
+            if (!commit(restore)) {
+                heldPrior[authorityKey] = prior
+                throw GraphRecoveryException("Unable to durably recover previous settings.")
+            }
+            heldPrior.remove(authorityKey)
+            true
         }
-        heldPrior.remove(authorityKey)
-        true
     }
 
     fun publish(changes: Map<String, String?>, stageSecrets: () -> Unit) = synchronized(LOCK) {
@@ -57,6 +59,10 @@ internal class ProfileGraphJournal(
         require(JOURNAL_KEY !in changes) { "The settings journal key is reserved." }
         requireRecovered()
 
+        target.withPublicationScope(changes.keys) { publishWithScope(changes, stageSecrets) }
+    }
+
+    private fun publishWithScope(changes: Map<String, String?>, stageSecrets: () -> Unit) {
         val existing = target.snapshotForChanges(changes.keys)
         val snapshot = JSONObject()
         val held = linkedMapOf<String, StoredPreferenceValue?>()

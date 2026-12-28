@@ -72,19 +72,22 @@ class PathRecordingSessionWritersTest {
     }
 
     @Test
-    fun `flushRaw flushes receiver rx only and closeAll delegates finalisation`() {
+    fun `raw and TX are immediately recorded without flushing buffered correction input`() {
         val writers = PathRecordingSessionWriters.open(tempDir)
         writers.appendReceiverRx(byteArrayOf(0x01, 0x02))
         writers.appendTxToReceiver(byteArrayOf(0x10, 0x11))
+        writers.appendCorrectionInput(byteArrayOf(0x31, 0x32))
 
         writers.flushRaw()
 
         assertEquals(2L, Files.size(tempDir.resolve(SessionArtifactFile.RECEIVER_RX_RAW.fileName)))
-        assertEquals(0L, Files.size(tempDir.resolve(SessionArtifactFile.TX_TO_RECEIVER_RAW.fileName)))
+        assertEquals(2L, Files.size(tempDir.resolve(SessionArtifactFile.TX_TO_RECEIVER_RAW.fileName)))
+        assertEquals(0L, Files.size(tempDir.resolve(SessionArtifactFile.CORRECTION_INPUT_RAW.fileName)))
 
         val report = writers.closeAll()
 
         assertTrue(report.issues.isEmpty())
         assertEquals(2L, Files.size(tempDir.resolve(SessionArtifactFile.TX_TO_RECEIVER_RAW.fileName)))
+        assertEquals(2L, Files.size(tempDir.resolve(SessionArtifactFile.CORRECTION_INPUT_RAW.fileName)))
     }
 }

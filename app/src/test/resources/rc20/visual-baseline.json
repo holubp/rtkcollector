@@ -1,0 +1,16 @@
+{
+  "reference": "docs/superpowers/specs/references/rc20-ntrip-switching.html",
+  "activeLabelInsetDp": {
+    "360": 36,
+    "412": 47
+  },
+  "narrowNativeBaseline": {
+    "sourceCommit": "4a2b63c667338e9ad56d2b96084454beb5de5e97",
+    "visualArtifact": 18016856470,
+    "browserReferenceArtifact": 18015713713,
+    "images": {
+      "ntrip-360-light.png": "sha256:e69acaa0bc8d4db6a528058f6f68556eb79e6053a51c560e05b08fa9f20d66fa",
+      "ntrip-360-dark.png": "sha256:a21ba9c2171509d86c2c74d8c5cc8493c0d98b9682b4d8645521a5b2bad2e4f4"
+    }
+  }
+}

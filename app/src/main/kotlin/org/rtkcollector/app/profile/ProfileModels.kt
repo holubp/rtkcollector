@@ -237,12 +237,16 @@ data class NtripCasterProfile(
     val sourcetableMountpoints: List<String> = emptyList(),
     val isProtected: Boolean = false,
     val includeInAllCasters: Boolean = true,
+    val usernameOnly: Boolean = false,
 ) {
     fun validate() {
         require(id.isNotBlank()) { "NTRIP caster profile id must not be blank." }
         require(name.isNotBlank()) { "NTRIP caster profile name must not be blank." }
         require(port in 1..65535) { "NTRIP port must be 1..65535." }
+        require(!usernameOnly || username.isNotBlank()) { "Username-only authentication requires a username." }
     }
+
+    internal fun usesStoredPassword(): Boolean = username.isNotBlank() && !usernameOnly
 
     fun copyProfile(id: String, name: String): NtripCasterProfile =
         copy(id = id, name = name, secretId = ntripCasterSecretId(id),
@@ -287,6 +291,7 @@ data class NtripCasterProfile(
         .put("unsafeTlsAcknowledged", unsafeTlsAcknowledged)
         .put("requiresTlsVerificationChoice", requiresTlsVerificationChoice)
         .put("includeInAllCasters", includeInAllCasters)
+        .put("usernameOnly", usernameOnly)
         .putStringList("sourcetableMountpoints", sourcetableMountpoints)
 
     companion object {
@@ -308,6 +313,7 @@ data class NtripCasterProfile(
                 requiresTlsVerificationChoice = security.requiresTlsVerificationChoice,
                 sourcetableMountpoints = json.optStringList("sourcetableMountpoints"),
                 includeInAllCasters = json.optBoolean("includeInAllCasters", true),
+                usernameOnly = json.optBoolean("usernameOnly", false),
             ).also(NtripCasterProfile::validate)
         }
     }

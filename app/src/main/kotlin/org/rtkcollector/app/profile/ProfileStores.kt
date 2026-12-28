@@ -301,7 +301,9 @@ class ProfileStores(context: Context) {
         val anonymousSources = sources.values.filter { casters[it.casterProfileId]?.username?.isBlank() == true }
             .mapTo(hashSetOf()) { it.id }
         val updated = records.mapValues { (_, record) ->
-            reconcileCredentialReview(record.withoutAnonymousGaps(anonymousSources)) { key, id ->
+            reconcileCredentialReview(record.withoutAnonymousGaps(anonymousSources), usernameOnly = { _, id ->
+                sources[id]?.let { casters[it.casterProfileId]?.usernameOnly } == true
+            }) { key, id ->
                 val binding = when (key) {
                     ActiveSetupOptionKey.NTRIP_MOUNTPOINT -> sources[id]?.let { casters[it.casterProfileId]?.secretId }
                     ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD -> uploads[id]?.secretId
@@ -491,7 +493,7 @@ class ProfileStores(context: Context) {
                 }
                 val credentials = try {
                     caster.username.takeIf(String::isNotBlank)?.let { name ->
-                        val password = editorPassword ?: caster.secretId.takeIf(String::isNotBlank)
+                        val password = if (caster.usernameOnly) "" else editorPassword ?: caster.secretId.takeIf(String::isNotBlank)
                             ?.let(ownerSecrets::getPassword).orEmpty()
                         org.rtkcollector.core.correction.NtripCredentials(name, password)
                     }

@@ -200,6 +200,32 @@ class ActiveSelectionsStoreTest {
     }
 
     @Test
+    fun explicitUsernameOnlyDoesNotReadOrDeleteStoredCredential() {
+        val store = ProfileStores(context)
+        val secrets = context.getSharedPreferences("ntrip-secrets", Context.MODE_PRIVATE)
+        val caster = NtripCasterProfile("username-only", "Username-only", host = "caster.invalid",
+            username = "rover", secretId = "test-dormant-password", usernameOnly = true)
+        assertTrue(secrets.edit().putString("${caster.secretId}.iv", "intentional partial entry").commit())
+        store.saveNtripCasterProfiles(store.ntripCasterProfiles().filterNot { it.id == caster.id } + caster)
+        val revision = checkNotNull(store.casterRevision(caster.id))
+        val dial = store.requireCasterDial(revision)
+        assertEquals("", dial.request().credentials?.password)
+        val active = ActiveNtripConfig.fromProfiles(caster, NtripMountpointProfile("base", "Base", caster.id, "BASE")) {
+            error("Username-only connection must not read the dormant password")
+        }
+        assertEquals("", active.password)
+        assertEquals(null, active.secretRef)
+        assertTrue(dial.matches(active))
+        assertTrue(secrets.contains("${caster.secretId}.iv"))
+
+        store.saveNtripCasterProfiles(store.ntripCasterProfiles().map {
+            if (it.id == caster.id) it.copy(usernameOnly = false) else it
+        })
+        assertEquals(null, store.resolveForDial(revision))
+        assertEquals(null, store.resolveForDial(checkNotNull(store.casterRevision(caster.id))))
+    }
+
+    @Test
     fun committedCasterRevisionRetiresQueuedDiscoveryAcrossOwnerChanges() {
         val prefs = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
         val secretPrefs = context.getSharedPreferences("ntrip-secrets", Context.MODE_PRIVATE)

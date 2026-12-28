@@ -2,6 +2,15 @@
 
 Last reviewed: 2026-12-28
 
+## RC20 public-release field follow-up (2026-12-28)
+
+**In progress.** The owner authorized completing and publicly releasing a
+stable-signed RC20 after verification. See the [field follow-up checklist](plans/2026-12-28-rc20-field-follow-up.md)
+for the scope, private-evidence findings, regressions and outstanding gates.
+The prior field-test APK at `40d5d96` was an Actions artifact only. Its green
+qualification does not verify subsequent fixes or authorize a Google Play
+publication. The earlier RC20 no-publication statements below are historical.
+
 ## RC20 integration (2026-12-27)
 
 **In progress (verification and integration fixes).** Both designs at `2deb917` were approved for planning. The

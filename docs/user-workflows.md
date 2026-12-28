@@ -667,6 +667,10 @@ right. While recording, use the USB warnings and alarms to check interruptions.
    A newer third-party listing does not establish compatibility. Confirm the
    correct image with your supplier and use UPrecise outside RtkCollector
    for any upgrade. RtkCollector does not download or flash firmware.
+   When a newer build is listed for the connected receiver, the Home warning
+   area also shows it. Dismiss it for this connection, or suppress the warning
+   for that installed firmware version. The warning does not check the
+   archive or query the receiver on its own.
 
 ## Device Console
 
@@ -780,8 +784,10 @@ your current connection or remove any saved mountpoints.
 If a legacy profile asks you to choose its transport, select **TLS** or
 **Plaintext** in the caster editor and save, even if the hinted choice already
 looks correct. A saved password does not confirm the transport. A username-only
-correction caster can leave Password empty; plaintext sends credentials
-unencrypted and should be selected only when needed.
+correction caster can leave Password empty. Select **Send an empty password**
+to explicitly use username-only authentication without using or deleting a
+saved password. Plaintext sends credentials unencrypted and should be selected
+only when needed.
 
 The NTRIP mountpoint editor includes the same refresh action for the currently
 selected caster, so a stale list can be updated without leaving the mountpoint

@@ -243,7 +243,8 @@ Ordinary built-in rover and base settings sets MUST NOT enable NTRIP source uplo
 default. The dedicated UM980 temporary-base casting template requests upload on
 application, but contains no upload profile. Start MUST require an explicitly
 chosen valid upload profile, correction mountpoint, accepted base coordinate
-and suitable RTCM output commands. Applying the template MUST NOT start
+and suitable RTCM output commands with a matching fixed-coordinate MODE BASE
+line. A survey-in line cannot authorize this upload. Applying the template MUST NOT start
 recording or transmission. Every built-in rover settings set MUST have no NTRIP source-upload
 profile selected. A settings set MAY reference an NTRIP correction-download
 caster where the workflow uses corrections, but the built-in `UM980 rover +
@@ -285,6 +286,11 @@ option policy, restore choose-once; do not override an explicit option policy
 in that case. When an imported workflow is no longer supported, require an
 explicit workflow choice using a consistent chooser policy. Refreshing built-ins MUST preserve operator choices even on
 same-ID user-owned sets; protected built-in content remains authoritative.
+When a user-owned row occupies the old factory RTKLIB preset ID, provide a
+distinct factory identity without renaming or rewriting the user-owned row or
+its selected profiles. Offer opt-in UM980 dual-engine rover and Mock GPS
+settings plus Recommended/Max-5/Max-15 command profiles. Do not silently
+switch the default receiver configuration or apply a hardware fallback.
 
 Verification:
 - Automated: activate all four and the explicit solution-only choices through Start, run migration twice, include

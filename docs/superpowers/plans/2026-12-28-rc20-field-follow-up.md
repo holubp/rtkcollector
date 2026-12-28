@@ -92,6 +92,15 @@ This intentionally revises WF-BUILTIN-SETTINGS-001 for the dedicated base set.
 - Export and screenshot show legacy M8T copies and a user-owned settings row
   occupying the factory RTKLIB preset ID. Installing a default solely when
   its ID is missing cannot supply both the factory choice and the user copy.
+  The two surprising Mock GPS choices came from independent applied recording
+  outputs that overrode their saved defaults. Older sets also use a custom
+  bridge baud and a 5 Hz init profile. Preserve those configurations; the 5 Hz
+  command profile already ships as an explicit option and should not replace
+  the 1 Hz native USB factory defaults.
+- The Unicore N4 1.4 manual documents the two reliability thresholds (4 is
+  supported), CN0THD, MMPL, PVTALG and the ANTIJAM build requirement (UM980
+  Build10110 or later). New profiles retain 2 Hz compressed observations and
+  20 Hz BESTNAV. Keep them opt-in and retain the original configuration.
 - Private logs, commands and backup remain out of Git and hosted CI. Use
   synthetic fixtures and document separately what the field evidence cannot
   establish.
@@ -100,3 +109,8 @@ This intentionally revises WF-BUILTIN-SETTINGS-001 for the dedicated base set.
   read also migrated a missing default, incrementing the setup revision.
   Keep the default in the fixture; the assertion that discovery-only edits
   preserve both revisions remains unchanged. Assurance was not qualified.
+- Hosted run 52321306647 passed the corrected inclusion test and surfaced a
+  migration case where an older preset label coexists with the new solution
+  policy. Preserve the existing exact-shape migration under both policy labels.
+  Firmware and active phone-fallback changes are subsequent; test them in the
+  next hosted run rather than reusing earlier results.

@@ -942,7 +942,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             "The selected USB profile requires a native u-blox device."
         }
         val baseId = snapshot.profileIds[ActiveSetupOptionKey.BASE_COORDINATE]
-        val basePosition = if (config.workflowId == "fixed-base") {
+        val basePosition = if (org.rtkcollector.app.profile.requiresMatchingBaseCommand(
+                config.workflowId, snapshot.settingsSetId, config.casterUpload.enabled)) {
             val selectedBaseId = baseId?.takeIf(String::isNotBlank)
                 ?: throw IllegalArgumentException("Accepted base coordinate does not match the validated setup.")
             RecordingSetupBridge.serviceBasePosition(snapshot.sessionId)?.also { coordinate ->
@@ -1057,7 +1058,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             putExtra(EXTRA_SETTINGS_NTRIP_CASTER_PROFILE_NAME,
                 snapshot.profileIds[ActiveSetupOptionKey.NTRIP_CASTER] ?: "NTRIP disabled")
             putExtra(EXTRA_SETTINGS_RECORDING_OUTPUT_PROFILE_NAME, snapshot.recordingOutputProfile.name)
-            putExtra(EXTRA_SETTINGS_STORAGE_PROFILE_NAME, config.storage.id)
+            putExtra(EXTRA_SETTINGS_STORAGE_PROFILE_NAME, snapshot.storageProfileLabel)
         }
     }
 
@@ -1679,7 +1680,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         lifecycle = RecordingLifecycleState.RECORDING,
                         workflowLabel = intent.getStringExtra(EXTRA_WORKFLOW_NAME) ?: intent.getStringExtra(EXTRA_WORKFLOW_ID) ?: "n/a",
                         receiverLabel = commandProfileLabel,
-                        storageLabel = intent.getStringExtra(EXTRA_STORAGE_PROFILE_ID) ?: intent.getStringExtra(EXTRA_STORAGE_KIND) ?: "n/a",
+                        storageLabel = intent.getStringExtra(EXTRA_SETTINGS_STORAGE_PROFILE_NAME)
+                            ?: intent.getStringExtra(EXTRA_STORAGE_PROFILE_ID) ?: intent.getStringExtra(EXTRA_STORAGE_KIND) ?: "n/a",
                         settingsSetLabel = intent.getStringExtra(EXTRA_SETTINGS_SET_NAME) ?: "n/a",
                         settingsCommandProfileLabel = commandProfileLabel,
                         settingsBaudProfileLabel = intent.getStringExtra(EXTRA_SETTINGS_USB_BAUD_PROFILE_NAME) ?: "n/a",

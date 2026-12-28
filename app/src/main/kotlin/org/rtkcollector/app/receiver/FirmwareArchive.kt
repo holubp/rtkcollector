@@ -4,6 +4,10 @@ import org.json.JSONArray
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 
+internal data class Um980ListedFirmware(val installed: String, val newer: String)
+
+internal data class FirmwareArchiveResult(val message: String, val update: Um980ListedFirmware? = null)
+
 internal object FirmwareArchive {
     const val LINK = "https://github.com/AlksSAV/gnss-firmware/tree/main/Firmware/Unicore/um980"
 
@@ -12,7 +16,7 @@ internal object FirmwareArchive {
     private val versionPattern = Regex("^R([0-9]+\\.[0-9]+)Build([0-9]+)$")
     private val packagePattern = Regex("^UM980_R([0-9]+\\.[0-9]+)Build([0-9]+)\\.pkg$")
 
-    fun check(installed: String): String {
+    fun check(installed: String): FirmwareArchiveResult {
         val connection = try {
             (URL(API_URL).openConnection() as HttpsURLConnection).apply {
                 instanceFollowRedirects = false
@@ -23,12 +27,12 @@ internal object FirmwareArchive {
                 setRequestProperty("Accept", "application/vnd.github+json")
             }
         } catch (_: Exception) {
-            return "Could not check the firmware archive."
+            return FirmwareArchiveResult("Could not check the firmware archive.")
         }
 
         return try {
             if (connection.responseCode != HttpsURLConnection.HTTP_OK) {
-                return "Could not check the firmware archive (HTTP ${connection.responseCode})."
+                return FirmwareArchiveResult("Could not check the firmware archive (HTTP ${connection.responseCode}).")
             }
             val bytes = connection.inputStream.use { input ->
                 val output = java.io.ByteArrayOutputStream()
@@ -36,30 +40,35 @@ internal object FirmwareArchive {
                 while (true) {
                     val count = input.read(buffer)
                     if (count < 0) break
-                    if (output.size() + count > MAX_BYTES) return "Could not check the firmware archive (response too large)."
+                    if (output.size() + count > MAX_BYTES) {
+                        return FirmwareArchiveResult("Could not check the firmware archive (response too large).")
+                    }
                     output.write(buffer, 0, count)
                 }
                 output.toByteArray()
             }
-            compare(installed, bytes.toString(Charsets.UTF_8))
+            compareResult(installed, bytes.toString(Charsets.UTF_8))
         } catch (_: Exception) {
-            "Could not check the firmware archive."
+            FirmwareArchiveResult("Could not check the firmware archive.")
         } finally {
             connection.disconnect()
         }
     }
 
-    fun compare(installed: String, listing: String): String {
+    fun compare(installed: String, listing: String): String = compareResult(installed, listing).message
+
+    fun compareResult(installed: String, listing: String): FirmwareArchiveResult {
+        val unknown = FirmwareArchiveResult("Could not compare: the installed firmware version is not in a recognized format.")
         val installedMatch = versionPattern.matchEntire(installed.trim())
-            ?: return "Could not compare: the installed firmware version is not in a recognized format."
+            ?: return unknown
         val installedSeries = installedMatch.groupValues[1]
         val installedBuild = installedMatch.groupValues[2].toLongOrNull()
-            ?: return "Could not compare: the installed firmware version is not in a recognized format."
+            ?: return unknown
 
         val files = try {
             JSONArray(listing)
         } catch (_: Exception) {
-            return "The firmware archive listing has no usable entries."
+            return FirmwareArchiveResult("The firmware archive listing has no usable entries.")
         }
         val builds = mutableListOf<Long>()
         for (index in 0 until files.length()) {
@@ -69,12 +78,16 @@ internal object FirmwareArchive {
             if (match.groupValues[1] != installedSeries) continue
             match.groupValues[2].toLongOrNull()?.let(builds::add)
         }
-        if (builds.isEmpty()) return "The firmware archive listing has no usable builds in series $installedSeries."
-        val newest = builds.maxOrNull()!!
+        val newest = builds.maxOrNull()
+            ?: return FirmwareArchiveResult("The firmware archive listing has no usable builds in series $installedSeries.")
         return if (newest > installedBuild) {
-            "A newer build is listed in series $installedSeries: R${installedSeries}Build$newest. The listing does not establish compatibility or vendor approval."
+            val newerVersion = "R${installedSeries}Build$newest"
+            FirmwareArchiveResult(
+                "A newer build is listed in series $installedSeries: $newerVersion. The listing does not establish compatibility or vendor approval.",
+                Um980ListedFirmware(installed.trim(), newerVersion),
+            )
         } else {
-            "Installed firmware is already at or above the highest listed build in series $installedSeries. The listing does not establish compatibility or vendor approval."
+            FirmwareArchiveResult("Installed firmware is already at or above the highest listed build in series $installedSeries. The listing does not establish compatibility or vendor approval.")
         }
     }
 }

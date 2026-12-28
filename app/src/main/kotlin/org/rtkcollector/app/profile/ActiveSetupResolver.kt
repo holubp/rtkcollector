@@ -281,9 +281,11 @@ data class ActiveSetupProfileGraph(
             }
         }
         base?.let { checked(ActiveSetupOptionKey.BASE_COORDINATE, it::validate) }
-        if (workflowId == "fixed-base" && command != null && base != null) {
+        if (requiresMatchingBaseCommand(workflowId, set.id, setup.snapshot().uploadEnabled) && command != null && base != null) {
             checked(ActiveSetupOptionKey.BASE_COORDINATE) {
-                FixedBaseCommandValidator.validateSelectedCoordinateMatchesProfile(command, base)
+                if (workflowId == "fixed-base") FixedBaseCommandValidator.validateSelectedCoordinateMatchesProfile(command, base)
+                else FixedBaseCommandValidator.validateCastingBaseCommands(command.receiverFamily,
+                    command.initScript.lines() + command.runtimeScript.lines(), base)
             }
         }
         return setup.copy(validationMessages = setup.validationMessages + problems, resolvedProfiles = ResolvedActiveSetupProfiles(
@@ -291,6 +293,10 @@ data class ActiveSetupProfileGraph(
         ))
     }
 }
+
+internal fun requiresMatchingBaseCommand(workflowId: String?, settingsSetId: String, uploadEnabled: Boolean): Boolean =
+    workflowId == "fixed-base" || workflowId == "base-calibration" && uploadEnabled &&
+        settingsSetId == RecordingSettingsSet.TEMPORARY_BASE_CASTING_ID
 
 object ActiveSetupResolver {
     fun resolve(

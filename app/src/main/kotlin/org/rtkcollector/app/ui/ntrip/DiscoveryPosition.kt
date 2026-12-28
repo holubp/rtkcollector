@@ -5,12 +5,13 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
-import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
-import android.os.Looper
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationListenerCompat
+import androidx.core.location.LocationManagerCompat
+import androidx.core.location.LocationRequestCompat
 import org.rtkcollector.app.mocklocation.MockGpsPhase
 
 internal data class RoverDiscoveryPosition(val sessionId: String, val coordinates: StationCoordinates, val receivedMs: Long)
@@ -86,16 +87,23 @@ internal class DiscoveryPosition(private val phone: PhonePositionSource) : AutoC
 internal fun canReadCoarsePhonePosition(context: Context): Boolean =
     ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
+internal fun isPhoneLocationOn(context: Context): Boolean =
+    context.getSystemService(LocationManager::class.java)?.let(LocationManagerCompat::isLocationEnabled) ?: false
+
 internal class AndroidPhonePositionSource(private val context: Context) : PhonePositionSource {
     @SuppressLint("MissingPermission")
     override fun listen(update: (String, PhoneDiscoveryPosition?) -> Unit): AutoCloseable? {
         if (!canReadCoarsePhonePosition(context)) return null
         val manager = context.getSystemService(LocationManager::class.java) ?: return null
-        // The system fused provider predates its public constant (API 31).
-        val providers = listOf("fused", LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER)
-        val registered = mutableListOf<LocationListener>()
+        if (!LocationManagerCompat.isLocationEnabled(manager)) return null
+        val providers = listOf(LocationManager.GPS_PROVIDER, "fused", LocationManager.NETWORK_PROVIDER)
+        val request = LocationRequestCompat.Builder(1_000L)
+            .setQuality(LocationRequestCompat.QUALITY_HIGH_ACCURACY)
+            .build()
+        val main = ContextCompat.getMainExecutor(context)
+        val registered = mutableListOf<LocationListenerCompat>()
         for (provider in providers) {
-            val listener = object : LocationListener {
+            val listener = object : LocationListenerCompat {
                 override fun onLocationChanged(location: Location) { update(provider, location.sample()) }
                 override fun onProviderEnabled(provider: String) = Unit
                 override fun onProviderDisabled(provider: String) { update(provider, null) }
@@ -103,7 +111,8 @@ internal class AndroidPhonePositionSource(private val context: Context) : PhoneP
                 override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
             }
             runCatching {
-                manager.requestLocationUpdates(provider, 1_000L, 0f, listener, Looper.getMainLooper())
+                // Ask the providers for an active fix; Android still limits delivery to granted accuracy.
+                LocationManagerCompat.requestLocationUpdates(manager, provider, request, main, listener)
                 registered += listener
                 if (manager.isProviderEnabled(provider)) {
                     manager.getLastKnownLocation(provider)?.sample()?.let { update(provider, it) }
@@ -111,7 +120,7 @@ internal class AndroidPhonePositionSource(private val context: Context) : PhoneP
             }
         }
         if (registered.isEmpty()) return null
-        return AutoCloseable { registered.forEach { runCatching { manager.removeUpdates(it) } } }
+        return AutoCloseable { registered.forEach { runCatching { LocationManagerCompat.removeUpdates(manager, it) } } }
     }
 
     @Suppress("DEPRECATION")

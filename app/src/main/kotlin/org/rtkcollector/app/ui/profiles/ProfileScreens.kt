@@ -12,6 +12,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -586,25 +587,43 @@ private fun ProfileSelectorRow(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         ) {
-            Text(
-                text = if (row.hasWarning) "! ${row.displayName}" else row.displayName,
-                color = if (row.hasWarning && !row.isSelected) WarningOrange else foreground,
-                modifier = Modifier.weight(1f),
-            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = if (row.hasWarning) "! ${row.displayName}" else row.displayName,
+                    color = if (row.hasWarning && !row.isSelected) WarningOrange else foreground,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                row.appliedChoicesLabel?.let { label ->
+                    Text(label, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
             row.distanceLabel?.let { Text(it, Modifier.padding(end = 8.dp),
                 color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium) }
             if (row.isSelected) {
                 ActiveLabel()
             }
             if (showBuiltIn && row.isProtected) {
-                BuiltInLabel()
+                val tint = MaterialTheme.colorScheme.onSurfaceVariant
+                Canvas(Modifier.size(20.dp)
+                    .background(background.copy(alpha = 0.88f), MaterialTheme.shapes.extraSmall)
+                    .padding(3.dp).semantics { contentDescription = "Built-in settings set" }) {
+                    val line = 1.2.dp.toPx()
+                    drawRoundRect(tint, style = Stroke(line))
+                    repeat(2) { row ->
+                        val y = size.height * (.36f + row * .25f)
+                        drawLine(tint, Offset(size.width * .22f, y), Offset(size.width * .78f, y), line)
+                    }
+                }
             }
             if (onReset != null) {
                 IconButton(onClick = onReset, modifier = Modifier.semantics {
                     contentDescription = "Reset local overrides for ${row.name}"
                 }) {
                     val tint = MaterialTheme.colorScheme.primary
-                    Canvas(Modifier.size(16.dp)) {
+                    Canvas(Modifier.size(20.dp)
+                        .background(background.copy(alpha = 0.88f), MaterialTheme.shapes.extraSmall).padding(2.dp)) {
                         val line = 1.5.dp.toPx()
                         drawArc(tint, -130f, -290f, false, style = Stroke(line))
                         drawLine(tint, Offset(0f, size.height * .11f), Offset(0f, size.height * .38f), line)

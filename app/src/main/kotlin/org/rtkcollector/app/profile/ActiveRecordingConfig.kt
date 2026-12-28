@@ -481,11 +481,11 @@ data class ActiveNtripConfig(
             require(caster.host.isNotBlank()) { "NTRIP host is required." }
             require(mountpoint.mountpoint.isNotBlank()) { "NTRIP mountpoint is required." }
             caster.toCore(false)
-            val secret = caster.secretId.takeIf(String::isNotBlank)
+            val secret = caster.secretId.takeIf { it.isNotBlank() && caster.usesStoredPassword() }
             return ActiveNtripConfig(
                 enabled = true, host = caster.host, port = caster.port, mountpoint = mountpoint.mountpoint,
                 username = caster.username, secretRef = secret,
-                password = secret?.takeIf { caster.username.isNotBlank() }?.let { readOwnerPassword(it, passwordLookup) },
+                password = if (caster.usernameOnly) "" else secret?.let { readOwnerPassword(it, passwordLookup) },
                 stationId = mountpoint.stationId, baseLatDeg = mountpoint.baseLatDeg, baseLonDeg = mountpoint.baseLonDeg,
                 transportMode = caster.transportMode, tlsVerification = caster.tlsVerification,
                 unsafeTlsAcknowledged = caster.unsafeTlsAcknowledged,

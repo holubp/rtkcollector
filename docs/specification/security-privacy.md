@@ -350,6 +350,12 @@ MUST NOT redirect a running stream. Credentials MUST remain in the owning
 secret store or transient in-process use, never in cache, boundary journal,
 diagnostics, status or reusable selection. Preserve TLS and plaintext
 disclosures, authentication failure handling and retry limits.
+Correction caster profiles MUST support an explicit username-only mode that
+sends an empty password without reading, sending or deleting a saved password.
+The mode is bound to the committed caster revision and must not clear unresolved
+credential recovery merely because a normal password binding is absent. An
+explicit username-only choice can satisfy a scoped download credential gap
+while selected, but does not apply to source upload.
 
 Verification:
 - Automated: rotate two synthetic owners at enqueue, dial, active refresh,

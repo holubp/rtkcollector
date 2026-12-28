@@ -62,6 +62,7 @@ internal fun NtripSwitchingRoute(
     var fallback by rememberSaveable { mutableStateOf(false) }
     var scope by rememberSaveable { mutableStateOf(SwitchingScope.CURRENT) }
     var permission by remember { mutableStateOf(canReadCoarsePhonePosition(context)) }
+    var phoneLocationOn by remember { mutableStateOf(false) }
     var askedForPermission by remember { mutableStateOf(false) }
     val requestPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permission = it }
     DisposableEffect(lifecycle, phone) {
@@ -115,8 +116,11 @@ internal fun NtripSwitchingRoute(
             val elapsed = SystemClock.elapsedRealtime()
             val roverNow = latestRover
             val sessionNow = latestSession
+            if (visible && fallback && !phoneFallbackBlocked && roverNow.freshFor(sessionNow, elapsed) == null && permission) {
+                phoneLocationOn = isPhoneLocationOn(context)
+            }
             position = phone.current(roverNow, sessionNow, elapsed,
-                visible, fallback, permission, phoneFallbackBlocked)
+                visible, fallback, permission && phoneLocationOn, phoneFallbackBlocked)
             if (!visible) break
             if (fallback && !phoneFallbackBlocked && !permission && !askedForPermission &&
                 roverNow.freshFor(sessionNow, elapsed) == null) {
@@ -196,6 +200,11 @@ internal fun NtripSwitchingRoute(
         },
         casterOptionsOpen = casterOptionsOpen && scope == SwitchingScope.ALL && restrictedCasterId == null,
         casterOptionsSaving = casterOptionsSaving,
+        phoneFallbackNotice = if (position != null || !fallback || phoneFallbackBlocked) null else when {
+            !permission -> "Allow foreground location to use the phone position."
+            !phoneLocationOn -> "Turn on Location in Android settings."
+            else -> "Waiting for a fresh phone location."
+        },
         message = liveMessage ?: notice ?: if (scope == SwitchingScope.CURRENT && singleCaster == null)
             "No current caster. Choose All casters or a saved mountpoint." else null)
 

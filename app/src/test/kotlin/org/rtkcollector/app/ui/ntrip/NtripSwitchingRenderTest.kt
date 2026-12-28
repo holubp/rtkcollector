@@ -7,6 +7,7 @@ import android.graphics.Rect
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -65,6 +66,29 @@ class NtripSwitchingRenderTest {
             assertEquals(0, actions.filterIsInstance<SwitchingAction.Confirm>().size)
             assertEquals(0, actions.filterIsInstance<SwitchingAction.Details>().size)
         }
+    }
+
+    @Test
+    fun allCastersShortcutLocksCurrentAndLetsOperatorToggleMirror() {
+        val fixture = ComposeRenderFixture(compose) { compose.activity.findViewById(android.R.id.content) }
+        val state = mutableStateOf(reference().copy(casterOptions = listOf(
+            DiscoveryCasterOption("current", "Primary network", included = true, current = true),
+            DiscoveryCasterOption("mirror", "Regional mirror", included = true, current = false),
+        )))
+        val changes = mutableListOf<SwitchingAction.IncludeCaster>()
+        fixture.capture("ntrip-caster-options", 360, 800, dark = false, fontScale = 1f) {
+            NtripSwitchingScreen(state.value) { action ->
+                when (action) {
+                    is SwitchingAction.OpenCasterOptions -> state.value = state.value.copy(casterOptionsOpen = action.open)
+                    is SwitchingAction.IncludeCaster -> changes += action
+                    else -> Unit
+                }
+            }
+        }
+        compose.onNodeWithText("Casters").performClick()
+        compose.onNodeWithText("Primary network").assertIsNotEnabled()
+        compose.onNodeWithText("Regional mirror").performClick()
+        compose.runOnIdle { assertEquals(listOf(SwitchingAction.IncludeCaster("mirror", false)), changes) }
     }
 
     @Test

@@ -26,6 +26,7 @@ data class ProfileListRow(
     val warningText: String? = null,
     val outsideFilter: Boolean = false,
     val distanceLabel: String? = null,
+    val appliedChoicesLabel: String? = null,
 ) {
     val displayName: String = name.withSettingsModificationMarker(hasLocalOverrides)
     val tone: ProfileRowTone

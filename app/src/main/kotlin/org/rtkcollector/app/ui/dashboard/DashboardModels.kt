@@ -85,6 +85,7 @@ data class DashboardState(
         if (!isRecording) this else {
             val source = if (previous.isRecording) previous.status else planned.status
             copy(status = status.copy(
+                device = planned.status.device,
                 fixedSetupItems = source.fixedSetupItems,
                 fixedMockGps = source.fixedMockGps,
             ))

@@ -59,6 +59,7 @@ internal data class SwitchingState(
     val casterOptions: List<DiscoveryCasterOption> = emptyList(),
     val casterOptionsOpen: Boolean = false,
     val casterOptionsSaving: Boolean = false,
+    val phoneFallbackNotice: String? = null,
 ) {
     val currentRow get() = ranked.firstOrNull { it.key == current }
 

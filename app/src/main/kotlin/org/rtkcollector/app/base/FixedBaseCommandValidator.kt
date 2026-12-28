@@ -33,6 +33,21 @@ object FixedBaseCommandValidator {
         require(parsedModeBase.matches(selectedBaseCoordinate)) { FIXED_BASE_MISMATCH_ERROR }
     }
 
+    internal fun validateCastingBaseCommands(
+        receiverFamily: String,
+        commands: List<String>,
+        coordinate: AcceptedBaseCoordinate,
+    ) {
+        requireSupportedReceiverFamily(receiverFamily)
+        val modeCommands = commands.map(String::trim).filter {
+            it.substringBefore(' ').equals("MODE", ignoreCase = true) ||
+                it.substringBefore('\t').equals("MODE", ignoreCase = true)
+        }
+        val base = modeCommands.singleOrNull()?.let(::parseFixedCoordinateModeBaseLine)
+            ?: throw IllegalArgumentException("Casting requires one MODE BASE <lat> <lon> <msl-altitude> command.")
+        require(base.matches(coordinate)) { FIXED_BASE_MISMATCH_ERROR }
+    }
+
     fun isCommandProfileUsedByOtherSettingsSet(
         settingsSets: List<RecordingSettingsSet>,
         selectedSettingsSetId: String,

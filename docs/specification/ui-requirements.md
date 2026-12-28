@@ -67,6 +67,12 @@ directory only on request, with no receiver identifiers or firmware version
 sent. Compare only unambiguous same-series package builds. Show the archive
 link and UPrecise guidance without claiming compatibility. No firmware
 download, installation or flashing in 1.0.
+After a successful explicit archive check finds a newer same-series UM980
+build, Home MUST show a firmware advisory in the warning area, with the
+compatibility caveat. Scope the evidence to the current USB connection; never
+show it after identity or connection changes. Dismiss temporarily or suppress
+future advisories for the exact installed version. Showing or dismissing the
+advisory MUST NOT query the receiver or the network or affect recording.
 
 Verification:
 - Automated: query ownership and cleanup, protocol validation, archive selection.
@@ -171,6 +177,8 @@ Status: Normative
 
 The dashboard MUST expose Android mock-location output as a compact rectangular
 icon control near the recording state chip, with a bottom-right rate label.
+Keep the target glyph centered with the lock and rate badges overlaid at their
+corners on legible translucent backgrounds.
 The control MUST show `OFF` or the selected
 publish frequency and MUST allow the user to select only supported fixed rates
 without opening a full profile editor. Event-marker placeholders MUST NOT be

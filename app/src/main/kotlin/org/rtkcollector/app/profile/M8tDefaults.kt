@@ -85,8 +85,11 @@ internal object M8tDefaults {
             recordingOutputProfileRef = factory.recordingOutputProfileRef.copy(name = previousLabel))
         fun RecordingSettingsSet.asLegacyChooser() = copy(workflowId = "plain-rover")
             .withWorkflowActivationMode(WorkflowActivationMode.LET_USER_SELECT_BEFORE_START)
-        return set == factory.asLegacyChooser() || set == previous.asLegacyChooser() ||
-            set == factory.copy(solutionPolicyProfileRef = previous.solutionPolicyProfileRef).asLegacyChooser()
+        return listOf(factory, previous).any { template ->
+            listOf(factory.solutionPolicyProfileRef, previous.solutionPolicyProfileRef).any { policy ->
+                set == template.copy(solutionPolicyProfileRef = policy).asLegacyChooser()
+            }
+        }
     }
 
     fun migrateFactorySetName(stored: RecordingSettingsSet): RecordingSettingsSet {

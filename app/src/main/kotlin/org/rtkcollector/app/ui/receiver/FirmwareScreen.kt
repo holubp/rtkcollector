@@ -18,6 +18,7 @@ import org.rtkcollector.app.profile.UsbBaudProfile
 import org.rtkcollector.app.receiver.FirmwareArchive
 import org.rtkcollector.app.receiver.FirmwareProtocol
 import org.rtkcollector.app.receiver.FirmwareVersion
+import org.rtkcollector.app.receiver.Um980ListedFirmware
 import org.rtkcollector.app.receiver.queryFirmware
 import org.rtkcollector.app.ui.usb.FirmwarePort
 import org.rtkcollector.core.transport.SerialTransport
@@ -34,6 +35,7 @@ internal fun FirmwareScreen(
     current: () -> Boolean,
     ensurePermission: () -> Boolean,
     createPort: (Int) -> SerialTransport,
+    onArchiveUpdate: (Um980ListedFirmware?) -> Unit,
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -114,6 +116,7 @@ internal fun FirmwareScreen(
                         if (current()) {
                             result = version
                             failure = null
+                            onArchiveUpdate(null)
                         }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
@@ -136,7 +139,10 @@ internal fun FirmwareScreen(
                             try {
                                 if (!current()) return@launch
                                 val listing = withContext(Dispatchers.IO) { FirmwareArchive.check(installed.version) }
-                                if (current()) comparison = listing
+                                if (current()) {
+                                    comparison = listing.message
+                                    onArchiveUpdate(listing.update)
+                                }
                             } finally {
                                 checking = false
                             }

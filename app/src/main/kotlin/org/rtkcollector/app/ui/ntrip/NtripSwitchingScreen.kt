@@ -167,6 +167,9 @@ internal fun NtripSwitchingScreen(state: SwitchingState, onAction: (SwitchingAct
                         Text("Phone fallback requires Mock GPS off and no pending setup or cleanup.", color = colors.secondary,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     }
+                    state.phoneFallbackNotice?.let {
+                        Text(it, color = colors.secondary, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    }
                     TextButton(onClick = { onAction(SwitchingAction.OpenSaved) }) { Text("Saved mountpoints") }
                 }
             } else {

@@ -158,6 +158,19 @@ class NtripClientTest {
     }
 
     @Test
+    fun `username only sends basic empty password for both plaintext download requests`() {
+        val credentials = NtripCredentials("rover", "")
+        val policy = NtripEndpointSecurityPolicy.systemTrust("caster.invalid", 2101)
+            .copy(transport = NtripTransportMode.PLAINTEXT)
+        NtripProtocolVersion.entries.forEach { version ->
+            val correction = NtripRequest(policy, "BASE", credentials, protocolVersion = version).render()
+            val discovery = NtripSourcetableRequest(policy, credentials, protocolVersion = version).render()
+            assertTrue(correction.contains("Authorization: Basic cm92ZXI6\r\n"))
+            assertTrue(discovery.contains("Authorization: Basic cm92ZXI6\r\n"))
+        }
+    }
+
+    @Test
     fun `sourcetable request renders caster root without mountpoint`() {
         val request = NtripSourcetableRequest(
             host = "caster.example",

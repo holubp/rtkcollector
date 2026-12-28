@@ -32,7 +32,7 @@ enum class MigrationReviewReason(val blocksApplicableRoute: Boolean) {
 
 enum class LegacyFieldDisposition { EFFECTIVE, DORMANT, UNCERTAIN }
 
-enum class MigrationIssueResolution { VALIDATED_OPERATOR_REPAIR, EXACT_BOUND_CREDENTIAL, PERSISTED_SAF_AUTHORITY }
+enum class MigrationIssueResolution { VALIDATED_OPERATOR_REPAIR, EXACT_BOUND_CREDENTIAL, PERSISTED_SAF_AUTHORITY, EXPLICIT_USERNAME_ONLY }
 
 data class MigrationReviewIssue(
     val option: ActiveSetupOptionKey,

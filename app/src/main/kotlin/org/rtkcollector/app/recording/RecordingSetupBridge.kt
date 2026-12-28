@@ -122,14 +122,22 @@ open class RecordingSetupAuthority {
         require(snapshot.revision == 0L && snapshot.sessionId !in usedSessionIds) {
             "A new recording requires a fresh session identity and revision zero."
         }
-        if (snapshot.config.workflowId == "fixed-base") {
+        val config = snapshot.config
+        if (org.rtkcollector.app.profile.requiresMatchingBaseCommand(
+                config.workflowId, snapshot.settingsSetId, config.casterUpload.enabled)) {
             require(basePosition != null &&
                 basePosition.id == snapshot.profileIds[ActiveSetupOptionKey.BASE_COORDINATE]) {
-                "A validated selected base coordinate is required for fixed-base recording."
+                "A validated selected base coordinate is required for this base workflow."
             }
             basePosition.validate()
+            if (config.workflowId == "base-calibration") {
+                org.rtkcollector.app.base.FixedBaseCommandValidator.validateCastingBaseCommands(
+                    config.commandReceiverFamily, config.initCommands + config.baudSwitchCommands + config.modeCommands,
+                    basePosition,
+                )
+            }
         } else {
-            require(basePosition == null) { "Only fixed-base recording may stage a base coordinate." }
+            require(basePosition == null) { "This recording workflow cannot stage a base coordinate." }
         }
         snapshot.config.validateForStart()
         require(dial == null || snapshot.config.ntrip.enabled && dial.matches(snapshot.config.ntrip)) {

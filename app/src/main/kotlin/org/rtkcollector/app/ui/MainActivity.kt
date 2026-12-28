@@ -183,6 +183,7 @@ import org.rtkcollector.app.profile.withWorkflowActivationMode
 import org.rtkcollector.app.profile.withAcceptedBaseCoordinate
 import org.rtkcollector.app.profile.workflowActivationMode
 import org.rtkcollector.app.profile.workflowIdAfterSettingsSetActivation
+import org.rtkcollector.app.profile.requiresMatchingBaseCommand
 import org.rtkcollector.app.profile.withSettingsModificationMarker
 import org.rtkcollector.app.profile.workflowIdForActiveSetup
 import org.rtkcollector.core.solution.SolutionSourcePolicy
@@ -661,6 +662,19 @@ fun RtkCollectorApp(
     }
     val matchedReceivers = remember(usbDeviceChoices, receiverSetup) {
         usbDeviceChoices.filter { it.serialCandidate }.matchingReceivers(receiverSetup?.usbBaud)
+    }
+    val firmwareConnection = matchedReceivers.singleOrNull()
+        ?.takeIf { receiverSetup?.command?.receiverFamily in setOf("um980", "um980-n4", "unicore-n4") }
+        ?.let { org.rtkcollector.app.ui.receiver.FirmwareConnection(it.deviceName, usbRevision) }
+    var firmwareEvidence by remember(firmwareConnection) {
+        mutableStateOf<org.rtkcollector.app.ui.receiver.FirmwareHomeEvidence?>(null)
+    }
+    var dismissedFirmwareEvidence by remember(firmwareConnection) {
+        mutableStateOf<org.rtkcollector.app.ui.receiver.FirmwareHomeEvidence?>(null)
+    }
+    val firmwarePreferences = remember(context) { org.rtkcollector.app.ui.receiver.FirmwareWarningPreferences(context) }
+    var suppressedFirmwareVersions by remember(firmwarePreferences) {
+        mutableStateOf(firmwarePreferences.suppressedVersions())
     }
     val latestState = rememberUpdatedState(state)
     var pickerDistances by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -2080,6 +2094,9 @@ fun RtkCollectorApp(
                         else -> state
                     }
                     val homeState = projectedState.withCurrentMockStatus(processMockStatus, RecordingSetupBridge.current())
+                    val firmwareWarning = firmwareEvidence?.takeIf {
+                        it.eligible(firmwareConnection, dismissedFirmwareEvidence, suppressedFirmwareVersions)
+                    }
                     Box(modifier = Modifier.weight(1f)) {
                         HomeDashboard(
                             state = homeState,
@@ -2090,6 +2107,18 @@ fun RtkCollectorApp(
                             setupExpandedPreference = dashboardSetupExpanded,
                             startInProgress = startInProgress,
                             recordingReliabilityWarning = batteryWarning.message.takeIf { batteryWarning.show },
+                            firmwareAdvisory = firmwareWarning?.let { evidence ->
+                                @Composable {
+                                    org.rtkcollector.app.ui.receiver.FirmwareHomeAdvisory(evidence.update,
+                                        onDismiss = { dismissedFirmwareEvidence = evidence },
+                                        onSuppressVersion = {
+                                            val installed = evidence.update.installed
+                                            firmwarePreferences.suppress(installed)
+                                            suppressedFirmwareVersions = suppressedFirmwareVersions + installed
+                                        },
+                                    )
+                                }
+                            },
                             loggingAdvisory = diagnosticLevel.advisory,
                             alarmContent = if (alarmUiState.hasContent || alarmAudioWarning != null) ({
                                 Column {
@@ -3417,6 +3446,11 @@ fun RtkCollectorApp(
                                 val selected = checkNotNull(selectedDevice()) { "Receiver disconnected." }
                                 AndroidUsbSerialTransport(manager, selected, UsbSerialOpenOptions(baud, readTimeoutMillis = 250))
                             },
+                            onArchiveUpdate = { update ->
+                                firmwareEvidence = update?.let { listed -> firmwareConnection?.let { connection ->
+                                    org.rtkcollector.app.ui.receiver.FirmwareHomeEvidence(connection, listed)
+                                } }
+                            },
                             onBack = { screen = AppScreen.SETTINGS },
                         )
                     }
@@ -4138,7 +4172,7 @@ fun RtkCollectorApp(
                                             System.currentTimeMillis(), DiagnosticCategory.APP, "ERROR",
                                             "Settings backup export failed.",
                                             attributes = mapOf("exception" to error.javaClass.simpleName),
-                                        ))
+                                        ), minimumLevel = DiagnosticLevel.VERBOSE)
                                     }
                                     Toast.makeText(context, "Cannot export settings backup: ${error.message}", Toast.LENGTH_LONG).show()
                                 } finally { exportingSettings = false }
@@ -4379,7 +4413,9 @@ private fun refreshNtripCasterMountpoints(
             onFailure(error.message ?: "NTRIP TLS policy is invalid.")
             return
         }
-    if (!sameCredentialOwner(values, existing.host, existing.port, existing.username, existing.transportMode.name)) {
+    val usernameOnly = values["usernameOnly"]?.toBooleanStrictOrNull() ?: existing.usernameOnly
+    if (usernameOnly != existing.usernameOnly ||
+        !sameCredentialOwner(values, existing.host, existing.port, existing.username, existing.transportMode.name)) {
         onFailure("Save the changed caster before refreshing its mountpoints.")
         return
     }
@@ -5171,6 +5207,8 @@ private fun ProfileStores.profileEditorData(
                         profile.includeInAllCasters.toString(), boolean = true,
                         helperText = "Use this caster for nearby-station discovery. The current caster is always included."),
                     EditableProfileField("username", "Username", profile.username),
+                    EditableProfileField("usernameOnly", "Send an empty password", profile.usernameOnly.toString(),
+                        boolean = true, helperText = "Use for casters that accept a username without a password. Does not delete a saved password."),
                     *credentialEditorFields("Password", hasPassword(profile.secretId)).toTypedArray(),
                     EditableProfileField(
                         key = "protocolPolicy",
@@ -5673,6 +5711,7 @@ private fun ProfileStores.saveProfileEditorData(
                             values.optional("requiresTlsVerificationChoice") != "false",
                         includeInAllCasters = values.optional("includeInAllCasters")?.toBooleanStrictOrNull()
                             ?: profile.includeInAllCasters,
+                        usernameOnly = values.optional("usernameOnly")?.toBooleanStrictOrNull() ?: profile.usernameOnly,
                         protocolPolicy = values.optional("protocolPolicy").orEmpty().ifBlank {
                             "NTRIP_V2_PREFERRED_WITH_COMPATIBILITY"
                         },
@@ -6543,12 +6582,15 @@ private fun buildValidatedDashboardStartIntent(
             settingsSetId = settingsSet.id, config = activeConfig,
             commandProfileName = resolvedProfiles.commandProfile.name,
             settingsSetLabel = settingsSet.name.withSettingsModificationMarker(setup.isModified),
+            storageProfileLabel = resolvedProfiles.storageProfile.name,
             recordingOutputProfile = resolvedProfiles.recordingPolicy,
             profileIds = setup.snapshot().profileIds,
             lockedOptions = setup.options.values.filter { it.applicable &&
                 it.policy == org.rtkcollector.app.profile.SettingsSetOptionPolicy.LOCKED }.mapTo(linkedSetOf()) { it.key },
             casterRestrictionId = settingsSet.correctionCasterRestrictionRef()?.id,
-        ), basePosition = activeBaseCoordinate.takeIf { workflowId == WORKFLOW_FIXED_BASE },
+        ), basePosition = activeBaseCoordinate.takeIf {
+            requiresMatchingBaseCommand(workflowId, settingsSet.id, activeConfig.casterUpload.enabled)
+        },
             selectionLease = selectionLease, dial = dial)
     }.getOrElse {
         val detail = if (it is IllegalArgumentException) it.message else null
@@ -7228,7 +7270,9 @@ private fun ProfileStores.plannedDashboardState(
     val configProblems = setup?.messages.orEmpty().map { it.message } + selectedOriginal?.let {
         migrationReviewIssues(it).map { "Settings migration requires review: ${it.option.name}." }
     }.orEmpty()
-    val settingsLabel = selectedOriginal?.name?.withSettingsModificationMarker(setup?.isModified == true) ?: "n/a"
+    val settingsLabel = selectedOriginal?.let { set ->
+        set.name.withSettingsModificationMarker(set.hasLocalOverrides || setup?.isModified == true)
+    } ?: "n/a"
     return DashboardState.planned(
         workflow = workflowId.workflowLabel(),
         device = deviceFilter.displayName,
@@ -7685,7 +7729,14 @@ private fun filteredSettingsSetRows(
     return SettingsSetListState.from(withSelected, selectedSettingsSetId).rows.map { original ->
         val set = withSelected.first { it.id == original.id }
         val setup = profileStore?.resolvedActiveSetup(set)
-        val row = original.copy(hasLocalOverrides = setup?.isModified ?: original.hasLocalOverrides)
+        val modified = original.hasLocalOverrides || setup?.isModified == true
+        val output = setup?.resolvedProfiles?.output
+        val mock = output?.let { if (it.enableMockLocation) "Mock GPS: ${it.mockLocationRateHz} Hz" else "Mock GPS: Off" }
+        val row = original.copy(
+            hasLocalOverrides = modified,
+            summary = listOfNotNull(mock, original.summary).joinToString(" · "),
+            appliedChoicesLabel = mock.takeIf { modified },
+        )
         if (selected != null && row.id == selected.id && !filter.matchesSettingsSet(selected)) {
             row.copy(outsideFilter = true)
         } else {

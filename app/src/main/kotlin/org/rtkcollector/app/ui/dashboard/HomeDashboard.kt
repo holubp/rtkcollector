@@ -118,6 +118,7 @@ fun HomeDashboard(
     recordingReliabilityWarning: String? = null,
     loggingAdvisory: String? = null,
     alarmContent: (@Composable () -> Unit)? = null,
+    firmwareAdvisory: (@Composable () -> Unit)? = null,
     onOpenLoggingSettings: () -> Unit = {},
     onOpenBatterySettings: () -> Unit = {},
     onSetupExpandedPreferenceChange: (Boolean) -> Unit = {},
@@ -257,6 +258,7 @@ fun HomeDashboard(
                         recordingReliabilityWarning = recordingReliabilityWarning,
                         loggingAdvisory = loggingAdvisory,
                         alarmContent = alarmContent,
+                        firmwareAdvisory = firmwareAdvisory,
                         mockRecoveryContent = mockRecoveryContent,
                         onOpenLoggingSettings = onOpenLoggingSettings,
                         onOpenBatterySettings = onOpenBatterySettings,
@@ -292,6 +294,7 @@ fun HomeDashboard(
                         recordingReliabilityWarning = recordingReliabilityWarning,
                         loggingAdvisory = loggingAdvisory,
                         alarmContent = alarmContent,
+                        firmwareAdvisory = firmwareAdvisory,
                         mockRecoveryContent = mockRecoveryContent,
                         onOpenLoggingSettings = onOpenLoggingSettings,
                         onOpenBatterySettings = onOpenBatterySettings,
@@ -571,6 +574,7 @@ private fun CompactDashboard(
     recordingReliabilityWarning: String?,
     loggingAdvisory: String?,
     alarmContent: (@Composable () -> Unit)?,
+    firmwareAdvisory: (@Composable () -> Unit)?,
     mockRecoveryContent: @Composable () -> Unit,
     onOpenLoggingSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
@@ -610,6 +614,7 @@ private fun CompactDashboard(
             recordingReliabilityWarning = recordingReliabilityWarning,
             loggingAdvisory = loggingAdvisory,
             alarmContent = alarmContent,
+            firmwareAdvisory = firmwareAdvisory,
             onOpenLoggingSettings = onOpenLoggingSettings,
             onOpenBatterySettings = onOpenBatterySettings,
             onCopyError = onCopyError,
@@ -655,6 +660,7 @@ private fun RailDashboard(
     recordingReliabilityWarning: String?,
     loggingAdvisory: String?,
     alarmContent: (@Composable () -> Unit)?,
+    firmwareAdvisory: (@Composable () -> Unit)?,
     mockRecoveryContent: @Composable () -> Unit,
     onOpenLoggingSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
@@ -732,6 +738,7 @@ private fun RailDashboard(
                 recordingReliabilityWarning = recordingReliabilityWarning,
                 loggingAdvisory = loggingAdvisory,
                 alarmContent = alarmContent,
+                firmwareAdvisory = firmwareAdvisory,
                 onOpenLoggingSettings = onOpenLoggingSettings,
                 onOpenBatterySettings = onOpenBatterySettings,
                 onCopyError = onCopyError,
@@ -768,13 +775,14 @@ private fun DashboardAlerts(
     recordingReliabilityWarning: String?,
     loggingAdvisory: String?,
     alarmContent: (@Composable () -> Unit)?,
+    firmwareAdvisory: (@Composable () -> Unit)?,
     onOpenLoggingSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onCopyError: () -> Unit,
 ) {
     val warning = recordingReliabilityWarning?.takeIf { it.isNotBlank() }
     if (displayedError == null && savingWarning == null && !solutionOnlyStorage &&
-        warning == null && loggingAdvisory == null && alarmContent == null) return
+        warning == null && loggingAdvisory == null && alarmContent == null && firmwareAdvisory == null) return
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         alarmContent?.invoke()
@@ -797,6 +805,7 @@ private fun DashboardAlerts(
             }
         }
         warning?.let { RecordingReliabilityWarningStrip(text = it, onOpenBatterySettings = onOpenBatterySettings) }
+        firmwareAdvisory?.invoke()
         loggingAdvisory?.let { text ->
             Surface(color = MaterialTheme.colorScheme.tertiaryContainer,
                 contentColor = MaterialTheme.colorScheme.onTertiaryContainer,

@@ -123,6 +123,8 @@ class BuiltInSettingsSetTest {
         assertFalse(setup.canStart)
         assertTrue(setup.messages.any { it.key == ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD })
         assertTrue(setup.messages.any { it.key == ActiveSetupOptionKey.BASE_COORDINATE })
+        assertTrue(requiresMatchingBaseCommand(casting.workflowId, casting.id, true))
+        assertFalse(requiresMatchingBaseCommand(casting.workflowId, casting.id, false))
         val off = ActiveSetupSelections(casting.id, uploadSelection = UploadSelection(false, SelectionChoice.none()))
         assertTrue(off.onFreshActivation(casting).uploadSelection?.enabled == true)
     }

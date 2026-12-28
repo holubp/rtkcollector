@@ -38,14 +38,18 @@ internal fun LegacyMigrationRecovery.withoutAnonymousGaps(anonymousSources: Set<
         kept.filter { it.resolution == null }.mapNotNull { it.reason })
 }
 
-/** A readable password at the current explicit binding is the only credential-repair evidence. */
+/** Resolve a credential gap from current owner evidence, never from an absent secret alone. */
 fun reconcileCredentialReview(
     recovery: LegacyMigrationRecovery,
+    usernameOnly: (ActiveSetupOptionKey, String) -> Boolean = { _, _ -> false },
     credentialForProfile: (ActiveSetupOptionKey, String) -> LegacyCredential?,
 ): LegacyMigrationRecovery {
     val credentialReasons = setOf(MigrationReviewReason.MISSING_CREDENTIAL, MigrationReviewReason.UNREADABLE_CREDENTIAL)
     val issues = recovery.issues.map { issue ->
         if (issue.reason !in credentialReasons || issue.profileId == null) return@map issue
+        if (issue.option == ActiveSetupOptionKey.NTRIP_MOUNTPOINT && usernameOnly(issue.option, issue.profileId)) {
+            return@map issue.copy(resolution = MigrationIssueResolution.EXPLICIT_USERNAME_ONLY)
+        }
         when (credentialForProfile(issue.option, issue.profileId)) {
             is LegacyCredential.Available -> issue.copy(resolution = MigrationIssueResolution.EXACT_BOUND_CREDENTIAL)
             LegacyCredential.Missing, LegacyCredential.Unreadable -> issue.copy(resolution = null)
@@ -103,10 +107,14 @@ fun planLegacyOwnershipMigration(
     val anonymous = casters.filter { it.username.isBlank() }.mapTo(hashSetOf()) { it.id }
     val anonymousSources = materialized.ntripMountpointProfiles.filter { it.casterProfileId in anonymous }
         .mapTo(hashSetOf()) { it.id }
+    val usernameOnlyCasters = casters.filter(NtripCasterProfile::usernameOnly).mapTo(hashSetOf()) { it.id }
+    val usernameOnlySources = materialized.ntripMountpointProfiles.filter { it.casterProfileId in usernameOnlyCasters }
+        .mapTo(hashSetOf()) { it.id }
     materialized.settingsSets.forEach { set ->
         var state = selections[set.id] ?: ActiveSetupSelections(set.id)
         val prior = reconcileCredentialReview(recovery[set.id] ?:
-            LegacyMigrationRecovery(source.settingsSets.single { it.id == set.id }, emptySet())) { key, id ->
+            LegacyMigrationRecovery(source.settingsSets.single { it.id == set.id }, emptySet()),
+            usernameOnly = { _, id -> id in usernameOnlySources }) { key, id ->
             when (key) {
                 ActiveSetupOptionKey.NTRIP_MOUNTPOINT -> materialized.ntripMountpointProfiles.firstOrNull { it.id == id }
                     ?.let { availability[ActiveSetupOptionKey.NTRIP_CASTER to it.casterProfileId] }
@@ -128,7 +136,7 @@ fun planLegacyOwnershipMigration(
         // Profile-scoped records also cover a later switch to a currently dormant source or upload.
         materialized.ntripMountpointProfiles.forEach { mount ->
             val credential = availability[ActiveSetupOptionKey.NTRIP_CASTER to mount.casterProfileId]
-            if (mount.id !in anonymousSources)
+            if (mount.id !in anonymousSources && mount.id !in usernameOnlySources)
                 credentialIssue(ActiveSetupOptionKey.NTRIP_MOUNTPOINT, mount.id, credential)
         }
         uploads.forEach { upload -> credentialIssue(ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD, upload.id, availability[ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD to upload.id]) }
@@ -374,6 +382,7 @@ fun planLegacyProfileOwnership(source: SettingsBackupFile): SettingsBackupFile {
                 val candidate = caster.copy(
                     host = override?.host ?: caster.host, port = override?.port ?: caster.port,
                     username = override?.username ?: caster.username,
+                    usernameOnly = caster.usernameOnly && !credentialsChanged,
                     secretId = override?.secretId ?: if (credentialsChanged) "" else caster.secretId,
                     unsafeTlsAcknowledged = if (credentialsChanged) false else caster.unsafeTlsAcknowledged,
                 )

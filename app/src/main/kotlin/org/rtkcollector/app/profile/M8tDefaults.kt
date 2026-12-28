@@ -69,7 +69,7 @@ internal object M8tDefaults {
         val previous = factory.copy(name = previousLabel,
             recordingOutputProfileRef = factory.recordingOutputProfileRef.copy(name = previousLabel))
         if (stored != previous) return stored
-        return factory.copy(isProtected = preset.raw)
+        return if (preset.raw) factory else stored.copy(name = factory.name, isProtected = false)
     }
 
     private fun settingsSet(preset: Preset): RecordingSettingsSet =

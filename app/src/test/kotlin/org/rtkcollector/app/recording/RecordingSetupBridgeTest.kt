@@ -9,10 +9,12 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.json.JSONObject
 import org.rtkcollector.app.base.AcceptedBaseCoordinate
+import org.rtkcollector.app.base.FixedBaseUploadNomination
 import org.rtkcollector.app.profile.ActiveRecordingConfig
 import org.rtkcollector.app.profile.ActiveSetupOptionKey
 import org.rtkcollector.app.profile.CommandProfile
 import org.rtkcollector.app.profile.NtripCasterProfile
+import org.rtkcollector.app.profile.NtripCasterUploadProfile
 import org.rtkcollector.app.profile.NtripMountpointProfile
 import org.rtkcollector.app.profile.ProfileReference
 import org.rtkcollector.app.profile.RecordingPolicyProfile
@@ -24,6 +26,7 @@ import org.rtkcollector.app.profile.StartSelectionLease
 import org.rtkcollector.app.profile.ActiveSelectionsMemory
 import org.rtkcollector.app.profile.SelectionChoice
 import org.rtkcollector.app.profile.SettingsSetOptionPolicy
+import org.rtkcollector.app.profile.UploadSelection
 
 private fun RecordingSetupAuthority.acceptSource(
     token: String?,
@@ -35,6 +38,37 @@ private fun RecordingSetupAuthority.acceptSource(
 }
 
 class RecordingSetupBridgeTest {
+    @Test
+    fun `deferred casting retains the nominated ASK upload after next Start choices are invalidated`() {
+        val owner = Any()
+        val cache = ActiveSelectionsMemory()
+        val upload = NtripCasterUploadProfile("uplink-a", "Uplink A", host = "a.invalid", mountpoint = "BASE")
+        val selections = ActiveSetupSelections("set", transientUploadSelection = UploadSelection(true,
+            SelectionChoice.profile(upload.id)))
+        val bridge = RecordingSetupAuthority()
+        val original = snapshot()
+        val deferred = original.copy(config = original.config.copy(workflowId = "base-calibration",
+            modeCommands = listOf("MODE ROVER SURVEY"), defersUploadToFixedBase = true))
+        assertThrows(IllegalArgumentException::class.java) { bridge.stageStart(deferred) }
+        assertThrows(IllegalArgumentException::class.java) {
+            bridge.stageStart(original, deferredUpload = FixedBaseUploadNomination.of(upload))
+        }
+        val lease = cache.captureStart(owner, selections, 0, setOf(ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD))
+        bridge.acceptStart(bridge.stageStart(deferred, selectionLease = lease,
+            deferredUpload = FixedBaseUploadNomination.of(upload)))
+        cache.invalidate(owner) // As on an unrelated command-profile save.
+        assertNull(cache.cached(owner, selections.afterStopOrFailedStart()))
+        assertFalse(requireNotNull(bridge.serviceSnapshot("session")).config.casterUpload.enabled)
+        assertNull(bridge.current()?.profileIds?.get(ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD))
+        val nomination = requireNotNull(bridge.deferredFixedBaseUpload("session"))
+        assertEquals(upload, nomination.resolve(listOf(upload)))
+        assertThrows(IllegalArgumentException::class.java) { nomination.resolve(listOf(upload.copy(id = "uplink-b"))) }
+        assertThrows(IllegalArgumentException::class.java) { nomination.resolve(listOf(upload.copy(host = "edited.invalid"))) }
+        assertNull(bridge.deferredFixedBaseUpload("different-session"))
+        bridge.stop("session")
+        assertNull(bridge.deferredFixedBaseUpload("session"))
+    }
+
     @Test fun `plain receiver startup fixture keeps derived outputs consistent with owner`() {
         val plain = snapshot(ntripEnabled = false)
         assertEquals("plain-rover", plain.config.workflowId)

@@ -108,6 +108,7 @@ import org.rtkcollector.app.profile.ConfirmedFixedBaseHandoffStore
 import org.rtkcollector.app.base.FixedBaseHandoffPlan
 import org.rtkcollector.app.base.FixedBaseHandoffPlanner
 import org.rtkcollector.app.base.FixedBaseRecoveryAction
+import org.rtkcollector.app.base.FixedBaseUploadNomination
 import org.rtkcollector.app.base.FixedBaseCommandAction
 import org.rtkcollector.app.base.FixedBaseSettingsSetAction
 import org.rtkcollector.app.base.FixedBaseSettingsSetCandidate
@@ -715,6 +716,7 @@ fun RtkCollectorApp(
     var pendingFixedBasePublication by remember(fixedBaseHandoffStore) { mutableStateOf(fixedBaseHandoffStore.read()) }
     var fixedBasePublicationFailure by remember { mutableStateOf<String?>(null) }
     var fixedBasePublicationAttempt by remember { mutableStateOf(0) }
+    var pendingFixedBaseStopRelease by remember { mutableStateOf(false) }
     var dashboardSetupSessionId by remember { mutableStateOf<String?>(null) }
     var pendingFixedBaseSettingsSetId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingFixedBaseCommandAction by remember { mutableStateOf(FixedBaseCommandAction.UPDATE_EXISTING) }
@@ -1159,13 +1161,16 @@ fun RtkCollectorApp(
             else "Fixed-base settings and upload selected. Press Start to begin casting.",
             Toast.LENGTH_LONG).show()
     }
-    fun stagedFixedBaseUpload(): NtripCasterUploadProfile? {
-        val sourceId = if (state.isRecording) RecordingSetupBridge.current()?.settingsSetId else selectedSettingsSetId
-        val source = settingsSets.firstOrNull { it.id == sourceId && it.prepareFixedBaseCasting }
-            ?: return null
-        val setup = profileStore.resolvedActiveSetup(source)
-        if (!setup.defersUploadToFixedBase || setup.uploadSelection?.enabled != true) return null
-        return requireNotNull(setup.resolvedProfiles?.upload) { "Select a valid Upload profile for the fixed base." }
+    fun stagedFixedBaseUpload(sourceSessionId: String?): NtripCasterUploadProfile? {
+        if (sourceSessionId == null) return null
+        val running = requireNotNull(RecordingSetupBridge.current()?.takeIf { it.sessionId == sourceSessionId }) {
+            "Recording changed. Select a coordinate from the current recording."
+        }
+        if (!running.defersUploadToFixedBase) return null
+        val nomination = requireNotNull(RecordingSetupBridge.deferredFixedBaseUpload(sourceSessionId)) {
+            "This recording has no nominated upload profile. Review Upload before starting a new temporary recording."
+        }
+        return nomination.resolve(profileStore.ntripCasterUploadProfiles())
     }
 
     fun commitFixedBaseHandoff(coordinate: AcceptedBaseCoordinate, confirmedUpload: NtripCasterUploadProfile?) {
@@ -1177,26 +1182,34 @@ fun RtkCollectorApp(
             require(sourceSessionId != null || (!state.isRecording && !ProcessReceiverConnectionOwnership.isOwned)) {
                 "Wait for recording to stop before applying fixed-base settings."
             }
-            require(confirmedUpload == stagedFixedBaseUpload()) {
-                "The planned upload choice changed. Review the fixed-base handoff again."
-            }
-            val sets = profileStore.settingsSets()
-            val commands = profileStore.commandProfiles()
-            val candidate = fixedBaseCandidates(sets, commands)
-                .firstOrNull { it.settingsSet.id == pendingFixedBaseSettingsSetId }
-                ?: error("Selected fixed-base settings set is no longer available.")
-            val plan = FixedBaseHandoffPlanner.prepare(candidate, sets, commands, coordinate,
-                profileStore.duplicateId("settings"), profileStore.duplicateId("commands"),
-                pendingFixedBaseCommandAction, handoffUpload = confirmedUpload)
-            if (sourceSessionId == null) {
-                profileStore.publishFixedBaseHandoff(plan, selectedDeviceFilter)
-                showPublishedFixedBaseHandoff(plan)
-            } else {
-                val confirmed = ConfirmedFixedBaseHandoff.capture(
-                    sourceSessionId, selectedDeviceFilter, candidate, coordinate, plan.targetSet.id,
-                    plan.targetSet.commandProfileRef.id, pendingFixedBaseCommandAction, sets, commands, confirmedUpload,
-                )
-                pendingFixedBasePublication = fixedBaseHandoffStore.stage(confirmed)
+            val (plan, encoded) = profileStore.withRecoveredConfiguration {
+                runCatching {
+                    require(confirmedUpload == stagedFixedBaseUpload(sourceSessionId)) {
+                        "The planned upload choice changed. Review the fixed-base handoff again."
+                    }
+                    val sets = profileStore.settingsSets()
+                    val commands = profileStore.commandProfiles()
+                    val candidate = fixedBaseCandidates(sets, commands)
+                        .firstOrNull { it.settingsSet.id == pendingFixedBaseSettingsSetId }
+                        ?: error("Selected fixed-base settings set is no longer available.")
+                    val targetSelections = profileStore.activeSelections(candidate.settingsSet)
+                    val plan = FixedBaseHandoffPlanner.prepare(candidate, sets, commands, coordinate,
+                        profileStore.duplicateId("settings"), profileStore.duplicateId("commands"),
+                        pendingFixedBaseCommandAction, handoffUpload = confirmedUpload, targetSelections = targetSelections)
+                    val encoded = if (sourceSessionId == null) {
+                        profileStore.publishFixedBaseHandoff(plan, selectedDeviceFilter)
+                        null
+                    } else fixedBaseHandoffStore.stage(ConfirmedFixedBaseHandoff.capture(
+                        sourceSessionId, selectedDeviceFilter, candidate, coordinate, plan.targetSet.id,
+                        plan.targetSet.commandProfileRef.id, pendingFixedBaseCommandAction, confirmedUpload, targetSelections,
+                    ))
+                    plan to encoded
+                }
+            }.getOrThrow()
+            if (encoded == null) showPublishedFixedBaseHandoff(plan) else {
+                pendingFixedBasePublication = encoded
+                fixedBasePublicationFailure = null
+                pendingFixedBaseStopRelease = false
                 pendingStartAfterNotificationPermission = null
                 resetFixedBaseHandoff()
             }
@@ -1215,12 +1228,18 @@ fun RtkCollectorApp(
                     ActiveRecordingSessionRegistry.isAnyActive()
                 when (confirmed.recoveryAction(RecordingSetupBridge.current()?.sessionId, receiverOrWritersOwned)) {
                     FixedBaseRecoveryAction.STOP_CONFIRMED_SESSION -> if (!stopDispatched) {
+                        val validation = runCatching { stagedFixedBaseUpload(confirmed.sessionId) }
+                        if (RecordingSetupBridge.current()?.sessionId != confirmed.sessionId) continue
+                        val nominated = validation.getOrThrow()
+                        require(nominated == confirmed.resolveUpload(listOfNotNull(nominated))) {
+                            "The nominated upload choice changed. Review the handoff again."
+                        }
                         checkNotNull(context.startService(RecordingForegroundService.fixedBaseStopIntent(context, confirmed.sessionId))) {
                             "Could not request recording Stop."
                         }
                         stopDispatched = true
                     }
-                    FixedBaseRecoveryAction.WAIT -> Unit
+                    FixedBaseRecoveryAction.WAIT -> pendingFixedBaseStopRelease = true
                     FixedBaseRecoveryAction.SUPERSEDED -> {
                         fixedBaseHandoffStore.discard(encoded)
                         Toast.makeText(context, "A different recording is active. The fixed-base handoff was not applied.",
@@ -1229,15 +1248,18 @@ fun RtkCollectorApp(
                     }
                     FixedBaseRecoveryAction.PUBLISH_NEXT_START -> {
                         val plan = profileStore.withRecoveredConfiguration {
-                            val sets = profileStore.settingsSets()
-                            val commands = profileStore.commandProfiles()
-                            val candidate = fixedBaseCandidates(sets, commands, confirmed.filter)
-                                .firstOrNull { it.settingsSet.id == confirmed.targetTemplateId }
-                                ?: error("Selected fixed-base settings set is no longer available.")
-                            confirmed.prepare(candidate, sets, commands, profileStore.ntripCasterUploadProfiles()).also {
+                            runCatching {
+                                val sets = profileStore.settingsSets()
+                                val commands = profileStore.commandProfiles()
+                                val candidate = fixedBaseCandidates(sets, commands, confirmed.filter)
+                                    .firstOrNull { it.settingsSet.id == confirmed.targetTemplateId }
+                                    ?: error("Selected fixed-base settings set is no longer available.")
+                                confirmed.prepare(candidate, sets, commands, profileStore.ntripCasterUploadProfiles(),
+                                    profileStore.activeSelections(candidate.settingsSet))
+                            }.onSuccess {
                                 profileStore.publishFixedBaseHandoff(it, confirmed.filter, encoded)
                             }
-                        }
+                        }.getOrThrow()
                         showPublishedFixedBaseHandoff(plan)
                         break
                     }
@@ -2241,6 +2263,9 @@ fun RtkCollectorApp(
                                         "Wait for persistent receiver configuration write to finish before recording.",
                                         Toast.LENGTH_LONG,
                                     ).show()
+                                } else if (ProcessReceiverConnectionOwnership.isOwned || ActiveRecordingSessionRegistry.isAnyActive()) {
+                                    Toast.makeText(context, "Wait for the receiver and recording files to be released.",
+                                        Toast.LENGTH_LONG).show()
                                 } else {
                                     startAfterRuntimePermissionCheck {
                                         val startIntent = buildDashboardStartIntent(
@@ -2371,6 +2396,11 @@ fun RtkCollectorApp(
                                 if (sessionId != dashboardSetupSessionId || (state.isRecording && sessionId == null) ||
                                     sessionId != RecordingSetupBridge.current()?.sessionId) {
                                     Toast.makeText(context, "Recording changed. Select a coordinate from the current recording.",
+                                        Toast.LENGTH_LONG).show()
+                                    return@HomeDashboard
+                                }
+                                runCatching { stagedFixedBaseUpload(sessionId) }.onFailure { error ->
+                                    Toast.makeText(context, error.message ?: "The nominated upload profile is unavailable.",
                                         Toast.LENGTH_LONG).show()
                                     return@HomeDashboard
                                 }
@@ -4058,15 +4088,17 @@ fun RtkCollectorApp(
                         }
                     },
                     dismissButton = {
-                        if (fixedBasePublicationFailure != null) {
+                        if (pendingFixedBaseStopRelease || fixedBasePublicationFailure != null) {
                             TextButton(onClick = {
+                                // This discards publication only; Stop remains service-owned.
                                 runCatching { fixedBaseHandoffStore.discard(encoded) }.onSuccess {
                                     pendingFixedBasePublication = null
                                     fixedBasePublicationFailure = null
+                                    pendingFixedBaseStopRelease = false
                                 }.onFailure {
                                     fixedBasePublicationFailure = "Could not discard the saved handoff."
                                 }
-                            }) { Text("Discard") }
+                            }) { Text("Abandon handoff") }
                         }
                     },
                 )
@@ -4138,8 +4170,8 @@ fun RtkCollectorApp(
                         )
                     FixedBaseProfileSelectionMode.CONFIRM -> {
                         val candidate = selectedCandidate
-                        val upload = remember(profileRevision, pendingFixedBaseSettingsSetId, state.isRecording, selectedSettingsSetId) {
-                            runCatching { stagedFixedBaseUpload() }
+                        val upload = remember(profileRevision, coordinate.sourceSessionId, dashboardSetupSessionId) {
+                            runCatching { stagedFixedBaseUpload(coordinate.sourceSessionId) }
                         }
                         AlertDialog(
                             onDismissRequest = { fixedBaseProfileSelectionMode = FixedBaseProfileSelectionMode.SETTINGS_SET },
@@ -6716,7 +6748,11 @@ private fun buildValidatedDashboardStartIntent(
                 it.policy == org.rtkcollector.app.profile.SettingsSetOptionPolicy.LOCKED }.mapTo(linkedSetOf()) { it.key },
             casterRestrictionId = settingsSet.correctionCasterRestrictionRef()?.id,
         ), basePosition = activeBaseCoordinate.takeIf { workflowId == WORKFLOW_FIXED_BASE },
-            selectionLease = selectionLease, dial = dial)
+            selectionLease = selectionLease, dial = dial, deferredUpload = if (activeConfig.defersUploadToFixedBase) {
+                FixedBaseUploadNomination.of(requireNotNull(resolvedProfiles.ntripCasterUploadProfile) {
+                    "Choose an upload profile for the fixed-base handoff."
+                })
+            } else null)
     }.getOrElse {
         val detail = if (it is IllegalArgumentException) it.message else null
         showCannotStart(context, detail ?: "Validated recording configuration could not be staged.")

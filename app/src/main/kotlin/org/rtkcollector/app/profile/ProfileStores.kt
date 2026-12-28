@@ -827,6 +827,10 @@ class ProfileStores(context: Context) {
         plan.settingsSets.forEach(RecordingSettingsSet::validate)
         require(plan.targetSet in plan.settingsSets)
         require(plan.selections.settingsSetId == plan.targetSet.id)
+        val existingTarget = plan.priorSettingsSets.singleOrNull { it.id == plan.targetSet.id }
+        if (existingTarget?.let(::activeSelections) != plan.priorTargetSelections) {
+            throw SelectionRevisionConflictException()
+        }
         require(plan.targetSet.workflowId == "fixed-base" && plan.targetSet.workflowActivationPolicyProblem() == null) {
             "Fixed-base workflow policy must be reviewed before handoff."
         }
@@ -864,7 +868,10 @@ class ProfileStores(context: Context) {
             JSONObject(BasePositionJsonCodec.encode(it))
         }
         val durable = readActiveSelections()
-        val revisions = revisionsAfterGraphChange(plan.settingsSets.mapTo(linkedSetOf()) { it.id })
+        val revisions = readSelectionRevisions().toMutableMap()
+        (plan.confirmedAffectedSettingsSetIds + plan.targetSet.id).forEach { id ->
+            revisions[id] = Math.addExact(revisions[id] ?: 0L, 1L)
+        }
         val changes = mapOf(
             "commandProfiles" to profileJson(plan.commands, CommandProfile::toJson),
             "settingsSets" to profileJson(plan.settingsSets, RecordingSettingsSet::toJson),
@@ -877,7 +884,6 @@ class ProfileStores(context: Context) {
             "coordinate.selectedAcceptedBaseCoordinateId" to plan.coordinate.id,
         )
         journal.publish(if (confirmedRecord == null) changes else changes + (pendingKey to null)) {}
-        transientSelections.invalidate(preferences)
         transientSelections.remember(preferences, plan.selections)
     }
 

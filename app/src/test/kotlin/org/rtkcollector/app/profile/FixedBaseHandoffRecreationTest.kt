@@ -1,16 +1,16 @@
 package org.rtkcollector.app.profile
 
 import android.content.Context
-import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.test.onNodeWithText
-import androidx.test.core.app.ActivityScenario
+import android.content.Intent
+import android.os.Looper
+import java.time.Duration
+import java.util.UUID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
@@ -19,15 +19,17 @@ import org.rtkcollector.app.base.AcceptedBaseCoordinateStore
 import org.rtkcollector.app.base.ConfirmedFixedBaseHandoff
 import org.rtkcollector.app.base.FixedBaseCommandAction
 import org.rtkcollector.app.base.FixedBaseHandoffPlanner
+import org.rtkcollector.app.base.FixedBaseUploadNomination
 import org.rtkcollector.app.recording.ProcessReceiverConnectionOwnership
 import org.rtkcollector.app.recording.RecordingForegroundService
+import org.rtkcollector.app.recording.RecordingSetupBridge
+import org.rtkcollector.app.recording.RecordingSetupBridgeTest
+import org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry
 import org.rtkcollector.app.ui.MainActivity
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class FixedBaseHandoffRecreationTest {
-    @get:Rule val compose = createEmptyComposeRule()
-
     @Test
     fun confirmedBaseHandoffSurvivesActivityRecreationWhileStopStillOwnsReceiver() {
         // This fixture represents a configured app; do not invoke legacy secret-store migration.
@@ -42,49 +44,129 @@ class FixedBaseHandoffRecreationTest {
             secretId = ntripCasterUploadSecretId(uploadId),
         )))
         val upload = store.ntripCasterUploadProfiles().single { it.id == uploadId }
+        val template = RecordingSettingsSet.builtInFixedBase()
+        val editableCommand = store.commandProfiles().single { it.id == template.commandProfileRef.id }
+            .copyProfile("editable-test-base-command", "Editable base test commands")
+        store.saveCommandProfiles(store.commandProfiles() + editableCommand)
+        val targetId = "recreated-base-set"
+        val originalSet = template.copy(id = targetId, name = "Editable fixed base", isProtected = false,
+            commandProfileRef = ProfileReference(editableCommand.id, editableCommand.name),
+            optionPolicies = template.optionPolicies.withPolicy(ActiveSetupOptionKey.STORAGE,
+                SettingsSetOptionPolicy.CHOOSE_ONCE_REMEMBER))
+        store.saveSettingsSets(store.settingsSets() + originalSet)
+        store.saveUsbBaudProfiles(store.usbBaudProfiles() + listOf(
+            UsbBaudProfile("base-first-usb", "First adapter"), UsbBaudProfile("base-next-usb", "Next adapter"),
+        ))
+        store.saveStorageProfiles(store.storageProfiles() + StorageProfile("base-storage", "Base storage"))
+        val before = ActiveSetupSelections(targetId)
+            .choose(originalSet, ActiveSetupOptionKey.USB_BAUD, SelectionChoice.profile("base-first-usb"))
+            .choose(originalSet, ActiveSetupOptionKey.STORAGE, SelectionChoice.profile("base-storage"))
+        store.saveActiveSelections(before)
         val sets = store.settingsSets()
         val commands = store.commandProfiles()
-        val candidate = FixedBaseHandoffPlanner.eligibleSettingsSets(sets, commands, ProfileDeviceFilter.UM980).single()
-        val coordinate = modelTestBaseCoordinate().copy(sourceSessionId = "temporary-session")
+        val candidate = FixedBaseHandoffPlanner.eligibleSettingsSets(sets, commands, ProfileDeviceFilter.UM980)
+            .single { it.settingsSet.id == targetId }
+        assertFalse(candidate.requiresDerivedSettingsSet)
+        val sessionId = UUID.randomUUID().toString()
+        val coordinate = modelTestBaseCoordinate().copy(sourceSessionId = sessionId)
         val pending = ConfirmedFixedBaseHandoffStore(context, store)
-        val targetId = "recreated-base-set"
         val encoded = pending.stage(ConfirmedFixedBaseHandoff.capture(
-            "temporary-session", ProfileDeviceFilter.UM980, candidate, coordinate, targetId, "recreated-base-command",
-            FixedBaseCommandAction.COPY_COMMAND, sets, commands, upload,
+            sessionId, ProfileDeviceFilter.UM980, candidate, coordinate, targetId, "recreated-base-command",
+            FixedBaseCommandAction.COPY_COMMAND, upload, before,
         ))
 
-        // The STOP fence has retired the setup bridge but not yet released receiver ownership.
+        // The shadow captures the real Activity request; the test controls when the service fences and releases.
+        val fixture = RecordingSetupBridgeTest.snapshot()
+        val snapshot = fixture.copy(sessionId = sessionId, config = fixture.config.copy(workflowId = "base-calibration",
+            modeCommands = listOf("MODE ROVER SURVEY"), defersUploadToFixedBase = true))
         val lease = requireNotNull(ProcessReceiverConnectionOwnership.tryAcquire())
+        val location = context.filesDir.resolve("recreation-recording").absolutePath
+        val started = mutableListOf<Intent>()
+        val shadow = shadowOf(context)
+        fun drainServiceRequests() { started += generateSequence { shadow.nextStartedService }.toList() }
         try {
-            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                compose.onNodeWithText("Fixed-base handoff").assertIsDisplayed()
-                scenario.recreate()
-                compose.onNodeWithText("Waiting for recording to stop before applying fixed-base settings.").assertIsDisplayed()
-                assertEquals(previous, store.selectedSettingsSetId())
-                assertEquals(encoded, pending.read())
-                lease.close()
+            ActiveRecordingSessionRegistry.activate(location)
+            ActiveRecordingSessionRegistry.retainWriter(location).use { writer ->
+                requireNotNull(RecordingSetupBridge.acceptStart(RecordingSetupBridge.stageStart(
+                    snapshot, deferredUpload = FixedBaseUploadNomination.of(upload),
+                )))
+                Robolectric.buildActivity(MainActivity::class.java).use { controller ->
+                    controller.setup()
+                    driveMainUntil("the original Activity must query state and dispatch its session-bound Stop") {
+                        drainServiceRequests()
+                        started.any { it.action == RecordingForegroundService.ACTION_QUERY } &&
+                            started.any { it.action == RecordingForegroundService.ACTION_STOP }
+                    }
+                    val expected = RecordingForegroundService.fixedBaseStopIntent(context, sessionId)
+                    val actual = started.single { it.action == RecordingForegroundService.ACTION_STOP }
+                    requireNotNull(expected.extras).keySet().forEach { key ->
+                        assertEquals(expected.getStringExtra(key), actual.getStringExtra(key))
+                    }
+                    RecordingSetupBridge.stop(sessionId)
+                    drainServiceRequests()
+                    val first = controller.get()
+                    val queries = started.count { it.action == RecordingForegroundService.ACTION_QUERY }
+                    controller.recreate()
+                    driveMainUntil("the replacement Activity must query state with Stop cleanup still owned") {
+                        drainServiceRequests()
+                        started.count { it.action == RecordingForegroundService.ACTION_QUERY } > queries
+                    }
+                    assertFalse(first === controller.get())
+                    assertTrue(ProcessReceiverConnectionOwnership.isOwned)
+                    assertTrue(ActiveRecordingSessionRegistry.isActive(location))
+                    assertEquals(previous, store.selectedSettingsSetId())
+                    assertEquals(encoded, pending.read())
 
-                compose.mainClock.advanceTimeBy(1_000)
-                compose.waitUntil(5_000) { pending.read() == null }
-                assertEquals(targetId, store.selectedSettingsSetId())
-                assertEquals("fixed-base", store.selectedWorkflowId())
-                assertEquals(coordinate, AcceptedBaseCoordinateStore(context).selectedCoordinate())
-                val target = store.settingsSets().single { it.id == targetId }
-                val choices = store.activeSelections(target)
-                assertEquals(UploadSelection(true, SelectionChoice.profile(uploadId)),
-                    choices.uploadSelection ?: choices.transientUploadSelection)
-                val revision = store.selectionRevision(targetId)
+                    // This unrelated choice must be merged, not reset or treated as a confirmation conflict.
+                    val latest = before.choose(originalSet, ActiveSetupOptionKey.USB_BAUD, SelectionChoice.profile("base-next-usb"))
+                    store.saveActiveSelections(latest)
+                    val otherRevision = store.selectionRevision(previous)
+                    writer.close()
+                    ActiveRecordingSessionRegistry.deactivate(location)
+                    assertEquals(encoded, pending.read())
+                    lease.close()
 
-                scenario.recreate()
-                compose.waitForIdle()
-                assertEquals(revision, store.selectionRevision(targetId))
-                scenario.onActivity { activity ->
-                    assertFalse(generateSequence { shadowOf(activity).nextStartedService }
-                        .any { it.action == RecordingForegroundService.ACTION_START })
+                    driveMainUntil("the replacement Activity must publish and consume the confirmed handoff") { pending.read() == null }
+                    assertEquals(targetId, store.selectedSettingsSetId())
+                    assertEquals("fixed-base", store.selectedWorkflowId())
+                    assertEquals(coordinate, AcceptedBaseCoordinateStore(context).selectedCoordinate())
+                    val target = store.settingsSets().single { it.id == targetId }
+                    val choices = store.activeSelections(target)
+                    assertEquals(UploadSelection(true, SelectionChoice.profile(uploadId)),
+                        choices.uploadSelection ?: choices.transientUploadSelection)
+                    assertEquals(latest.activeChoices[ActiveSetupOptionKey.USB_BAUD], choices.activeChoices[ActiveSetupOptionKey.USB_BAUD])
+                    assertEquals(latest.rememberedChoices[ActiveSetupOptionKey.STORAGE], choices.rememberedChoices[ActiveSetupOptionKey.STORAGE])
+                    assertEquals(otherRevision, store.selectionRevision(previous))
+                    val revision = store.selectionRevision(targetId)
+
+                    drainServiceRequests()
+                    val subsequentQueries = started.count { it.action == RecordingForegroundService.ACTION_QUERY }
+                    controller.recreate()
+                    driveMainUntil("the later Activity must reload the published setup") {
+                        drainServiceRequests()
+                        started.count { it.action == RecordingForegroundService.ACTION_QUERY } > subsequentQueries
+                    }
+                    assertEquals(revision, store.selectionRevision(targetId))
+                    assertEquals(1, started.count { it.action == RecordingForegroundService.ACTION_STOP })
+                    assertFalse(started.any { it.action == RecordingForegroundService.ACTION_START })
                 }
             }
         } finally {
+            RecordingSetupBridge.stop(sessionId)
+            ActiveRecordingSessionRegistry.deactivate(location)
             lease.close()
         }
+    }
+
+    private fun driveMainUntil(message: String, condition: () -> Boolean) {
+        val main = shadowOf(Looper.getMainLooper())
+        val deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos()
+        do {
+            main.idleFor(Duration.ofMillis(16))
+            if (condition()) return
+            // Compose's coroutine Delay may run on the real-time executor, not the shadow clock.
+            Thread.sleep(10)
+        } while (System.nanoTime() < deadline)
+        assertTrue(message, condition())
     }
 }

@@ -25,6 +25,23 @@ import java.util.Locale
 
 internal enum class FixedBaseRecoveryAction { STOP_CONFIRMED_SESSION, WAIT, PUBLISH_NEXT_START, SUPERSEDED }
 
+/** Upload identity for handoff only; no endpoint or credentials are carried by the running setup. */
+internal data class FixedBaseUploadNomination(val profileId: String, val profileFingerprint: String) {
+    init {
+        require(profileId.isNotBlank() && profileFingerprint.matches(Regex("[0-9a-f]{64}")))
+    }
+
+    fun resolve(uploads: List<NtripCasterUploadProfile>): NtripCasterUploadProfile =
+        requireNotNull(uploads.singleOrNull { it.id == profileId && of(it) == this }) {
+            "The nominated upload profile is missing or changed. Review Upload before starting a new temporary recording."
+        }
+
+    companion object {
+        fun of(profile: NtripCasterUploadProfile): FixedBaseUploadNomination =
+            FixedBaseUploadNomination(profile.id, handoffFingerprint(profile.toJson().toString()))
+    }
+}
+
 /** A confirmed next-start recipe, not a copy of the running configuration or its secrets. */
 internal data class ConfirmedFixedBaseHandoff private constructor(
     val sessionId: String,
@@ -35,14 +52,14 @@ internal data class ConfirmedFixedBaseHandoff private constructor(
     private val newSetId: String,
     private val newCommandId: String,
     private val commandAction: FixedBaseCommandAction,
-    private val priorGraph: String,
+    private val targetFingerprint: String,
+    private val commandFingerprint: String,
     private val affectedSets: Set<String>,
-    private val uploadId: String?,
-    private val uploadFingerprint: String?,
+    private val upload: FixedBaseUploadNomination?,
+    private val confirmedChoices: String?,
 ) {
     init {
         require(sessionId.isNotBlank() && coordinate.sourceSessionId == sessionId)
-        require((uploadId == null) == (uploadFingerprint == null))
     }
 
     fun recoveryAction(activeSessionId: String?, receiverOrWritersOwned: Boolean): FixedBaseRecoveryAction =
@@ -53,28 +70,32 @@ internal data class ConfirmedFixedBaseHandoff private constructor(
             else -> FixedBaseRecoveryAction.PUBLISH_NEXT_START
         }
 
+    fun resolveUpload(uploads: List<NtripCasterUploadProfile>): NtripCasterUploadProfile? = upload?.resolve(uploads)
+
     fun prepare(
         candidate: FixedBaseSettingsSetCandidate,
         settingsSets: List<RecordingSettingsSet>,
         commands: List<CommandProfile>,
         uploads: List<NtripCasterUploadProfile>,
+        targetSelections: ActiveSetupSelections = ActiveSetupSelections(candidate.settingsSet.id),
     ): FixedBaseHandoffPlan {
-        require(candidate.settingsSet.id == targetTemplateId && candidate.commandProfile?.id == commandTemplateId &&
+        val command = candidate.commandProfile
+        require(candidate.settingsSet.id == targetTemplateId && command != null && command.id == commandTemplateId &&
             (commandAction == FixedBaseCommandAction.COPY_COMMAND || candidate.affectedSettingsSetIds == affectedSets) &&
-            graphFingerprint(settingsSets, commands) == priorGraph) {
+            fingerprintTarget(candidate, upload != null) == targetFingerprint &&
+            handoffFingerprint(command.toJson().toString()) == commandFingerprint) {
             "Settings changed while stopping recording; review the fixed-base handoff again."
         }
-        val upload = uploadId?.let { id ->
-            requireNotNull(uploads.singleOrNull { it.id == id && fingerprint(it.toJson().toString()) == uploadFingerprint }) {
-                "The planned upload profile changed. Review the fixed-base handoff again."
-            }
+        require(confirmedChoices == targetSelections.takeUnless { candidate.requiresDerivedSettingsSet }
+            ?.let { confirmedChoiceFingerprint(it, upload != null) }) {
+            "A confirmed fixed-base choice changed while stopping. Review the handoff again."
         }
         return FixedBaseHandoffPlanner.prepare(candidate, settingsSets, commands, coordinate,
-            newSetId, newCommandId, commandAction, handoffUpload = upload)
+            newSetId, newCommandId, commandAction, handoffUpload = resolveUpload(uploads), targetSelections = targetSelections)
     }
 
     fun encode(): String = JSONObject()
-        .put("version", 1)
+        .put("version", 2)
         .put("sessionId", sessionId)
         .put("filter", filter.name)
         .put("targetTemplateId", targetTemplateId)
@@ -83,10 +104,12 @@ internal data class ConfirmedFixedBaseHandoff private constructor(
         .put("newSetId", newSetId)
         .put("newCommandId", newCommandId)
         .put("commandAction", commandAction.name)
-        .put("priorGraph", priorGraph)
+        .put("targetFingerprint", targetFingerprint)
+        .put("commandFingerprint", commandFingerprint)
         .put("affectedSets", JSONArray(affectedSets.sorted()))
-        .put("uploadId", uploadId ?: JSONObject.NULL)
-        .put("uploadFingerprint", uploadFingerprint ?: JSONObject.NULL)
+        .put("uploadId", upload?.profileId ?: JSONObject.NULL)
+        .put("uploadFingerprint", upload?.profileFingerprint ?: JSONObject.NULL)
+        .put("confirmedChoices", confirmedChoices ?: JSONObject.NULL)
         .toString()
 
     companion object {
@@ -98,19 +121,28 @@ internal data class ConfirmedFixedBaseHandoff private constructor(
             newSetId: String,
             newCommandId: String,
             commandAction: FixedBaseCommandAction,
-            settingsSets: List<RecordingSettingsSet>,
-            commands: List<CommandProfile>,
             upload: NtripCasterUploadProfile?,
-        ): ConfirmedFixedBaseHandoff = ConfirmedFixedBaseHandoff(
-            sessionId, filter, candidate.settingsSet.id, requireNotNull(candidate.commandProfile).id, coordinate,
-            newSetId, newCommandId, commandAction, graphFingerprint(settingsSets, commands),
-            candidate.affectedSettingsSetIds, upload?.id, upload?.let { fingerprint(it.toJson().toString()) },
-        )
+            targetSelections: ActiveSetupSelections = ActiveSetupSelections(candidate.settingsSet.id),
+        ): ConfirmedFixedBaseHandoff {
+            val command = requireNotNull(candidate.commandProfile)
+            require(targetSelections.settingsSetId == candidate.settingsSet.id)
+            return ConfirmedFixedBaseHandoff(
+                sessionId, filter, candidate.settingsSet.id, command.id, coordinate, newSetId, newCommandId, commandAction,
+                fingerprintTarget(candidate, upload != null), handoffFingerprint(command.toJson().toString()),
+                candidate.affectedSettingsSetIds, upload?.let(FixedBaseUploadNomination::of),
+                targetSelections.takeUnless { candidate.requiresDerivedSettingsSet }
+                    ?.let { confirmedChoiceFingerprint(it, upload != null) },
+            )
+        }
 
         fun decode(encoded: String): ConfirmedFixedBaseHandoff {
             val json = JSONObject(encoded)
-            require(json.getInt("version") == 1)
+            require(json.getInt("version") == 2) { "The saved handoff predates the current checks. Confirm the handoff again." }
             val affected = json.getJSONArray("affectedSets")
+            require(json.has("uploadId") && json.has("uploadFingerprint") && json.has("confirmedChoices") &&
+                json.isNull("uploadId") == json.isNull("uploadFingerprint")) {
+                "The saved handoff is incomplete. Confirm the handoff again."
+            }
             return ConfirmedFixedBaseHandoff(
                 json.getString("sessionId"),
                 ProfileDeviceFilter.valueOf(json.getString("filter")),
@@ -122,21 +154,55 @@ internal data class ConfirmedFixedBaseHandoff private constructor(
                 json.getString("newSetId"),
                 json.getString("newCommandId"),
                 FixedBaseCommandAction.valueOf(json.getString("commandAction")),
-                json.getString("priorGraph"),
+                json.getString("targetFingerprint"),
+                json.getString("commandFingerprint"),
                 (0 until affected.length()).map(affected::getString).toSet(),
-                if (json.isNull("uploadId")) null else json.getString("uploadId"),
-                if (json.isNull("uploadFingerprint")) null else json.getString("uploadFingerprint"),
+                if (json.isNull("uploadId")) null else
+                    FixedBaseUploadNomination(json.getString("uploadId"), json.getString("uploadFingerprint")),
+                if (json.isNull("confirmedChoices")) null else json.getString("confirmedChoices"),
             )
         }
 
-        private fun graphFingerprint(sets: List<RecordingSettingsSet>, commands: List<CommandProfile>): String =
-            fingerprint(JSONArray().put(JSONArray(sets.map(RecordingSettingsSet::toJson)))
-                .put(JSONArray(commands.map(CommandProfile::toJson))).toString())
+        private fun fingerprintTarget(candidate: FixedBaseSettingsSetCandidate, includeUpload: Boolean): String {
+            val set = candidate.settingsSet
+            // A derived set copies the template; an existing set only changes these confirmed fields.
+            if (candidate.requiresDerivedSettingsSet) return handoffFingerprint(set.toJson().toString())
+            val keys = if (includeUpload) fixedBaseChoiceKeys + ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD else fixedBaseChoiceKeys
+            val confirmed = JSONObject()
+                .put("setId", set.id)
+                .put("receiver", set.receiverProfileId)
+                .put("workflow", set.workflowId)
+                .put("workflowPolicy", set.workflowApplicationPolicy)
+                .put("command", set.commandProfileRef.toJson())
+                .put("base", set.basePositionProfileRef?.toJson() ?: JSONObject.NULL)
+                .put("policies", JSONArray(keys.sorted().map { set.optionPolicies.policyFor(it).name }))
+            if (includeUpload) confirmed
+                .put("upload", set.ntripCasterUploadProfileRef?.toJson() ?: JSONObject.NULL)
+                .put("uploadEnabled", set.baseCasterUploadEnabled)
+            return handoffFingerprint(confirmed.toString())
+        }
 
-        private fun fingerprint(value: String): String =
-            MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
+        private fun confirmedChoiceFingerprint(choices: ActiveSetupSelections, includeUpload: Boolean): String {
+            val saved = ActiveSetupSelections(choices.settingsSetId,
+                rememberedChoices = choices.rememberedChoices.filterKeys(fixedBaseChoiceKeys::contains).toSortedMap(),
+                activeChoices = choices.activeChoices.filterKeys(fixedBaseChoiceKeys::contains).toSortedMap(),
+                uploadSelection = choices.uploadSelection.takeIf { includeUpload },
+                workflowBaselineId = choices.workflowBaselineId)
+            // ASK choices are in-process only but are still part of the confirmed fields.
+            val oneTime = ActiveSetupSelections(choices.settingsSetId,
+                activeChoices = choices.transientChoices.filterKeys(fixedBaseChoiceKeys::contains).toSortedMap(),
+                uploadSelection = choices.transientUploadSelection.takeIf { includeUpload })
+            return handoffFingerprint(JSONArray().put(saved.toJson()).put(oneTime.toJson()).toString())
+        }
     }
 }
+
+private val fixedBaseChoiceKeys = setOf(
+    ActiveSetupOptionKey.WORKFLOW, ActiveSetupOptionKey.RECEIVER_COMMAND, ActiveSetupOptionKey.BASE_COORDINATE,
+)
+
+private fun handoffFingerprint(value: String): String =
+    MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 
 enum class FixedBaseSettingsSetAction {
     USE_EXISTING,
@@ -166,6 +232,7 @@ data class FixedBaseHandoffPlan(
     val overwritesCommandId: String?,
     val confirmedAffectedSettingsSetIds: Set<String>,
     val handoffUpload: NtripCasterUploadProfile? = null,
+    val priorTargetSelections: ActiveSetupSelections? = null,
 )
 
 enum class FixedBaseCommandAction { UPDATE_EXISTING, COPY_COMMAND }
@@ -182,6 +249,7 @@ object FixedBaseHandoffPlanner {
         newCommandId: String,
         commandAction: FixedBaseCommandAction,
         handoffUpload: NtripCasterUploadProfile? = null,
+        targetSelections: ActiveSetupSelections = ActiveSetupSelections(candidate.settingsSet.id),
     ): FixedBaseHandoffPlan {
         coordinate.validate()
         val sourceSet = candidate.settingsSet
@@ -215,7 +283,9 @@ object FixedBaseHandoffPlanner {
         require(target.workflowActivationPolicyProblem() == null) {
             "Fixed-base workflow policy must be reviewed before handoff."
         }
-        var selections = ActiveSetupSelections(target.id)
+        require(targetSelections.settingsSetId == sourceSet.id)
+        val priorTargetSelections = targetSelections.takeUnless { deriveSet }
+        var selections = priorTargetSelections ?: ActiveSetupSelections(target.id)
         if (target.workflowApplicationPolicy == org.rtkcollector.app.profile.WorkflowApplicationPolicy.LEAVE_INTACT) {
             selections = selections.copy(workflowBaselineId = FIXED_BASE_WORKFLOW_ID)
         }
@@ -245,6 +315,7 @@ object FixedBaseHandoffPlanner {
             sourceCommand.id.takeUnless { deriveCommand },
             if (deriveCommand) emptySet() else candidate.affectedSettingsSetIds,
             handoffUpload,
+            priorTargetSelections,
         )
     }
 

@@ -3,6 +3,7 @@ package org.rtkcollector.app.recording
 import java.util.UUID
 import org.json.JSONObject
 import org.rtkcollector.app.base.AcceptedBaseCoordinate
+import org.rtkcollector.app.base.FixedBaseUploadNomination
 import org.rtkcollector.app.profile.ActiveSetupOptionKey
 import org.rtkcollector.app.profile.NtripCasterProfile
 import org.rtkcollector.app.profile.NtripMountpointProfile
@@ -90,7 +91,8 @@ internal fun shouldApplySetupReceipt(previousRevision: Long?, receipt: SetupBrid
 open class RecordingSetupAuthority {
     private sealed interface Pending {
         class Start(val snapshot: RunningSetupSnapshot, val basePosition: AcceptedBaseCoordinate?,
-            val selectionLease: StartSelectionLease?, val dial: CasterDialSnapshot?) : Pending
+            val selectionLease: StartSelectionLease?, val dial: CasterDialSnapshot?,
+            val deferredUpload: FixedBaseUploadNomination?) : Pending
         class Source(val request: SetupPatchRequest, val source: NtripMountpointProfile,
             val caster: NtripCasterProfile, val password: String?, val dial: CasterDialSnapshot?,
             val temporary: Boolean) : Pending
@@ -102,20 +104,22 @@ open class RecordingSetupAuthority {
     private val receipts = LinkedHashMap<String, SetupBridgeReceipt>()
     private val usedSessionIds = LinkedHashSet<String>()
     private var activeBasePosition: AcceptedBaseCoordinate? = null
+    private var activeDeferredUpload: FixedBaseUploadNomination? = null
     private var activeSelectionLease: StartSelectionLease? = null
     private var preparedSource: Pair<Pending.Source, PendingSource>? = null
     private var activeDial: CasterDialSnapshot? = null
 
     internal fun stageStart(snapshot: RunningSetupSnapshot, basePosition: AcceptedBaseCoordinate? = null,
-        selectionLease: StartSelectionLease? = null, dial: CasterDialSnapshot? = null): String = try {
-        synchronized(this) { stageValidatedStart(snapshot, basePosition, selectionLease, dial) }
+        selectionLease: StartSelectionLease? = null, dial: CasterDialSnapshot? = null,
+        deferredUpload: FixedBaseUploadNomination? = null): String = try {
+        synchronized(this) { stageValidatedStart(snapshot, basePosition, selectionLease, dial, deferredUpload) }
     } catch (failure: Throwable) {
         selectionLease?.finish()
         throw failure
     }
 
     private fun stageValidatedStart(snapshot: RunningSetupSnapshot, basePosition: AcceptedBaseCoordinate?,
-        selectionLease: StartSelectionLease?, dial: CasterDialSnapshot?): String {
+        selectionLease: StartSelectionLease?, dial: CasterDialSnapshot?, deferredUpload: FixedBaseUploadNomination?): String {
         require(selectionLease == null || selectionLease.selections.settingsSetId == snapshot.settingsSetId) {
             "Start answers belong to another settings set."
         }
@@ -133,6 +137,10 @@ open class RecordingSetupAuthority {
             require(basePosition == null) { "Only fixed-base recording may stage a base coordinate." }
         }
         snapshot.config.validateForStart()
+        require(snapshot.config.defersUploadToFixedBase == (deferredUpload != null) &&
+            (deferredUpload == null || snapshot.profileIds[ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD] == null)) {
+            "A temporary casting recording requires a nominated upload profile for handoff only."
+        }
         require(dial == null || snapshot.config.ntrip.enabled && dial.matches(snapshot.config.ntrip)) {
             "The committed correction caster does not match the selected Start configuration."
         }
@@ -175,7 +183,7 @@ open class RecordingSetupAuthority {
             ),
             profileIds = snapshot.profileIds.toMap(),
             lockedOptions = snapshot.lockedOptions.toSet(),
-        ), basePosition, selectionLease, dial))
+        ), basePosition, selectionLease, dial, deferredUpload))
     }
 
     @Synchronized
@@ -219,6 +227,7 @@ open class RecordingSetupAuthority {
                 pending = start
                 running.begin(start.snapshot)
                 activeBasePosition = start.basePosition
+                activeDeferredUpload = start.deferredUpload
                 activeDial = start.dial
                 activeSelectionLease = start.selectionLease ?: StartSelectionLease(
                     ActiveSetupSelections(start.snapshot.settingsSetId), 0L) {}
@@ -345,6 +354,10 @@ open class RecordingSetupAuthority {
     fun currentOutputProfile(): RecordingPolicyProfile? = running.snapshot()?.recordingOutputProfile
 
     @Synchronized
+    internal fun deferredFixedBaseUpload(sessionId: String): FixedBaseUploadNomination? =
+        activeDeferredUpload.takeIf { running.snapshot()?.sessionId == sessionId }
+
+    @Synchronized
     internal fun isCurrentDashboardSetup(sessionId: String?, revision: Long): Boolean {
         val snapshot = running.snapshot()
         return sessionId == snapshot?.sessionId && revision == (snapshot?.revision ?: -1L)
@@ -373,6 +386,7 @@ open class RecordingSetupAuthority {
             preparedSource = null
             activeDial = null
             activeBasePosition = null
+            activeDeferredUpload = null
             staged.entries.removeAll { it.value !is Pending.Start }
             receipts.clear()
             activeSelectionLease.also { activeSelectionLease = null }

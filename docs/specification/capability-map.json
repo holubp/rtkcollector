@@ -4485,6 +4485,13 @@
     }
   ],
   "approval": {
+    "inventory_digest": "sha256:c0bd0047f2d2283983798700eeab5781fbfb59ceefc262bb4aa073598a4da325",
+    "state": "approved",
+    "approved_by": "human:holubp",
+    "approved_at": "2026-12-28T11:40:38Z",
+    "decision_ref": "2026-12-28-caster-password-reveal"
+  },
+  "rc20_advance_approval": {
     "inventory_digest": "sha256:2c9dfcf1265ec53185440958b2e836ed8e7757432e6305e0a7ea74d1baf626a2",
     "state": "approved",
     "approved_by": "human:holubp",

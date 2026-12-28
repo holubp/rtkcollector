@@ -859,11 +859,19 @@
     },
     {
       "requirement_id": "SEC-SECRETS-002",
-      "requirement_digest": "sha256:9f22b94a537d2918fb7c9a92e2ac0d1ddbb4bbf92a3bb7963aa470b4e82154f2",
+      "requirement_digest": "sha256:c095c6e6bce6c52f47fb3cb5e04fa2199091152150749c2ca061a8337945c396",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-10-30T18:06:55Z",
-      "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
+      "approved_at": "2026-12-28T11:40:38Z",
+      "decision_ref": "2026-12-28-caster-password-reveal",
+      "previous_approval": {
+        "requirement_id": "SEC-SECRETS-002",
+        "requirement_digest": "sha256:9f22b94a537d2918fb7c9a92e2ac0d1ddbb4bbf92a3bb7963aa470b4e82154f2",
+        "state": "approved",
+        "approved_by": "human:holubp",
+        "approved_at": "2026-10-30T18:06:55Z",
+        "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
+      }
     },
     {
       "requirement_id": "SEC-SETTINGS-001",

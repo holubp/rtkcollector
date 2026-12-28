@@ -1346,6 +1346,7 @@ class RecordingAlarmServiceTest {
         @Volatile var interrupted = false
         @Volatile var failRawClose = false
         @Volatile var failOpenArtifact: String? = null
+        @Volatile var failWriteArtifact: String? = null
         @Volatile var canceled = false
         val lateMockEnables = java.util.concurrent.atomic.AtomicInteger()
         val mockRemoved = CountDownLatch(1)
@@ -1449,6 +1450,11 @@ class RecordingAlarmServiceTest {
                     if (name == "receiver-rx.raw" && io.phase == "storage-open") io.block()
                     if (name == io.failOpenArtifact) throw java.nio.channels.ClosedChannelException()
                     object : java.io.ByteArrayOutputStream() {
+                        @Synchronized override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                            if (name == io.failWriteArtifact) throw java.nio.channels.ClosedChannelException()
+                            super.write(bytes, offset, length)
+                        }
+
                         override fun close() {
                             if (io.failRawClose && name == "receiver-rx.raw") throw java.nio.channels.ClosedChannelException()
                             super.close()

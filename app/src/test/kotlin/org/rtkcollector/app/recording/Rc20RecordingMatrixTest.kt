@@ -84,8 +84,12 @@ class Rc20RecordingMatrixTest {
         verifyM8tPreset("ublox-m8t-rtklib-mock-no-raw", raw = false, solver = true, mock = true,
             format = RtklibFileFormat.BOTH, saf = true, allowMock = false)
 
+    @Test fun m8tSolutionOnlySafFailurePreservesPartialFileAndLiveSolverUntilStop() =
+        verifyM8tPreset("ublox-m8t-rtklib-no-raw", raw = false, solver = true, mock = false,
+            format = RtklibFileFormat.POS_ONLY, saf = true, failPos = true)
+
     private fun verifyM8tPreset(id: String, raw: Boolean, solver: Boolean, mock: Boolean, format: RtklibFileFormat,
-        saf: Boolean = false, allowMock: Boolean = true) {
+        saf: Boolean = false, allowMock: Boolean = true, failPos: Boolean = false) {
         val correction = msm(System.currentTimeMillis())
         val dials = AtomicInteger()
         val allowCorrections = CountDownLatch(1)
@@ -156,11 +160,33 @@ class Rc20RecordingMatrixTest {
                 val directory = java.io.File(requireNotNull(state().sessionPath))
                 fun artifact(name: String): ByteArray? = if (saf) io.streams[name]?.toByteArray()
                     else directory.resolve(name).takeIf { it.isFile }?.readBytes()
+                val retainedPos = if (failPos) {
+                    await { artifact("rtklib-solution.pos")?.isNotEmpty() == true }
+                    val prior = checkNotNull(artifact("rtklib-solution.pos"))
+                    io.failWriteArtifact = "rtklib-solution.pos"
+                    io.incoming.add(MockRoverEpochsTest.rawx(2300, 2.0))
+                    await {
+                        service.onStartCommand(Intent(RecordingForegroundService.ACTION_QUERY), 0, 3)
+                        state().solutionSavingFailed
+                    }
+                    assertEquals(listOf("rtklib-solution.pos"), state().failedSolutionFiles)
+                    assertEquals(RecordingLifecycleState.RECORDING, state().lifecycle)
+                    io.incoming.add(MockRoverEpochsTest.rawx(2300, 3.0))
+                    await {
+                        service.onStartCommand(Intent(RecordingForegroundService.ACTION_QUERY), 0, 4)
+                        sink.solved.get() >= 3 && state().rtklibFixClass == "RTK_FIXED"
+                    }
+                    assertTrue(state().solutionSavingFailed)
+                    assertEquals(RecordingLifecycleState.RECORDING, state().lifecycle)
+                    prior
+                } else null
                 service.onStartCommand(RecordingForegroundService.fixedBaseStopIntent(service, snapshot.sessionId), 0, 3)
                 helpers.awaitStop(service)
                 assertEquals(if (solver) 1 else 0, dials.get())
                 assertEquals(solver, sink.correctionSeen.get())
-                assertEquals("FINALIZED", JSONObject(String(checkNotNull(artifact("session.json")), Charsets.UTF_8)).getString("stopOutcome"))
+                val metadata = JSONObject(String(checkNotNull(artifact("session.json")), Charsets.UTF_8))
+                assertEquals(if (failPos) "CLOSE_FAILED" else "FINALIZED", metadata.getString("stopOutcome"))
+                if (retainedPos != null) assertArrayEquals(retainedPos, artifact("rtklib-solution.pos"))
                 for ((name, expected) in mapOf(
                     "receiver-rx.raw" to raw,
                     "correction-input.raw" to (solver && raw),
@@ -192,6 +218,7 @@ class Rc20RecordingMatrixTest {
     private class M8tPresetSolver : RtklibBackend, RtklibBackendFactory {
         val correctionSeen = AtomicBoolean()
         val roverSeen = AtomicBoolean()
+        val solved = AtomicInteger()
         @Volatile private var last: RtklibSolutionSnapshot? = null
         override fun create() = this
         override fun start(config: RtklibConfig) = RtklibStartResult.started()
@@ -202,8 +229,9 @@ class Rc20RecordingMatrixTest {
                 correctionSeen.set(true)
                 return RtklibNativeOutputBatch()
             }
-            val epoch = MockRoverEpochsTest.gpst(2300, 1_000L)
-            val solution = RtklibSolutionSnapshot(RtklibFixClass.RTK_FIXED, epoch, 51.0, 14.0, 300.0,
+            val sequence = solved.incrementAndGet()
+            val epoch = MockRoverEpochsTest.gpst(2300, sequence * 1_000L)
+            val solution = RtklibSolutionSnapshot(RtklibFixClass.RTK_FIXED, epoch, 50.0 + sequence, 14.0, 300.0,
                 horizontalAccuracyM = .15, mockProvenance = RtklibMockProvenance(chunk.mockGeneration ?: 0L, epoch, epoch - 18_000L))
             last = solution
             roverSeen.set(true)

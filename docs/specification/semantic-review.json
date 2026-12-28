@@ -2743,8 +2743,8 @@
       ]
     }
   ],
-  "observed_head_commit": "0ab993f7bbc4fcc647f59f3f25eeb0153e41c13f",
-  "scope_digest": "sha256:a02f8abdf2b1cdf9ff088b2ecb112a633d4e61cc2dac81d0e06ad026970f3dd0",
+  "observed_head_commit": "ad7df179b264050eebd9ae92395ea00325d5dceb",
+  "scope_digest": "sha256:4a97713824d437d114b6e4bc293eff75258ea24686262a0806bc2e3561ca43d0",
   "reviewed_paths": [
     ".github/CODEOWNERS",
     ".github/ISSUE_TEMPLATE/bug_report.yml",
@@ -4311,12 +4311,12 @@
     "WF-TEMPBASE-HEIGHT-001": "implementation_required",
     "WF-UPLOAD-UI-001": "implementation_required"
   },
-  "reviewed_at": "2026-12-28T16:38:23Z",
+  "reviewed_at": "2026-12-28T16:49:32Z",
   "reviewer": "model:codex-gpt-6.2-astra-xhigh",
   "result": "pass",
   "findings": [],
   "limitations": [],
-  "review_scope": "Independent full source-semantic re-review of RC20 and exact hosted scope at 0ab993f7bbc4fcc647f59f3f25eeb0153e41c13f.",
+  "review_scope": "Independent full source-semantic re-review of RC20 at ad7df179b264050eebd9ae92395ea00325d5dceb. Exact scope revalidated after the test-only Activity frame-clock fix; all production conclusions carry forward unchanged.",
   "comparison": "Preserve exactly unchanged previously accepted contributions; the independent reviewer independently matched the current scope digest and reviewed every modified or newly mapped contribution across the successive holds and fixes.",
   "followups_reviewed": [
     "Fixed-base target selections and upload nomination, with non-diagnostic writer ownership fencing Start and handoff after USB release.",

@@ -4517,11 +4517,11 @@
     }
   ],
   "approval": {
-    "inventory_digest": "sha256:c0bd0047f2d2283983798700eeab5781fbfb59ceefc262bb4aa073598a4da325",
+    "inventory_digest": "sha256:119e55406df495c418c8f897eb119829a41a279f9aec243e9f38e3689f52d10d",
     "state": "approved",
     "approved_by": "human:holubp",
-    "approved_at": "2026-12-28T11:40:38Z",
-    "decision_ref": "2026-12-28-caster-password-reveal"
+    "approved_at": "2026-12-28T15:30:04Z",
+    "decision_ref": "2026-12-28-rc20-public-field-followup"
   },
   "rc20_advance_approval": {
     "inventory_digest": "sha256:2c9dfcf1265ec53185440958b2e836ed8e7757432e6305e0a7ea74d1baf626a2",
@@ -4543,5 +4543,12 @@
     "approved_by": "human:holubp",
     "approved_at": "2026-12-26T20:02:54Z",
     "decision_ref": "2026-12-26-mock-gps-final-capability-map-76d26eb"
+  },
+  "rc20_caster_reveal_approval": {
+    "inventory_digest": "sha256:c0bd0047f2d2283983798700eeab5781fbfb59ceefc262bb4aa073598a4da325",
+    "state": "approved",
+    "approved_by": "human:holubp",
+    "approved_at": "2026-12-28T11:40:38Z",
+    "decision_ref": "2026-12-28-caster-password-reveal"
   }
 }

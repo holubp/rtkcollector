@@ -659,18 +659,18 @@
     },
     {
       "requirement_id": "PLAY-PERM-001",
-      "requirement_digest": "sha256:fde63fa4026d57d0784c8e159c4cfb8bbaf869146a7e85cf18dfe7a898ee40dc",
+      "requirement_digest": "sha256:ce3edd39bc49df2b47c1d6ea3e1817920a3865c48e8ea3440e0e454a9360f475",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-27T19:58:59Z",
-      "decision_ref": "2026-12-27-rc20-contracts",
+      "approved_at": "2026-12-28T15:30:04Z",
+      "decision_ref": "2026-12-28-rc20-public-field-followup",
       "previous_approval": {
         "requirement_id": "PLAY-PERM-001",
-        "requirement_digest": "sha256:ce127fc26c8de462c45665b14344f60caa1c6fed58013b992be2fc0ffe0a95fc",
+        "requirement_digest": "sha256:fde63fa4026d57d0784c8e159c4cfb8bbaf869146a7e85cf18dfe7a898ee40dc",
         "state": "approved",
         "approved_by": "human:holubp",
-        "approved_at": "2026-12-25T21:34:18Z",
-        "decision_ref": "1.0-external-gnss-mock-provider"
+        "approved_at": "2026-12-27T19:58:59Z",
+        "decision_ref": "2026-12-27-rc20-contracts"
       }
     },
     {
@@ -1075,18 +1075,18 @@
     },
     {
       "requirement_id": "UI-DASH-004",
-      "requirement_digest": "sha256:5bb49d70ed99e2467b55f671ba5fc3b4ab0a22f90a62d18a44c7072d855e12c0",
+      "requirement_digest": "sha256:73b7623eadf7a77924fcb9702bc5ea0f2d4256aa1694355c3852f9de7fd57e59",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-28T11:10:54Z",
-      "decision_ref": "2026-12-28-rc20-m8t-field-fixes",
+      "approved_at": "2026-12-28T15:30:04Z",
+      "decision_ref": "2026-12-28-rc20-public-field-followup",
       "previous_approval": {
         "requirement_id": "UI-DASH-004",
-        "requirement_digest": "sha256:a23fabe907debdd3e3d71395cb3b8a14199107ee553e0d469f5f0873ac3aef9d",
+        "requirement_digest": "sha256:5bb49d70ed99e2467b55f671ba5fc3b4ab0a22f90a62d18a44c7072d855e12c0",
         "state": "approved",
         "approved_by": "human:holubp",
-        "approved_at": "2026-12-26T16:21:31Z",
-        "decision_ref": "2026-12-26-mock-gps-lifecycle"
+        "approved_at": "2026-12-28T11:10:54Z",
+        "decision_ref": "2026-12-28-rc20-m8t-field-fixes"
       }
     },
     {
@@ -1203,11 +1203,19 @@
     },
     {
       "requirement_id": "UI-SETUP-001",
-      "requirement_digest": "sha256:21f2dec66a5563969055ab0d173f0e276f2e4b7e97da8edbc4459d136a9edb2d",
+      "requirement_digest": "sha256:b8c42aba7d9604d72fed85718ce1b2ef99846963985e5f89d35c7b453a93c14d",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-09-23T14:02:05Z",
-      "decision_ref": "2026-09-23-specification-assurance-approval"
+      "approved_at": "2026-12-28T15:30:04Z",
+      "decision_ref": "2026-12-28-rc20-public-field-followup",
+      "previous_approval": {
+        "requirement_id": "UI-SETUP-001",
+        "requirement_digest": "sha256:21f2dec66a5563969055ab0d173f0e276f2e4b7e97da8edbc4459d136a9edb2d",
+        "state": "approved",
+        "approved_by": "human:holubp",
+        "approved_at": "2026-09-23T14:02:05Z",
+        "decision_ref": "2026-09-23-specification-assurance-approval"
+      }
     },
     {
       "requirement_id": "UI-SETUP-002",
@@ -1515,26 +1523,18 @@
     },
     {
       "requirement_id": "WF-BUILTIN-SETTINGS-001",
-      "requirement_digest": "sha256:0ac4b2a3820251469ac77ccffcabc32748312c46f3ee0c21eabf0f03760193ec",
+      "requirement_digest": "sha256:9c69d0672c52e1fa0b42597ed28444e5417f6b5c467f339ec6618b902626c8f3",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-28T11:58:37Z",
-      "decision_ref": "2026-12-28-m8t-four-factory-sets",
+      "approved_at": "2026-12-28T15:30:04Z",
+      "decision_ref": "2026-12-28-rc20-public-field-followup",
       "previous_approval": {
         "requirement_id": "WF-BUILTIN-SETTINGS-001",
-        "requirement_digest": "sha256:1c93de87df5d0243ee820e0abe55b94ca51023b90b39c29fdabca79b737f8c87",
+        "requirement_digest": "sha256:0ac4b2a3820251469ac77ccffcabc32748312c46f3ee0c21eabf0f03760193ec",
         "state": "approved",
         "approved_by": "human:holubp",
-        "approved_at": "2026-12-27T19:58:59Z",
-        "decision_ref": "2026-12-27-rc20-contracts",
-        "previous_approval": {
-          "requirement_id": "WF-BUILTIN-SETTINGS-001",
-          "requirement_digest": "sha256:dc0da7ea3df4bcf5bcef8ca7b785c3fc945035de770ac5e4a88d893be8944ebf",
-          "state": "approved",
-          "approved_by": "human:holubp",
-          "approved_at": "2026-10-30T18:06:55Z",
-          "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
-        }
+        "approved_at": "2026-12-28T11:58:37Z",
+        "decision_ref": "2026-12-28-m8t-four-factory-sets"
       }
     },
     {
@@ -1571,26 +1571,18 @@
     },
     {
       "requirement_id": "WF-SOLUTION-001",
-      "requirement_digest": "sha256:5239066c28c63210207059c67c1cef5e20c2ee4002cef9f0416b5486fbd6bedc",
+      "requirement_digest": "sha256:e1518793132eefcf112bbc41ddda7374e4e7e684bd8ff8a09e4ddc4aa199952b",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-28T11:10:54Z",
-      "decision_ref": "2026-12-28-rc20-m8t-field-fixes",
+      "approved_at": "2026-12-28T15:30:04Z",
+      "decision_ref": "2026-12-28-rc20-public-field-followup",
       "previous_approval": {
         "requirement_id": "WF-SOLUTION-001",
-        "requirement_digest": "sha256:c783ec7cf2bb949770436cc91dbf6647c1eb7f4ef620f504c09d4ae7e0951ff7",
+        "requirement_digest": "sha256:5239066c28c63210207059c67c1cef5e20c2ee4002cef9f0416b5486fbd6bedc",
         "state": "approved",
         "approved_by": "human:holubp",
-        "approved_at": "2026-12-27T19:58:59Z",
-        "decision_ref": "2026-12-27-rc20-contracts",
-        "previous_approval": {
-          "requirement_id": "WF-SOLUTION-001",
-          "requirement_digest": "sha256:d2893aa074180bfb84fdca65260285c83d53558a435e257df028a3e0d438a97b",
-          "state": "approved",
-          "approved_by": "human:holubp",
-          "approved_at": "2026-09-23T14:02:05Z",
-          "decision_ref": "2026-09-23-specification-assurance-approval"
-        }
+        "approved_at": "2026-12-28T11:10:54Z",
+        "decision_ref": "2026-12-28-rc20-m8t-field-fixes"
       }
     },
     {
@@ -1603,27 +1595,35 @@
     },
     {
       "requirement_id": "UI-DEVICE-001",
-      "requirement_digest": "sha256:dc9f88ee1409c5566422de0aaa784b51cf6df5f41571718630940cfb8b8d544a",
+      "requirement_digest": "sha256:f25476859248ad5d604968e135add23c28466ec978ea980674653dc70e62759a",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-27T19:58:59Z",
-      "decision_ref": "2026-12-27-rc20-contracts",
+      "approved_at": "2026-12-28T15:30:04Z",
+      "decision_ref": "2026-12-28-rc20-public-field-followup",
       "previous_approval": {
         "requirement_id": "UI-DEVICE-001",
-        "requirement_digest": "sha256:762cb6e00833b39e82931e0c81f16c62238b938429ed8768d2a1418cd7a3820a",
+        "requirement_digest": "sha256:dc9f88ee1409c5566422de0aaa784b51cf6df5f41571718630940cfb8b8d544a",
+        "state": "approved",
+        "approved_by": "human:holubp",
+        "approved_at": "2026-12-27T19:58:59Z",
+        "decision_ref": "2026-12-27-rc20-contracts"
+      }
+    },
+    {
+      "requirement_id": "UI-FIRMWARE-001",
+      "requirement_digest": "sha256:8366a8be9793cf9c42226ee17974275d43b007c257d180d77a4424e17ce8ab98",
+      "state": "approved",
+      "approved_by": "human:holubp",
+      "approved_at": "2026-12-28T15:30:04Z",
+      "decision_ref": "2026-12-28-rc20-public-field-followup",
+      "previous_approval": {
+        "requirement_id": "UI-FIRMWARE-001",
+        "requirement_digest": "sha256:8ca28c7103c85119cad2c56c3fa0ac5c5ffdd5d385075d2bf9641e1a0e2b9ee8",
         "state": "approved",
         "approved_by": "human:holubp",
         "approved_at": "2026-12-26T10:01:46Z",
         "decision_ref": "1.0-usb-presence-read-only-firmware"
       }
-    },
-    {
-      "requirement_id": "UI-FIRMWARE-001",
-      "requirement_digest": "sha256:8ca28c7103c85119cad2c56c3fa0ac5c5ffdd5d385075d2bf9641e1a0e2b9ee8",
-      "state": "approved",
-      "approved_by": "human:holubp",
-      "approved_at": "2026-12-26T10:01:46Z",
-      "decision_ref": "1.0-usb-presence-read-only-firmware"
     },
     {
       "requirement_id": "ANDROID-CORRECTION-005",
@@ -1635,27 +1635,35 @@
     },
     {
       "requirement_id": "ANDROID-DISCOVERY-001",
-      "requirement_digest": "sha256:85214e51895abf7cd84c613f8e35a06f04f6e7cfe49a69ff87e75a3630a9e42f",
+      "requirement_digest": "sha256:004d91cf5479517b859816ceb9153b4af9ec6b67fa6e626c97a6f3cbe56b1b0d",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-28T11:10:54Z",
-      "decision_ref": "2026-12-28-rc20-m8t-field-fixes",
+      "approved_at": "2026-12-28T15:30:04Z",
+      "decision_ref": "2026-12-28-rc20-public-field-followup",
       "previous_approval": {
         "requirement_id": "ANDROID-DISCOVERY-001",
-        "requirement_digest": "sha256:673a83761eac26bfc06af215841f389265b2d27ba4a9b3d497da90998807724c",
+        "requirement_digest": "sha256:85214e51895abf7cd84c613f8e35a06f04f6e7cfe49a69ff87e75a3630a9e42f",
+        "state": "approved",
+        "approved_by": "human:holubp",
+        "approved_at": "2026-12-28T11:10:54Z",
+        "decision_ref": "2026-12-28-rc20-m8t-field-fixes"
+      }
+    },
+    {
+      "requirement_id": "ANDROID-DISCOVERY-002",
+      "requirement_digest": "sha256:eb8192f4d32fc18e5e7f5e443127ca303d33f9b6e6cd3cadc51f510a3204a21e",
+      "state": "approved",
+      "approved_by": "human:holubp",
+      "approved_at": "2026-12-28T15:30:04Z",
+      "decision_ref": "2026-12-28-rc20-public-field-followup",
+      "previous_approval": {
+        "requirement_id": "ANDROID-DISCOVERY-002",
+        "requirement_digest": "sha256:41fe2856f0064b0d8806d9ec095ca5ad47900d7a72c6d5f7ce440ee6142e47d7",
         "state": "approved",
         "approved_by": "human:holubp",
         "approved_at": "2026-12-27T19:58:59Z",
         "decision_ref": "2026-12-27-rc20-contracts"
       }
-    },
-    {
-      "requirement_id": "ANDROID-DISCOVERY-002",
-      "requirement_digest": "sha256:41fe2856f0064b0d8806d9ec095ca5ad47900d7a72c6d5f7ce440ee6142e47d7",
-      "state": "approved",
-      "approved_by": "human:holubp",
-      "approved_at": "2026-12-27T19:58:59Z",
-      "decision_ref": "2026-12-27-rc20-contracts"
     },
     {
       "requirement_id": "ANDROID-RECORDING-001",
@@ -1675,11 +1683,19 @@
     },
     {
       "requirement_id": "SEC-NTRIP-OWNER-001",
-      "requirement_digest": "sha256:29c0b14e34998dbcc9e5ab49a32a60aed78973c8df9772cc2c085c19e58ac9e2",
+      "requirement_digest": "sha256:de4c8b7f2596b3a46c999197f3b06c416aa0a992d23058cb25a1fbfa3b389dad",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-27T19:58:59Z",
-      "decision_ref": "2026-12-27-rc20-contracts"
+      "approved_at": "2026-12-28T15:30:04Z",
+      "decision_ref": "2026-12-28-rc20-public-field-followup",
+      "previous_approval": {
+        "requirement_id": "SEC-NTRIP-OWNER-001",
+        "requirement_digest": "sha256:29c0b14e34998dbcc9e5ab49a32a60aed78973c8df9772cc2c085c19e58ac9e2",
+        "state": "approved",
+        "approved_by": "human:holubp",
+        "approved_at": "2026-12-27T19:58:59Z",
+        "decision_ref": "2026-12-27-rc20-contracts"
+      }
     },
     {
       "requirement_id": "SESSION-RTKLIB-001",
@@ -1723,18 +1739,18 @@
     },
     {
       "requirement_id": "UI-SWITCH-001",
-      "requirement_digest": "sha256:1b72ce54f81fe731655c8b61c9706a4c1708bacc0ec0d6698c86236a2a52c4de",
+      "requirement_digest": "sha256:6a1c0e9b3022178012766549edc514e37910070ad452be7e907faa59ec41087b",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-28T11:10:54Z",
-      "decision_ref": "2026-12-28-rc20-m8t-field-fixes",
+      "approved_at": "2026-12-28T15:30:04Z",
+      "decision_ref": "2026-12-28-rc20-public-field-followup",
       "previous_approval": {
         "requirement_id": "UI-SWITCH-001",
-        "requirement_digest": "sha256:41701cb8981b983e70b0a805d74f6dc1cc5b7a5e389f71aa1b24298f8a0f63b2",
+        "requirement_digest": "sha256:1b72ce54f81fe731655c8b61c9706a4c1708bacc0ec0d6698c86236a2a52c4de",
         "state": "approved",
         "approved_by": "human:holubp",
-        "approved_at": "2026-12-27T19:58:59Z",
-        "decision_ref": "2026-12-27-rc20-contracts"
+        "approved_at": "2026-12-28T11:10:54Z",
+        "decision_ref": "2026-12-28-rc20-m8t-field-fixes"
       }
     },
     {

@@ -14,6 +14,7 @@ class BuiltInSettingsSetTest {
             optionPolicies = SettingsSetOptionPolicies.defaults()
                 .withPolicy(ActiveSetupOptionKey.USB_BAUD, SettingsSetOptionPolicy.LOCKED))
         val json = source.toJson()
+        json.getJSONObject("optionPolicies").remove("WORKFLOW")
         assertFalse(json.getJSONObject("optionPolicies").has("WORKFLOW"))
         val repaired = RecordingSettingsSet.fromJson(json)
         assertEquals(WorkflowActivationMode.LET_USER_SELECT_BEFORE_START, repaired.workflowActivationMode())

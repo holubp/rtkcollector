@@ -415,7 +415,13 @@ object SettingsSetJson {
         .put("recordingOutputProfile", settingsSet.recordingOutputProfileRef.toJson())
         .put("storageProfile", settingsSet.storageProfileRef.toJson())
         .putNullable("basePositionProfile", settingsSet.basePositionProfileRef?.toJson())
-        .put("optionPolicies", settingsSet.optionPolicies.toJson())
+        .put("optionPolicies", settingsSet.optionPolicies.toJson().apply {
+            if (settingsSet.workflowApplicationPolicy == WorkflowApplicationPolicy.LET_USER_SELECT &&
+                !has(ActiveSetupOptionKey.WORKFLOW.name)) {
+                // Preserve an explicit conflict; absence on legacy input is the migration marker.
+                put(ActiveSetupOptionKey.WORKFLOW.name, SettingsSetOptionPolicy.DEFAULT_OVERRIDABLE.name)
+            }
+        })
         .put("isProtected", settingsSet.isProtected)
         .put("overrides", settingsSet.overrides.toJson())
 

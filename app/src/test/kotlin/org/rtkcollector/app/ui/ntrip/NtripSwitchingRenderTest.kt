@@ -153,18 +153,74 @@ class NtripSwitchingRenderTest {
     }
 
     @Test
-    fun statusStripSeparatesPhysicalConnectionFromHandoverAndDiscovery() {
+    @Config(qualifiers = "w360dp-h720dp-mdpi")
+    fun narrowDarkStationSheet() = captureStationSheet(360, 720, dark = true)
+
+    @Test
+    @Config(qualifiers = "w412dp-h820dp-mdpi")
+    fun standardLightStationSheet() = captureStationSheet(412, 820, dark = false)
+
+    @Test
+    @Config(qualifiers = "w412dp-h820dp-mdpi")
+    fun standardDarkStationSheet() = captureStationSheet(412, 820, dark = true)
+
+    private fun captureStationSheet(width: Int, height: Int, dark: Boolean) {
+        val state = mutableStateOf(reference())
+        val fixture = ComposeRenderFixture(compose) { compose.activity.findViewById(android.R.id.content) }
+        fixture.capture("ntrip-nearby-render", width, height, dark, fontScale = 1f) {
+            NtripSwitchingScreen(state.value) { action ->
+                if (action is SwitchingAction.Details) state.value = state.value.copy(details = action.row)
+            }
+        }
+        compose.onNodeWithText("SLAP01CZE0", substring = false).performClick()
+        compose.onNodeWithTag("ntrip-source-details").assertIsDisplayed()
+        compose.onNodeWithTag("ntrip-source-save").assertIsDisplayed()
+        compose.onNodeWithTag("ntrip-source-confirm").assertIsDisplayed()
+        val bitmap = fixture.draw("ntrip-source-details") {
+            checkNotNull(ShadowDialog.getLatestDialog()?.window) { "Station details have no dialog window." }.decorView
+        }
+        saveArtifact(bitmap, "ntrip-details-unsaved-$width-${if (dark) "dark" else "light"}.png")
+    }
+
+    @Test
+    fun statusStripSeparatesPhysicalConnectionFromHandoverAndDiscovery() = captureScenarios(360, 720, dark = false)
+
+    @Test
+    fun narrowDarkStatusScenarios() = captureScenarios(360, 720, dark = true)
+
+    @Test
+    fun standardLightStatusScenarios() = captureScenarios(412, 820, dark = false)
+
+    @Test
+    fun standardDarkStatusScenarios() = captureScenarios(412, 820, dark = true)
+
+    private fun captureScenarios(width: Int, height: Int, dark: Boolean) {
         val original = reference()
         val state = mutableStateOf(original)
         val fixture = ComposeRenderFixture(compose) { compose.activity.findViewById(android.R.id.content) }
-        fixture.capture("ntrip-nearby-render", 360, 720, dark = false, fontScale = 1f) {
-            NtripSwitchingScreen(state.value) { }
+        fixture.capture("ntrip-nearby-render", width, height, dark, fontScale = 1f) {
+            NtripSwitchingScreen(state.value) { action ->
+                if (action is SwitchingAction.Save) {
+                    val saved = action.row
+                    val profile = NtripMountpointProfile(saved.key.mountpoint, saved.key.mountpoint,
+                        saved.key.casterId, saved.key.mountpoint)
+                    state.value = state.value.copy(ranked = state.value.ranked.map {
+                        if (it.key != saved.key) it else it.copy(candidate = it.candidate.copy(saved = listOf(profile)))
+                    })
+                }
+            }
         }
+        val mode = if (dark) "dark" else "light"
+        fun save(label: String) = saveArtifact(fixture.draw("ntrip-nearby-render"), "ntrip-scenario-$label-$width-$mode.png")
         fun capture(label: String, status: String, next: SwitchingState) {
             compose.runOnIdle { state.value = next }
             compose.onNodeWithText(status, substring = false).assertIsDisplayed()
-            saveArtifact(fixture.draw("ntrip-nearby-render"), "ntrip-scenario-$label.png")
+            save(label)
         }
+        compose.onNodeWithContentDescription("Save SLAP01CZE0", useUnmergedTree = true).performClick()
+        compose.onNodeWithContentDescription("Saved SLAP01CZE0", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("RTCM active", substring = false).assertIsDisplayed()
+        save("saved")
         val candidatePhases = listOf(
             CorrectionHandoverPhase.PREVIOUS to "Previous",
             CorrectionHandoverPhase.CHECKING to "Checking RTCM",
@@ -176,7 +232,7 @@ class NtripSwitchingRenderTest {
                 switching = phase != CorrectionHandoverPhase.DISCONNECTED))
             compose.onNodeWithText("RTCM active").assertDoesNotExist()
         }
-        capture("failed-switch", "Previous source could not be restored.",
+        capture("restore-failed", "Previous source could not be restored.",
             original.copy(connected = false, handoverPhase = CorrectionHandoverPhase.DISCONNECTED,
                 message = "Previous source could not be restored."))
         capture("idle", "Idle", original.copy(recording = false, connected = false))

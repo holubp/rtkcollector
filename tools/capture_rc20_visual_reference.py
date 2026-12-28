@@ -50,7 +50,11 @@ def main():
     ntrip = folder / "rc20-ntrip-switching.html"
     home = folder / "rc20-home-status.html"
     hashes = {"switching": verify(ntrip, NTRIP_HASH), "home": verify(home, HOME_HASH)}
-    manifest = {"sha256": hashes, "viewports": {}}
+    manifest = {
+        "sha256": hashes,
+        "viewports": {},
+        "native_only_scenarios": ["previous", "disconnected", "restore-failed"],
+    }
     with sync_playwright() as tool:
         browser = tool.chromium.launch()
         for width, height in ((378, 832), (430, 932)):
@@ -72,10 +76,26 @@ def main():
                 screen.get_by_text("SLAP01CZE0", exact=True).click()
                 settled(page)
                 screen.screenshot(path=args.out / f"reference-details-{prefix}.png")
+                page.keyboard.press("Escape")
+                screen.get_by_role("button", name="Save SLAP01CZE0", exact=True).click()
+                settled(page)
+                screen.screenshot(path=args.out / f"reference-saved-{prefix}.png")
                 for scenario in ("idle", "nofix", "refresh", "rollback"):
                     page.locator("#scene").select_option(scenario)
                     settled(page)
                     screen.screenshot(path=args.out / f"reference-{scenario}-{prefix}.png", animations="disabled")
+                    if scenario == "nofix":
+                        screen.get_by_role("checkbox", name="Allow using device position as fallback").check()
+                        settled(page)
+                        screen.screenshot(path=args.out / f"reference-phone-{prefix}.png")
+                    if scenario == "rollback":
+                        screen.get_by_text("Restoring… · EUREF", exact=True).wait_for(timeout=5000)
+                        settled(page)
+                        screen.screenshot(path=args.out / f"reference-restoring-{prefix}.png")
+                        screen.get_by_text("TUBO00CZE0: no valid RTCM. Restored CPAR00CZE0. Recording continued.",
+                                           exact=True).wait_for(timeout=5000)
+                        settled(page)
+                        screen.screenshot(path=args.out / f"reference-switch-rejected-and-restored-{prefix}.png")
                 page.goto(home.as_uri(), wait_until="load")
                 page.evaluate("(mode) => document.documentElement.classList.toggle('dark', mode === 'dark')", mode)
                 settled(page)

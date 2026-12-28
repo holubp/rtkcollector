@@ -9,6 +9,16 @@ from pathlib import Path
 
 
 CASES = ((360, 720, "378x832"), (412, 820, "430x932"))
+BROWSER_SCENARIOS = ("details", "saved", "idle", "nofix", "phone", "refresh",
+                     "rollback", "restoring", "switch-rejected-and-restored")
+NATIVE_SCENARIOS = ("saved", "idle", "no-fix", "phone", "refresh", "checking",
+                    "restoring", "restore-failed", "previous", "disconnected")
+
+
+def require_png(path):
+    with path.open("rb") as stream:
+        if stream.read(8) != b"\x89PNG\r\n\x1a\n" or path.stat().st_size <= 64:
+            raise ValueError(f"Missing or invalid visual capture: {path}")
 
 
 def match(reference, native, width, height):
@@ -46,8 +56,12 @@ def main():
         for theme in ("light", "dark"):
             reference = viewports[f"{browser_size}-{theme}"]
             bitmap = args.native / f"ntrip-{width}-{theme}.png"
-            if not bitmap.is_file() or bitmap.stat().st_size == 0:
-                raise ValueError(f"Missing native screenshot: {bitmap}")
+            require_png(bitmap)
+            require_png(args.native / f"ntrip-details-unsaved-{width}-{theme}.png")
+            for name in BROWSER_SCENARIOS:
+                require_png(args.browser / f"reference-{name}-{browser_size}-{theme}.png")
+            for name in NATIVE_SCENARIOS:
+                require_png(args.native / f"ntrip-scenario-{name}-{width}-{theme}.png")
             native = json.loads(bitmap.with_suffix(".json").read_text())
             match(reference, native, width, height)
             perturbed = copy.deepcopy(native)
@@ -60,7 +74,9 @@ def main():
             else:
                 raise ValueError("Comparison accepted a deliberately incorrect row height")
             comparisons.append({"width_dp": width, "height_dp": height, "theme": theme,
-                                "visible_rows": len(native["rows"]), "negative_fixture_rejected": True})
+                                "visible_rows": len(native["rows"]), "negative_fixture_rejected": True,
+                                "browser_scenarios_captured": list(BROWSER_SCENARIOS),
+                                "native_scenarios_captured": list(NATIVE_SCENARIOS)})
     args.report.write_text(json.dumps(comparisons, indent=2) + "\n")
 
 

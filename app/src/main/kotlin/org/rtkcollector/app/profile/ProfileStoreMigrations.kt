@@ -77,7 +77,9 @@ internal object ProfileStoreMigrations {
             } else {
                 profile
             }
-        }.withMissingDefaults(defaults, RecordingPolicyProfile::id)
+        }.let { stored ->
+            stored.withMissingDefaults(M8tDefaults.withUnshadowedRawOutputs(defaults, stored), RecordingPolicyProfile::id)
+        }
 
     fun rtklibProfiles(profiles: List<RtklibProfile>, defaults: List<RtklibProfile>): List<RtklibProfile> =
         profiles.withMissingDefaults(defaults, RtklibProfile::id)
@@ -86,7 +88,7 @@ internal object ProfileStoreMigrations {
         profiles: List<SolutionPolicyProfile>,
         defaults: List<SolutionPolicyProfile>,
     ): List<SolutionPolicyProfile> = profiles.map { profile ->
-        if (profile == M8tDefaults.previousPreferredMockPolicy) M8tDefaults.preferredMockPolicy else profile
+        if (profile == M8tDefaults.rc20ReusedPolicyId) M8tDefaults.strictScreenPreferredMockPolicy else profile
     }.withMissingDefaults(defaults, SolutionPolicyProfile::id)
 
     fun storageProfiles(
@@ -106,6 +108,7 @@ internal object ProfileStoreMigrations {
         defaults: List<RecordingSettingsSet>,
         enabledRtklibIds: Set<String> = setOf(ProfileStores.RTKLIB_ROVER_KINEMATIC_PROFILE_ID, ProfileStores.RTKLIB_TEMPORARY_BASE_STATIC_PROFILE_ID),
         settingsSetIdsWithWorkflowChoices: Set<String> = emptySet(),
+        recordingOutputs: List<RecordingPolicyProfile> = M8tDefaults.outputs(),
     ): List<RecordingSettingsSet> =
         settingsSets.map { settingsSet ->
             val normalized = M8tDefaults.migrateFactorySetName(settingsSet.copy(
@@ -129,6 +132,7 @@ internal object ProfileStoreMigrations {
             if (canonical != null) refreshed.restoreProtectedDefault(canonical) else refreshed
         }.let { stored ->
             stored.withMissingDefaults(M8tDefaults.withUnshadowedRtklibFactory(defaults, stored), RecordingSettingsSet::id)
+                .map { M8tDefaults.withFactoryOutputReference(it, recordingOutputs) }
         }
 }
 
@@ -152,7 +156,9 @@ private fun String.normalizedProfileName(): String =
 
 private fun CommandProfile.canonicalBuiltInCommandProfile(defaults: List<CommandProfile>): CommandProfile? {
     val defaultsById = defaults.associateBy(CommandProfile::id)
-    val defaultsByName = defaults.associateBy { it.name.normalizedProfileName() }
+    // The opt-in presets were never historical defaults. A matching display name is not ownership.
+    val defaultsByName = defaults.filterNot { it.id.startsWith("um980-binary-reliability-") }
+        .associateBy { it.name.normalizedProfileName() }
     val canonicalId = when {
         id == ProfileStores.OLD_UM980_COMMAND_PROFILE_ID -> ProfileStores.UM980_BINARY_MULTI_HZ_PROFILE_ID
         defaultsById.containsKey(id) -> id

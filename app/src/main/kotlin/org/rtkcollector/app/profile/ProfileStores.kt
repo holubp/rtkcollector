@@ -719,9 +719,11 @@ class ProfileStores(context: Context) {
             migrate = { entries, defaults ->
                 val enabled = rtklibProfiles().filter(RtklibProfile::enabled).mapTo(linkedSetOf(), RtklibProfile::id)
                 ProfileStoreMigrations.settingsSets(entries, defaults, enabled,
-                    readActiveSelections().filterValues(ActiveSetupSelections::hasSavedWorkflowChoice).keys)
+                    readActiveSelections().filterValues(ActiveSetupSelections::hasSavedWorkflowChoice).keys,
+                    recordingPolicyProfiles())
             },
             encode = RecordingSettingsSet::toJson,
+            migrateMissing = true,
         )
 
     fun saveSettingsSets(settingsSets: List<RecordingSettingsSet>) = withRecoveredConfiguration {
@@ -921,6 +923,9 @@ class ProfileStores(context: Context) {
             // Migrate only the backup's copy. Ordinary getters can publish old-profile repairs.
             val stored = storedProfileGraphSnapshot()
             val solverProfiles = ProfileStoreMigrations.rtklibProfiles(stored.rtklibProfiles, defaultRtklibProfiles())
+            val outputs = ProfileStoreMigrations.recordingPolicyProfiles(
+                stored.recordingPolicyProfiles, defaultRecordingPolicyProfiles(),
+            )
             stored.copy(
                 commandProfiles = ProfileStoreMigrations.commandProfiles(stored.commandProfiles, defaultCommandProfiles()),
                 usbBaudProfiles = ProfileStoreMigrations.usbBaudProfiles(stored.usbBaudProfiles, defaultUsbBaudProfiles()),
@@ -931,9 +936,7 @@ class ProfileStores(context: Context) {
                 ntripMountpointProfiles = ProfileStoreMigrations.ntripMountpointProfiles(
                     stored.ntripMountpointProfiles, defaultNtripMountpointProfiles(),
                 ),
-                recordingPolicyProfiles = ProfileStoreMigrations.recordingPolicyProfiles(
-                    stored.recordingPolicyProfiles, defaultRecordingPolicyProfiles(),
-                ),
+                recordingPolicyProfiles = outputs,
                 rtklibProfiles = solverProfiles,
                 solutionPolicyProfiles = ProfileStoreMigrations.solutionPolicyProfiles(
                     stored.solutionPolicyProfiles, defaultSolutionPolicyProfiles(),
@@ -943,6 +946,7 @@ class ProfileStores(context: Context) {
                     stored.settingsSets, defaultSettingsSets(),
                     solverProfiles.filter(RtklibProfile::enabled).mapTo(linkedSetOf(), RtklibProfile::id),
                     stored.activeSetupSelections.filterValues(ActiveSetupSelections::hasSavedWorkflowChoice).keys,
+                    outputs,
                 ),
                 selectedSettingsSetId = selectedSettingsSetId(),
                 selectedWorkflowId = selectedWorkflowId(),
@@ -1120,15 +1124,20 @@ class ProfileStores(context: Context) {
         decode: (org.json.JSONObject) -> T,
         migrate: (List<T>, List<T>) -> List<T> = { profiles, _ -> profiles },
         encode: ((T) -> org.json.JSONObject)? = null,
+        migrateMissing: Boolean = false,
     ): List<T> = withRecoveredConfiguration {
-        val raw = preferences.getString(key, null) ?: return@withRecoveredConfiguration defaults()
+        val raw = preferences.getString(key, null)
+        if (raw == null && !migrateMissing) return@withRecoveredConfiguration defaults()
+        val builtIns = defaults()
         val decoded = try {
-            val array = JSONArray(raw)
-            (0 until array.length()).map { index -> decode(array.getJSONObject(index)) }
+            if (raw == null) builtIns else {
+                val array = JSONArray(raw)
+                (0 until array.length()).map { index -> decode(array.getJSONObject(index)) }
+            }
         } catch (failure: Exception) {
             throw IllegalStateException("Stored $key is unreadable; defaults were not substituted.", failure)
         }
-        val migrated = migrate(decoded, defaults())
+        val migrated = migrate(decoded, builtIns)
         if (migrated != decoded && encode != null) {
             ActiveRecordingSessionRegistry.requireNoActiveRecording("migrate stored profiles")
             writeProfiles(key, migrated.map(encode))
@@ -1462,6 +1471,7 @@ class ProfileStores(context: Context) {
                 mockPolicy = org.rtkcollector.core.solution.SolutionSourcePolicy.RTKLIB_ONLY,
                 isProtected = true,
             ),
+            M8tDefaults.strictScreenPreferredMockPolicy,
             M8tDefaults.preferredMockPolicy,
         )
 

@@ -144,17 +144,17 @@ internal object M8tDefaults {
         )
     }
 
-    fun withUnshadowedRtklibFactory(
+    fun withUnshadowedFactorySets(
         defaults: List<RecordingSettingsSet>,
         stored: List<RecordingSettingsSet>,
-    ): List<RecordingSettingsSet> {
-        val factory = defaults.singleOrNull { it.id == RAW_RTKLIB_ID && it.isProtected } ?: return defaults
-        val occupiesFactoryId = stored.any { it.id == factory.id && !it.isProtected }
-        val preset = presets.single { it.id == factory.id }
+    ): List<RecordingSettingsSet> = defaults.map { factory ->
+        val preset = presets.singleOrNull { it.id == factory.id && factory.isProtected } ?: return@map factory
+        val canonical = stored.singleOrNull { it.id == factory.id }
+        if (canonical?.isProtected == true) return@map factory
         val existing = stored.firstOrNull { it.id.isFactoryAliasOf(factory.id) && matchesFactory(it, preset) }
-        if (!occupiesFactoryId && (existing == null || stored.any { it.id == factory.id })) return defaults
+        if (canonical == null && existing == null) return@map factory
         val aliasId = existing?.id ?: factoryAliases(factory.id).first { candidate -> stored.none { it.id == candidate } }
-        return defaults.map { if (it.id == factory.id) factory.copy(id = aliasId) else it }
+        factory.copy(id = aliasId)
     }
 
     fun solutionOnlyOutputId(mock: Boolean): String = solutionOnly.single { it.mock == mock }.outputId
@@ -213,7 +213,7 @@ internal object M8tDefaults {
     }
 
     private fun Preset.ownsSetId(candidate: String): Boolean =
-        candidate == id || (id == RAW_RTKLIB_ID && candidate.isFactoryAliasOf(id))
+        candidate == id || (raw && candidate.isFactoryAliasOf(id))
 
     private fun ProfileReference.withoutFactoryAliasOf(factory: ProfileReference?): ProfileReference =
         if (factory != null && id.isFactoryAliasOf(factory.id)) copy(id = factory.id) else this

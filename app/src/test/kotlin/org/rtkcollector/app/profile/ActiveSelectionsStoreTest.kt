@@ -219,6 +219,7 @@ class ActiveSelectionsStoreTest {
         val canonical = M8tDefaults.sets()
         val rover = canonical.single { it.id == M8tDefaults.RAW_RTKLIB_ID }
         val operator = rover.copy(name = "Operator M8T", isProtected = false)
+        val operatorPlain = canonical.first().copy(name = "Operator plain rover", isProtected = false)
         val native = M8tDefaults.usbProfile
         val ftdi = UsbBaudProfile(native.id, "Operator FTDI", usbVid = 0x0403, usbPid = 0x6001)
         val occupiedUsbAlias = ftdi.copy(id = "${native.id}-factory")
@@ -232,7 +233,7 @@ class ActiveSelectionsStoreTest {
         val operatorCommands = listOf(rawCommand, mockCommand).map {
             it.copy(name = "Operator ${it.name}", runtimeScript = "# no receiver commands", isProtected = false)
         }
-        store.saveSettingsSets(listOf(operator, canonical.last()))
+        store.saveSettingsSets(listOf(operator, operatorPlain, canonical.last()))
         store.saveSelectedSettingsSetId(operator.id)
         store.saveUsbBaudProfiles(listOf(ftdi, occupiedUsbAlias))
         store.saveRtklibProfiles(listOf(disabledSolver))
@@ -256,6 +257,7 @@ class ActiveSelectionsStoreTest {
                 recordingOutputProfiles = snapshot.recordingPolicyProfiles, storageProfiles = snapshot.storageProfiles,
             )
             assertEquals(operator, snapshot.settingsSets.single { it.id == operator.id })
+            assertEquals(operatorPlain, snapshot.settingsSets.single { it.id == operatorPlain.id })
             assertEquals(assigned, snapshot.activeSetupSelections.getValue(operator.id).activeChoices)
             assertEquals(ftdi, graph.usbBaudProfiles.single { it.id == ftdi.id })
             assertEquals(occupiedUsbAlias, graph.usbBaudProfiles.single { it.id == occupiedUsbAlias.id })

@@ -166,7 +166,7 @@ internal object ProfileStoreMigrations {
             val refreshed = if (repaired == normalized) repaired else M8tDefaults.migrateFactorySetName(repaired)
             if (canonical != null) refreshed.restoreProtectedDefault(canonical) else refreshed
         }.let { stored ->
-            stored.withMissingDefaults(M8tDefaults.withUnshadowedRtklibFactory(defaults, stored), RecordingSettingsSet::id)
+            stored.withMissingDefaults(M8tDefaults.withUnshadowedFactorySets(defaults, stored), RecordingSettingsSet::id)
                 .map { M8tDefaults.withFactoryReferences(it, m8tFactoryIds) }
         }
 }

@@ -762,6 +762,16 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
                     "-DCMAKE_CXX_COMPILER=clang++", "-DCMAKE_BUILD_TYPE=Debug"], check=True, timeout=60)
     subprocess.run(["cmake", "--build", str(build), "-j2"], check=True, timeout=180)
     subprocess.run([str(build / "rtkcollector_rtklib")], cwd=tmp_path, check=True, timeout=20)
+    cli_pos = tmp_path / "cli-staged.pos"
+    subprocess.run([str(build / "rtkcollector_rtklib"), "solve-staged",
+                    str(tmp_path / "paired-solver-rover.ubx"),
+                    str(tmp_path / "paired-solver-base-0.shifted.rtcm3"), str(cli_pos)],
+                   cwd=tmp_path, check=True, timeout=20)
+    def solution_rows(path):
+        return [line for line in path.read_text(encoding="ascii").splitlines()
+                if line and not line.startswith("%")]
+    assert solution_rows(cli_pos) == solution_rows(tmp_path / "paired-solver-base-0.raw.pos")
+    assert len(solution_rows(cli_pos)) >= 3
     surrounded = (tmp_path / "surround.obs").read_text(encoding="ascii").splitlines()
     assert [float(line.split()[6]) for line in surrounded if line.startswith("> ")] == [40.0, 41.0]
     assert sum(line.startswith("G05") and "24500000.125" in line for line in surrounded) == 2

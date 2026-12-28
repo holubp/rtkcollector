@@ -4,6 +4,15 @@ import java.time.Instant
 import kotlin.math.abs
 
 data class RoverEpoch(val utcMs: Long, val receivedElapsedMs: Long)
+
+data class CorrectionObservationTime(val stationId: Int, val epochUtcMs: Long)
+
+/** Reuse the full observation-body checks on already verified complete live frames. */
+fun correctionObservationTime(frame: Rtcm3Frame, referenceUtcMs: Long): CorrectionObservationTime? {
+    if (frame.crcValid != true || !validUtc(referenceUtcMs)) return null
+    val observation = observation(frame) ?: return null
+    return observation.utcAt(referenceUtcMs)?.let { CorrectionObservationTime(observation.station, it) }
+}
 data class AdmittedCorrectionFrame(val start: Long, val endExclusive: Long, val bytes: ByteArray)
 
 sealed interface ProbeResult {

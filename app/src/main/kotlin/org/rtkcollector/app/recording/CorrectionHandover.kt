@@ -69,6 +69,7 @@ internal class CorrectionHandoverDial(
     private val retire: (Long) -> Unit,
     private val deliver: (Long, ByteArray) -> Unit,
     private val onState: (Long, CorrectionStatus) -> Unit,
+    private val expectedStationId: Int? = null,
 ) : CorrectionDialLifecycle {
     private class Dial(val generation: Long, val probe: CorrectionProbe?, var accepted: Boolean = false)
 
@@ -80,7 +81,10 @@ internal class CorrectionHandoverDial(
             require(it >= 0L && maxCorrectionAgeMs >= 0L) { "Correction proof clock is unavailable." }
         } else null
         val generation = ingress.begin(sourceRef)
-        val probe = startedAt?.let { CorrectionProbe(generation, it, maxCorrectionAgeMs) }
+        val probe = startedAt?.let {
+            CorrectionProbe(generation, it, maxCorrectionAgeMs, expectedStationId,
+                lastAcceptedEpochUtcMs = ingress.lastObservationEpoch(sourceRef))
+        }
         current = Dial(generation, probe)
         return generation
     }
@@ -132,6 +136,7 @@ internal class CorrectionHandoverDial(
             (proof == null || checkNotNull(dial.probe).stillEligible(proof, elapsed(), utc(), roverEpoch())) &&
             commit(dial.generation, proof)) { "Correction admission expired or was cancelled." }
         ingress.publish(dial.generation)
+        if (proof != null) ingress.rememberObservation(sourceRef, dial.generation, proof.epochUtcMs)
         dial.accepted = true
     }
 

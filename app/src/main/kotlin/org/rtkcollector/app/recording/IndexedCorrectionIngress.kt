@@ -46,6 +46,17 @@ internal class IndexedCorrectionIngress(
     private var sealed = false
     private var attached: Long? = null
     @Volatile private var admitted: Long? = null
+    private val sourceEpochs = mutableMapOf<String, Long>()
+
+    @Synchronized
+    fun lastObservationEpoch(sourceRef: String): Long? = sourceEpochs[sourceRef]
+
+    @Synchronized
+    fun rememberObservation(sourceRef: String, generation: Long, epochUtcMs: Long) {
+        if (admitted != generation || sealed || poisoned) return
+        val previous = sourceEpochs[sourceRef]
+        if (previous == null || epochUtcMs > previous) sourceEpochs[sourceRef] = epochUtcMs
+    }
 
     @Synchronized
     fun begin(sourceRef: String): Long {

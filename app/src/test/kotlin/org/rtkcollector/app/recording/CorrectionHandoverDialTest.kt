@@ -9,6 +9,7 @@ import org.rtkcollector.core.correction.CorrectionStatus
 import org.rtkcollector.core.correction.NtripConnectionState
 import org.rtkcollector.core.correction.Rtcm3Extractor
 import org.rtkcollector.core.session.StreamFingerprintAccumulator
+import org.rtkcollector.core.session.SegmentDecision
 
 class CorrectionHandoverDialTest {
     private val now = Instant.parse("2026-12-27T09:00:00Z").toEpochMilli()
@@ -83,8 +84,45 @@ class CorrectionHandoverDialTest {
         assertNull(ingress.finish(StreamFingerprintAccumulator().finish()))
     }
 
-    private fun msm(epoch: Long): ByteArray {
-        val values = listOf(12 to 1074L, 12 to 7L, 30 to epoch, 19 to 0L, 64 to Long.MIN_VALUE,
+    @Test
+    fun restorationRejectsReplayedEpochAndAnotherStationWithoutBorrowingOtherCasterHistory() {
+        val raw = ByteArrayOutputStream()
+        val intake = IndexedCorrectionIngress(RoverAdmission(), true, { raw.write(it) }, {})
+        val old = intake.begin("a")
+        intake.decide(old, SegmentDecision.Admit(emptyList(), 0))
+        intake.rememberObservation("a", old, now)
+        intake.end(old)
+        val delivered = mutableListOf<ByteArray>()
+        fun candidate(sourceRef: String) = CorrectionHandoverDial(
+            sourceRef, intake, { 10L }, { now }, { null }, { true }, { true }, { true }, 15_000L,
+            commit = { _, _ -> true }, retire = {}, deliver = { _, bytes -> delivered.add(bytes) },
+            onState = { _, _ -> }, expectedStationId = 7,
+        )
+        val wrongStation = msm(epoch, station = 8)
+        val duplicate = msm(epoch)
+        val next = msm(epoch + 100)
+        val b = candidate("b")
+        val bGeneration = b.beginDial()
+        b.onPayload(bGeneration, wrongStation)
+        assertNull(intake.acceptedGeneration())
+        b.onPayload(bGeneration, duplicate)
+        assertEquals(bGeneration, intake.acceptedGeneration())
+        b.endDial(bGeneration)
+        val a = candidate("a")
+        val aGeneration = a.beginDial()
+        a.onPayload(aGeneration, duplicate)
+        assertNull(intake.acceptedGeneration())
+        a.onPayload(aGeneration, next)
+        assertEquals(aGeneration, intake.acceptedGeneration())
+        a.endDial(aGeneration)
+        assertEquals(2, delivered.size)
+        assertArrayEquals(duplicate, delivered[0])
+        assertArrayEquals(next, delivered[1])
+        assertArrayEquals(wrongStation + duplicate + duplicate + next, raw.toByteArray())
+    }
+
+    private fun msm(epoch: Long, station: Long = 7L): ByteArray {
+        val values = listOf(12 to 1074L, 12 to station, 30 to epoch, 19 to 0L, 64 to Long.MIN_VALUE,
             32 to (1L shl 30), 1 to 1L, 8 to 80L, 10 to 0L, 15 to 5L, 22 to 7L, 4 to 0L, 1 to 0L, 6 to 40L)
         val size = (values.sumOf { it.first } + 7) / 8
         val frame = ByteArray(size + 6)

@@ -50,9 +50,13 @@ class Rc20RecordingMatrixTest {
         val rejectedSent = CountDownLatch(1)
         val sockets = CountedConnector()
         val dialed = java.util.concurrent.LinkedBlockingQueue<String>()
+        val firstBaseDials = AtomicInteger()
+        val restored = AtomicReference<ByteArray>()
         LoopbackCaster { socket, request ->
             dialed.add(request.split(' ').take(2).joinToString(" "))
-            send(socket, fresh)
+            val payload = if (firstBaseDials.incrementAndGet() == 1) fresh
+                else msm(maxOf(now + 1, System.currentTimeMillis())).also(restored::set)
+            send(socket, payload)
             // Hold the old socket until the client closes it. Restoration uses a new socket to this caster.
             while (socket.getInputStream().read() != -1) Unit
         }.use { a ->
@@ -116,8 +120,9 @@ class Rc20RecordingMatrixTest {
                     helpers.awaitStop(service)
                     val evidence = requireNotNull(verifyIndexedCorrection(session))
                     assertArrayEquals(expectedRx.toByteArray(), evidence.rover.toFile().readBytes())
-                    assertArrayEquals(fresh + rejected + fresh, evidence.corrections.toFile().readBytes())
-                    assertArrayEquals(fresh + fresh, io.serialTx.toByteArray())
+                    val restoredBytes = checkNotNull(restored.get())
+                    assertArrayEquals(fresh + rejected + restoredBytes, evidence.corrections.toFile().readBytes())
+                    assertArrayEquals(fresh + restoredBytes, io.serialTx.toByteArray())
                     assertEquals(listOf("GET /OLD", "GET /NEXT", "GET /OLD"), dialed.toList())
                     assertEquals(1, sockets.maximum.get())
                     assertEquals(0, sockets.open.get())

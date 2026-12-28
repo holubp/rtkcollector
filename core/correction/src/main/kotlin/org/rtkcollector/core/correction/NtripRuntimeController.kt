@@ -21,6 +21,7 @@ data class NtripRuntimeConfig(
     val ggaLines: List<String> = emptyList(),
     val authorizeDial: () -> Boolean = { true },
     val sourceRef: String? = null,
+    val expectedStationId: Int? = null,
 )
 
 data class NtripRuntimeSnapshot(

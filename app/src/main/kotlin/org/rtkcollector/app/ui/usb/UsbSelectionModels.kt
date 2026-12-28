@@ -2,6 +2,7 @@ package org.rtkcollector.app.ui.usb
 
 import org.rtkcollector.app.profile.UsbBaudProfile
 import org.rtkcollector.app.profile.isNativeUbloxUsb
+import org.rtkcollector.app.usb.recordingUsbMismatchMessage
 
 internal fun List<UsbDeviceChoice>.matchingReceivers(profile: UsbBaudProfile?): List<UsbDeviceChoice> =
     if (profile == null) emptyList() else filter { it.serialCandidate && profile.matchesUsb(it.vendorId, it.productId) }
@@ -12,6 +13,9 @@ internal fun List<UsbDeviceChoice>.resolveRecordingUsb(profile: UsbBaudProfile):
         eligible.singleOrNull { it.deviceName == name }
     }
 }
+
+internal fun List<UsbDeviceChoice>.recordingUsbMismatch(profile: UsbBaudProfile?, commandFamily: String?): String? =
+    profile?.let { resolveRecordingUsb(it) }?.let { recordingUsbMismatchMessage(it.vendorId, it.productId, commandFamily) }
 
 internal enum class HomeStatus(val accessibleName: String) {
     DISCONNECTED("USB receiver disconnected"),

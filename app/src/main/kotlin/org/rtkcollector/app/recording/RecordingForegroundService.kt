@@ -67,6 +67,8 @@ import org.rtkcollector.core.session.SessionFilePlan
 import org.rtkcollector.core.session.CorrectionInputIntegrity
 import org.rtkcollector.app.ui.usb.UsbStartAccessDecision
 import org.rtkcollector.app.usb.AndroidUsbSerialTransport
+import org.rtkcollector.app.usb.RecordingUsbMismatchException
+import org.rtkcollector.app.usb.RecordingUsbOpenPolicy
 import org.rtkcollector.app.usb.UsbSerialOpenOptions
 import org.rtkcollector.core.capture.AdvisoryConsumer
 import org.rtkcollector.core.capture.AdvisoryReadContext
@@ -392,6 +394,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private var initialUsbSiblings = emptySet<Int>()
     private var activeUsbSerial: String? = null
     private var activeUsbPid: Int? = null
+    private var activeUsbOpenPolicy: RecordingUsbOpenPolicy? = null
     @Volatile private var ntripController: NtripRuntimeController? = null
     private var ntripConnector: NtripSocketConnector = JavaNtripSocketConnector()
     @Volatile private var activeNtripRuntimeConfig: NtripRuntimeConfig? = null
@@ -597,6 +600,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         state = state.copy(lastError = message, errorCategory = RecordingErrorCategory.USB,
             errorSeverity = RecordingErrorSeverity.DEGRADED, rawRecordingActive = false)
         runCatching { broadcastState() }
+    }
+
+    private fun reportUsbRecoveryMismatch() {
+        usbRecoveryStatus("incompatible-profile",
+            "USB receiver/profile mismatch: native u-blox cannot use this session's UM980 commands. " +
+                "Reconnect the original receiver to resume recording.")
     }
 
     private fun requestRecoveryPermission(device: UsbDevice) {
@@ -1296,22 +1305,25 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val firstReadRevision = usbReadFence.beforeRead()
         if (!startupOwner.publish(lease) { sessionCancellation = lease.cancellation }) return
         startupStage(lease, "accepted")
-            val usbDevice = intent.usbDevice() ?: error("No USB device supplied.")
+            val requestedUsb = intent.usbDevice() ?: error("No USB device supplied.")
             if (!startupOwner.publish(lease) {
                 usbRecoveryNeeded.set(false)
-                usbIdentity.begin(usbDevice.deviceId).also { usbConsent.begin(it.generation) }
-                usbConsent.observe(usbDevice.deviceId)
+                usbIdentity.begin(requestedUsb.deviceId).also { usbConsent.begin(it.generation) }
+                usbConsent.observe(requestedUsb.deviceId)
                 usbRecoveryStage = null
             }) return
             val usbManager = getSystemService(USB_SERVICE) as UsbManager
-            if (!usbManager.hasPermission(usbDevice)) {
+            if (!usbManager.hasPermission(requestedUsb)) {
                 error("USB permission has not been granted.")
             }
+            val usbPolicy = RecordingUsbOpenPolicy(snapshot.config.commandReceiverFamily, snapshot.config.nativeUbloxOnly)
+            val usbDevice = usbPolicy.requireCurrent(usbManager, requestedUsb)
             initialUsbSiblings = usbManager.deviceList.values.filter {
                 it.vendorId == usbDevice.vendorId && it.productId == usbDevice.productId &&
                     it.deviceId != usbDevice.deviceId
             }.map { it.deviceId }.toSet()
-            activeUsbSerial = runCatching { usbDevice.serialNumber }.getOrNull()?.takeIf { it.isNotBlank() }
+            val usbSerial = runCatching { usbDevice.serialNumber }.getOrNull()?.takeIf { it.isNotBlank() }
+            activeUsbSerial = usbSerial
 
             val serialBaud = validateBaud(intent.getIntExtra(EXTRA_SERIAL_BAUD, 230400), "serial baud")
             val profileBaud = validateBaud(intent.getIntExtra(EXTRA_PROFILE_BAUD, serialBaud), "profile baud")
@@ -1351,6 +1363,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 usbManager = usbManager,
                 device = usbDevice,
                 options = UsbSerialOpenOptions(profileBaud),
+                validateRecordingAttachment = { expected ->
+                    requireStartup(lease)
+                    usbPolicy.requireCurrent(usbManager, expected, usbSerial).also { requireStartup(lease) }
+                },
             )
             requireStartup(lease)
             if (!startupOwner.retainForCleanup(lease) { transport = usbTransport }) return
@@ -1359,6 +1375,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 .onFailure {
                     runCatching { usbTransport.close() }
                     startupStage(lease, "receiver-open", it, operation = "open-usb")
+                    if (it is RecordingUsbMismatchException || it is ReceiverOperationCancelledException) throw it
                     throw IllegalStateException(UsbStartAccessDecision.openFailureMessage(), it)
                 }
             if (!startupOwner.publish(lease) { transport = usbTransport }) {
@@ -1562,6 +1579,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             activeTargetBaud = serialBaud
             activeUsbVid = usbDevice.vendorId
             activeUsbPid = usbDevice.productId
+            activeUsbOpenPolicy = usbPolicy
             solutionCandidates.clear()
             receiverSolutionReceipts.clear()
             lastUbloxNavSat = null
@@ -2049,7 +2067,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun reopenUsb(recorder: SessionRawRecorder, lease: UsbConnectionLease): Boolean {
         return runUsbReconnectAttempt(running::get, { error ->
-            if (!stopForFatalRawStorageFailure(error) && running.get()) {
+            if (error is RecordingUsbMismatchException) {
+                if (usbIdentity.isCurrent(lease)) reportUsbRecoveryMismatch()
+            } else if (!stopForFatalRawStorageFailure(error) && running.get()) {
                 if (usbRecoveryNeeded.get()) usbRecoveryStatus("retry-after-failure",
                     "USB reinitialization failed; retrying. ${error.message ?: error.javaClass.simpleName}")
                 recordSessionEvent("usb-reconnect-failed", error.message ?: error.javaClass.simpleName)
@@ -2059,23 +2079,30 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }, attempt@{
             val vid = activeUsbVid ?: return@attempt false
             val pid = activeUsbPid ?: return@attempt false
+            val usbPolicy = activeUsbOpenPolicy ?: return@attempt false
+            val expectedSerial = activeUsbSerial
             val eventSink = activeEventSink ?: return@attempt false
             val fanout = advisoryFanout ?: return@attempt false
             val reconnectRevision = usbReadFence.beforeRead()
             val usbManager = getSystemService(USB_SERVICE) as UsbManager
-            val candidates = usbManager.deviceList.values.filter { candidate ->
+            val attached = usbManager.deviceList
+            val candidates = attached.values.filter { candidate ->
                 candidate.vendorId == vid && candidate.productId == pid
             }
-            val serials = if (activeUsbSerial == null) emptyMap() else candidates.associate {
+            val serials = if (expectedSerial == null) emptyMap() else candidates.associate {
                 it.deviceId to if (usbManager.hasPermission(it)) runCatching { it.serialNumber }.getOrNull() else null
             }
             val id = reconnectDeviceId(lease.deviceId, initialUsbSiblings, candidates.map { it.deviceId },
-                activeUsbSerial, serials)
+                expectedSerial, serials)
             val device = candidates.singleOrNull { it.deviceId == id }
             usbConsent.observeCandidates(device?.deviceId, candidates.map { it.deviceId })
             if (device == null) {
-                if (candidates.isEmpty()) usbRecoveryStatus("absent", "Receiver absent; waiting for USB reconnection.")
-                else usbRecoveryStatus("ambiguous", "Waiting for the original receiver. Disconnect other matching USB receivers.")
+                if (candidates.isEmpty()) {
+                    // Describe a conflict at the previous path without admitting that device for recovery.
+                    val replacement = transport?.deviceName?.let { attached[it] }
+                    if (replacement != null && usbPolicy.mismatch(replacement) != null) reportUsbRecoveryMismatch()
+                    else usbRecoveryStatus("absent", "Receiver absent; waiting for USB reconnection.")
+                } else usbRecoveryStatus("ambiguous", "Waiting for the original receiver. Disconnect other matching USB receivers.")
                 return@attempt false
             }
             if (!usbManager.hasPermission(device)) {
@@ -2085,10 +2112,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 return@attempt false
             }
             usbConsent.accessAvailable()
-            if (activeUsbSerial != null && runCatching { device.serialNumber }.getOrNull() != activeUsbSerial) {
+            if (expectedSerial != null && runCatching { device.serialNumber }.getOrNull() != expectedSerial) {
                 usbRecoveryStatus("wrong-device", "Waiting for the original USB receiver; serial number does not match.")
                 return@attempt false
             }
+            usbPolicy.requireCurrent(usbManager, device, expectedSerial)
             usbRecoveryStatus("opening", "USB access available; reopening and initializing receiver.")
             run {
                     if (!running.get() || !usbIdentity.isCurrent(lease)) return@attempt false
@@ -2103,8 +2131,18 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     }) { "USB changed before reopening." }
                     transport?.close()
                     reconnectTransport?.close()
+                    val reopenIsCurrent = {
+                        running.get() && usbIdentity.isCurrent(lease) &&
+                            usbReadFence.beforeRead() == reconnectRevision
+                    }
                     val usbTransport = AndroidUsbSerialTransport(
                         usbManager = usbManager, device = device, options = UsbSerialOpenOptions(activeProfileBaud),
+                        validateRecordingAttachment = { expected ->
+                            if (!reopenIsCurrent()) throw ReceiverOperationCancelledException()
+                            usbPolicy.requireCurrent(usbManager, expected, expectedSerial).also {
+                                if (!reopenIsCurrent()) throw ReceiverOperationCancelledException()
+                            }
+                        },
                     )
                     synchronized(usbReconnectLock) { reconnectTransport = usbTransport }
                     var promoted = false
@@ -2133,10 +2171,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                             },
                             elapsedMillis = SystemClock::elapsedRealtime,
                             appendTxAudit = { recorder.appendReconnectedTx(readStamp.physicalGeneration, it) })
-                        val current = {
-                            running.get() && usbIdentity.isCurrent(lease) && reconnectTransport === usbTransport &&
-                                usbReadFence.beforeRead() == reconnectRevision
-                        }
+                        val current = { reopenIsCurrent() && reconnectTransport === usbTransport }
                         captureRuntime.open()
                         val needsTx = plan.steps.any { it !is Um980BaudStep.OpenHostAtProfileBaud }
                         check(usbReadFence.publish(reconnectRevision, current) {
@@ -4173,6 +4208,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         initialUsbSiblings = emptySet()
         activeUsbSerial = null
         activeUsbPid = null
+        activeUsbOpenPolicy = null
         activeSerialBaud = 230400
         activeTargetBaud = 230400
         ntripController = null

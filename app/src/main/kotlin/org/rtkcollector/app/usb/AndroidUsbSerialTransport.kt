@@ -15,6 +15,7 @@ class AndroidUsbSerialTransport(
     private val usbManager: UsbManager,
     private val device: UsbDevice,
     private val options: UsbSerialOpenOptions,
+    private val validateRecordingAttachment: ((UsbDevice) -> UsbDevice)? = null,
 ) : SerialTransport {
     private val io = UsbIoGate()
     @Volatile private var connection: UsbDeviceConnection? = null
@@ -31,14 +32,18 @@ class AndroidUsbSerialTransport(
 
     internal val hasPendingConnection: Boolean get() = connection != null
     internal val deviceId: Int get() = device.deviceId
+    internal val deviceName: String get() = device.deviceName
 
     override fun open() = io.exclusive {
         if (isOpen) return@exclusive
         if (hasPendingConnection) close()
-        val selected = selectEndpoint(device) ?: error("No usable USB serial IN endpoint found.")
-        val opened = usbManager.openDevice(device) ?: error("Unable to open USB device.")
+        val attached = validateRecordingAttachment?.invoke(device) ?: device
+        val selected = selectEndpoint(attached) ?: error("No usable USB serial IN endpoint found.")
+        val opened = usbManager.openDevice(attached) ?: error("Unable to open USB device.")
         connection = opened
         try {
+            // Opening crosses Binder; reject a replacement before claim, configuration or reads.
+            validateRecordingAttachment?.invoke(attached)
             check(opened.claimInterface(selected.usbInterface, true)) {
                 "Unable to claim USB interface ${selected.usbInterface.id}."
             }
@@ -48,7 +53,7 @@ class AndroidUsbSerialTransport(
             input = EndpointTransfer(opened, selected.inEndpoint, queue, 16 * 1024)
             output = selected.outEndpoint?.let { EndpointTransfer(opened, it, queue, MAX_WRITE_CHUNK) }
             inMaxPacketSize = selected.inEndpoint.maxPacketSize.takeIf { it > 0 } ?: 64
-            ftdiMode = device.vendorId == FTDI_VENDOR_ID
+            ftdiMode = attached.vendorId == FTDI_VENDOR_ID
             if (ftdiMode) configureFtdi(opened, selected.usbInterface.id, options.baudRate)
             check(connection === opened) { "USB connection closed during initialization." }
             ready = true

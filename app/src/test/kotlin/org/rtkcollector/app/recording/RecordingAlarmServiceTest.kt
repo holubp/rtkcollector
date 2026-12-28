@@ -1581,6 +1581,132 @@ class RecordingAlarmServiceTest {
         }
     }
 
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `validated UM980 start rejects native u-blox before writes or correction dial`() {
+        for (replacementAt in listOf("already-attached", "after-permission", "during-open")) {
+            val io = StartupIo("compatibility-start")
+            startupIo = io
+            val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+            val service = controller.get()
+            val base = RecordingSetupBridgeTest.snapshot()
+            val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+                config = base.config.copy(receiverProfileId = "ublox-m8p", commandReceiverFamily = "um980-n4",
+                    profileBaud = 230400, serialBaud = 230400, initCommands = listOf("UNLOG COM1"),
+                    baudSwitchCommands = emptyList(), modeCommands = emptyList(), shutdownCommands = emptyList()))
+            val dials = java.util.concurrent.atomic.AtomicInteger()
+            val connector = object : org.rtkcollector.core.correction.NtripSocketConnector {
+                override fun connect(policy: org.rtkcollector.core.correction.NtripEndpointSecurityPolicy):
+                    org.rtkcollector.core.correction.NtripSocket {
+                    dials.incrementAndGet()
+                    error("Startup must not dial the caster")
+                }
+            }
+            try {
+                val stores = org.rtkcollector.app.profile.ProfileStores(service)
+                stores.saveNtripCasterProfiles(listOf(org.rtkcollector.app.profile.NtripCasterProfile(
+                    "caster", "Caster", host = "caster.example")))
+                val dial = requireNotNull(stores.bindCorrectionDial(snapshot.config.ntrip))
+                field("ntripConnector").set(service, connector)
+                val replace = { testUsbDevice(service, nativeUblox = true); Unit }
+                if (replacementAt == "after-permission") io.afterPermission.set(replace)
+                if (replacementAt == "during-open") io.afterOpen.set(replace)
+                startWithUsb(service, snapshot, dial, nativeUblox = replacementAt == "already-attached")
+                awaitUsbCondition(replacementAt) {
+                    val state = field("state").get(service) as RecordingServiceState
+                    state.errorCategory == RecordingErrorCategory.USB &&
+                        state.lastError.orEmpty().contains("select a u-blox command profile", ignoreCase = true)
+                }
+                assertTrue((field("startupOwner").get(service) as RecordingStartupOwner).awaitStopped(10_000))
+                awaitUsbCondition("failed startup released the setup") { RecordingSetupBridge.current() == null }
+                awaitStop(service)
+                val expectedOpens = if (replacementAt == "during-open") 1 else 0
+                assertEquals(expectedOpens, io.opens.get())
+                assertEquals(expectedOpens, io.closes.get())
+                assertEquals(0, io.claims.get())
+                assertEquals(0, io.serialTx.size())
+                assertEquals(0, dials.get())
+                assertNull(field("captureThread").get(service))
+                assertNull(field("writers").get(service))
+                assertNull(field("ntripController").get(service))
+                assertNull(RecordingSetupBridge.current())
+            } finally {
+                io.release.countDown(); controller.destroy(); awaitStop(service)
+                RecordingSetupBridge.stop(snapshot.sessionId); startupIo = null
+            }
+        }
+    }
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `conflicting replacement cannot reopen or write and the same raw session resumes`() {
+        val io = StartupIo("compatibility-reconnect")
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val manager = service.getSystemService(Context.USB_SERVICE) as UsbManager
+        val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+        val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            config = base.config.copy(profileBaud = 230400, serialBaud = 230400, initCommands = listOf("UNLOG COM1"),
+                baudSwitchCommands = emptyList(), modeCommands = emptyList(), shutdownCommands = emptyList()))
+        val command = "UNLOG COM1\r\n".encodeToByteArray()
+        val before = byteArrayOf(21, 22, 23)
+        val after = byteArrayOf(31, 32, 33)
+        fun state() = field("state").get(service) as RecordingServiceState
+        try {
+            startWithUsb(service, snapshot)
+            assertTrue((field("startupOwner").get(service) as RecordingStartupOwner).awaitStopped(10_000))
+            assertEquals(RecordingLifecycleState.RECORDING, state().lifecycle)
+            assertArrayEquals(command, io.serialTx.toByteArray())
+            io.incoming.add(before)
+            awaitUsbCondition("initial raw bytes") { state().receiverRxBytes == before.size.toLong() }
+            val device = manager.deviceList.values.single()
+            val writers = requireNotNull(field("writers").get(service))
+            val path = requireNotNull(state().sessionPath)
+
+            // Replace the bridge after recovery selected it and retired the previous handle.
+            io.afterClose.set { testUsbDevice(service, nativeUblox = true) }
+            service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
+            awaitUsbCondition("recovery mismatch") {
+                state().lastError.orEmpty().contains("native u-blox") && field("usbReconnectThread").get(service) == null
+            }
+            assertEquals(1, io.opens.get())
+            assertEquals(1, io.claims.get())
+            assertArrayEquals(command, io.serialTx.toByteArray())
+            assertNull(field("provisionalUsbRx").get(service))
+            assertNull(field("reconnectTransport").get(service))
+            assertEquals(RecordingLifecycleState.RECORDING, state().lifecycle)
+            assertEquals(path, state().sessionPath)
+            assertSame(writers, field("writers").get(service))
+            assertEquals(snapshot.sessionId, RecordingSetupBridge.current()?.sessionId)
+            assertTrue(ActiveRecordingSessionRegistry.isActive(path))
+
+            shadowOf(manager).addOrUpdateUsbDevice(device, true)
+            awaitUsbCondition("original bridge did not resume") {
+                io.successfulOpens.get() == 2 &&
+                    !(field("usbRecoveryNeeded").get(service) as java.util.concurrent.atomic.AtomicBoolean).get()
+            }
+            io.incoming.add(after)
+            awaitUsbCondition("resumed raw bytes") { state().receiverRxBytes == (before.size + after.size).toLong() }
+            service.onStartCommand(RecordingForegroundService.fixedBaseStopIntent(service, snapshot.sessionId), 0, 3)
+            awaitStop(service)
+            assertArrayEquals(before + after, java.io.File(path, "receiver-rx.raw").readBytes())
+            assertArrayEquals(command + command, io.serialTx.toByteArray())
+        } finally {
+            io.release.countDown(); controller.destroy(); awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId); startupIo = null
+        }
+    }
+
+    private fun awaitUsbCondition(label: String, condition: () -> Boolean) {
+        val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (!condition() && System.nanoTime() < until) {
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(20))
+            Thread.sleep(5)
+        }
+        assertTrue(label, condition())
+    }
+
     private fun field(name: String) = RecordingForegroundService::class.java.getDeclaredField(name).apply { isAccessible = true }
 
     private fun seedMetadata(service: RecordingForegroundService, id: String) {
@@ -1650,6 +1776,10 @@ class RecordingAlarmServiceTest {
         val readFailures = java.util.concurrent.atomic.AtomicInteger()
         val openFailures = java.util.concurrent.atomic.AtomicInteger()
         val closes = java.util.concurrent.atomic.AtomicInteger()
+        val claims = java.util.concurrent.atomic.AtomicInteger()
+        val afterPermission = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>()
+        val afterOpen = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>()
+        val afterClose = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>()
         val incoming = java.util.concurrent.ConcurrentLinkedQueue<ByteArray>()
         val serialTx = java.io.ByteArrayOutputStream()
         @Volatile var disconnected = false
@@ -1685,10 +1815,18 @@ class RecordingAlarmServiceTest {
 
     @Implements(UsbManager::class)
     class StartupUsbManagerShadow : org.robolectric.shadows.ShadowUsbManager() {
+        @Implementation override fun hasPermission(device: UsbDevice): Boolean =
+            super.hasPermission(device).also { if (it) startupIo?.afterPermission?.getAndSet(null)?.invoke() }
+
         @Implementation override fun openDevice(device: UsbDevice): UsbDeviceConnection? {
             startupIo?.let { it.opens.incrementAndGet(); if (it.phase == "usb-open") it.block() }
             startupIo?.let { if (it.disconnected) { it.openFailures.incrementAndGet(); return null } }
-            return super.openDevice(device).also { if (it != null) startupIo?.successfulOpens?.incrementAndGet() }
+            return super.openDevice(device).also {
+                if (it != null) {
+                    startupIo?.successfulOpens?.incrementAndGet()
+                    startupIo?.afterOpen?.getAndSet(null)?.invoke()
+                }
+            }
         }
     }
 
@@ -1723,6 +1861,7 @@ class RecordingAlarmServiceTest {
             completed.poll(timeout, TimeUnit.MILLISECONDS) ?: throw java.util.concurrent.TimeoutException()
 
         @Implementation override fun claimInterface(usbInterface: UsbInterface, force: Boolean): Boolean {
+            startupIo?.claims?.incrementAndGet()
             if (startupIo?.failClaim == true) throw java.io.IOException("claim failed")
             return super.claimInterface(usbInterface, force)
         }
@@ -1730,6 +1869,7 @@ class RecordingAlarmServiceTest {
             startupIo?.let {
                 it.closes.incrementAndGet()
                 if (it.closeFailures.getAndDecrement() > 0) throw java.io.IOException("close failed")
+                it.afterClose.getAndSet(null)?.invoke()
             }
         }
         @Implementation override fun bulkTransfer(endpoint: UsbEndpoint, bytes: ByteArray, length: Int, timeout: Int): Int {

@@ -115,6 +115,7 @@ fun HomeDashboard(
     setupExpandedPreference: Boolean = DefaultDashboardSetupExpanded,
     startInProgress: Boolean = false,
     receiverPresent: Boolean = false,
+    usbCompatibilityWarning: String? = null,
     recordingReliabilityWarning: String? = null,
     loggingAdvisory: String? = null,
     alarmContent: (@Composable () -> Unit)? = null,
@@ -255,6 +256,7 @@ fun HomeDashboard(
                         onHelp = { helpTopic = it },
                         onCopyError = copyErrorToClipboard,
                         displayedError = displayedError,
+                        usbCompatibilityWarning = usbCompatibilityWarning,
                         recordingReliabilityWarning = recordingReliabilityWarning,
                         loggingAdvisory = loggingAdvisory,
                         alarmContent = alarmContent,
@@ -291,6 +293,7 @@ fun HomeDashboard(
                         onHelp = { helpTopic = it },
                         onCopyError = copyErrorToClipboard,
                         displayedError = displayedError,
+                        usbCompatibilityWarning = usbCompatibilityWarning,
                         recordingReliabilityWarning = recordingReliabilityWarning,
                         loggingAdvisory = loggingAdvisory,
                         alarmContent = alarmContent,
@@ -571,6 +574,7 @@ private fun CompactDashboard(
     onHelp: (HelpTopic) -> Unit,
     onCopyError: () -> Unit,
     displayedError: DashboardErrorSnapshot?,
+    usbCompatibilityWarning: String?,
     recordingReliabilityWarning: String?,
     loggingAdvisory: String?,
     alarmContent: (@Composable () -> Unit)?,
@@ -609,6 +613,7 @@ private fun CompactDashboard(
         )
         DashboardAlerts(
             displayedError = displayedError,
+            usbCompatibilityWarning = usbCompatibilityWarning,
             savingWarning = state.solutionSavingWarning(),
             solutionOnlyStorage = state.solutionOnlyStorage,
             recordingReliabilityWarning = recordingReliabilityWarning,
@@ -657,6 +662,7 @@ private fun RailDashboard(
     onHelp: (HelpTopic) -> Unit,
     onCopyError: () -> Unit,
     displayedError: DashboardErrorSnapshot?,
+    usbCompatibilityWarning: String?,
     recordingReliabilityWarning: String?,
     loggingAdvisory: String?,
     alarmContent: (@Composable () -> Unit)?,
@@ -733,6 +739,7 @@ private fun RailDashboard(
             mockRecoveryContent()
             DashboardAlerts(
                 displayedError = displayedError,
+                usbCompatibilityWarning = usbCompatibilityWarning,
                 savingWarning = state.solutionSavingWarning(),
                 solutionOnlyStorage = state.solutionOnlyStorage,
                 recordingReliabilityWarning = recordingReliabilityWarning,
@@ -770,6 +777,7 @@ private fun DashboardState.solutionSavingWarning(): String? = when {
 @Composable
 private fun DashboardAlerts(
     displayedError: DashboardErrorSnapshot?,
+    usbCompatibilityWarning: String?,
     savingWarning: String?,
     solutionOnlyStorage: Boolean,
     recordingReliabilityWarning: String?,
@@ -781,7 +789,7 @@ private fun DashboardAlerts(
     onCopyError: () -> Unit,
 ) {
     val warning = recordingReliabilityWarning?.takeIf { it.isNotBlank() }
-    if (displayedError == null && savingWarning == null && !solutionOnlyStorage &&
+    if (displayedError == null && usbCompatibilityWarning == null && savingWarning == null && !solutionOnlyStorage &&
         warning == null && loggingAdvisory == null && alarmContent == null && firmwareAdvisory == null) return
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -794,7 +802,7 @@ private fun DashboardAlerts(
                 style = MaterialTheme.typography.labelMedium,
             )
         }
-        savingWarning?.let { text ->
+        listOfNotNull(usbCompatibilityWarning?.takeUnless { it == displayedError?.message }, savingWarning).forEach { text ->
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 color = MaterialTheme.colorScheme.errorContainer,

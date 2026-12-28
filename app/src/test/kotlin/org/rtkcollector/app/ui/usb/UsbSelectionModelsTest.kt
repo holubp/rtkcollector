@@ -6,6 +6,23 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class UsbSelectionModelsTest {
+    @Test fun `Home explains a selected native u-blox and UM980 mismatch without changing presence`() {
+        val profile = org.rtkcollector.app.profile.UsbBaudProfile("usb", "USB")
+        val native = UsbDeviceChoice(0x1546, 0x01a7, "native", productName = "Bridge")
+        val bridge = UsbDeviceChoice(0x10c4, 0xea60, "bridge", productName = "u-blox")
+        val message = requireNotNull(listOf(native).recordingUsbMismatch(profile, "Unicore-N4"))
+        assertTrue(message.contains("native u-blox"))
+        assertTrue(message.contains("UM980"))
+        assertTrue(message.contains("select a u-blox command profile", ignoreCase = true))
+        assertEquals(HomeStatus.READY, homeStatus(false, false, true))
+        assertEquals(null, listOf(native).recordingUsbMismatch(profile, "ublox-m8t"))
+        assertEquals(null, listOf(bridge).recordingUsbMismatch(profile, "um980"))
+        assertEquals(null, listOf(native, bridge).recordingUsbMismatch(profile, "um980"))
+        assertEquals(message, listOf(bridge, native)
+            .recordingUsbMismatch(profile.copy(usbDeviceName = native.deviceName), "um980-n4"))
+        assertEquals(null, emptyList<UsbDeviceChoice>().recordingUsbMismatch(profile, "um980"))
+    }
+
     @Test fun `recording never chooses between identical USB adapters by list order`() {
         val profile = org.rtkcollector.app.profile.UsbBaudProfile("usb", "USB", usbVid = 1, usbPid = 2)
         val first = UsbDeviceChoice(1, 2, "first")

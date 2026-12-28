@@ -299,10 +299,12 @@ import org.rtkcollector.app.ui.satellite.SatelliteMonitorScreen
 import org.rtkcollector.app.ui.usb.UsbDeviceChoice
 import org.rtkcollector.app.ui.usb.matchingReceivers
 import org.rtkcollector.app.ui.usb.resolveRecordingUsb
+import org.rtkcollector.app.ui.usb.recordingUsbMismatch
 import org.rtkcollector.app.ui.usb.firmwarePort
 import org.rtkcollector.app.ui.receiver.FirmwareScreen
 import org.rtkcollector.app.ui.usb.UsbStartAccessAction
 import org.rtkcollector.app.ui.usb.UsbStartAccessDecision
+import org.rtkcollector.app.usb.recordingUsbMismatchMessage
 import org.rtkcollector.receiver.unicore.Um980PersistentBaudPlan
 import org.rtkcollector.receiver.unicore.Um980PersistentBaudStep
 import org.rtkcollector.receiver.unicore.Um980NmeaExportOptions
@@ -2194,6 +2196,10 @@ fun RtkCollectorApp(
                         HomeDashboard(
                             state = displayState,
                             receiverPresent = usbDeviceChoices.any { it.serialCandidate },
+                            usbCompatibilityWarning = if (state.isRecording || startInProgress) null else
+                                usbDeviceChoices.recordingUsbMismatch(
+                                    receiverSetup?.usbBaud, receiverSetup?.command?.receiverFamily,
+                                ),
                             layoutPreference = dashboardLayout,
                             distanceUnitPreference = dashboardDistanceUnits,
                             satelliteMonitorThemePreference = satelliteMonitorCardTheme,
@@ -6734,6 +6740,10 @@ private fun buildValidatedDashboardStartIntent(
             "Cannot start: no USB receiver is connected or selected."
         }
         showCannotStart(context, message.removePrefix("Cannot start: "))
+        return null
+    }
+    recordingUsbMismatchMessage(usbDevice.vendorId, usbDevice.productId, activeConfig.commandReceiverFamily)?.let {
+        showCannotStart(context, it)
         return null
     }
     val usbAccess = UsbStartAccessDecision.evaluate(

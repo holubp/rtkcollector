@@ -45,7 +45,10 @@ object Rtcm3MsmParser {
     }
 
     /** Strict evidence for discovery; the live monitor can still show mask-only visibility. */
-    fun observedBands(frame: Rtcm3Frame): Set<Pair<SatelliteConstellation, SatelliteFrequencyBand>> {
+    fun observedBands(
+        frame: Rtcm3Frame,
+        expectedStationId: Int? = null,
+    ): Set<Pair<SatelliteConstellation, SatelliteFrequencyBand>> {
         if (frame.crcValid != true || frame.payloadLength !in 1..1023 ||
             frame.bytes.size != frame.payloadLength + 6
         ) return emptySet()
@@ -55,7 +58,8 @@ object Rtcm3MsmParser {
             val type = bits.unsigned(12).toInt()
             val constellation = RtcmSignalMapping.constellationFor(type) ?: return emptySet()
             val layout = ObservationLayout.forKind(type % 10) ?: return emptySet()
-            bits.skip(12)
+            val station = bits.unsigned(12).toInt()
+            if (expectedStationId != null && station != expectedStationId) return emptySet()
             val (satellites, cells) = readCells(bits)
             if (cells.isEmpty()) return emptySet()
             val required = satellites.size * layout.satelliteBits +

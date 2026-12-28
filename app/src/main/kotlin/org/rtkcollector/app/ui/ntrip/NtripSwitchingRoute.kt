@@ -22,6 +22,9 @@ import org.rtkcollector.app.profile.NtripCasterProfile
 import org.rtkcollector.app.profile.NtripMountpointProfile
 import org.rtkcollector.app.profile.ProfileStores
 import org.rtkcollector.app.profile.StationKey
+import org.rtkcollector.app.profile.ObservedStationBands
+import org.rtkcollector.app.profile.StationBandOwner
+import org.rtkcollector.app.profile.StationBandSnapshot
 import org.rtkcollector.app.recording.CorrectionHandoverPhase
 import org.rtkcollector.core.correction.NtripTransportMode
 
@@ -54,6 +57,8 @@ internal fun NtripSwitchingRoute(
     onRefreshFailure: (String, String) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
+    val bandStore = remember(context) { runCatching { ObservedStationBands.get(context) }.getOrNull() }
+    val bandSnapshot = bandStore?.snapshot?.collectAsState()?.value ?: StationBandSnapshot()
     val lifecycle = remember(context) {
         generateSequence(context) { (it as? ContextWrapper)?.baseContext }
             .filterIsInstance<LifecycleOwner>().firstOrNull()?.lifecycle
@@ -205,7 +210,10 @@ internal fun NtripSwitchingRoute(
     }
     fun view(candidate: StationCandidate, km: Double?): StationView? = input.revision[candidate.key.casterId]?.let { revision ->
         StationView(candidate, revision, km,
-            filteredCasters.firstOrNull { it.id == candidate.key.casterId }?.transportMode == NtripTransportMode.PLAINTEXT)
+            filteredCasters.firstOrNull { it.id == candidate.key.casterId }?.transportMode == NtripTransportMode.PLAINTEXT,
+            bands = stationBandDisplay(bandSnapshot, StationBandOwner(revision, candidate.key.mountpoint),
+                recording && connected && !switching && handoverPhase == null && current == candidate.key,
+                candidate.advertised?.advertisedCarrier, System.currentTimeMillis()))
     }
     val visibleKeys = keys.toSet()
     val latestCandidates = candidates.associateBy(StationCandidate::key)
@@ -225,7 +233,13 @@ internal fun NtripSwitchingRoute(
         progress = refresh, problems = filteredCasters.mapNotNull { problems[it.id] },
         ranked = ranked.mapNotNull { result -> latestCandidates[result.candidate.key]?.let { view(it, result.km) } },
         unsupported = candidates.filterNot(StationCandidate::canChoose).mapNotNull { view(it, null) },
-        networkExpanded = networkExpanded, details = details, detailSavedId = detailSavedId,
+        networkExpanded = networkExpanded,
+        details = details?.let { shown ->
+            val bands = latestCandidates[shown.key]?.let { view(it, shown.km) }
+                ?.takeIf { it.revision == shown.revision }?.bands
+            shown.copy(bands = bands)
+        },
+        detailSavedId = detailSavedId,
         casterOptions = input.casters.map { caster ->
             DiscoveryCasterOption(caster.id, caster.name, caster.includeInAllCasters || caster.id == singleCaster,
                 caster.id == singleCaster)

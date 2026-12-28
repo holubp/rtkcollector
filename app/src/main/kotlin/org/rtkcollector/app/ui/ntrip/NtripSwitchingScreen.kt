@@ -290,6 +290,10 @@ private fun StationListRow(row: StationView, active: Boolean, compact: Boolean, 
                     }, color = colors.bad, fontSize = 10.sp, lineHeight = 17.sp)
                 }
             }
+            row.bands?.let { bands ->
+                Text("${bands.compactLabel} · ${bands.provenance}", Modifier.padding(top = 3.dp).testTag("ntrip-row-bands"),
+                    color = colors.secondary, fontSize = 11.sp, lineHeight = 15.sp)
+            }
         }
         val label = if (saved) "Saved" else "Save"
         val color = if (saved) colors.good else colors.action
@@ -339,6 +343,18 @@ private fun SwitchingDetails(state: SwitchingState, row: StationView, colors: Sw
             DetailRule("GNSS", colors) {
                 Text(stationSystemsLabel(row).joinToString(", ").ifEmpty { "Unknown" },
                     fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            }
+            DetailRule("Bands", colors) {
+                Column(horizontalAlignment = Alignment.End) {
+                    val bands = row.bands
+                    Text(bands?.let { "${it.compactLabel} · ${it.provenance}" } ?: "Not reported",
+                        fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    bands?.byConstellation?.groupBy({ it.first }, { it.second })?.forEach { (system, signalBands) ->
+                        Text("${system.name}: ${signalBands.sorted().joinToString(", ") { stationBandName(system, it) }}",
+                            color = colors.secondary, fontSize = 12.sp)
+                    }
+                    if (bands != null) Text("Other bands may be present.", color = colors.secondary, fontSize = 11.sp)
+                }
             }
             val savedCount = row.candidate.saved.size
             DetailRule("Profile", colors, minimum = 48) {

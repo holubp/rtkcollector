@@ -44,6 +44,9 @@ import org.rtkcollector.app.mocklocation.MockGpsStatus
 import org.rtkcollector.app.mocklocation.MockRoverEpochs
 import org.rtkcollector.app.profile.CasterDialSnapshot
 import org.rtkcollector.app.profile.ProfileStores
+import org.rtkcollector.app.profile.ObservedStationBands
+import org.rtkcollector.app.profile.StationBandOwner
+import org.rtkcollector.app.profile.StationBandStream
 import org.rtkcollector.app.mocklocation.ProcessMockGps
 import org.rtkcollector.app.profile.RecordingPolicyProfile
 import org.rtkcollector.app.profile.ExportStorage
@@ -2273,6 +2276,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
         }
         if (!configAccepted) return
+        val stationBands = runCatching { ObservedStationBands.get(applicationContext) }.getOrNull()
         val ingress = checkNotNull(recorder.correctionIngress) { "Correction intake was not prepared." }
         lateinit var controller: NtripRuntimeController
         val statusDelivery = LatestNtripStatusDelivery<NtripRuntimeSnapshot>(
@@ -2292,6 +2296,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 var extractor = Rtcm3Extractor(validateCrc = true)
                 val current = { running.get() && ntripController === controller }
                 val sourceRef = requireNotNull(runtimeConfig.sourceRef) { "Correction source has no recording identity." }
+                val stationBandOwner = if (stationBands != null) recorder.stationBandOwner(sourceRef) else null
+                var bandStream: Pair<Long, StationBandStream>? = null
                 val dial = CorrectionHandoverDial(
                     sourceRef = sourceRef,
                     ingress = ingress,
@@ -2311,15 +2317,30 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     },
                     retire = { generation ->
                         extractor = Rtcm3Extractor(validateCrc = true)
+                        bandStream?.takeIf { it.first == generation }?.let {
+                            runCatching { stationBands?.end(it.second) }
+                            bandStream = null
+                        }
                         retireCorrectionGeneration(generation)
                     },
                     deliver = { generation, bytes ->
                         current() && ingress.acceptedGeneration() == generation &&
                             routeCorrectionBytes(generation, bytes, recorder, extractor, sendCorrectionsToReceiver,
-                                sourceRef, runtimeConfig.expectedStationId)
+                                sourceRef, runtimeConfig.expectedStationId) { frame, at ->
+                                bandStream?.takeIf { it.first == generation }?.let {
+                                    stationBands?.offer(it.second, frame, at)
+                                }
+                            }
                     },
-                    onState = { _, status ->
+                    onState = { generation, status ->
                         if (status.state == NtripConnectionState.STREAMING) {
+                            if (stationBandOwner != null && current() && ingress.acceptedGeneration() == generation &&
+                                bandStream?.first != generation
+                            ) runCatching {
+                                val stream = StationBandStream(stationBandOwner, runtimeConfig.expectedStationId)
+                                stationBands?.begin(stream)
+                                bandStream = generation to stream
+                            }
                             statusDelivery.offer(NtripRuntimeSnapshot(NtripRuntimeState.STREAMING, true, true))
                         }
                     },
@@ -2358,6 +2379,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         sendCorrectionsToReceiver: Boolean,
         sourceRef: String,
         expectedStationId: Int?,
+        offerStationBandFrame: (org.rtkcollector.core.correction.Rtcm3Frame, Long) -> Unit,
     ): Boolean {
         val current = { running.get() && activeRecorder === recorder && recorder.correctionIngress?.acceptedGeneration() == generation }
         if (current()) {
@@ -2365,7 +2387,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 byteCount = bytes.size,
                 nowMillis = SystemClock.elapsedRealtime(),
             )
-            processNtripCorrectionBytes(bytes, recorder, rtcmExtractor, generation, sourceRef, expectedStationId)
+            processNtripCorrectionBytes(bytes, recorder, rtcmExtractor, generation, sourceRef, expectedStationId,
+                offerStationBandFrame)
             val txResult = if (sendCorrectionsToReceiver) {
                 runCatching {
                     val expected = runtime ?: error("USB runtime is not available.")
@@ -2412,6 +2435,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         generation: Long,
         sourceRef: String,
         expectedStationId: Int?,
+        offerStationBandFrame: (org.rtkcollector.core.correction.Rtcm3Frame, Long) -> Unit,
     ) {
         val offered = correctionSolver?.takeIf { it.generation == generation }?.worker?.offerCorrectionBytes(
             bytes = bytes,
@@ -2423,6 +2447,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         var usableObservation = false
         var latestEpoch: Long? = null
         for (frame in frames) {
+            runCatching { offerStationBandFrame(frame, utc) }
             val observation = correctionObservationTime(frame, utc) ?: continue
             usableObservation = true
             val epoch = observation.epochUtcMs
@@ -5883,6 +5908,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             synchronized(correctionSourceRefs) {
                 correctionSourceRefs.getOrPut(owner to mountpoint) { java.util.UUID.randomUUID().toString() }
             }
+        fun stationBandOwner(sourceRef: String): StationBandOwner? = synchronized(correctionSourceRefs) {
+            correctionSourceRefs.entries.firstOrNull { it.value == sourceRef }?.key?.let { (owner, mountpoint) ->
+                runCatching { StationBandOwner(owner, mountpoint) }.getOrNull()
+            }
+        }
         val admission = RoverAdmission()
         @Volatile var correctionIngress: IndexedCorrectionIngress? = null
             private set

@@ -27,6 +27,8 @@ class Rtcm3MsmParserTest {
         assertTrueNoBands(full.copy(crcValid = false))
         assertTrueNoBands(full.copy(crcValid = null))
         assertTrueNoBands(builder.build(validRanges = false))
+        assertEquals(emptySet<Pair<SatelliteConstellation, SatelliteFrequencyBand>>(),
+            Rtcm3MsmParser.observedBands(full, expectedStationId = 12))
     }
 
     @Test

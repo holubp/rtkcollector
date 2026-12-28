@@ -31,6 +31,7 @@ internal data class StationView(
     val revision: CasterRevision,
     val km: Double?,
     val plaintext: Boolean,
+    val bands: StationBandDisplay? = null,
 ) {
     val key get() = candidate.key
 }

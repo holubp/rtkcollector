@@ -49,6 +49,12 @@ and in-place upgrade evidence are pending. Home UI polish is staged on
 `codex/rc21-profile-ui` only and still needs effective-profile badges and
 layout/action verification. Unlisted picker behavior and full observed-band
 persistence/display are open.
+The next checkpoint wires accepted-generation MSM evidence to a bounded
+asynchronous, revision-bound history and adds live/seen/advertised labels
+and constellation details in discovery. Model regressions cover stale
+epochs, case-sensitive station names, credential revisions and eviction.
+The Kotlin/native/visual jobs passed for `6221666`; the newer credential and
+band code is not yet verified, and its final safety audit remains open.
 
 ## RC20 public-release field follow-up (2026-12-28)
 

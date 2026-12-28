@@ -789,6 +789,11 @@ to explicitly use username-only authentication without using or deleting a
 saved password. Plaintext sends credentials unencrypted and should be selected
 only when needed.
 
+If you correct the caster address or change its port or transport, the editor
+can ask whether to use the saved password at the new destination. Verify the
+address, account and transport in the confirmation. Back out to replace or
+clear the password instead. Saving never switches a running correction stream.
+
 The NTRIP mountpoint editor includes the same refresh action for the currently
 selected caster, so a stale list can be updated without leaving the mountpoint
 configuration screen. If the refreshed or selected caster list does not contain
@@ -829,6 +834,14 @@ recording, and **Switch now** requests a live change. Advertised
 constellations describe the station's stream, not satellites your receiver
 is currently using. Virtual or network services that require GGA are not
 available for this switch.
+
+The band labels distinguish **Observed** on the connected stream, **Seen**
+with the age of an earlier observation, and **Advertised** by the caster's
+sourcetable. Details show the constellation-specific bands when known.
+An unlisted band may still be available: the sourcetable's carrier field is
+limited, and observations describe only the data the app actually received.
+RtkCollector learns bands from the physical streams you use, without opening
+extra station connections.
 
 During recording, USB capture continues while the service closes the old
 stream and checks the candidate. A failed check does not apply the new

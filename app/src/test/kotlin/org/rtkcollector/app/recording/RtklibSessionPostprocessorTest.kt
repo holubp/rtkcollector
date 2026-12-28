@@ -28,7 +28,8 @@ private const val fixturePosHeader = "%  UTC latitude longitude height Q ns\n"
 private const val fixturePos = fixturePosHeader + "2026/12/28 00:00:00.000 49.0 15.0 300 1 11 0 0 0 0 0 0 0 5\n"
 private val fixtureNmea = replayFixtureNmea("000000.00", "281226") +
     replayFixtureSentence((listOf("GPGSA", "A", "3", "08") + List(11) { "" } + listOf("1.2", "0.9", "2.0", "1")).joinToString(",")) +
-    replayFixtureSentence("GPGSV,1,1,01,08,38,331,41,,,,,,,,,,,,,0")
+    replayFixtureSentence("GPGSV,2,1,05,08,38,331,41,09,25,040,36,10,19,180,39,11,45,270,42,0") +
+    replayFixtureSentence("GPGSV,2,2,05,12,38,014,41,,,,,,,,,,,,,0")
 
 class RtklibSessionPostprocessorTest {
     @Test
@@ -281,6 +282,8 @@ class RtklibSessionPostprocessorTest {
                 Triple("malformed NMEA\n", fixturePos, RtklibFileFormat.BOTH),
                 Triple(fixtureNmea + replayFixtureSentence("GPGSV,1"), fixturePos, RtklibFileFormat.NMEA_ONLY),
                 Triple(fixtureNmea + replayFixtureSentence("GPGSA,A,3"), fixturePos, RtklibFileFormat.NMEA_ONLY),
+                Triple(fixtureNmea + replayFixtureSentence("GLGSV,2,1,05,65,38,331,41,66,25,040,36,67,19,180,39,68,45,270,42,0"),
+                    fixturePos, RtklibFileFormat.NMEA_ONLY),
                 Triple(replayFixtureNmea("000001.00", "281226"), fixturePos, RtklibFileFormat.BOTH),
             )) {
                 val backend = object : RtklibPostprocessBackend {

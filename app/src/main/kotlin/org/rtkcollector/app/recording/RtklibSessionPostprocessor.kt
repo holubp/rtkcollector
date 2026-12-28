@@ -531,7 +531,8 @@ private object Um980TrackScreen {
             val east = fields[8].toDouble()
             val sd = hypot(north, east)
             val age = fields[13].toDouble()
-            val ref = references.at(time)
+            // An invalid row must not consume evidence another row may need at the same epoch.
+            val ref = if (validPosition) references.at(time) else null
             val distance = ref?.distance(lat, lon)
             val reason = when {
                 !validPosition -> "invalid_solution"

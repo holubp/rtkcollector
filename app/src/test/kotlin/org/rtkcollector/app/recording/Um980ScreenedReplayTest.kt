@@ -193,6 +193,19 @@ class Um980ScreenedReplayTest {
     }
 
     @Test
+    fun `invalid first row leaves same epoch receiver evidence for the valid row`() {
+        session()
+        val validRef = ref("00.000")
+        for (referenceCount in 1..2) {
+            TestFiles.writeString(refs, List(referenceCount) { validRef }.joinToString("\n"))
+            val result = replay(pos("00.000", ns = 256), pos("00.000"), format = RtklibFileFormat.POS_ONLY)
+            assertTrue(result.success, result.message)
+            assertEquals(if (referenceCount == 1) 1L else 0L, result.screenedPoints)
+            assertEquals(referenceCount == 1, Files.exists(gpx))
+        }
+    }
+
+    @Test
     fun `screened replay reads verified packed observations and corrections without expanding the session`() {
         session()
         val metadata = dir.resolve("session.json")

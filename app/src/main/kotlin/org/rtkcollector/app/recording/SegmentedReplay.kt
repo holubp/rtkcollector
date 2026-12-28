@@ -157,6 +157,7 @@ internal object SegmentedReplay {
 
     /** One previous epoch and one bounded group of NMEA sentences, regardless of session length. */
     class Merger(private val output: Writer, private val nmea: Boolean) {
+        private data class GsvPage(val total: Int, val number: Int, val visible: Int)
         private var previous: LocalDateTime? = null
         var epochs: Long = 0
             private set
@@ -164,6 +165,7 @@ internal object SegmentedReplay {
         fun append(source: Path, onEpoch: ((Long) -> Unit)? = null, onFirstEpoch: (() -> Unit)? = null) {
             var group = mutableListOf<String>()
             val headers = mutableListOf<String>()
+            val gsv = mutableMapOf<Pair<String, Int?>, GsvPage>()
             var pending: LocalDateTime? = null
             var gga = false
             var scale: String? = null
@@ -172,6 +174,7 @@ internal object SegmentedReplay {
             fun emit() {
                 val epoch = pending ?: return
                 check(!nmea || gga) { "RTKLIB NMEA epoch has no matching GGA position." }
+                check(gsv.values.all { it.number == it.total }) { "Incomplete RTKLIB NMEA GSV sequence." }
                 onEpoch?.invoke(epoch.toInstant(ZoneOffset.UTC).toEpochMilli())
                 val last = previous
                 check(previousInSpan?.let { epoch > it } != false) { "RTKLIB emitted duplicate or unordered epochs within a segment." }
@@ -186,6 +189,7 @@ internal object SegmentedReplay {
                     emitted = true
                 }
                 group = mutableListOf()
+                gsv.clear()
                 gga = false
             }
             Files.newBufferedReader(source).use { input ->
@@ -220,7 +224,18 @@ internal object SegmentedReplay {
                                 gga = true
                             }
                             "GSA" -> check(pending != null && validGsa(fields)) { "Invalid RTKLIB NMEA GSA sentence." }
-                            "GSV" -> check(pending != null && validGsv(fields)) { "Invalid RTKLIB NMEA GSV sentence." }
+                            "GSV" -> {
+                                check(pending != null && validGsv(fields)) { "Invalid RTKLIB NMEA GSV sentence." }
+                                val signal = if ((fields.size - 4) % 4 == 1) fields.last().toInt() else null
+                                val key = fields[0] to signal
+                                val page = GsvPage(fields[1].toInt(), fields[2].toInt(), fields[3].toInt())
+                                val prior = gsv[key]
+                                check(if (prior == null) page.number == 1 else
+                                    prior.number < prior.total && page == prior.copy(number = prior.number + 1)) {
+                                    "Discontinuous RTKLIB NMEA GSV sequence."
+                                }
+                                gsv[key] = page
+                            }
                             else -> error("Unexpected RTKLIB NMEA sentence type.")
                         }
                         check(group.size < 64) { "Too many sentences in an RTKLIB NMEA epoch." }

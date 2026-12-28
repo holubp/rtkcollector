@@ -152,7 +152,7 @@ internal fun NtripSwitchingScreen(state: SwitchingState, onAction: (SwitchingAct
                     StationGlyph("target", colors.secondary, Modifier.size(32.dp))
                     Text("Position unavailable", color = colors.ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                     if (state.fallback && state.phoneFallbackBlocked) {
-                        Text("Turn off Mock GPS to use the phone position.", color = colors.secondary,
+                        Text("Phone fallback requires Mock GPS off and no pending setup or cleanup.", color = colors.secondary,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     }
                     TextButton(onClick = { onAction(SwitchingAction.OpenSaved) }) { Text("Saved mountpoints") }

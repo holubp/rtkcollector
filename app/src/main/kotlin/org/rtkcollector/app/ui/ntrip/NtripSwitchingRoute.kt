@@ -107,7 +107,9 @@ internal fun NtripSwitchingRoute(
     val keys = filteredCasters.mapNotNull { input.revision[it.id] }
     val latestRover by rememberUpdatedState(rover)
     val latestSession by rememberUpdatedState(activeSession)
-    LaunchedEffect(visible, fallback, permission, phoneFallbackBlocked) {
+    val roverAvailable = rover.freshFor(activeSession, SystemClock.elapsedRealtime()) != null
+    // Restart at the availability transition, not on every high-rate publication.
+    LaunchedEffect(visible, fallback, permission, phoneFallbackBlocked, roverAvailable, activeSession) {
         do {
             val elapsed = SystemClock.elapsedRealtime()
             val roverNow = latestRover

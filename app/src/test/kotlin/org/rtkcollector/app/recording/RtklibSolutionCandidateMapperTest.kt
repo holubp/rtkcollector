@@ -66,6 +66,14 @@ class RtklibSolutionCandidateMapperTest {
             "n/a", { _, _ -> "" }, { "$it m" }, { _, _ -> "" })
         assertEquals("n/a", missing.selectedRtklibLatError)
         assertEquals("n/a", missing.selectedRtklibLonError)
+        assertEquals("0.006 m", state.positionLatError)
+        assertEquals("0.01 m", state.positionLonError)
+        val expired = state.applyBestSolutionDisplayDelta(
+            BestSolutionTickLogic.compute(emptyList(), 7_000L,
+                org.rtkcollector.core.solution.SolutionSourcePolicy.RTKLIB_ONLY),
+            "n/a", { _, _ -> "" }, { "$it m" }, { _, _ -> "" })
+        assertEquals("n/a", expired.positionLatError)
+        assertEquals("n/a", expired.positionLonError)
         assertEquals(0.012, candidate.horizontalAccuracyM)
         assertEquals(0.034, candidate.verticalAccuracyM)
         assertEquals(15, candidate.satellitesUsed)

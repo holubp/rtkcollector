@@ -194,7 +194,10 @@ data class RecordingServiceState(
     val lonDeg: Double? = null,
     val ntripBaseLatDeg: Double? = null,
     val ntripBaseLonDeg: Double? = null,
-)
+) {
+    val positionLatError: String get() = if (latDeg == null || lonDeg == null) "n/a" else selectedRtklibLatError ?: latError
+    val positionLonError: String get() = if (latDeg == null || lonDeg == null) "n/a" else selectedRtklibLonError ?: lonError
+}
 
 internal fun RecordingServiceState.clearBestSolutionFields(
     mockLocationState: String = this.mockLocationState,

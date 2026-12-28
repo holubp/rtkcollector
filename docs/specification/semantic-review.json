@@ -657,7 +657,6 @@
       "path": "app/src/main/kotlin/org/rtkcollector/app/profile/LegacyMigrationRepair.kt",
       "requirement_ids": [
         "SEC-IMPORT-006",
-        "SEC-NTRIP-OWNER-001",
         "SEC-NTRIP-TLS-001"
       ]
     },
@@ -665,6 +664,7 @@
       "path": "app/src/main/kotlin/org/rtkcollector/app/profile/LegacyProfileMigrationPlanner.kt",
       "requirement_ids": [
         "SEC-IMPORT-006",
+        "SEC-NTRIP-OWNER-001",
         "SEC-NTRIP-TLS-001"
       ]
     },

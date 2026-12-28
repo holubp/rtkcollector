@@ -20,9 +20,11 @@ internal class LiveCorrectionAttempt(
     private val completed = CountDownLatch(1)
     @Volatile private var succeeded = false
     @Volatile private var finished = false
+    @Volatile private var recoveryRefused = false
 
     fun needsProof() = !succeeded
     fun accepted() = succeeded
+    fun permitsOrdinaryRecovery() = !recoveryRefused
 
     @Synchronized
     fun accept(generation: Long, proof: ProbeResult.Verified): Boolean {
@@ -34,6 +36,8 @@ internal class LiveCorrectionAttempt(
     }
 
     fun observe(snapshot: NtripRuntimeSnapshot) {
+        if (snapshot.state == NtripRuntimeState.AUTH_ERROR || snapshot.state == NtripRuntimeState.TLS_ERROR)
+            recoveryRefused = true
         if (snapshot.state in setOf(NtripRuntimeState.STOPPED, NtripRuntimeState.AUTH_ERROR,
                 NtripRuntimeState.TLS_ERROR, NtripRuntimeState.NETWORK_ERROR)) cancel()
     }

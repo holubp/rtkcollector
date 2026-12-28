@@ -495,6 +495,15 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private var sharedNmeaGgaParser: NmeaGgaParser = NmeaGgaParser()
     private val solutionCandidates =
         java.util.concurrent.ConcurrentHashMap<String, org.rtkcollector.core.solution.SolutionCandidate>()
+    private val receiverSolutionReceipts = java.util.concurrent.ConcurrentHashMap<String, Pair<SolutionCandidate, Long>>()
+
+    private fun currentSolutionEvidence(wallNow: Long): List<SolutionCandidate> {
+        val now = SystemClock.elapsedRealtime()
+        return receiverSolutionReceipts.values.mapNotNull { (candidate, at) ->
+            val age = now - at
+            if (age in 0L..5_000L) candidate.copy(updatedAtMillis = wallNow - age) else null
+        } + listOfNotNull(solutionCandidates["RTKLIB"])
+    }
     private val coordinateAveragingController = CoordinateAveragingController()
     private val recordingHealthMonitor = RecordingHealthMonitor()
 
@@ -1511,6 +1520,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             activeUsbVid = usbDevice.vendorId
             activeUsbPid = usbDevice.productId
             solutionCandidates.clear()
+            receiverSolutionReceipts.clear()
             lastUbloxNavSat = null
             ubloxStreamParser = UbloxStreamParser()
             ubloxFrequencyDisplay = null
@@ -1875,6 +1885,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             val read = receiverRead
         receiverRead = null
         solutionCandidates.entries.removeIf { it.key != "RTKLIB" }
+        receiverSolutionReceipts.clear()
         if (read?.mockStamp?.retire() == true) dashboardPublicationEpoch.incrementAndGet()
     }
 
@@ -3087,6 +3098,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             rejectCorrectionSwitch(pending, "The rejected connection did not close; no restoration socket was opened.")
             return
         }
+        var mayRecoverPrevious = false
         if (previous != null && previous.authorizeDial() && current()) {
             displayPhase(CorrectionHandoverPhase.RESTORING, "Restoring ${previous.request.mountpoint}")
             val restoration = LiveCorrectionAttempt { _, _ ->
@@ -3098,7 +3110,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
             startNtripController(previous, recorder, activeNtripSendToReceiver, firstProof = restoration)
             if (restoration.await(CorrectionProbe.TIMEOUT_MS) || restoration.cancelAndCheckAccepted()) {
-                rejectCorrectionSwitch(pending, "New source did not prove usable; previous source restored.")
+                rejectCorrectionSwitch(pending, "New source did not prove usable; previous source restored.", restored = true)
                 return
             }
             if (!current()) return
@@ -3106,24 +3118,27 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 rejectCorrectionSwitch(pending, "Previous source could not be restored; its connection is still closing.")
                 return
             }
+            mayRecoverPrevious = restoration.permitsOrdinaryRecovery()
         }
         if (!current()) return
-        synchronized(ntripOperationLock) { activeNtripRuntimeConfig = previous }
+        // Keep the accepted selection in the setup bridge, but don't schedule another dial with rejected credentials.
+        val recoveryConfig = previous?.takeIf { mayRecoverPrevious && it.authorizeDial() }
+        synchronized(ntripOperationLock) { activeNtripRuntimeConfig = recoveryConfig }
         displayPhase(CorrectionHandoverPhase.DISCONNECTED, "Previous source could not be restored.")
         rejectCorrectionSwitch(pending, "New source was not accepted and previous source is disconnected.")
-        if (previous != null && previous.authorizeDial() && current()) {
+        if (recoveryConfig != null && current()) {
             // Recover only the last accepted source, with the ordinary runtime retry policy.
             if (Thread.currentThread().isInterrupted) return
             Thread.sleep(5_000)
-            if (current()) startNtripController(previous, recorder, activeNtripSendToReceiver)
+            if (current() && recoveryConfig.authorizeDial()) startNtripController(recoveryConfig, recorder, activeNtripSendToReceiver)
         }
     }
 
-    private fun rejectCorrectionSwitch(pending: PendingSource, reason: String) {
+    private fun rejectCorrectionSwitch(pending: PendingSource, reason: String, restored: Boolean = false) {
         if (!running.get() || activeSetupSessionId != pending.request.sessionId) return
         lastSetupReceipt = RecordingSetupBridge.rejectSource(pending, reason) ?: return
         state = state.copy(ntripSwitchMessage = reason, ntripSwitchPending = false,
-            ntripHandoverPhase = if (state.correctionsActive || state.ntripHandoverPhase == null) null
+            ntripHandoverPhase = if (restored || state.correctionsActive || state.ntripHandoverPhase == null) null
                 else CorrectionHandoverPhase.DISCONNECTED)
         broadcastState()
     }
@@ -3983,6 +3998,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         satelliteMonitorController.clear()
         shutdownCommands = emptyList()
         solutionCandidates.clear()
+        receiverSolutionReceipts.clear()
         lastUbloxNavSat = null
         releaseWakeLock()
         if (errorBeforeDeferredFinalization != null) {
@@ -4574,7 +4590,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
         if (running.get() && state.lifecycle == RecordingLifecycleState.RECORDING) {
             val now = System.currentTimeMillis()
-            applyTickStateDelta(BestSolutionTickLogic.compute(solutionCandidates.values, now, screenSolutionPolicy), now)
+            applyTickStateDelta(BestSolutionTickLogic.compute(currentSolutionEvidence(now), now, screenSolutionPolicy), now)
         }
         sendDashboard(state, epoch)
     }
@@ -4659,7 +4675,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val mockStatus = publication.mock
         val discoveryRover = if (state.running && activeSessionMetadata?.mode == SessionMode.ROVER &&
             setup?.sessionId == activeSetupSessionId && !usbRecoveryNeeded.get()) {
-            BestSolutionSelector.select(solutionCandidates.values, System.currentTimeMillis(), policy = screenSolutionPolicy)
+            val now = System.currentTimeMillis()
+            BestSolutionSelector.select(currentSolutionEvidence(now), now, policy = screenSolutionPolicy)
                 ?.takeIf { it.isFresh && it.ageMillis >= 0L && it.fixClass != FixClass.NONE }
         } else null
         val intent =
@@ -5045,10 +5062,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val receivedCandidate = candidate?.copy(updatedAtMillis = nowMillis - age)
         if (!publishReceiverHealth(read.origin) {
             if (receiverAlarmRecovery.navigationFrame(receipt)) recoverAlarm(RecordingAlarmEvidence.CONNECTION)
-            if (receivedCandidate == null) solutionCandidates.remove(sourceId)
+            if (candidate == null) {
+                solutionCandidates.remove(sourceId)
+                receiverSolutionReceipts.remove(sourceId)
+            }
             else {
-                solutionCandidates[receivedCandidate.sourceId] = receivedCandidate
-                offerAlarmPosition(receivedCandidate, receipt)
+                solutionCandidates[candidate.sourceId] = candidate
+                receiverSolutionReceipts[candidate.sourceId] = candidate to receipt
+                offerAlarmPosition(candidate, receipt)
             }
         }) return
         if (isPrimaryScreenSource(sourceId, activeReceiverFamily)) {
@@ -5060,8 +5081,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 }
             }
         }
-        if (receivedCandidate != null) mockRead.offer(receivedCandidate, mockTime)
-        applyTickStateDelta(BestSolutionTickLogic.compute(solutionCandidates.values, nowMillis, screenSolutionPolicy), nowMillis)
+        if (candidate != null) mockRead.offer(candidate, mockTime)
+        applyTickStateDelta(BestSolutionTickLogic.compute(currentSolutionEvidence(nowMillis), nowMillis, screenSolutionPolicy), nowMillis)
     }
 
     private fun startCoordinateAveraging() {
@@ -5387,10 +5408,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                     val now = System.currentTimeMillis()
                                     val receipt = mockRead.receiverFrameReceivedMillis
                                     val age = receipt?.let { SystemClock.elapsedRealtime() - it }
-                                    if (age != null && age in 0L..5_000L) {
-                                        telemetry.toPppCandidate(now - age)?.let {
+                                    if (receipt != null && age != null && age in 0L..5_000L) {
+                                        telemetry.toPppCandidate(now)?.let {
                                             if (publishReceiverHealth(mockRead.context.origin) {
                                                 solutionCandidates[it.sourceId] = it
+                                                receiverSolutionReceipts[it.sourceId] = it to receipt
                                             }) mockRead.offer(it) { MockDeviceTime.unicoreBinary(record.bytes) }
                                         }
                                     }

@@ -102,7 +102,7 @@ internal class PathRecordingSessionWriters private constructor(
 
     override fun appendReconnectedTx(generation: Long, bytes: ByteArray) {
         delegate.appendReconnectedTx(generation, bytes)
-        count(bytes.size)
+        count(bytes.size.toLong())
     }
 
     override fun appendCorrectionInput(bytes: ByteArray) {

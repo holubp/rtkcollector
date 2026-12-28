@@ -7,6 +7,8 @@ import org.junit.Test
 import org.rtkcollector.core.capture.RoverAdmission
 import org.rtkcollector.core.correction.CorrectionStatus
 import org.rtkcollector.core.correction.NtripConnectionState
+import org.rtkcollector.core.correction.NtripRuntimeSnapshot
+import org.rtkcollector.core.correction.NtripRuntimeState
 import org.rtkcollector.core.correction.Rtcm3Extractor
 import org.rtkcollector.core.session.StreamFingerprintAccumulator
 import org.rtkcollector.core.session.SegmentDecision
@@ -16,6 +18,18 @@ class CorrectionHandoverDialTest {
     private val now = Instant.parse("2026-12-27T09:00:00Z").toEpochMilli()
     private val epoch = Math.floorMod(now - Instant.parse("1980-01-06T00:00:00Z").toEpochMilli() + 18_000L, 604_800_000L)
     private val streaming = CorrectionStatus(NtripConnectionState.STREAMING)
+
+    @Test
+    fun restorationAuthFailureCannotBecomeOrdinaryRetryAfterSocketCloses() {
+        val restoration = LiveCorrectionAttempt { _, _ -> error("No proof on this socket.") }
+        restoration.observe(NtripRuntimeSnapshot(NtripRuntimeState.AUTH_ERROR, true, false))
+        restoration.observe(NtripRuntimeSnapshot(NtripRuntimeState.STOPPED, true, false))
+        assertFalse(restoration.await(0))
+        assertFalse(restoration.permitsOrdinaryRecovery())
+        val timeout = LiveCorrectionAttempt { _, _ -> false }
+        timeout.cancel()
+        assertTrue(timeout.permitsOrdinaryRecovery())
+    }
 
     @Test
     fun keepsProbeBytesInRawAndDeliversOnlyProofAndSuffixAfterCommit() {

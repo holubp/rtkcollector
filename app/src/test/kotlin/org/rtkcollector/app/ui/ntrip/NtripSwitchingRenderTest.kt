@@ -1,6 +1,9 @@
 package org.rtkcollector.app.ui.ntrip
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Rect
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
@@ -45,6 +48,7 @@ class NtripSwitchingRenderTest {
         }
         saveArtifact(bitmap, "ntrip-360-light.png")
         verifyAndWriteMetrics(360, 720, "light")
+        verifyRasterCrops(bitmap, 360, "light")
         val firstSave = compose.onNodeWithContentDescription("Save SLAP01CZE0", useUnmergedTree = true)
         firstSave.assertIsDisplayed()
         val rail = firstSave.fetchSemanticsNode().boundsInRoot
@@ -68,6 +72,7 @@ class NtripSwitchingRenderTest {
         }
         saveArtifact(bitmap, "ntrip-412-dark.png")
         verifyAndWriteMetrics(412, 820, "dark")
+        verifyRasterCrops(bitmap, 412, "dark")
         compose.onNodeWithText("Physical stations (7)").assertIsDisplayed()
         compose.onNodeWithText("Rover · 1 s ago").assertIsDisplayed()
         compose.onNodeWithContentDescription("Saved CPAR00CZE0", useUnmergedTree = true).assertIsDisplayed()
@@ -180,7 +185,38 @@ class NtripSwitchingRenderTest {
         }
         saveArtifact(bitmap, "ntrip-$width-$mode.png")
         verifyAndWriteMetrics(width, height, mode)
+        verifyRasterCrops(bitmap, width, mode)
     }
+
+    private fun verifyRasterCrops(bitmap: Bitmap, width: Int, theme: String) {
+        val name = "/rc20/ntrip-$width-$theme.png"
+        val baseline = checkNotNull(javaClass.getResourceAsStream(name)) { "Missing reviewed baseline $name" }
+            .use { checkNotNull(BitmapFactory.decodeStream(it)) { "Invalid baseline $name" } }
+        assertEquals(baseline.width, bitmap.width)
+        assertEquals(baseline.height, bitmap.height)
+        val split = width - if (width <= 395) 55 else 62
+        val crops = listOf(
+            Rect(0, 0, width, 107), // Header and connected strip
+            Rect(0, 107, width, 222), // Caster scope and position
+            Rect(0, 256, split, 405), // Station content and distance
+            Rect(split, 256, width, 405), // Independent Save rail
+        )
+        for (crop in crops) {
+            val expected = IntArray(crop.width() * crop.height())
+            val actual = IntArray(expected.size)
+            for ((image, target) in listOf(baseline to expected, bitmap to actual))
+                image.getPixels(target, 0, crop.width(), crop.left, crop.top, crop.width(), crop.height())
+            val changed = expected.indices.count { substantiallyDifferent(expected[it], actual[it]) }
+            assertTrue("$name crop $crop: $changed/${expected.size} pixels changed",
+                changed * 100 <= expected.size)
+        }
+    }
+
+    private fun substantiallyDifferent(a: Int, b: Int): Boolean =
+        kotlin.math.abs(Color.red(a) - Color.red(b)) > 12 ||
+            kotlin.math.abs(Color.green(a) - Color.green(b)) > 12 ||
+            kotlin.math.abs(Color.blue(a) - Color.blue(b)) > 12 ||
+            kotlin.math.abs(Color.alpha(a) - Color.alpha(b)) > 12
 
     private fun verifyAndWriteMetrics(width: Int, height: Int, mode: String) {
         val content = compose.onNodeWithTag("ntrip-switching").fetchSemanticsNode().boundsInRoot
@@ -235,8 +271,15 @@ class NtripSwitchingRenderTest {
             station("CPAR00CZE0", 92.6, "euref", "Pardubice", saved = true),
             station("WROC00CZE0", 206.8, "euref", "Wroc\u0142aw", country = "PL"),
         )
+        fun network(name: String, caster: String, service: StationService): StationView {
+            val sample = station(name, 0.0, caster, "")
+            return sample.copy(km = null, candidate = sample.candidate.copy(advertised =
+                checkNotNull(sample.candidate.advertised).copy(service = service, gga = StationGga.REQUIRED)))
+        }
         return SwitchingState(true, rows[5].key, true,
             position = PositionSample(StationCoordinates(49.0, 15.0), 1_000L, false, false),
-            cacheLabel = "Cache · up to 6 h", ranked = rows)
+            cacheLabel = "Cache · up to 6 h", ranked = rows,
+            unsupported = listOf(network("VRS_RTCM3", "euref", StationService.VIRTUAL),
+                network("NEAR_AUTO", "regional", StationService.NEAR)))
     }
 }

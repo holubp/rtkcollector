@@ -5,6 +5,7 @@ import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLException
 import org.rtkcollector.app.profile.CachedStations
 import org.rtkcollector.app.profile.CasterDialSnapshot
+import org.rtkcollector.app.profile.CasterDialUnavailable
 import org.rtkcollector.app.profile.CasterRevision
 import org.rtkcollector.app.profile.StationCache
 import org.rtkcollector.core.correction.JavaNtripSocketConnector
@@ -69,6 +70,8 @@ internal class StationRefresh(
                     } finally {
                         active.compareAndSet(client, null)
                     }
+                } catch (failure: CasterDialUnavailable) {
+                    emit(RefreshProgress.Result(key, null, ordinal, todo.size, failure.userMessage))
                 } catch (failure: Exception) {
                     val tls = generateSequence<Throwable>(failure) { it.cause }.take(8).any { it is SSLException }
                     emit(RefreshProgress.Result(key, null, ordinal, todo.size,

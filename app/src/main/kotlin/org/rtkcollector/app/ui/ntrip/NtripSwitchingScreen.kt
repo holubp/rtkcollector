@@ -122,15 +122,20 @@ internal fun NtripSwitchingScreen(state: SwitchingState, onAction: (SwitchingAct
                     Text(state.cacheLabel, color = colors.secondary, fontSize = 12.sp, lineHeight = 15.sp)
                 }
                 Spacer(Modifier.height(6.dp))
-                Row(Modifier.fillMaxWidth().heightIn(min = 28.dp)
-                    .toggleable(state.fallback, role = Role.Checkbox) { onAction(SwitchingAction.Fallback(it)) },
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(Modifier.size(18.dp).background(if (state.fallback) colors.action else colors.paper, RoundedCornerShape(3.dp))
-                        .border(1.dp, colors.secondary, RoundedCornerShape(3.dp)), contentAlignment = Alignment.Center) {
-                        if (state.fallback) StationGlyph("check", colors.onAction, Modifier.size(14.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).heightIn(min = 28.dp)
+                        .toggleable(state.fallback, role = Role.Checkbox) { onAction(SwitchingAction.Fallback(it)) },
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.size(18.dp).background(if (state.fallback) colors.action else colors.paper, RoundedCornerShape(3.dp))
+                            .border(1.dp, colors.secondary, RoundedCornerShape(3.dp)), contentAlignment = Alignment.Center) {
+                            if (state.fallback) StationGlyph("check", colors.onAction, Modifier.size(14.dp))
+                        }
+                        Text("Allow using device position as fallback", color = colors.secondary,
+                            fontSize = 13.sp, lineHeight = 16.sp)
                     }
-                    Text("Allow using device position as fallback", color = colors.secondary,
-                        fontSize = 13.sp, lineHeight = 16.sp)
+                    if (state.scope == SwitchingScope.ALL && state.casterOptions.isNotEmpty() && !state.scopeLocked) {
+                        TextButton(onClick = { onAction(SwitchingAction.OpenCasterOptions(true)) }) { Text("Casters") }
+                    }
                 }
             }
             state.progress?.let { progress ->
@@ -145,8 +150,15 @@ internal fun NtripSwitchingScreen(state: SwitchingState, onAction: (SwitchingAct
                 }
             }
             val notices = listOfNotNull(state.message) + state.problems
-            if (notices.isNotEmpty()) Text(notices.first(), Modifier.fillMaxWidth().background(colors.amber)
-                .padding(horizontal = 12.dp, vertical = 7.dp), color = colors.bad, fontSize = 13.sp, lineHeight = 18.sp)
+            if (notices.isNotEmpty()) {
+                Column(Modifier.fillMaxWidth().heightIn(max = 112.dp).background(colors.amber)
+                    .verticalScroll(rememberScrollState())) {
+                    notices.forEach { notice ->
+                        Text(notice, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
+                            color = colors.bad, fontSize = 13.sp, lineHeight = 18.sp)
+                    }
+                }
+            }
             if (state.position == null) {
                 Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     StationGlyph("target", colors.secondary, Modifier.size(32.dp))
@@ -190,9 +202,34 @@ internal fun NtripSwitchingScreen(state: SwitchingState, onAction: (SwitchingAct
                             }
                         }
                     }
-                    items(state.problems.drop(1)) { Text(it, Modifier.padding(12.dp), color = colors.bad, fontSize = 12.sp) }
                 }
             }
+        }
+        if (state.casterOptionsOpen) {
+            AlertDialog(
+                onDismissRequest = { onAction(SwitchingAction.OpenCasterOptions(false)) },
+                title = { Text("All casters") },
+                text = {
+                    LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                        items(state.casterOptions, key = { it.id }) { caster ->
+                            val enabled = !caster.current && !state.casterOptionsSaving
+                            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                .toggleable(caster.included, enabled = enabled, role = Role.Checkbox) {
+                                    onAction(SwitchingAction.IncludeCaster(caster.id, it))
+                                }, verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = caster.included, onCheckedChange = null, enabled = enabled)
+                                Column(Modifier.weight(1f).padding(start = 9.dp)) {
+                                    Text(caster.label)
+                                    if (caster.current) Text("Current caster", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { onAction(SwitchingAction.OpenCasterOptions(false)) }) { Text("Close") }
+                },
+            )
         }
         state.details?.let { SwitchingDetails(state, it, colors, onAction) }
     }

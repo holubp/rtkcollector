@@ -9,6 +9,23 @@ import org.rtkcollector.app.recording.CorrectionHandoverPhase
 
 internal enum class SwitchingScope { CURRENT, ALL }
 
+internal data class DiscoveryCasterOption(
+    val id: String,
+    val label: String,
+    val included: Boolean,
+    val current: Boolean,
+)
+
+internal fun List<NtripCasterProfile>.forStationDiscovery(
+    scope: SwitchingScope,
+    currentId: String?,
+    restrictedId: String?,
+): List<NtripCasterProfile> = when {
+    restrictedId != null -> filter { it.id == restrictedId }
+    scope == SwitchingScope.CURRENT -> filter { it.id == currentId }
+    else -> filter { it.includeInAllCasters || it.id == currentId }
+}
+
 internal data class StationView(
     val candidate: StationCandidate,
     val revision: CasterRevision,
@@ -39,6 +56,9 @@ internal data class SwitchingState(
     val details: StationView? = null,
     val detailSavedId: String? = null,
     val message: String? = null,
+    val casterOptions: List<DiscoveryCasterOption> = emptyList(),
+    val casterOptionsOpen: Boolean = false,
+    val casterOptionsSaving: Boolean = false,
 ) {
     val currentRow get() = ranked.firstOrNull { it.key == current }
 
@@ -59,6 +79,8 @@ internal sealed interface SwitchingAction {
     data object OpenSaved : SwitchingAction
     data object Refresh : SwitchingAction
     data object CancelRefresh : SwitchingAction
+    data class OpenCasterOptions(val open: Boolean) : SwitchingAction
+    data class IncludeCaster(val id: String, val included: Boolean) : SwitchingAction
     data object ToggleNetwork : SwitchingAction
     data object Dismiss : SwitchingAction
     data class Scope(val value: SwitchingScope) : SwitchingAction

@@ -258,7 +258,7 @@ class SettingsSetModelsTest {
             overrides = SettingsSetOverrides(recordingOutput = RecordingOutputOverride(exportGpx = true)),
         )
 
-        assertEquals("UM980 rover + NTRIP +", set.displayNameWithOverrides())
+        assertEquals("UM980 rover + NTRIP (+)", set.displayNameWithOverrides())
     }
 
     @Test

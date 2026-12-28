@@ -58,7 +58,7 @@ class ProfileListModelsTest {
             selectedId = "um980-rover-ntrip",
         )
 
-        assertEquals("UM980 rover + NTRIP +", state.rows.single().displayName)
+        assertEquals("UM980 rover + NTRIP (+)", state.rows.single().displayName)
         assertTrue(state.rows.single().summary.contains("rover-ntrip"))
         assertTrue(state.rows.single().summary.contains("TUBO00CZE0"))
         assertTrue(state.rows.single().isSelected)

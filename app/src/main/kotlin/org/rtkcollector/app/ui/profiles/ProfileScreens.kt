@@ -11,6 +11,7 @@ import android.view.KeyEvent as AndroidKeyEvent
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
@@ -34,6 +36,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
@@ -52,10 +55,14 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -359,17 +366,17 @@ private fun CompactProfileActions(
             }
         }
         if (showCopy) {
-            TextButton(onClick = onCopy) {
+            OutlinedButton(onClick = onCopy) {
                 Text("Copy")
             }
         }
         if (showRename) {
-            TextButton(onClick = onRename) {
+            OutlinedButton(onClick = onRename) {
                 Text("Rename")
             }
         }
         if (showDelete) {
-            TextButton(onClick = onDelete) {
+            OutlinedButton(onClick = onDelete) {
                 Text(deleteLabel)
             }
         }
@@ -494,8 +501,10 @@ internal fun ProfileSelectorDialog(
     emptyText: String = "No selectable profiles.",
     reorder: ProfileReorderBinding? = null,
     onNearbyStations: (() -> Unit)? = null,
+    onResetSettings: ((String) -> Unit)? = null,
 ) {
     var orderDraft by remember { mutableStateOf<org.rtkcollector.app.profile.OrderDraft?>(null) }
+    var resetTarget by remember { mutableStateOf<ProfileListRow?>(null) }
     val draft = orderDraft
     if (reorder != null && draft != null) {
         ReorderControls(draft, rows,
@@ -537,17 +546,31 @@ internal fun ProfileSelectorDialog(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(rows.inPresentationOrder(reorder?.order.orEmpty()), key = { it.id }) { row ->
-                            ProfileSelectorRow(row = row, onSelect = onSelect)
+                            ProfileSelectorRow(row = row, onSelect = onSelect,
+                                showBuiltIn = onResetSettings != null,
+                                onReset = if (onResetSettings != null && row.isProtected && row.hasLocalOverrides)
+                                    ({ resetTarget = row }) else null)
                         }
                     }
                 }
             }
         },
     )
+    resetTarget?.let { row ->
+        ProfileDeleteDialog(row, onConfirm = {
+            resetTarget = null
+            onResetSettings?.invoke(row.id)
+        }, onDismiss = { resetTarget = null })
+    }
 }
 
 @Composable
-private fun ProfileSelectorRow(row: ProfileListRow, onSelect: (String) -> Unit) {
+private fun ProfileSelectorRow(
+    row: ProfileListRow,
+    onSelect: (String) -> Unit,
+    showBuiltIn: Boolean,
+    onReset: (() -> Unit)?,
+) {
     val background = if (row.isSelected) ActiveProfileBackground else MaterialTheme.colorScheme.surface
     val foreground = if (row.isSelected) ActiveProfileText else MaterialTheme.colorScheme.onSurface
     Surface(
@@ -560,7 +583,8 @@ private fun ProfileSelectorRow(row: ProfileListRow, onSelect: (String) -> Unit) 
     ) {
         Row(
             modifier = Modifier.padding(10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         ) {
             Text(
                 text = if (row.hasWarning) "! ${row.displayName}" else row.displayName,
@@ -571,6 +595,22 @@ private fun ProfileSelectorRow(row: ProfileListRow, onSelect: (String) -> Unit) 
                 color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium) }
             if (row.isSelected) {
                 ActiveLabel()
+            }
+            if (showBuiltIn && row.isProtected) {
+                BuiltInLabel()
+            }
+            if (onReset != null) {
+                IconButton(onClick = onReset, modifier = Modifier.semantics {
+                    contentDescription = "Reset local overrides for ${row.name}"
+                }) {
+                    val tint = MaterialTheme.colorScheme.primary
+                    Canvas(Modifier.size(16.dp)) {
+                        val line = 1.5.dp.toPx()
+                        drawArc(tint, -130f, -290f, false, style = Stroke(line))
+                        drawLine(tint, Offset(0f, size.height * .11f), Offset(0f, size.height * .38f), line)
+                        drawLine(tint, Offset(0f, size.height * .38f), Offset(size.width * .26f, size.height * .38f), line)
+                    }
+                }
             }
         }
     }

@@ -267,6 +267,9 @@ class DashboardStateTest {
         )
 
         assertNull(status.setupWarningReason(DashboardSetupItem.MOUNTPOINT))
+        assertFalse(setupValueNeedsMissingAccent(DashboardSetupItem.MOUNTPOINT.label, "n/a"))
+        assertFalse(setupValueNeedsMissingAccent(DashboardSetupItem.UPLOAD.label, "n/a"))
+        assertTrue(setupValueNeedsMissingAccent(DashboardSetupItem.STORAGE.label, "n/a"))
         assertFalse(status.requiresSetupAttention())
     }
 

@@ -14,6 +14,8 @@ data class CasterRevision(val casterId: String, val revision: Long, val credenti
     init { require(casterId.isNotBlank() && revision >= 0L) }
 }
 
+internal class CasterDialUnavailable(val userMessage: String) : IllegalStateException(userMessage)
+
 /** Authentication uses only this committed owner snapshot, never a later lookup by ID. */
 internal class CasterDialSnapshot(
     val key: CasterRevision,
@@ -82,4 +84,4 @@ internal fun casterRevisionsAfterChange(
 }
 
 private fun NtripCasterProfile.dialIdentity(): NtripCasterProfile =
-    copy(name = "", sourcetableMountpoints = emptyList(), isProtected = false)
+    copy(name = "", sourcetableMountpoints = emptyList(), isProtected = false, includeInAllCasters = true)

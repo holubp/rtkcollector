@@ -450,7 +450,9 @@ private fun MockGpsStatusChip(
             .clickable(enabled = !fixed, onClick = onClick),
     ) {
         Box(Modifier.fillMaxSize().padding(4.dp)) {
-            Canvas(Modifier.align(Alignment.TopStart).padding(2.dp).size(20.dp)) {
+            val badgeBackground = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+            val badgeForeground = MaterialTheme.colorScheme.onSurface
+            Canvas(Modifier.align(Alignment.Center).size(20.dp)) {
                 val center = Offset(size.width / 2, size.height / 2)
                 val stroke = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx())
                 drawCircle(foreground, radius = size.width * .32f, style = stroke)
@@ -461,18 +463,21 @@ private fun MockGpsStatusChip(
                 }
             }
             Text(if (state.enabled) "${state.rateHz} Hz" else "OFF",
-                modifier = Modifier.align(Alignment.BottomEnd), color = foreground,
+                modifier = Modifier.align(Alignment.BottomEnd)
+                    .background(badgeBackground, MaterialTheme.shapes.extraSmall).padding(horizontal = 2.dp),
+                color = badgeForeground,
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 12.sp),
                 fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
             if (state.changePending && !fixed) {
                 Canvas(Modifier.align(Alignment.TopEnd).padding(3.dp).size(5.dp)) { drawCircle(foreground) }
             }
-            if (fixed) Canvas(Modifier.align(Alignment.TopEnd).size(12.dp)) {
+            if (fixed) Canvas(Modifier.align(Alignment.TopEnd).size(12.dp)
+                .background(badgeBackground, MaterialTheme.shapes.extraSmall)) {
                 val stroke = androidx.compose.ui.graphics.drawscope.Stroke(1.3.dp.toPx())
-                drawRoundRect(foreground, topLeft = Offset(size.width * .15f, size.height * .45f),
+                drawRoundRect(badgeForeground, topLeft = Offset(size.width * .15f, size.height * .45f),
                     size = androidx.compose.ui.geometry.Size(size.width * .7f, size.height * .48f),
                     cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()), style = stroke)
-                drawArc(foreground, 180f, 180f, false, topLeft = Offset(size.width * .29f, size.height * .15f),
+                drawArc(badgeForeground, 180f, 180f, false, topLeft = Offset(size.width * .29f, size.height * .15f),
                     size = androidx.compose.ui.geometry.Size(size.width * .42f, size.height * .6f), style = stroke)
             }
         }
@@ -994,7 +999,7 @@ private fun SetupTile(
     onClick: () -> Unit,
 ) {
     val warning = warningReason != null
-    val missing = value.isMissingDashboardValue()
+    val missing = setupValueNeedsMissingAccent(label, value)
     val background = when {
         !enabled -> MaterialTheme.colorScheme.surfaceContainerLowest
         warning -> MaterialTheme.colorScheme.errorContainer
@@ -1061,6 +1066,11 @@ private fun SetupTile(
 private fun setupValueOverflow(label: String) =
     if (label == DashboardSetupItem.INIT_PROFILES.label) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis
 
+// Correction and upload warnings are driven by workflow applicability, not the displayed value.
+internal fun setupValueNeedsMissingAccent(label: String, value: String): Boolean =
+    label != DashboardSetupItem.MOUNTPOINT.label && label != DashboardSetupItem.UPLOAD.label &&
+        value.isMissingDashboardValue()
+
 @Composable
 private fun SetupRailItem(
     label: String,
@@ -1073,7 +1083,7 @@ private fun SetupRailItem(
     onClick: () -> Unit,
 ) {
     val warning = warningReason != null
-    val missing = value.isMissingDashboardValue()
+    val missing = setupValueNeedsMissingAccent(label, value)
     val background = when {
         !enabled -> MaterialTheme.colorScheme.surfaceContainerLowest
         warning -> MaterialTheme.colorScheme.errorContainer

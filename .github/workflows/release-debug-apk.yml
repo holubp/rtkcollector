@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: development for a dev branch, v1.0-RC17..19 for a tag, or v1.0 for main
+        description: development for a dev branch, v1.0-RC17..20 for a tag, or v1.0 for main
         required: true
         type: string
       expected_sha:
@@ -50,7 +50,7 @@ jobs:
             v1.0)
               echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
               echo "variant=release" >> "$GITHUB_OUTPUT" ;;
-            v1.0-RC17|v1.0-RC18|v1.0-RC19)
+            v1.0-RC17|v1.0-RC18|v1.0-RC19|v1.0-RC20)
               echo "ref=refs/tags/$RELEASE_TAG" >> "$GITHUB_OUTPUT"
               echo "variant=release" >> "$GITHUB_OUTPUT" ;;
             *) echo "Unsupported release tag" >&2; exit 1 ;;
@@ -137,6 +137,7 @@ jobs:
             v1.0-RC17) EXPECTED_VERSION_CODE=18 ;;
             v1.0-RC18) EXPECTED_VERSION_CODE=19 ;;
             v1.0-RC19) EXPECTED_VERSION_CODE=20 ;;
+            v1.0-RC20) EXPECTED_VERSION_CODE=20 ;;
             v1.0) EXPECTED_VERSION_CODE=20 ;;
             *) exit 1 ;;
           esac

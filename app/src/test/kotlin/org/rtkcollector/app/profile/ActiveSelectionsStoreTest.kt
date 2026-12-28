@@ -134,6 +134,42 @@ class ActiveSelectionsStoreTest {
     }
 
     @Test
+    fun discoveryInclusionRoundTripsWithoutRetiringCasterOrSetupRevision() {
+        val store = ProfileStores(context)
+        val caster = NtripCasterProfile("mirror", "Mirror", host = "mirror.invalid")
+        store.saveNtripCasterProfiles(listOf(caster))
+        val revision = checkNotNull(store.casterRevision(caster.id))
+        val setId = store.settingsSets().first().id
+        val selectionRevision = store.selectionRevision(setId)
+        assertTrue(store.setCasterDiscoveryInclusion(revision, false))
+        assertEquals(false, store.ntripCasterProfiles().single { it.id == caster.id }.includeInAllCasters)
+        assertEquals(revision, store.casterRevision(caster.id))
+        assertEquals(selectionRevision, store.selectionRevision(setId))
+        assertEquals(false, NtripCasterProfile.fromJson(caster.copy(includeInAllCasters = false).toJson()).includeInAllCasters)
+        assertTrue(store.setCasterDiscoveryInclusion(revision, true))
+        assertEquals(true, store.ntripCasterProfiles().single { it.id == caster.id }.includeInAllCasters)
+    }
+
+    @Test
+    fun legacyPlaintextRequiresExplicitConfirmationAndThenAcceptsUsernameOnly() {
+        val store = ProfileStores(context)
+        val caster = NtripCasterProfile("legacy-plain", "Legacy", host = "caster.invalid",
+            username = "rover", transportMode = org.rtkcollector.core.correction.NtripTransportMode.PLAINTEXT,
+            requiresTlsVerificationChoice = true)
+        store.saveNtripCasterProfiles(listOf(caster))
+        val blocked = checkNotNull(store.casterRevision(caster.id))
+        val failure = kotlin.test.assertFailsWith<CasterDialUnavailable> { store.requireCasterDial(blocked) }
+        assertTrue(failure.userMessage.contains("choose TLS or Plaintext"))
+        store.saveNtripCasterProfiles(listOf(caster.copy(requiresTlsVerificationChoice = false)))
+        assertEquals(null, store.resolveForDial(blocked))
+        val dial = store.requireCasterDial(checkNotNull(store.casterRevision(caster.id)))
+        assertEquals(caster.transportMode, dial.endpoint.transport)
+        assertEquals("rover", dial.request().credentials?.username)
+        assertEquals("", dial.request().credentials?.password)
+        assertEquals("", dial.correctionRequest("BASE", "NTRIP Test").credentials?.password)
+    }
+
+    @Test
     fun committedCasterRevisionRetiresQueuedDiscoveryAcrossOwnerChanges() {
         val prefs = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
         val secretPrefs = context.getSharedPreferences("ntrip-secrets", Context.MODE_PRIVATE)

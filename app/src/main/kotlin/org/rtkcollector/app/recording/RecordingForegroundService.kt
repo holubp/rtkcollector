@@ -1051,7 +1051,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 putExtra(EXTRA_BASE_COORDINATE_METHOD, basePosition.method)
                 putExtra(EXTRA_COORDINATE_SOURCE, basePosition.sourceDescription)
             }
-            putExtra(EXTRA_SETTINGS_SET_NAME, snapshot.settingsSetId)
+            putExtra(EXTRA_SETTINGS_SET_NAME, snapshot.settingsSetLabel)
             putExtra(EXTRA_SETTINGS_COMMAND_PROFILE_NAME, snapshot.commandProfileName)
             putExtra(EXTRA_SETTINGS_USB_BAUD_PROFILE_NAME, config.usbBaudProfileId)
             putExtra(EXTRA_SETTINGS_NTRIP_CASTER_PROFILE_NAME,

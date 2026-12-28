@@ -257,6 +257,24 @@ class ProfileStores(context: Context) {
         activeSelections(settingsSet).reapply(settingsSet, currentWorkflowId).also { saveActiveSelections(it) }
     }
 
+    internal fun resetProtectedSettingsSet(id: String): RecordingSettingsSet = withRecoveredConfiguration {
+        validatePriorProfileGraph()
+        val sets = settingsSets()
+        val set = requireNotNull(sets.singleOrNull { it.id == id && it.isProtected }) {
+            "The built-in settings set no longer exists."
+        }
+        val reset = set.copy(overrides = SettingsSetOverrides())
+        val revisions = readSelectionRevisions()
+        val choices = ActiveSetupSelections(id)
+        journal.publish(mapOf(
+            "settingsSets" to profileJson(sets.map { if (it.id == id) reset else it }, RecordingSettingsSet::toJson),
+            "activeSetupSelections" to activeSelectionsJson(readActiveSelections() + (id to choices)),
+            "activeSetupSelectionRevisions" to selectionRevisionsJson(revisions + (id to Math.addExact(revisions[id] ?: 0L, 1L))),
+        )) {}
+        transientSelections.invalidate(preferences, setOf(id))
+        reset
+    }
+
     fun afterStopOrFailedStart(settingsSet: RecordingSettingsSet): ActiveSetupSelections = withRecoveredConfiguration {
         activeSelections(settingsSet).afterStopOrFailedStart().also { saveActiveSelections(it) }
     }
@@ -457,19 +475,38 @@ class ProfileStores(context: Context) {
             }
         }
 
-    internal fun resolveForDial(expected: CasterRevision, editorPassword: String? = null): CasterDialSnapshot? =
+    internal fun requireCasterDial(expected: CasterRevision, editorPassword: String? = null): CasterDialSnapshot =
         withCasterRevision(expected) { caster ->
-            // Catch only validation/decryption for this owner, inside the lock. Other setup state is untouched.
+            // Return ordinary dial rejections across the recovered-configuration boundary.
+            // A disabled or unreadable caster must not invalidate unrelated transient setup choices.
             runCatching {
-                validateCorrectionProtocolPolicy(caster.protocolPolicy)
-                val endpoint = caster.toCore(allowInsecure = false)
-                val credentials = caster.username.takeIf(String::isNotBlank)?.let { name ->
-                    val password = editorPassword ?: caster.secretId.takeIf(String::isNotBlank)
-                        ?.let(ownerSecrets::getPassword).orEmpty()
-                    org.rtkcollector.core.correction.NtripCredentials(name, password)
+                if (caster.requiresTlsVerificationChoice) {
+                    throw CasterDialUnavailable("In the caster profile, choose TLS or Plaintext and save before connecting.")
+                }
+                val endpoint = try {
+                    validateCorrectionProtocolPolicy(caster.protocolPolicy)
+                    caster.toCore(allowInsecure = false)
+                } catch (_: IllegalArgumentException) {
+                    throw CasterDialUnavailable("Check the caster's address, protocol and transport settings.")
+                }
+                val credentials = try {
+                    caster.username.takeIf(String::isNotBlank)?.let { name ->
+                        val password = editorPassword ?: caster.secretId.takeIf(String::isNotBlank)
+                            ?.let(ownerSecrets::getPassword).orEmpty()
+                        org.rtkcollector.core.correction.NtripCredentials(name, password)
+                    }
+                } catch (_: RuntimeException) {
+                    throw CasterDialUnavailable("Saved credentials could not be read. Check the caster profile.")
                 }
                 CasterDialSnapshot(expected, caster.name, endpoint, caster.protocolPolicy, credentials)
-            }.getOrNull()
+            }
+        }?.getOrThrow() ?: throw CasterDialUnavailable("The caster changed. Refresh and try again.")
+
+    internal fun resolveForDial(expected: CasterRevision, editorPassword: String? = null): CasterDialSnapshot? =
+        try {
+            requireCasterDial(expected, editorPassword)
+        } catch (_: CasterDialUnavailable) {
+            null
         }
 
     internal fun bindCorrectionDial(
@@ -487,6 +524,18 @@ class ProfileStores(context: Context) {
     internal fun stationCache(): StationCache = StationCache(
         applicationContext.noBackupFilesDir.resolve("ntrip-discovery").toPath(),
     ) { key, action -> ifCurrentCaster(key, action) == true }
+
+    internal fun setCasterDiscoveryInclusion(expected: CasterRevision, included: Boolean): Boolean =
+        withCasterRevision(expected) { caster ->
+            if (caster.includeInAllCasters != included) {
+                val profiles = readCommittedCasters().map {
+                    if (it.id == caster.id) it.copy(includeInAllCasters = included) else it
+                }
+                // Discovery preferences do not invalidate dial, service or active-setup revisions.
+                journal.publish(mapOf("ntripCasterProfiles" to profileJson(profiles, NtripCasterProfile::toJson))) {}
+            }
+            true
+        } == true
 
     internal fun saveLegacySourcetableNames(expected: CasterRevision, names: List<String>): Boolean =
         withCasterRevision(expected) { caster ->

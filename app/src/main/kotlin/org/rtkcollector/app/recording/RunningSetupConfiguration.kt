@@ -18,6 +18,7 @@ data class RunningSetupSnapshot(
     val lockedOptions: Set<ActiveSetupOptionKey>,
     val casterRestrictionId: String?,
     val commandProfileName: String = config.commandProfileId,
+    val settingsSetLabel: String = settingsSetId,
 ) {
     init {
         require(sessionId.isNotBlank() && settingsSetId.isNotBlank()) { "Session and settings set identities are required." }

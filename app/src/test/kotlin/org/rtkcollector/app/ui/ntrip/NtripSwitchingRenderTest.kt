@@ -68,6 +68,17 @@ class NtripSwitchingRenderTest {
     }
 
     @Test
+    fun allCasterFailuresRemainVisibleWithoutPosition() {
+        val fixture = ComposeRenderFixture(compose) { compose.activity.findViewById(android.R.id.content) }
+        fixture.capture("ntrip-no-position-failures", 360, 800, dark = false, fontScale = 1f) {
+            NtripSwitchingScreen(reference().copy(position = null, scope = SwitchingScope.ALL,
+                problems = listOf("Caster A: Choose a transport.", "Caster B: Caster unreachable."))) { }
+        }
+        compose.onNodeWithText("Caster A: Choose a transport.").assertIsDisplayed()
+        compose.onNodeWithText("Caster B: Caster unreachable.").assertIsDisplayed()
+    }
+
+    @Test
     fun standardDarkViewRetainsPaletteAndFrozenRows() {
         val fixture = ComposeRenderFixture(compose) { compose.activity.findViewById(android.R.id.content) }
         val bitmap = fixture.capture("ntrip-nearby-render", 412, 820, dark = true, fontScale = 1f) {

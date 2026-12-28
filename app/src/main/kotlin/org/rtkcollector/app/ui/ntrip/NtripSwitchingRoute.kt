@@ -88,6 +88,8 @@ internal fun NtripSwitchingRoute(
     var detailSavedId by remember { mutableStateOf<String?>(null) }
     var networkExpanded by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var casterOptionsOpen by remember { mutableStateOf(false) }
+    var casterOptionsSaving by remember { mutableStateOf(false) }
     val work = rememberCoroutineScope()
 
     LaunchedEffect(store, profileRevision) {
@@ -99,10 +101,9 @@ internal fun NtripSwitchingRoute(
             }.getOrDefault(DiscoveryInputs())
         }
     }
-    val singleCaster = restrictedCasterId ?: currentCasterId
+    val singleCaster = restrictedCasterId ?: currentCasterId ?: current?.casterId
     val filteredCasters = remember(input, singleCaster, restrictedCasterId, scope) {
-        if (restrictedCasterId != null || scope == SwitchingScope.CURRENT)
-            input.casters.filter { it.id == singleCaster } else input.casters
+        input.casters.forStationDiscovery(scope, singleCaster, restrictedCasterId)
     }
     val keys = filteredCasters.mapNotNull { input.revision[it.id] }
     val latestRover by rememberUpdatedState(rover)
@@ -131,7 +132,7 @@ internal fun NtripSwitchingRoute(
         val handler = android.os.Handler(android.os.Looper.getMainLooper())
         val force = trigger != usedRefreshTrigger
         val lease = if (visible && !cancelledRefresh && keys.isNotEmpty()) StationRefresh(store.stationCache(),
-            { store.resolveForDial(it) }, { store.ifCurrentCaster(it) { true } == true }).start(keys, force) { event ->
+            { store.requireCasterDial(it) }, { store.ifCurrentCaster(it) { true } == true }).start(keys, force) { event ->
             handler.post {
                 if (!alive) return@post
                 when (event) {
@@ -185,10 +186,16 @@ internal fun NtripSwitchingRoute(
             ageMinutes < 60 -> "Cache · up to ${ageMinutes}m"
             else -> "Cache · up to ${ageMinutes / 60}h"
         },
-        progress = refresh, problems = problems.values.toList(),
+        progress = refresh, problems = filteredCasters.mapNotNull { problems[it.id] },
         ranked = ranked.mapNotNull { result -> latestCandidates[result.candidate.key]?.let { view(it, result.km) } },
         unsupported = candidates.filterNot(StationCandidate::canChoose).mapNotNull { view(it, null) },
         networkExpanded = networkExpanded, details = details, detailSavedId = detailSavedId,
+        casterOptions = input.casters.map { caster ->
+            DiscoveryCasterOption(caster.id, caster.name, caster.includeInAllCasters || caster.id == singleCaster,
+                caster.id == singleCaster)
+        },
+        casterOptionsOpen = casterOptionsOpen && scope == SwitchingScope.ALL && restrictedCasterId == null,
+        casterOptionsSaving = casterOptionsSaving,
         message = liveMessage ?: notice ?: if (scope == SwitchingScope.CURRENT && singleCaster == null)
             "No current caster. Choose All casters or a saved mountpoint." else null)
 
@@ -213,6 +220,29 @@ internal fun NtripSwitchingRoute(
             SwitchingAction.OpenSaved -> onOpenSaved()
             SwitchingAction.Refresh -> { cancelledRefresh = false; trigger++ }
             SwitchingAction.CancelRefresh -> { cancelledRefresh = true; refreshLease?.close(); refresh = null }
+            is SwitchingAction.OpenCasterOptions -> casterOptionsOpen = action.open && scope == SwitchingScope.ALL && !ui.scopeLocked
+            is SwitchingAction.IncludeCaster -> {
+                val revision = input.revision[action.id]
+                if (ui.casterOptionsOpen && !casterOptionsSaving && action.id != singleCaster && revision != null) {
+                    casterOptionsSaving = true
+                    work.launch {
+                        try {
+                            val changed = withContext(Dispatchers.IO) {
+                                runCatching { store.setCasterDiscoveryInclusion(revision, action.included) }.getOrDefault(false)
+                            }
+                            if (changed) {
+                                input = input.copy(casters = input.casters.map {
+                                    if (it.id == action.id) it.copy(includeInAllCasters = action.included) else it
+                                })
+                            } else {
+                                notice = "Could not update caster inclusion. Reopen NTRIP switching and try again."
+                            }
+                        } finally {
+                            casterOptionsSaving = false
+                        }
+                    }
+                }
+            }
             SwitchingAction.ToggleNetwork -> networkExpanded = !networkExpanded
             SwitchingAction.Dismiss -> details = null
             is SwitchingAction.Scope -> { if (!ui.scopeLocked) { scope = action.value; details = null; cancelledRefresh = false } }

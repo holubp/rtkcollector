@@ -89,7 +89,10 @@ class SideloadSigningTest(unittest.TestCase):
             ("v1.0-RC19", "refs/tags/v1.0-RC19", None),
             ("v1.0-RC19", "refs/heads/main", "release"),
             ("v1.0-RC19", "refs/tags/v1.0-RC18", None),
-            ("v1.0-RC20", "refs/heads/main", None),
+            ("v1.0-RC20", "refs/heads/main", "release"),
+            ("v1.0-RC20", "refs/tags/v1.0-RC20", None),
+            ("v1.0-RC20", "refs/heads/dev/demo", None),
+            ("v1.0-RC21", "refs/heads/main", None),
             ("v1.0-RC16", "refs/heads/dev/demo", None),
             ("v1.0", "refs/heads/main", "release"),
             ("v1.0", "refs/heads/other", None),
@@ -139,7 +142,7 @@ class SideloadSigningTest(unittest.TestCase):
         self.assertIn("manifest debuggable", workflow)
         self.assertIn("manifest version-code", workflow)
         version_check = workflow.split("ANALYZER=", 1)[1].split('test "$("$ANALYZER" manifest version-code', 1)[0]
-        for release, code in (("v1.0-RC17", 18), ("v1.0-RC18", 19), ("v1.0-RC19", 20), ("v1.0", 20)):
+        for release, code in (("v1.0-RC17", 18), ("v1.0-RC18", 19), ("v1.0-RC19", 20), ("v1.0-RC20", 20), ("v1.0", 20)):
             self.assertIn(f"{release}) EXPECTED_VERSION_CODE={code} ;;", version_check)
         self.assertIn("librtkcollector_rtklib.so", workflow)
         self.assertIn('archive --format=tar.gz --prefix=upstream/ "$REV" src license.txt', workflow)

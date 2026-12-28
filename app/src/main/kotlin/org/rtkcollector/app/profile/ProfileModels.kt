@@ -236,6 +236,7 @@ data class NtripCasterProfile(
     val requiresTlsVerificationChoice: Boolean = false,
     val sourcetableMountpoints: List<String> = emptyList(),
     val isProtected: Boolean = false,
+    val includeInAllCasters: Boolean = true,
 ) {
     fun validate() {
         require(id.isNotBlank()) { "NTRIP caster profile id must not be blank." }
@@ -285,6 +286,7 @@ data class NtripCasterProfile(
         .put("tlsVerification", tlsVerification.storageValue)
         .put("unsafeTlsAcknowledged", unsafeTlsAcknowledged)
         .put("requiresTlsVerificationChoice", requiresTlsVerificationChoice)
+        .put("includeInAllCasters", includeInAllCasters)
         .putStringList("sourcetableMountpoints", sourcetableMountpoints)
 
     companion object {
@@ -305,6 +307,7 @@ data class NtripCasterProfile(
                 needsSecurityPersistenceMigration = security.needsSecurityPersistenceMigration,
                 requiresTlsVerificationChoice = security.requiresTlsVerificationChoice,
                 sourcetableMountpoints = json.optStringList("sourcetableMountpoints"),
+                includeInAllCasters = json.optBoolean("includeInAllCasters", true),
             ).also(NtripCasterProfile::validate)
         }
     }

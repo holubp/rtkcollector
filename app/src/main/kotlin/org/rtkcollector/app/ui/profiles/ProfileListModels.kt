@@ -5,6 +5,7 @@ import org.rtkcollector.app.profile.effectiveCommandProfileRef
 import org.rtkcollector.app.profile.effectiveNtripMountpointProfileRef
 import org.rtkcollector.app.profile.effectiveStorageProfileRef
 import org.rtkcollector.app.profile.storageValue
+import org.rtkcollector.app.profile.withSettingsModificationMarker
 import org.rtkcollector.core.correction.NtripTlsVerification
 import org.rtkcollector.core.correction.NtripTransportMode
 
@@ -26,7 +27,7 @@ data class ProfileListRow(
     val outsideFilter: Boolean = false,
     val distanceLabel: String? = null,
 ) {
-    val displayName: String = if (hasLocalOverrides) "$name +" else name
+    val displayName: String = name.withSettingsModificationMarker(hasLocalOverrides)
     val tone: ProfileRowTone
         get() = when {
             outsideFilter -> ProfileRowTone.WARNING

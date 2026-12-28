@@ -183,6 +183,7 @@ import org.rtkcollector.app.profile.withWorkflowActivationMode
 import org.rtkcollector.app.profile.withAcceptedBaseCoordinate
 import org.rtkcollector.app.profile.workflowActivationMode
 import org.rtkcollector.app.profile.workflowIdAfterSettingsSetActivation
+import org.rtkcollector.app.profile.withSettingsModificationMarker
 import org.rtkcollector.app.profile.workflowIdForActiveSetup
 import org.rtkcollector.core.solution.SolutionSourcePolicy
 import org.rtkcollector.app.receiver.PersistentReceiverWriteRoute
@@ -1495,16 +1496,23 @@ fun RtkCollectorApp(
             return
         }
         val item = settingsSets.firstOrNull { it.id == id } ?: return
-        val updated = if (item.isProtected) {
-            settingsSets.map { set ->
-                if (set.id == id) set.copy(overrides = org.rtkcollector.app.profile.SettingsSetOverrides()) else set
+        if (item.isProtected) {
+            runCatching { profileStore.resetProtectedSettingsSet(id) }.onSuccess { reset ->
+                if (id == selectedSettingsSetId) {
+                    selectedWorkflowId = profileStore.resolvedActiveSetup(reset)
+                        .option(ActiveSetupOptionKey.WORKFLOW).effectiveValueId
+                    manualBaseCoordinate = null
+                }
+                refreshProfileUi(profileStore.settingsSets())
+            }.onFailure {
+                Toast.makeText(context, "Could not reset local settings overrides.", Toast.LENGTH_LONG).show()
             }
-        } else {
-            settingsSets.filterNot { it.id == id }
+            return
         }
+        val updated = settingsSets.filterNot { it.id == id }
         settingsSets = updated
         profileStore.saveSettingsSets(updated)
-        if (!item.isProtected && selectedSettingsSetId == id) {
+        if (selectedSettingsSetId == id) {
             selectedSettingsSetId = updated.firstOrNull()?.id.orEmpty()
             if (selectedSettingsSetId.isNotBlank()) {
                 profileStore.saveSelectedSettingsSetId(selectedSettingsSetId)
@@ -2075,7 +2083,7 @@ fun RtkCollectorApp(
                     Box(modifier = Modifier.weight(1f)) {
                         HomeDashboard(
                             state = homeState,
-                            receiverPresent = matchedReceivers.isNotEmpty(),
+                            receiverPresent = usbDeviceChoices.any { it.serialCandidate },
                             layoutPreference = dashboardLayout,
                             distanceUnitPreference = dashboardDistanceUnits,
                             satelliteMonitorThemePreference = satelliteMonitorCardTheme,
@@ -3824,6 +3832,8 @@ fun RtkCollectorApp(
                 val filteredProfileSelector = selector == DashboardSelector.SETTINGS_SET || selector == DashboardSelector.INIT_PROFILES
                 ProfileSelectorDialog(
                     title = selector.title,
+                    onResetSettings = if (selector == DashboardSelector.SETTINGS_SET && !state.isRecording && !startInProgress)
+                        ::deleteSettingsSet else null,
                     reorder = when (selector) {
                         DashboardSelector.SETTINGS_SET -> profileReorder(DisplayFamily.SETTINGS_SET, OrderViewScope.DEVICE)
                         DashboardSelector.WORKFLOW -> profileReorder(DisplayFamily.WORKFLOW, OrderViewScope.DEVICE)
@@ -4123,6 +4133,13 @@ fun RtkCollectorApp(
                                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                                     throw cancelled
                                 } catch (error: Exception) {
+                                    withContext(Dispatchers.IO) {
+                                        runtimeDiagnostics.record(RuntimeDiagnosticRecord(
+                                            System.currentTimeMillis(), DiagnosticCategory.APP, "ERROR",
+                                            "Settings backup export failed.",
+                                            attributes = mapOf("exception" to error.javaClass.simpleName),
+                                        ))
+                                    }
                                     Toast.makeText(context, "Cannot export settings backup: ${error.message}", Toast.LENGTH_LONG).show()
                                 } finally { exportingSettings = false }
                             }
@@ -4371,9 +4388,7 @@ private fun refreshNtripCasterMountpoints(
     Thread(
         {
             runCatching {
-                val snapshot = requireNotNull(profileStore.resolveForDial(revision, entered)) {
-                    "Caster changed or its saved credentials are unavailable."
-                }
+                val snapshot = profileStore.requireCasterDial(revision, entered)
                 require(snapshot.endpoint == policy) { "Save the changed caster before refreshing its mountpoints." }
                 snapshot.client({ profileStore.ifCurrentCaster(revision) { true } == true }).fetch()
             }.onSuccess { result ->
@@ -5152,6 +5167,9 @@ private fun ProfileStores.profileEditorData(
                         },
                     ).toTypedArray(),
                     EditableProfileField("requiresTlsVerificationChoice", "", profile.requiresTlsVerificationChoice.toString(), hidden = true),
+                    EditableProfileField("includeInAllCasters", "Include in All casters",
+                        profile.includeInAllCasters.toString(), boolean = true,
+                        helperText = "Use this caster for nearby-station discovery. The current caster is always included."),
                     EditableProfileField("username", "Username", profile.username),
                     *credentialEditorFields("Password", hasPassword(profile.secretId)).toTypedArray(),
                     EditableProfileField(
@@ -5653,6 +5671,8 @@ private fun ProfileStores.saveProfileEditorData(
                         unsafeTlsAcknowledged = false,
                         requiresTlsVerificationChoice = profile.requiresTlsVerificationChoice &&
                             values.optional("requiresTlsVerificationChoice") != "false",
+                        includeInAllCasters = values.optional("includeInAllCasters")?.toBooleanStrictOrNull()
+                            ?: profile.includeInAllCasters,
                         protocolPolicy = values.optional("protocolPolicy").orEmpty().ifBlank {
                             "NTRIP_V2_PREFERRED_WITH_COMPATIBILITY"
                         },
@@ -6522,6 +6542,7 @@ private fun buildValidatedDashboardStartIntent(
             sessionId = java.util.UUID.randomUUID().toString(), revision = 0,
             settingsSetId = settingsSet.id, config = activeConfig,
             commandProfileName = resolvedProfiles.commandProfile.name,
+            settingsSetLabel = settingsSet.name.withSettingsModificationMarker(setup.isModified),
             recordingOutputProfile = resolvedProfiles.recordingPolicy,
             profileIds = setup.snapshot().profileIds,
             lockedOptions = setup.options.values.filter { it.applicable &&
@@ -7207,7 +7228,7 @@ private fun ProfileStores.plannedDashboardState(
     val configProblems = setup?.messages.orEmpty().map { it.message } + selectedOriginal?.let {
         migrationReviewIssues(it).map { "Settings migration requires review: ${it.option.name}." }
     }.orEmpty()
-    val settingsLabel = selectedOriginal?.name?.let { if (setup?.isModified == true) "$it +" else it } ?: "n/a"
+    val settingsLabel = selectedOriginal?.name?.withSettingsModificationMarker(setup?.isModified == true) ?: "n/a"
     return DashboardState.planned(
         workflow = workflowId.workflowLabel(),
         device = deviceFilter.displayName,

@@ -2,6 +2,9 @@ package org.rtkcollector.app.profile
 
 import org.json.JSONObject
 
+internal fun String.withSettingsModificationMarker(modified: Boolean): String =
+    if (modified) "$this (+)" else this
+
 private val SETTINGS_SET_PROFILES_SET = setOf("APP_PRIVATE", "SAF_TREE")
 private val WORKFLOW_APPLICATION_POLICIES = setOf(
     WorkflowApplicationPolicy.SET_SPECIFIC,
@@ -245,7 +248,7 @@ data class RecordingSettingsSet(
     }
 
     fun displayNameWithOverrides(): String =
-        if (hasLocalOverrides) "$name +" else name
+        name.withSettingsModificationMarker(hasLocalOverrides)
 
     fun copySet(id: String, name: String): RecordingSettingsSet =
         copy(id = id, name = name, isProtected = false).also(RecordingSettingsSet::validate)

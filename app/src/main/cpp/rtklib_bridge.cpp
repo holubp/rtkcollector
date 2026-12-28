@@ -696,6 +696,21 @@ static RinexObservations inspect_observations(const std::string &path) {
         RinexObservations::PRESENT : RinexObservations::UNREADABLE;
 }
 
+static bool complete_navigation_fields(const std::string &line, size_t start, size_t count) {
+    constexpr size_t width = 19;
+    if (line.size() < start + count * width) return false;
+    for (size_t i = 0; i < count; ++i) {
+        auto value = line.substr(start + i * width, width);
+        std::replace(value.begin(), value.end(), 'D', 'E');
+        char *end = nullptr;
+        const double parsed = std::strtod(value.c_str(), &end);
+        if (end == value.c_str() || !std::isfinite(parsed)) return false;
+        while (*end == ' ') ++end;
+        if (*end) return false;
+    }
+    return true;
+}
+
 static RinexObservations inspect_navigation(const std::string &path) {
     const auto status = rinex_path_status(path);
     if (status != RinexObservations::PRESENT) return status;
@@ -712,10 +727,15 @@ static RinexObservations inspect_navigation(const std::string &path) {
         }
         if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
         // The converter emits RINEX 3.04: GLONASS/SBAS have four lines, other systems eight.
-        if (!rinex_satellite_line(line) || line.size() < 80) return RinexObservations::UNREADABLE;
+        if (!rinex_satellite_line(line) || !complete_navigation_fields(line, 23, 3))
+            return RinexObservations::UNREADABLE;
         const int continuation = line[0] == 'R' || line[0] == 'S' ? 3 : 7;
         for (int i = 0; i < continuation; ++i) {
-            if (!std::getline(input, line) || line.size() < 23 || line.compare(0, 4, "    ") != 0)
+            // The pinned RINEX writer emits two fields on the final GPS-like line
+            // and four fields on all GLONASS/SBAS continuation lines.
+            const size_t fields = continuation == 7 && i == 6 ? 2 : 4;
+            if (!std::getline(input, line) || line.compare(0, 4, "    ") != 0 ||
+                !complete_navigation_fields(line, 4, fields))
                 return RinexObservations::UNREADABLE;
         }
         found_record = true;

@@ -7,7 +7,9 @@ class SessionFilePlan(files: Set<SessionArtifactFile>, private val deferAdvisory
     operator fun contains(file: SessionArtifactFile): Boolean = file in files
     fun deferAdvisoryOpens(): SessionFilePlan = SessionFilePlan(files, deferAdvisory = true)
     fun isDeferred(file: SessionArtifactFile): Boolean =
-        deferAdvisory && (file in independentlyOwnedSolutionFiles || file in independentlyOwnedBinaryFiles)
+        deferAdvisory && (file in independentlyOwnedSolutionFiles || file in independentlyOwnedBinaryFiles ||
+            file == SessionArtifactFile.CORRECTION_SEGMENTS_JSONL ||
+            file == SessionArtifactFile.CORRECTION_INPUT_RAW && SessionArtifactFile.CORRECTION_SEGMENTS_JSONL in files)
 
     companion object {
         fun raw(

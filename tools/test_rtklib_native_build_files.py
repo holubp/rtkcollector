@@ -429,6 +429,24 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
                 truncated << "G01 2026 12 28 00 00 00" << std::string(57, ' ') << '\n';
             }
             assert(inspect_navigation("truncated-body-test.nav") == RinexObservations::UNREADABLE);
+            for (const bool complete : {true, false}) {
+                const std::string name = complete ? "complete-glonass.nav" : "short-final-glonass.nav";
+                const std::string field = " 1.000000000000D+00";
+                assert(field.size() == 19);
+                {
+                    std::ofstream gn(name);
+                    gn << std::string(60, ' ') << "RINEX VERSION / TYPE\n";
+                    gn << std::string(60, ' ') << "END OF HEADER\n";
+                    gn << "R01 2026 12 28 00 00 00" << field << field << field << '\n';
+                    for (int i = 0; i < 3; ++i) {
+                        gn << "    " << field;
+                        if (complete || i != 2) gn << field << field << field;
+                        gn << '\n';
+                    }
+                }
+                assert(inspect_navigation(name) ==
+                       (complete ? RinexObservations::PRESENT : RinexObservations::UNREADABLE));
+            }
             // Same thread, two sessions: hold course only within the first one.
             sol_t position{};
             position.stat = SOLQ_FLOAT;

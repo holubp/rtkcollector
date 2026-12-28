@@ -830,10 +830,14 @@ class ProfileStores(context: Context) {
         exportedAtEpochMillis: Long = System.currentTimeMillis(),
         passwordExport: (String) -> String? = { null },
     ): SettingsBackupFile = withRecoveredConfiguration {
+        // A presentation read can fail the export, not invalidate the healthy profile graph.
+        val orders = runCatching { readDisplayOrders() }.getOrElse {
+            return@withRecoveredConfiguration Result.failure(it)
+        }
         validatePriorProfileGraph()
         val casters = ntripCasterProfiles()
         val uploads = ntripCasterUploadProfiles()
-        SettingsBackupFile.fromProfiles(
+        Result.success(SettingsBackupFile.fromProfiles(
             commandProfiles = commandProfiles(),
             usbBaudProfiles = usbBaudProfiles(),
             ntripCasterProfiles = casters,
@@ -854,12 +858,12 @@ class ProfileStores(context: Context) {
             migrationRecovery = readMigrationRecovery(),
             rtklibFileFormat = rtklibFileFormat(),
         ).let { backup ->
-            backup.copy(displayOrders = readDisplayOrders().mapValues { (family, order) ->
+            backup.copy(displayOrders = orders.mapValues { (family, order) ->
                 val live = backup.representedIds(family).toSet()
                 order.filter(live::contains)
             })
-        }.withPasswordExport(options, passwordExport)
-    }
+        }.withPasswordExport(options, passwordExport))
+    }.getOrThrow()
 
     private fun publishImportedSettings(
         backup: SettingsBackupFile,

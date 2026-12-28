@@ -69,6 +69,7 @@ class SessionWriters private constructor(
 
     fun appendCorrectionBoundary(record: String) {
         val index = checkNotNull(correctionIndex) { "Correction index storage is not enabled." }
+        (correctionInput as? SessionDeferredOutput)?.prepare()
         correctionInput.flush()
         index.write(record.toByteArray(StandardCharsets.US_ASCII))
         index.flush()

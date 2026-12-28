@@ -184,6 +184,9 @@ class ActiveSelectionsStoreTest {
             order.writeText("{")
             assertEquals(emptyMap<DisplayFamily, List<String>>(), store.displayOrders())
             assertEquals(null, store.displayOrderDraft(DisplayFamily.NTRIP_MOUNTPOINT, OrderViewScope.FULL))
+            assertThrows(Exception::class.java) { store.buildCommittedBackup(SettingsSetExportOptions()) }
+            assertEquals(choices, store.activeSelections(set))
+            assertEquals(revision, store.selectionRevision(set.id))
             store.saveRtklibFileFormat(org.rtkcollector.core.rtklib.RtklibFileFormat.BOTH)
             assertEquals(revision, store.selectionRevision(set.id))
             assertEquals(choices, store.activeSelections(set))

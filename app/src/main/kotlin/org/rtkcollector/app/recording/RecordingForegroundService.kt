@@ -2387,11 +2387,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         if (offered?.accepted == true && usableObservation) {
             recorder.correctionIngress?.primeRover(generation) { owner, sample -> dispatchCorrectionRover(recorder, owner, sample) }
         }
-        if (frames.isNotEmpty()) {
-            state = state.copy(
-                correctionInputRtcmAtMillis = android.os.SystemClock.elapsedRealtime(),
-                correctionLastUpdatedAtMillis = System.currentTimeMillis(),
-            )
+        if (frames.any { it.crcValid == true }) {
+            state = state.withCorrectionRtcmFrames(frames, android.os.SystemClock.elapsedRealtime(), System.currentTimeMillis())
         }
         frames.forEach { frame ->
             runCatching {
@@ -2399,13 +2396,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     """{"type":"ntrip-rtcm3-frame","payloadLength":${frame.payloadLength},"messageType":${frame.messageType ?: "null"},"crcValid":${frame.crcValid ?: "null"}}""",
                 )
             }
+            if (frame.crcValid != true) return@forEach
             recordSatelliteMonitorRtcmMsm(frame)
-            val referenceStation = Rtcm3ReferenceStationParser.parse(frame)
-            state = if (referenceStation != null) {
-                state.withRtcmReferenceStation(referenceStation).copy(rtcmFrames = state.rtcmFrames + 1)
-            } else {
-                state.copy(rtcmFrames = state.rtcmFrames + 1)
-            }
+            Rtcm3ReferenceStationParser.parse(frame)?.let { state = state.withRtcmReferenceStation(it) }
         }
     }
 

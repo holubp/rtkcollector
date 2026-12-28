@@ -3,11 +3,23 @@ package org.rtkcollector.app.recording
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
+import org.rtkcollector.core.correction.Rtcm3Frame
 import org.rtkcollector.core.solution.FixClass
 import org.rtkcollector.core.solution.SolutionCandidate
 import org.rtkcollector.core.solution.SolutionEngine
 
 class RecordingServiceStateTest {
+    @Test fun `only CRC valid correction frames refresh the monitor`() {
+        val state = RecordingServiceState(rtcmFrames = 3, correctionInputRtcmAtMillis = 100L,
+            correctionLastUpdatedAtMillis = 1_000L)
+        val rejected = Rtcm3Frame(byteArrayOf(), 0, null, false)
+        assertEquals(state, state.withCorrectionRtcmFrames(listOf(rejected), 200L, 2_000L))
+        val recovered = state.withCorrectionRtcmFrames(listOf(rejected, rejected.copy(crcValid = true)), 200L, 2_000L)
+        assertEquals(4L, recovered.rtcmFrames)
+        assertEquals(200L, recovered.correctionInputRtcmAtMillis)
+        assertEquals(2_000L, recovered.correctionLastUpdatedAtMillis)
+    }
+
     @Test fun `saving failure remains visible even when receiver and corrections flow`() {
         val running = RecordingServiceState(running = true, receiverRxBytes = 512, correctionInputBytes = 1024)
         val failed = running.copy(solutionSavingFailed = true)

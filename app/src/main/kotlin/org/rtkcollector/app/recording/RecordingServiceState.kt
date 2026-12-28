@@ -3,6 +3,7 @@ package org.rtkcollector.app.recording
 import org.rtkcollector.app.mocklocation.MockGpsPhase
 import org.rtkcollector.app.mocklocation.MockGpsRequest
 import org.rtkcollector.app.mocklocation.MockGpsStatus
+import org.rtkcollector.core.correction.Rtcm3Frame
 
 enum class CorrectionHandoverPhase { PREVIOUS, CHECKING, RESTORING, DISCONNECTED }
 
@@ -197,6 +198,19 @@ data class RecordingServiceState(
 ) {
     val positionLatError: String get() = if (latDeg == null || lonDeg == null) "n/a" else selectedRtklibLatError ?: latError
     val positionLonError: String get() = if (latDeg == null || lonDeg == null) "n/a" else selectedRtklibLonError ?: lonError
+}
+
+internal fun RecordingServiceState.withCorrectionRtcmFrames(
+    frames: List<Rtcm3Frame>,
+    elapsedMillis: Long,
+    epochMillis: Long,
+): RecordingServiceState {
+    val valid = frames.count { it.crcValid == true }
+    return if (valid == 0) this else copy(
+        rtcmFrames = rtcmFrames + valid,
+        correctionInputRtcmAtMillis = elapsedMillis,
+        correctionLastUpdatedAtMillis = epochMillis,
+    )
 }
 
 internal fun RecordingServiceState.clearBestSolutionFields(

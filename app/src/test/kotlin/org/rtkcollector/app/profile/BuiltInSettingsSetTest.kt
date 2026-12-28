@@ -58,14 +58,15 @@ class BuiltInSettingsSetTest {
         val factory = M8tDefaults.sets().last()
         val outputId = M8tDefaults.solutionOnlyOutputId(mock = true)
         val legacy = factory.copy(id = "ublox-m8t-rtklib-mock-no-raw", name = "M8T RTKLIB + Mock GPS (no raw)",
-            recordingOutputProfileRef = ProfileReference(outputId, "M8T RTKLIB + Mock GPS (no raw)"),
-            optionPolicies = factory.optionPolicies.withPolicy(ActiveSetupOptionKey.NTRIP_MOUNTPOINT,
-                SettingsSetOptionPolicy.LOCKED))
+            recordingOutputProfileRef = ProfileReference(outputId, "M8T RTKLIB + Mock GPS (no raw)"))
         val migrated = ProfileStoreMigrations.settingsSets(listOf(legacy), M8tDefaults.sets())
         val retained = migrated.single { it.id == legacy.id }
         assertEquals(legacy.copy(name = "u-blox M8T RTKLIB + Mock GPS (no raw)", isProtected = false), retained)
         assertEquals(migrated, ProfileStoreMigrations.settingsSets(migrated, M8tDefaults.sets()))
         assertFalse(M8tDefaults.outputs().single { it.id == outputId }.recordReceiverRx)
+        val edited = legacy.copy(optionPolicies = legacy.optionPolicies.withPolicy(ActiveSetupOptionKey.NTRIP_MOUNTPOINT,
+            SettingsSetOptionPolicy.LOCKED))
+        assertEquals(edited, M8tDefaults.migrateFactorySetName(edited))
     }
 
     @Test

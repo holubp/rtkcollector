@@ -62,14 +62,14 @@ internal object M8tDefaults {
 
     fun migrateFactorySetName(stored: RecordingSettingsSet): RecordingSettingsSet {
         if (!stored.isProtected || stored.receiverProfileId != FAMILY) return stored
-        val current = presets.singleOrNull { it.id == stored.id && earlierFactoryLabels[it.id] == stored.name }
-        if (current != null) {
-            val label = stored.recordingOutputProfileRef
-            return stored.copy(name = current.name, recordingOutputProfileRef =
-                if (label.id == current.outputId && label.name == stored.name) label.copy(name = current.name) else label)
-        }
-        val retired = solutionOnly.singleOrNull { it.id == stored.id && "M8T ${it.label}" == stored.name }
-        return retired?.let { stored.copy(name = it.name, isProtected = false) } ?: stored
+        val preset = (presets + solutionOnly).singleOrNull { it.id == stored.id } ?: return stored
+        val previousLabel = earlierFactoryLabels[preset.id]
+            ?: "M8T ${preset.label}".takeIf { !preset.raw } ?: return stored
+        val factory = settingsSet(preset)
+        val previous = factory.copy(name = previousLabel,
+            recordingOutputProfileRef = factory.recordingOutputProfileRef.copy(name = previousLabel))
+        if (stored != previous) return stored
+        return factory.copy(isProtected = preset.raw)
     }
 
     private fun settingsSet(preset: Preset): RecordingSettingsSet =

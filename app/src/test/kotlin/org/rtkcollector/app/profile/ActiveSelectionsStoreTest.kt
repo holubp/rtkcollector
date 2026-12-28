@@ -14,6 +14,36 @@ import org.robolectric.RuntimeEnvironment
 @RunWith(RobolectricTestRunner::class)
 class ActiveSelectionsStoreTest {
     @Test
+    fun unsupportedImportedM8tWorkflowRequiresAChoiceAfterReopenAndKeepsSource() {
+        val prefs = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
+        assertTrue(prefs.edit().clear().commit())
+        val store = ProfileStores(context)
+        val original = store.settingsSets().single { it.id == M8tDefaults.RAW_RTKLIB_ID }
+            .copy(workflowId = "old-unsupported-rover")
+        val caster = NtripCasterProfile("import-caster", "Caster", host = "example.invalid")
+        val source = NtripMountpointProfile("import-base", "Base", caster.id, "BASE")
+        val remembered = ActiveSetupSelections(original.id,
+            rememberedChoices = mapOf(ActiveSetupOptionKey.WORKFLOW to SelectionChoice.profile("rover-rtklib")),
+            activeChoices = mapOf(ActiveSetupOptionKey.NTRIP_MOUNTPOINT to SelectionChoice.profile(source.id)))
+        val backup = org.rtkcollector.app.ui.sanitizeImportedWorkflows(store.buildCommittedBackup(SettingsSetExportOptions())
+            .copy(settingsSets = listOf(original), selectedSettingsSetId = original.id, selectedWorkflowId = "rover-rtklib",
+                ntripCasterProfiles = listOf(caster), ntripMountpointProfiles = listOf(source),
+                activeSetupSelections = mapOf(original.id to remembered)))
+        store.replaceImportedSettings(backup, backup.settingsSets, original.id, backup.selectedWorkflowId, null)
+
+        val reopened = ProfileStores(context)
+        val set = reopened.settingsSets().single { it.id == original.id }
+        val selections = reopened.activeSelections(set)
+        assertEquals("old-unsupported-rover", set.workflowId)
+        assertEquals(WorkflowActivationMode.LET_USER_SELECT_BEFORE_START, set.workflowActivationMode())
+        assertEquals(null, reopened.selectedWorkflowId())
+        assertFalse(selections.rememberedChoices.containsKey(ActiveSetupOptionKey.WORKFLOW))
+        assertEquals(SelectionChoice.profile(source.id), selections.activeChoices[ActiveSetupOptionKey.NTRIP_MOUNTPOINT])
+        assertTrue(ActiveSetupResolver.resolve(set, selections, "rover-rtklib")
+            .option(ActiveSetupOptionKey.WORKFLOW).requiresUserSelection)
+    }
+
+    @Test
     fun revealLooksUpOnlyTheSelectedCommittedCasterBinding() {
         val profiles = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
         val secrets = context.getSharedPreferences("ntrip-secrets", Context.MODE_PRIVATE)

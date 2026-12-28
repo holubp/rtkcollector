@@ -4483,8 +4483,8 @@ private fun importSettingsBackup(context: Context, backup: SettingsBackupFile): 
         backup = backup,
         persistedSafTreeUrisWithWriteAccess = context.persistedSafTreeUrisWithWriteAccess(),
     )
-    val sanitizedBackup = importPlan.backup
-    val importedSettingsSets = sanitizedImportedSettingsSets(sanitizedBackup.settingsSets)
+    val sanitizedBackup = sanitizeImportedWorkflows(importPlan.backup)
+    val importedSettingsSets = sanitizedBackup.settingsSets
     val importedSelectedSettingsSetId = sanitizedBackup.selectedSettingsSetId
         ?.takeIf { id -> importedSettingsSets.any { it.id == id } }
         ?: importedSettingsSets.first().id
@@ -7419,16 +7419,31 @@ private fun String.receiverRoleForSession(): String =
 internal fun restoredWorkflowIdOrNull(workflowId: String?): String? =
     workflowId?.takeIf { id -> WORKFLOW_MODE_OPTIONS.any { it.value == id } }
 
-internal fun sanitizedImportedSettingsSets(settingsSets: List<RecordingSettingsSet>): List<RecordingSettingsSet> =
-    settingsSets.map { settingsSet ->
-        if (restoredWorkflowIdOrNull(settingsSet.workflowId) != null) {
-            settingsSet
-        } else {
-            val mode = if (settingsSet.workflowActivationMode() == WorkflowActivationMode.LET_USER_SELECT_EACH_RECORDING)
-                WorkflowActivationMode.LET_USER_SELECT_EACH_RECORDING else WorkflowActivationMode.LET_USER_SELECT_BEFORE_START
-            settingsSet.copy(workflowId = WORKFLOW_PLAIN_ROVER).withWorkflowActivationMode(mode)
-        }
-    }
+internal fun sanitizeImportedWorkflows(backup: SettingsBackupFile): SettingsBackupFile {
+    val unsupported = backup.settingsSets.filter { restoredWorkflowIdOrNull(it.workflowId) == null }
+        .mapTo(mutableSetOf(), RecordingSettingsSet::id)
+    if (unsupported.isEmpty()) return backup
+    val key = ActiveSetupOptionKey.WORKFLOW
+    val selectedSet = backup.settingsSets.firstOrNull { it.id == backup.selectedSettingsSetId }
+        ?: backup.settingsSets.first()
+    return backup.copy(
+        settingsSets = backup.settingsSets.map { set ->
+            if (set.id !in unsupported || set.workflowActivationMode() == WorkflowActivationMode.LET_USER_SELECT_EACH_RECORDING) set
+            // Keep the old ID dormant: it distinguishes this row from the old M8T plain-rover default.
+            else set.withWorkflowActivationMode(WorkflowActivationMode.LET_USER_SELECT_BEFORE_START)
+        },
+        selectedWorkflowId = backup.selectedWorkflowId.takeUnless { selectedSet.id in unsupported },
+        activeSetupSelections = backup.activeSetupSelections.mapValues { (id, selections) ->
+            if (id !in unsupported) selections else selections.copy(
+                activeChoices = selections.activeChoices - key,
+                rememberedChoices = selections.rememberedChoices - key,
+                transientChoices = selections.transientChoices - key,
+                transientAnswerGenerations = selections.transientAnswerGenerations - key,
+                workflowBaselineId = null,
+            )
+        },
+    )
+}
 
 private fun RecordingSettingsSet?.applyWorkflowPolicy(currentWorkflowId: String?): String? =
     this?.workflowIdAfterSettingsSetActivation(currentWorkflowId) ?: currentWorkflowId

@@ -30,6 +30,15 @@ Next: hosted requalification, complete the capability map and request its
 approval, final independent safety audit, then exact-SHA signing and
 publication. Hardware smoke tests and a real in-place RC20 upgrade are not
 claimed. No assurance or release gate is waived.
+Use the [published RC20 signing record](https://github.com/holubp/rtkcollector/releases/download/v1.0-RC20/rtkcollector-v1.0-RC20-sideload-release.apk.signing.txt)
+as the update-compatibility identity check: certificate SHA-256
+`d8047f43b2748198ae69ff773be13d3aa11c8ac36159dd4e6768a3ac2db3e329`.
+Compare the actual candidate APK certificate in the hosted signing job and
+the public asset checksum after upload. The release tag is still absent.
+On `4d21e96`, [Actions run 52389582294](https://github.com/holubp/rtkcollector/actions/runs/52389582294)
+passed Kotlin and the independent visual comparison, including the corrected
+no-band station detail. It still has a draft assurance failure; no later
+commit inherits these results as release evidence.
 
 ## RC20 public-release field follow-up (2026-12-28)
 

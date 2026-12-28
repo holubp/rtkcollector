@@ -4419,9 +4419,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun awaitCaptureDrain(current: () -> Boolean) {
         // The sole RX reader drains throughout initialization; the baud owner only waits.
-        if (!sessionCancellation.awaitDelay(PROFILE_DRAIN_MILLIS) || !current()) {
-            throw ReceiverOperationCancelledException()
+        val deadline = SystemClock.elapsedRealtime() + PROFILE_DRAIN_MILLIS
+        while (current()) {
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0L) return
+            if (!sessionCancellation.awaitDelay(minOf(remaining, 50L))) break
         }
+        throw ReceiverOperationCancelledException()
     }
 
     private fun openSessionWriters(intent: Intent, storage: ObservationStorage, indexedCorrections: Boolean,

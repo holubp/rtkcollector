@@ -999,6 +999,13 @@ class RecordingAlarmServiceTest {
                     modeCommands = listOf("BESTNAVB COM1 1"), shutdownCommands = emptyList()))
             try {
                 startWithUsb(service, snapshot)
+                if (phase == "BESTNAV") {
+                    val expires = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
+                    while (io.entered.count != 0L && System.nanoTime() < expires) {
+                        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(20))
+                        Thread.sleep(5)
+                    }
+                }
                 assertTrue("startup never reached $phase", io.entered.await(10, TimeUnit.SECONDS))
                 if (phase == "usb-open") {
                     val facade = Class.forName("org.rtkcollector.app.ui.MainActivityKt")

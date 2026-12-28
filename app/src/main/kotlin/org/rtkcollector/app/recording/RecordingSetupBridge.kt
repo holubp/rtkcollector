@@ -289,7 +289,7 @@ open class RecordingSetupAuthority {
         }
         val selected = if (source.temporary) SelectionChoice.temporary(CorrectionChoice(
             StationKey.of(source.source), null, source.source,
-        )) else SelectionChoice.profile(source.source.id)
+        ), source.dial?.key) else SelectionChoice.profile(source.source.id)
         val prepared = PendingSource(request, snapshot, source.dial, source.source, selected)
         preparedSource = source to prepared
         return SourcePreparation.Prepared(prepared)

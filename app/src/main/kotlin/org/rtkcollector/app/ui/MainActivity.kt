@@ -162,6 +162,7 @@ import org.rtkcollector.app.profile.correctionCasterRestrictionRef
 import org.rtkcollector.app.ui.profiles.settingsSetSelectionPolicyFields
 import org.rtkcollector.app.ui.profiles.withSettingsSetSelectionPolicies
 import org.rtkcollector.app.recording.RecordingSetupBridge
+import org.rtkcollector.app.recording.SetupBridgeState
 import org.rtkcollector.app.recording.ProcessReceiverConnectionOwnership
 import org.rtkcollector.app.recording.RunningSetupSnapshot
 import org.rtkcollector.app.recording.SetupPatchRequest
@@ -966,75 +967,60 @@ fun RtkCollectorApp(
     ) {
         if (rejectFixedOption(ActiveSetupOptionKey.NTRIP_MOUNTPOINT)) return
         runCatching {
-            val selectedSet = requireNotNull(settingsSets.firstOrNull { it.id == selectedSettingsSetId }) {
-                "Selected settings set was not found."
-            }
             val caster = requireNotNull(profileStore.ntripCasterProfiles().singleOrNull { it.id == profile.casterProfileId }) {
                 "Selected source's caster profile is missing."
             }
-            require(requiredRevision == null || profileStore.casterRevision(caster.id) == requiredRevision) {
+            val casterRevision = profileStore.casterRevision(caster.id)
+            require(casterRevision != null && (requiredRevision == null || casterRevision == requiredRevision)) {
                 "The correction caster changed. Refresh and select again."
             }
-            val choice = if (temporary) SelectionChoice.temporary(CorrectionChoice(StationKey.of(profile), null, profile))
-                else SelectionChoice.profile(profile.id)
-            val choices = profileStore.activeSelections(selectedSet)
-                .choose(selectedSet, ActiveSetupOptionKey.NTRIP_MOUNTPOINT, choice)
             if (state.isRecording) {
                 require(pendingSetupSelection == null) { "Wait for the pending change or discard it before selecting another source." }
                 val running = requireNotNull(RecordingSetupBridge.current()) { "Recording configuration is unavailable; refresh and retry." }
-                require(running.settingsSetId == selectedSet.id) { "The recording belongs to another settings set." }
+                require(running.casterRestrictionId == null || running.casterRestrictionId == caster.id) {
+                    "This recording is restricted to another correction caster."
+                }
                 val request = SetupPatchRequest(java.util.UUID.randomUUID().toString(), running.sessionId,
-                    running.revision, profileStore.selectionRevision(selectedSet.id))
-                val casterRevision = requireNotNull(requiredRevision ?: profileStore.casterRevision(caster.id)) {
-                    "The selected correction caster is no longer available."
-                }
-                val expectedOwner = LivePatchOwner(profile.id, profile.toJson().toString(), caster.id, caster.toJson().toString())
-                val currentOwner = {
-                    val currentSource = if (temporary) profile
-                        else profileStore.ntripMountpointProfiles().singleOrNull { it.id == profile.id }
-                    val currentCaster = profileStore.ntripCasterProfiles().singleOrNull { it.id == caster.id }
-                    if (currentSource == null || currentCaster == null) null else LivePatchOwner(
-                        currentSource.id, currentSource.toJson().toString(),
-                        currentCaster.id, currentCaster.toJson().toString(),
-                    )
-                }
+                    running.revision, profileStore.selectionRevision(running.settingsSetId))
                 val retry: (SetupPatchRequest) -> Intent = { attempt ->
                     val password = caster.secretId.takeIf { caster.username.isNotBlank() && it.isNotBlank() }
                         ?.let(secretStore::getPassword)
                     val dial = requireNotNull(profileStore.resolveForDial(casterRevision)) {
                         "The selected correction caster changed. Select the source again."
                     }
-                    val token = RecordingSetupBridge.stageSourceUpdate(attempt, selectedSet.id, profile, caster, password, dial,
+                    val token = RecordingSetupBridge.stageSourceUpdate(attempt, running.settingsSetId, profile, caster, password, dial,
                         temporary = temporary)
                     Intent(context, RecordingForegroundService::class.java)
                         .setAction(RecordingForegroundService.ACTION_UPDATE_NTRIP)
                         .putExtra(RecordingForegroundService.EXTRA_SETUP_TOKEN, token)
                 }
-                val selectionStillOwned = {
-                    mayPublishLivePatchSelection(
-                        expectedOwner, currentOwner(), request.selectionRevision,
-                        profileStore.selectionRevision(selectedSet.id),
-                    )
-                }
-                val canPublishAtDispatch = selectionStillOwned()
                 val intent = retry(request)
                 pendingSetupSelection = PendingSetupSelection(
                     request = request,
-                    settingsSetId = selectedSet.id,
+                    settingsSetId = running.settingsSetId,
                     option = ActiveSetupOptionKey.NTRIP_MOUNTPOINT,
-                    selections = choices,
+                    selections = ActiveSetupSelections(running.settingsSetId),
                     targetLabel = profile.name,
                     intent = intent,
                     retry = retry,
-                    canPublishSelection = { canPublishAtDispatch && selectionStillOwned() },
+                    canPublishSelection = { false }, // The service publishes the proof-bound selection.
                 )
                 context.startService(intent)
             } else {
-                if (requiredRevision == null) profileStore.saveActiveSelections(choices) else {
-                    requireNotNull(profileStore.ifCurrentCaster(requiredRevision) {
-                        profileStore.saveActiveSelections(choices)
-                    }) { "The correction caster changed. Refresh and select again." }
+                val selectedSet = requireNotNull(settingsSets.firstOrNull { it.id == selectedSettingsSetId }) {
+                    "Selected settings set was not found."
                 }
+                require(selectedSet.correctionCasterRestrictionRef()?.id?.let { it == caster.id } != false) {
+                    "The selected settings set is restricted to another correction caster."
+                }
+                val choice = if (temporary) SelectionChoice.temporary(
+                    CorrectionChoice(StationKey.of(profile), null, profile), casterRevision)
+                else SelectionChoice.profile(profile.id)
+                val choices = profileStore.activeSelections(selectedSet)
+                    .choose(selectedSet, ActiveSetupOptionKey.NTRIP_MOUNTPOINT, choice)
+                requireNotNull(profileStore.ifCurrentCaster(casterRevision) {
+                    profileStore.saveActiveSelections(choices)
+                }) { "The correction caster changed. Refresh and select again." }
                 if (!temporary) profileStore.saveLastActiveNtripMountpointProfileId(profile.id)
                 refreshProfileUi()
             }
@@ -2374,8 +2360,8 @@ fun RtkCollectorApp(
                         selectedSet?.let { profileStore.resolvedActiveSetup(it, selectedWorkflowId) }
                     }
                     val live = if (state.isRecording) RecordingSetupBridge.current() else null
-                    val currentCaster = live?.profileIds?.get(ActiveSetupOptionKey.NTRIP_CASTER)
-                        ?: setup?.resolvedProfiles?.caster?.id
+                    val currentCaster = if (state.isRecording) live?.profileIds?.get(ActiveSetupOptionKey.NTRIP_CASTER)
+                        else setup?.resolvedProfiles?.caster?.id
                     val mountpoint = if (state.isRecording) state.status.mountpoint
                         else setup?.resolvedProfiles?.source?.mountpoint
                     val current = if (currentCaster != null && !mountpoint.isNullOrBlank() && mountpoint != "n/a") {
@@ -2388,11 +2374,12 @@ fun RtkCollectorApp(
                     }
                     NtripSwitchingRoute(
                         store = profileStore, profileRevision = profileRevision, current = current,
-                        restrictedCasterId = live?.casterRestrictionId ?: selectedSet?.correctionCasterRestrictionRef()?.id,
+                        restrictedCasterId = if (state.isRecording) live?.casterRestrictionId
+                            else selectedSet?.correctionCasterRestrictionRef()?.id,
                         recording = state.isRecording, connected = state.ntrip.status == "Connected",
-                        selectionLocked = selectedSet == null || startInProgress ||
-                            ActiveSetupOptionKey.NTRIP_MOUNTPOINT in live?.lockedOptions.orEmpty() ||
-                            selectedSet.isOptionLocked(ActiveSetupOptionKey.NTRIP_MOUNTPOINT),
+                        selectionLocked = startInProgress || if (state.isRecording)
+                            live == null || ActiveSetupOptionKey.NTRIP_MOUNTPOINT in live.lockedOptions
+                        else selectedSet == null || selectedSet.isOptionLocked(ActiveSetupOptionKey.NTRIP_MOUNTPOINT),
                         switching = state.ntrip.switchPending ||
                             pendingSetupSelection?.let { it.option == ActiveSetupOptionKey.NTRIP_MOUNTPOINT && it.failure == null } == true,
                         handoverPhase = state.ntrip.handoverPhase,
@@ -2960,15 +2947,8 @@ fun RtkCollectorApp(
                 AppScreen.MOUNTPOINT_SELECTOR -> ProfileListScreen(
                     reorder = profileReorder(DisplayFamily.NTRIP_MOUNTPOINT, OrderViewScope.ACTIVE_MOUNTPOINTS),
                     title = "Select NTRIP mountpoint",
-                    rows = settingsSets.firstOrNull { set -> set.id == selectedSettingsSetId }
-                        ?.selectableNtripMountpoints(profileStore.ntripMountpointProfiles())
-                        .orEmpty().map {
-                        it.profileRow(
-                            casters = profileStore.ntripCasterProfiles(),
-                            isSelected = it.id == profileStore.activeProfileId(
-                                settingsSets.firstOrNull { set -> set.id == selectedSettingsSetId }, ActiveSetupOptionKey.NTRIP_MOUNTPOINT),
-                        ).copy(distanceLabel = pickerDistances[it.id])
-                    },
+                    rows = savedMountpointRows(profileStore, settingsSets.firstOrNull { it.id == selectedSettingsSetId },
+                        state.isRecording, RecordingSetupBridge.current()).map { it.copy(distanceLabel = pickerDistances[it.id]) },
                     onSelect = { id ->
                         if (startInProgress || rejectFixedOption(ActiveSetupOptionKey.NTRIP_MOUNTPOINT)) {
                             if (startInProgress) {
@@ -3841,6 +3821,8 @@ fun RtkCollectorApp(
                         settingsSets = settingsSets,
                         selectedSettingsSetId = selectedSettingsSetId,
                         deviceFilter = selectedDeviceFilter,
+                        recording = state.isRecording,
+                        live = if (selector == DashboardSelector.MOUNTPOINT && state.isRecording) RecordingSetupBridge.current() else null,
                     ).let { rows ->
                         if (selector == DashboardSelector.MOUNTPOINT) rows.map { it.copy(distanceLabel = pickerDistances[it.id]) }
                         else rows
@@ -6514,7 +6496,8 @@ private fun buildValidatedDashboardStartIntent(
         UsbStartAccessAction.VERIFY_AND_START -> Unit
     }
     val setupToken = runCatching {
-        val dial = if (activeConfig.ntrip.enabled) requireNotNull(profileStore.bindCorrectionDial(activeConfig.ntrip)) {
+        val temporaryOwner = setup.option(ActiveSetupOptionKey.NTRIP_MOUNTPOINT).selectedChoice?.temporaryCasterRevision
+        val dial = if (activeConfig.ntrip.enabled) requireNotNull(profileStore.bindCorrectionDial(activeConfig.ntrip, temporaryOwner)) {
             "The committed correction caster changed. Select the source again."
         } else null
         RecordingSetupBridge.stageStart(RunningSetupSnapshot(
@@ -7664,12 +7647,30 @@ private fun filteredCommandProfileRows(
     }
 }
 
+private fun savedMountpointRows(
+    store: ProfileStores,
+    set: RecordingSettingsSet?,
+    recording: Boolean,
+    live: SetupBridgeState?,
+): List<ProfileListRow> {
+    val source = ActiveSetupOptionKey.NTRIP_MOUNTPOINT
+    if (recording && live == null) return emptyList()
+    val restriction = if (recording) live?.casterRestrictionId else set?.correctionCasterRestrictionRef()?.id
+    val selected = if (recording) live?.profileIds?.get(source) else store.activeProfileId(set, source)
+    val casters = store.ntripCasterProfiles()
+    return store.ntripMountpointProfiles()
+        .filter { restriction == null || restriction == it.casterProfileId }
+        .map { it.profileRow(casters = casters, isSelected = it.id == selected) }
+}
+
 private fun dashboardSelectorRows(
     selector: DashboardSelector,
     profileStore: ProfileStores,
     settingsSets: List<RecordingSettingsSet>,
     selectedSettingsSetId: String,
     deviceFilter: ProfileDeviceFilter,
+    recording: Boolean,
+    live: SetupBridgeState?,
 ): List<ProfileListRow> {
     val selectedSettingsSet = settingsSets.firstOrNull { it.id == selectedSettingsSetId }
     return when (selector) {
@@ -7697,14 +7698,7 @@ private fun dashboardSelectorRows(
                 isSelected = filter == deviceFilter,
             )
         }
-        DashboardSelector.MOUNTPOINT -> (selectedSettingsSet
-            ?.selectableNtripMountpoints(profileStore.ntripMountpointProfiles())
-            ?: profileStore.ntripMountpointProfiles()).map { profile ->
-            profile.profileRow(
-                casters = profileStore.ntripCasterProfiles(),
-                isSelected = profile.id == profileStore.activeProfileId(selectedSettingsSet, ActiveSetupOptionKey.NTRIP_MOUNTPOINT),
-            )
-        }
+        DashboardSelector.MOUNTPOINT -> savedMountpointRows(profileStore, selectedSettingsSet, recording, live)
         DashboardSelector.INIT_PROFILES -> filteredCommandProfileRows(
             profiles = profileStore.commandProfiles(),
             selectedCommandProfileId = profileStore.activeProfileId(selectedSettingsSet, ActiveSetupOptionKey.RECEIVER_COMMAND),

@@ -109,6 +109,7 @@ data class SelectionChoice(
     val kind: SelectionChoiceKind,
     val profileId: String? = null,
     val temporarySource: NtripMountpointProfile? = null,
+    val temporaryCasterRevision: CasterRevision? = null,
 ) {
     init {
         require(if (kind == SelectionChoiceKind.PROFILE) !profileId.isNullOrBlank() else profileId == null) {
@@ -118,15 +119,17 @@ data class SelectionChoice(
             "A temporary source choice must contain its source and no profile ID."
         }
         temporarySource?.let { CorrectionChoice(StationKey.of(it), null, it) }
+        require(temporaryCasterRevision == null || temporaryCasterRevision.casterId == temporarySource?.casterProfileId)
     }
 
     companion object {
         fun profile(id: String): SelectionChoice = SelectionChoice(SelectionChoiceKind.PROFILE, id)
         fun none(): SelectionChoice = SelectionChoice(SelectionChoiceKind.NONE)
         fun unchosen(): SelectionChoice = SelectionChoice(SelectionChoiceKind.UNCHOSEN)
-        internal fun temporary(choice: CorrectionChoice): SelectionChoice {
+        internal fun temporary(choice: CorrectionChoice, owner: CasterRevision? = null): SelectionChoice {
             require(choice.savedId == null)
-            return SelectionChoice(SelectionChoiceKind.TEMPORARY_SOURCE, temporarySource = choice.source)
+            return SelectionChoice(SelectionChoiceKind.TEMPORARY_SOURCE, temporarySource = choice.source,
+                temporaryCasterRevision = owner)
         }
     }
 }
@@ -280,11 +283,19 @@ private fun SelectionChoice.toJson(): JSONObject = JSONObject().put("kind", kind
     .apply {
         profileId?.let { put("profileId", it) }
         temporarySource?.let { put("temporarySource", it.toJson()) }
+        temporaryCasterRevision?.let {
+            put("temporaryCasterRevision", JSONObject().put("casterId", it.casterId)
+                .put("revision", it.revision).put("credentialRevision", it.credentialRevision))
+        }
     }
 
 private fun JSONObject.toSelectionChoice(): SelectionChoice = SelectionChoice(
     SelectionChoiceKind.valueOf(getString("kind")), optString("profileId").takeIf(String::isNotBlank),
     optJSONObject("temporarySource")?.let(NtripMountpointProfile::fromJson),
+    optJSONObject("temporaryCasterRevision")?.let {
+        CasterRevision(it.getString("casterId"), it.getLong("revision"),
+            it.optString("credentialRevision").takeIf(String::isNotBlank))
+    },
 )
 
 private fun Map<ActiveSetupOptionKey, SelectionChoice>.toJson(): JSONObject = JSONObject().also { json ->

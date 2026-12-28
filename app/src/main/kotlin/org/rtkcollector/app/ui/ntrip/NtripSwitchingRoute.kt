@@ -97,7 +97,7 @@ internal fun NtripSwitchingRoute(
             }.getOrDefault(DiscoveryInputs())
         }
     }
-    val singleCaster = restrictedCasterId ?: current?.casterId ?: input.casters.singleOrNull()?.id
+    val singleCaster = restrictedCasterId ?: current?.casterId
     val filteredCasters = remember(input, singleCaster, restrictedCasterId, scope) {
         if (restrictedCasterId != null || scope == SwitchingScope.CURRENT)
             input.casters.filter { it.id == singleCaster } else input.casters

@@ -588,6 +588,7 @@ private fun remapImportedNtripGraph(
         choice.temporarySource?.let { source ->
             val owner = casterIdMap[source.casterProfileId] ?: source.casterProfileId
             val temporary = CorrectionChoice(StationKey.of(source), null, source).remapCaster(owner)
+            // A restored identity is not proof of the committed endpoint and credentials on this device.
             return SelectionChoice.temporary(temporary)
         }
         if (choice.kind != SelectionChoiceKind.PROFILE) return choice

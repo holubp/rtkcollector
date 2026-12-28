@@ -48,8 +48,14 @@ class CorrectionChoiceTest {
             storageProfiles = listOf(StorageProfile(set.storageProfileRef.id, "Storage")),
         )
         val choice = CorrectionChoice.temporary(StationKey(caster.id, "NEW"), 49.2, 16.4)
-        val selections = ActiveSetupSelections(set.id).choose(set, ActiveSetupOptionKey.NTRIP_MOUNTPOINT, SelectionChoice.temporary(choice))
+        val revision = CasterRevision(caster.id, 4L, "credential-token")
+        val selections = ActiveSetupSelections(set.id).choose(set, ActiveSetupOptionKey.NTRIP_MOUNTPOINT,
+            SelectionChoice.temporary(choice, revision))
         val restored = ActiveSetupSelections.fromJson(selections.toJson())
+        assertEquals(revision, restored.activeChoices[ActiveSetupOptionKey.NTRIP_MOUNTPOINT]?.temporaryCasterRevision)
+        assertThrows(IllegalArgumentException::class.java) {
+            SelectionChoice.temporary(choice, revision.copy(casterId = "another-caster"))
+        }
         val config = ActiveRecordingConfig.resolve(set, restored, graph, "Rover", { null })
         assertEquals(0, graph.ntripMountpointProfiles.size)
         assertEquals("NEW", config.ntrip.mountpoint)

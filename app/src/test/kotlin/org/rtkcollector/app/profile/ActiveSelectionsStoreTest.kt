@@ -167,6 +167,34 @@ class ActiveSelectionsStoreTest {
     }
 
     @Test
+    fun temporarySourceRequiresItsOriginalCasterRevisionEvenAfterReopen() {
+        assertTrue(context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE).edit().clear().commit())
+        val store = ProfileStores(context)
+        val caster = NtripCasterProfile("revision-test", "Test caster", host = "example.invalid")
+        store.saveNtripCasterProfiles(store.ntripCasterProfiles() + caster)
+        val revision = requireNotNull(store.casterRevision(caster.id))
+        val set = RecordingSettingsSet.builtInRoverNtrip()
+        val station = CorrectionChoice.temporary(StationKey(caster.id, "BASE"), null, null)
+        val stored = ActiveSetupSelections(set.id).choose(set, ActiveSetupOptionKey.NTRIP_MOUNTPOINT,
+            SelectionChoice.temporary(station, revision))
+        store.saveActiveSelections(stored)
+        val reopened = ProfileStores(context)
+        val setup = reopened.activeSelections(set)
+        val ntrip = ActiveNtripConfig.fromProfiles(caster, station.source) { null }
+            .copy(temporaryChoiceId = station.source.id, sourceProfileId = null)
+        val owner = setup.activeChoices[ActiveSetupOptionKey.NTRIP_MOUNTPOINT]?.temporaryCasterRevision
+        assertEquals(revision, owner)
+        assertEquals(revision, reopened.bindCorrectionDial(ntrip, owner)?.key)
+        assertEquals(null, reopened.bindCorrectionDial(ntrip))
+        // Even editing back to the original dial parameters cannot revive an earlier decision.
+        reopened.saveNtripCasterProfiles(reopened.ntripCasterProfiles().map {
+            if (it.id == caster.id) it.copy(host = "other.example.invalid") else it
+        })
+        reopened.saveNtripCasterProfiles(reopened.ntripCasterProfiles().map { if (it.id == caster.id) caster else it })
+        assertEquals(null, reopened.bindCorrectionDial(ntrip, owner))
+    }
+
+    @Test
     fun diagnosticSettingsMigrateAndPersistIndependentlyOfProfiles() {
         val prefs = context.getSharedPreferences("rtkcollector-diagnostics", Context.MODE_PRIVATE)
         assertTrue(prefs.edit().clear().putBoolean("runtimeLoggingEnabled", true).commit())

@@ -10,7 +10,9 @@ import org.rtkcollector.core.correction.NtripSocketConnector
 import org.rtkcollector.core.correction.NtripSourcetableClient
 import org.rtkcollector.core.correction.NtripRequest
 
-internal data class CasterRevision(val casterId: String, val revision: Long, val credentialRevision: String? = null)
+data class CasterRevision(val casterId: String, val revision: Long, val credentialRevision: String? = null) {
+    init { require(casterId.isNotBlank() && revision >= 0L) }
+}
 
 /** Authentication uses only this committed owner snapshot, never a later lookup by ID. */
 internal class CasterDialSnapshot(

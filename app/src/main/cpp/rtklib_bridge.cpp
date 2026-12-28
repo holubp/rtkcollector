@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -20,6 +21,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include <sys/stat.h>
 
 extern "C" {
 #include "rtklib.h"
@@ -631,17 +633,35 @@ static const char *strict_segment_gap(const char *reason) {
     return "RTKCOLLECTOR_SEGMENT_GAP:No valid navigation messages";
 }
 
-static bool has_observation_epoch(const std::string &path) {
-    // convrnx can report tstart even if all signals were filtered out.
-    // Our RINEX 3.04 writer uses column 32 for the epoch flag; skip events.
+enum class RinexObservations { PRESENT, ABSENT, UNREADABLE };
+
+static RinexObservations inspect_observations(const std::string &path) {
+    // A successful convrnx removes .obs if it emitted no observations.
+    // Any file that remains must be readable and have a usable RINEX body.
+    struct stat status{};
+    if (stat(path.c_str(), &status) != 0) {
+        return errno == ENOENT ? RinexObservations::ABSENT : RinexObservations::UNREADABLE;
+    }
+    if (!S_ISREG(status.st_mode)) return RinexObservations::UNREADABLE;
     std::ifstream input(path);
     std::string line;
+    if (!std::getline(input, line) || line.find("RINEX VERSION / TYPE", 60) == std::string::npos) {
+        return RinexObservations::UNREADABLE;
+    }
+    bool ended_header = false;
+    bool found_epoch = false;
     while (std::getline(input, line)) {
+        if (!ended_header) {
+            ended_header = line.find("END OF HEADER", 60) != std::string::npos;
+            continue;
+        }
+        // The RINEX 3.04 observation writer uses column 32 for the epoch flag.
         if (line.size() >= 35 && line[0] == '>' && (line[31] == '0' || line[31] == '1')) {
-            return true;
+            found_epoch = true;
         }
     }
-    return false;
+    return ended_header && found_epoch && input.eof() && !input.bad() ?
+        RinexObservations::PRESENT : RinexObservations::UNREADABLE;
 }
 
 static bool convert_raw_to_rinex(
@@ -695,7 +715,12 @@ static bool convert_raw_to_rinex(
     }
     output->first_epoch = rnxopt.tstart;
     output->last_epoch = rnxopt.tend;
-    output->no_observations = !has_observation_epoch(names[0]);
+    const auto observations = inspect_observations(names[0]);
+    if (observations == RinexObservations::UNREADABLE) {
+        *error = "RTKLIB could not read complete converted RINEX observations";
+        return false;
+    }
+    output->no_observations = observations == RinexObservations::ABSENT;
     if (!output->no_observations) output->observation = names[0];
     else if (rnxopt.tstart.time) {
         *error = format == STRFMT_RTCM3 ? "RTKLIB base" : "RTKLIB rover";

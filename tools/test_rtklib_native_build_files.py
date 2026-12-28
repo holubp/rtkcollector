@@ -406,6 +406,13 @@ def test_generated_unicore_decodes_compact_stream_and_file(tmp_path):
             assert(std::fabs(shifts[shifts.size() / 2] - shift) < 1.0);
         }
         static void check_conversion() {
+            assert(inspect_observations("never-produced.obs") == RinexObservations::ABSENT);
+            assert(inspect_observations(".") == RinexObservations::UNREADABLE);
+            {
+                std::ofstream malformed("truncated-test.obs");
+                malformed << std::string(60, ' ') << "RINEX VERSION / TYPE\n";
+            }
+            assert(inspect_observations("truncated-test.obs") == RinexObservations::UNREADABLE);
             // Same thread, two sessions: hold course only within the first one.
             sol_t position{};
             position.stat = SOLQ_FLOAT;

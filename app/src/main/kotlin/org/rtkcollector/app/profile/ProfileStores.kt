@@ -10,6 +10,7 @@ import org.rtkcollector.app.secrets.StoredNtripPassword
 import org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry
 import org.rtkcollector.app.base.BasePositionJsonCodec
 import org.rtkcollector.app.base.FixedBaseHandoffPlan
+import org.rtkcollector.app.base.ConfirmedFixedBaseHandoff
 import org.rtkcollector.app.base.AcceptedBaseCoordinate
 import org.rtkcollector.app.base.FixedBaseCommandValidator
 import java.util.IdentityHashMap
@@ -26,6 +27,32 @@ sealed interface ConfigurationReadiness {
 class SelectionRevisionConflictException : IllegalStateException(
     "The next-start selection changed. Review the current selection before applying this acknowledgement.",
 )
+
+internal class ConfirmedFixedBaseHandoffStore(context: Context, private val profiles: ProfileStores) {
+    private val preferences = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
+
+    fun read(): String? = profiles.withRecoveredConfiguration { preferences.getString(KEY, null) }
+
+    fun stage(handoff: ConfirmedFixedBaseHandoff): String {
+        val encoded = handoff.encode()
+        profiles.withRecoveredConfiguration {
+            check(!preferences.contains(KEY)) { "Another fixed-base handoff is already pending." }
+            preferences.commitStringChangesWithRollback(mapOf(KEY to encoded), "Could not save the confirmed handoff.")
+        }
+        return encoded
+    }
+
+    fun discard(expected: String) = profiles.withRecoveredConfiguration {
+        if (preferences.getString(KEY, null) == expected) {
+            preferences.commitStringChangesWithRollback(mapOf(KEY to null), "Could not discard the confirmed handoff.")
+        }
+    }
+
+    companion object {
+        // This preference belongs to the profile journal so publication can consume it in the same transaction.
+        const val KEY = "confirmedFixedBaseHandoff"
+    }
+}
 
 class ProfileStores(context: Context) {
     private val applicationContext = context.applicationContext
@@ -776,8 +803,16 @@ class ProfileStores(context: Context) {
         transientSelections.invalidate(preferences)
     }
 
-    fun publishFixedBaseHandoff(plan: FixedBaseHandoffPlan, filter: ProfileDeviceFilter) = withRecoveredConfiguration {
+    fun publishFixedBaseHandoff(
+        plan: FixedBaseHandoffPlan,
+        filter: ProfileDeviceFilter,
+        confirmedRecord: String? = null,
+    ) = withRecoveredConfiguration {
         ActiveRecordingSessionRegistry.requireNoActiveRecording("publish fixed-base handoff")
+        val pendingKey = ConfirmedFixedBaseHandoffStore.KEY
+        require(preferences.getString(pendingKey, null) == confirmedRecord) {
+            "The confirmed fixed-base handoff changed."
+        }
         validatePriorProfileGraph()
         require(commandProfiles() == plan.priorCommands && settingsSets() == plan.priorSettingsSets) {
             "Settings changed while stopping recording; review the fixed-base handoff again."
@@ -826,7 +861,7 @@ class ProfileStores(context: Context) {
         }
         val durable = readActiveSelections()
         val revisions = revisionsAfterGraphChange(plan.settingsSets.mapTo(linkedSetOf()) { it.id })
-        journal.publish(mapOf(
+        val changes = mapOf(
             "commandProfiles" to profileJson(plan.commands, CommandProfile::toJson),
             "settingsSets" to profileJson(plan.settingsSets, RecordingSettingsSet::toJson),
             "activeSetupSelections" to activeSelectionsJson(durable + (plan.targetSet.id to plan.selections)),
@@ -836,7 +871,8 @@ class ProfileStores(context: Context) {
             "lastFixedBaseSettingsSetId.${filter.storageValue}" to plan.targetSet.id,
             "coordinate.acceptedBaseCoordinates" to coordinateJson,
             "coordinate.selectedAcceptedBaseCoordinateId" to plan.coordinate.id,
-        )) {}
+        )
+        journal.publish(if (confirmedRecord == null) changes else changes + (pendingKey to null)) {}
         transientSelections.invalidate(preferences)
         transientSelections.remember(preferences, plan.selections)
     }

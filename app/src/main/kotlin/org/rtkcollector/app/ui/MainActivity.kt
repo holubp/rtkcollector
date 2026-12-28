@@ -103,7 +103,11 @@ import org.rtkcollector.app.base.BaseCoordinateForm
 import org.rtkcollector.app.base.BasePositionJsonCodec
 import org.rtkcollector.app.base.FixedBaseCommandValidator
 import org.rtkcollector.app.base.FixedBaseCommandProfileSelection
+import org.rtkcollector.app.base.ConfirmedFixedBaseHandoff
+import org.rtkcollector.app.profile.ConfirmedFixedBaseHandoffStore
+import org.rtkcollector.app.base.FixedBaseHandoffPlan
 import org.rtkcollector.app.base.FixedBaseHandoffPlanner
+import org.rtkcollector.app.base.FixedBaseRecoveryAction
 import org.rtkcollector.app.base.FixedBaseCommandAction
 import org.rtkcollector.app.base.FixedBaseSettingsSetAction
 import org.rtkcollector.app.base.FixedBaseSettingsSetCandidate
@@ -706,7 +710,11 @@ fun RtkCollectorApp(
     var manualBaseCoordinate by remember { mutableStateOf<BaseCoordinateCandidate?>(null) }
     var pendingFixedBaseCoordinateChoices by remember { mutableStateOf<FixedBaseCoordinateChoices?>(null) }
     var pendingFixedBaseCoordinate by remember { mutableStateOf<AcceptedBaseCoordinate?>(null) }
-    var pendingFixedBasePublication by remember { mutableStateOf<org.rtkcollector.app.base.FixedBaseHandoffPlan?>(null) }
+    val fixedBaseHandoffStore = remember(profileStore) { ConfirmedFixedBaseHandoffStore(context, profileStore) }
+    var pendingFixedBasePublication by remember(fixedBaseHandoffStore) { mutableStateOf(fixedBaseHandoffStore.read()) }
+    var fixedBasePublicationFailure by remember { mutableStateOf<String?>(null) }
+    var fixedBasePublicationAttempt by remember { mutableStateOf(0) }
+    var dashboardSetupSessionId by remember { mutableStateOf<String?>(null) }
     var pendingFixedBaseSettingsSetId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingFixedBaseCommandAction by remember { mutableStateOf(FixedBaseCommandAction.UPDATE_EXISTING) }
     var fixedBaseProfileSelectionMode by remember { mutableStateOf<FixedBaseProfileSelectionMode?>(null) }
@@ -1075,7 +1083,6 @@ fun RtkCollectorApp(
         return profile
     }
     fun resetFixedBaseHandoff() {
-        pendingFixedBasePublication = null
         pendingFixedBaseCoordinateChoices = null
         pendingFixedBaseCoordinate = null
         pendingFixedBaseSettingsSetId = null
@@ -1092,17 +1099,21 @@ fun RtkCollectorApp(
             profileStore.activeProfileId(set, ActiveSetupOptionKey.RECEIVER_COMMAND),
         ).toSet()
     }
-    fun fixedBaseCandidates(): List<FixedBaseSettingsSetCandidate> =
+    fun fixedBaseCandidates(
+        sets: List<RecordingSettingsSet> = settingsSets,
+        commands: List<CommandProfile> = profileStore.commandProfiles(),
+        filter: ProfileDeviceFilter = selectedDeviceFilter,
+    ): List<FixedBaseSettingsSetCandidate> =
         FixedBaseHandoffPlanner.eligibleSettingsSets(
-            settingsSets = settingsSets,
-            commandProfiles = profileStore.commandProfiles(),
-            filter = selectedDeviceFilter,
+            settingsSets = sets,
+            commandProfiles = commands,
+            filter = filter,
             effectiveCommandId = { set ->
                 profileStore.activeProfileId(set, ActiveSetupOptionKey.RECEIVER_COMMAND).orEmpty()
             },
             commandUsageIds = ::commandUsageIds,
         )
-    fun beginFixedBaseHandoff(candidate: BaseCoordinateCandidate) {
+    fun beginFixedBaseHandoff(candidate: BaseCoordinateCandidate, sourceSessionId: String?) {
         val acceptedCoordinate = candidate.toAcceptedBaseCoordinate(
             id = profileStore.duplicateId("base"),
             name = if (candidate.source == "AVERAGE") {
@@ -1110,7 +1121,7 @@ fun RtkCollectorApp(
             } else {
                 "Temporary base instant"
             },
-        )
+        )?.copy(sourceSessionId = sourceSessionId)
         if (acceptedCoordinate == null) {
             Toast.makeText(
                 context,
@@ -1136,24 +1147,16 @@ fun RtkCollectorApp(
         )
         fixedBaseProfileSelectionMode = FixedBaseProfileSelectionMode.SETTINGS_SET
     }
-    fun publishPreparedFixedBaseHandoff(plan: org.rtkcollector.app.base.FixedBaseHandoffPlan) {
-        runCatching {
-            require(!state.isRecording) { "Wait for recording to stop before applying fixed-base settings." }
-            profileStore.publishFixedBaseHandoff(plan, selectedDeviceFilter)
-            selectedSettingsSetId = plan.targetSet.id
-            selectedWorkflowId = WORKFLOW_FIXED_BASE
-            manualBaseCoordinate = null
-            resetFixedBaseHandoff()
-            refreshProfileUi(plan.settingsSets)
-            Toast.makeText(context,
-                if (plan.handoffUpload == null) "Fixed-base settings selected. Choose Upload if needed, then press Start."
-                else "Fixed-base settings and upload selected. Press Start to begin casting.",
-                Toast.LENGTH_LONG).show()
-        }.onFailure { error ->
-            pendingFixedBasePublication = null
-            fixedBaseProfileSelectionMode = FixedBaseProfileSelectionMode.CONFIRM
-            Toast.makeText(context, error.message ?: "Cannot publish fixed-base settings.", Toast.LENGTH_LONG).show()
-        }
+    fun showPublishedFixedBaseHandoff(plan: FixedBaseHandoffPlan) {
+        selectedSettingsSetId = plan.targetSet.id
+        selectedWorkflowId = WORKFLOW_FIXED_BASE
+        manualBaseCoordinate = null
+        resetFixedBaseHandoff()
+        refreshProfileUi(plan.settingsSets)
+        Toast.makeText(context,
+            if (plan.handoffUpload == null) "Fixed-base settings selected. Choose Upload if needed, then press Start."
+            else "Fixed-base settings and upload selected. Press Start to begin casting.",
+            Toast.LENGTH_LONG).show()
     }
     fun stagedFixedBaseUpload(): NtripCasterUploadProfile? {
         val sourceId = if (state.isRecording) RecordingSetupBridge.current()?.settingsSetId else selectedSettingsSetId
@@ -1164,35 +1167,89 @@ fun RtkCollectorApp(
         return requireNotNull(setup.resolvedProfiles?.upload) { "Select a valid Upload profile for the fixed base." }
     }
 
-    fun commitFixedBaseHandoff(coordinate: AcceptedBaseCoordinate) {
+    fun commitFixedBaseHandoff(coordinate: AcceptedBaseCoordinate, confirmedUpload: NtripCasterUploadProfile?) {
         runCatching {
+            val sourceSessionId = coordinate.sourceSessionId
+            require(!startInProgress && sourceSessionId == RecordingSetupBridge.current()?.sessionId) {
+                "Recording changed. Select a coordinate from the current recording."
+            }
+            require(sourceSessionId != null || (!state.isRecording && !ProcessReceiverConnectionOwnership.isOwned)) {
+                "Wait for recording to stop before applying fixed-base settings."
+            }
+            require(confirmedUpload == stagedFixedBaseUpload()) {
+                "The planned upload choice changed. Review the fixed-base handoff again."
+            }
             val sets = profileStore.settingsSets()
             val commands = profileStore.commandProfiles()
-            val candidate = FixedBaseHandoffPlanner.eligibleSettingsSets(
-                sets, commands, selectedDeviceFilter,
-                effectiveCommandId = { set ->
-                    profileStore.activeProfileId(set, ActiveSetupOptionKey.RECEIVER_COMMAND).orEmpty()
-                },
-                commandUsageIds = ::commandUsageIds,
-            ).firstOrNull { it.settingsSet.id == pendingFixedBaseSettingsSetId }
+            val candidate = fixedBaseCandidates(sets, commands)
+                .firstOrNull { it.settingsSet.id == pendingFixedBaseSettingsSetId }
                 ?: error("Selected fixed-base settings set is no longer available.")
-            FixedBaseHandoffPlanner.prepare(candidate, sets, commands, coordinate,
+            val plan = FixedBaseHandoffPlanner.prepare(candidate, sets, commands, coordinate,
                 profileStore.duplicateId("settings"), profileStore.duplicateId("commands"),
-                pendingFixedBaseCommandAction, handoffUpload = stagedFixedBaseUpload())
-        }.onSuccess { plan ->
-            if (state.isRecording || ActiveRecordingSessionRegistry.isAnyActive()) {
-                pendingFixedBasePublication = plan
-                fixedBaseProfileSelectionMode = null
-                runCatching { context.startService(RecordingForegroundService.fixedBaseStopIntent(context,
-                    requireNotNull(RecordingSetupBridge.current()?.sessionId))) }
-                    .onFailure { error ->
-                        pendingFixedBasePublication = null
-                        fixedBaseProfileSelectionMode = FixedBaseProfileSelectionMode.CONFIRM
-                        Toast.makeText(context, error.message ?: "Could not request recording Stop.", Toast.LENGTH_LONG).show()
-                    }
-            } else publishPreparedFixedBaseHandoff(plan)
+                pendingFixedBaseCommandAction, handoffUpload = confirmedUpload)
+            if (sourceSessionId == null) {
+                profileStore.publishFixedBaseHandoff(plan, selectedDeviceFilter)
+                showPublishedFixedBaseHandoff(plan)
+            } else {
+                val confirmed = ConfirmedFixedBaseHandoff.capture(
+                    sourceSessionId, selectedDeviceFilter, candidate, coordinate, plan.targetSet.id,
+                    plan.targetSet.commandProfileRef.id, pendingFixedBaseCommandAction, sets, commands, confirmedUpload,
+                )
+                pendingFixedBasePublication = fixedBaseHandoffStore.stage(confirmed)
+                pendingStartAfterNotificationPermission = null
+                resetFixedBaseHandoff()
+            }
         }.onFailure { error ->
             Toast.makeText(context, error.message ?: "Cannot prepare fixed-base profile.", Toast.LENGTH_LONG).show()
+        }
+    }
+    LaunchedEffect(pendingFixedBasePublication, fixedBasePublicationAttempt) {
+        val encoded = pendingFixedBasePublication ?: return@LaunchedEffect
+        try {
+            val confirmed = ConfirmedFixedBaseHandoff.decode(encoded)
+            var stopDispatched = false
+            while (fixedBaseHandoffStore.read() == encoded) {
+                // STOPPED broadcasts carry no session identity. Wait for live ownership instead.
+                val receiverOrWritersOwned = ProcessReceiverConnectionOwnership.isOwned ||
+                    ActiveRecordingSessionRegistry.isAnyActive()
+                when (confirmed.recoveryAction(RecordingSetupBridge.current()?.sessionId, receiverOrWritersOwned)) {
+                    FixedBaseRecoveryAction.STOP_CONFIRMED_SESSION -> if (!stopDispatched) {
+                        checkNotNull(context.startService(RecordingForegroundService.fixedBaseStopIntent(context, confirmed.sessionId))) {
+                            "Could not request recording Stop."
+                        }
+                        stopDispatched = true
+                    }
+                    FixedBaseRecoveryAction.WAIT -> Unit
+                    FixedBaseRecoveryAction.SUPERSEDED -> {
+                        fixedBaseHandoffStore.discard(encoded)
+                        Toast.makeText(context, "A different recording is active. The fixed-base handoff was not applied.",
+                            Toast.LENGTH_LONG).show()
+                        break
+                    }
+                    FixedBaseRecoveryAction.PUBLISH_NEXT_START -> {
+                        val plan = profileStore.withRecoveredConfiguration {
+                            val sets = profileStore.settingsSets()
+                            val commands = profileStore.commandProfiles()
+                            val candidate = fixedBaseCandidates(sets, commands, confirmed.filter)
+                                .firstOrNull { it.settingsSet.id == confirmed.targetTemplateId }
+                                ?: error("Selected fixed-base settings set is no longer available.")
+                            confirmed.prepare(candidate, sets, commands, profileStore.ntripCasterUploadProfiles()).also {
+                                profileStore.publishFixedBaseHandoff(it, confirmed.filter, encoded)
+                            }
+                        }
+                        showPublishedFixedBaseHandoff(plan)
+                        break
+                    }
+                }
+                delay(250)
+            }
+            pendingFixedBasePublication = null
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: org.json.JSONException) {
+            fixedBasePublicationFailure = "The saved fixed-base handoff could not be read."
+        } catch (error: Exception) {
+            fixedBasePublicationFailure = error.message ?: "Cannot publish fixed-base settings."
         }
     }
     fun saveAcceptedBaseCoordinate(coordinate: AcceptedBaseCoordinate) {
@@ -1712,6 +1769,7 @@ fun RtkCollectorApp(
                             .withPlannedConfiguration(plannedState)
                             .withRecordingLocks(state, startingLocks?.let { plannedState.copy(status = it) } ?: plannedState)
                         state = nextState
+                        dashboardSetupSessionId = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_SETUP_SESSION_ID)
                         if (nextState.isRecording) activeAttemptSettingsSetId = RecordingSetupBridge.current()?.settingsSetId
                             ?: activeAttemptSettingsSetId
                         pendingSetupSelection?.let { pending ->
@@ -1724,10 +1782,6 @@ fun RtkCollectorApp(
                             pendingSetupSelection = null
                             pendingMockIdentity = null
                             refreshProfileUi()
-                        }
-                        if (intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_LIFECYCLE) in
-                            setOf("STOPPED", "FAILED")) {
-                            pendingFixedBasePublication?.let { plan -> publishPreparedFixedBaseHandoff(plan) }
                         }
                         if (nextState.isRecording || nextState.lastError != null || nextState.errorSeverity != "NONE") {
                             startInProgress = false
@@ -2101,6 +2155,7 @@ fun RtkCollectorApp(
                         else -> state
                     }
                     val homeState = projectedState.withCurrentMockStatus(processMockStatus, RecordingSetupBridge.current())
+                    val displayedSetupSessionId = dashboardSetupSessionId
                     val runningDeferredCasting = state.isRecording &&
                         RecordingSetupBridge.current()?.defersUploadToFixedBase == true
                     val displayState = if (runningDeferredCasting) homeState.copy(status = homeState.status.copy(
@@ -2175,7 +2230,9 @@ fun RtkCollectorApp(
                                 dashboardUiPreferences.saveSetupExpanded(expanded)
                             },
                             onPrimaryAction = {
-                                if (state.isRecording) {
+                                if (pendingFixedBasePublication != null) {
+                                    Toast.makeText(context, "Wait for the fixed-base handoff to finish.", Toast.LENGTH_SHORT).show()
+                                } else if (state.isRecording) {
                                     StopRecordingConfirmation.show(context, "home")
                                 } else if (persistentReceiverWriteInProgress.get()) {
                                     Toast.makeText(
@@ -2308,7 +2365,14 @@ fun RtkCollectorApp(
                                         .setAction(RecordingForegroundService.ACTION_STOP_COORDINATE_AVERAGING),
                                 )
                             },
-                            onUseCurrentCoordinateAsManualBase = { candidate ->
+                            onUseCurrentCoordinateAsManualBase = {
+                                val sessionId = displayedSetupSessionId
+                                if (sessionId != dashboardSetupSessionId || (state.isRecording && sessionId == null) ||
+                                    sessionId != RecordingSetupBridge.current()?.sessionId) {
+                                    Toast.makeText(context, "Recording changed. Select a coordinate from the current recording.",
+                                        Toast.LENGTH_LONG).show()
+                                    return@HomeDashboard
+                                }
                                 val averageCandidate = state.position.serviceCoordinateAveragingState()
                                     .averageBaseCandidateOrNull()
                                 val instantCandidate = state.position.baseCoordinateCandidateOrNull()
@@ -2316,9 +2380,10 @@ fun RtkCollectorApp(
                                     pendingFixedBaseCoordinateChoices = FixedBaseCoordinateChoices(
                                         average = averageCandidate,
                                         instant = instantCandidate,
+                                        sessionId = sessionId,
                                     )
                                 } else {
-                                    beginFixedBaseHandoff(averageCandidate ?: instantCandidate ?: candidate)
+                                    (averageCandidate ?: instantCandidate)?.let { beginFixedBaseHandoff(it, sessionId) }
                                 }
                             },
                             onSatelliteMonitorDetails = { screen = AppScreen.SATELLITE_MONITOR },
@@ -3962,6 +4027,33 @@ fun RtkCollectorApp(
                     },
                 )
             }
+            pendingFixedBasePublication?.let { encoded ->
+                AlertDialog(
+                    onDismissRequest = {},
+                    title = { Text("Fixed-base handoff") },
+                    text = { Text(fixedBasePublicationFailure ?: "Waiting for recording to stop before applying fixed-base settings.") },
+                    confirmButton = {
+                        if (fixedBasePublicationFailure != null) {
+                            TextButton(onClick = {
+                                fixedBasePublicationFailure = null
+                                fixedBasePublicationAttempt++
+                            }) { Text("Retry") }
+                        }
+                    },
+                    dismissButton = {
+                        if (fixedBasePublicationFailure != null) {
+                            TextButton(onClick = {
+                                runCatching { fixedBaseHandoffStore.discard(encoded) }.onSuccess {
+                                    pendingFixedBasePublication = null
+                                    fixedBasePublicationFailure = null
+                                }.onFailure {
+                                    fixedBasePublicationFailure = "Could not discard the saved handoff."
+                                }
+                            }) { Text("Discard") }
+                        }
+                    },
+                )
+            }
             pendingFixedBaseCoordinateChoices?.let { choices ->
                 AlertDialog(
                     onDismissRequest = { pendingFixedBaseCoordinateChoices = null },
@@ -3977,7 +4069,7 @@ fun RtkCollectorApp(
                         TextButton(
                             onClick = {
                                 pendingFixedBaseCoordinateChoices = null
-                                beginFixedBaseHandoff(choices.average)
+                                beginFixedBaseHandoff(choices.average, choices.sessionId)
                             },
                         ) {
                             Text("Use average")
@@ -3988,7 +4080,7 @@ fun RtkCollectorApp(
                             TextButton(
                                 onClick = {
                                     pendingFixedBaseCoordinateChoices = null
-                                    beginFixedBaseHandoff(choices.instant)
+                                    beginFixedBaseHandoff(choices.instant, choices.sessionId)
                                 },
                             ) {
                                 Text("Use current")
@@ -4081,7 +4173,7 @@ fun RtkCollectorApp(
                             },
                             confirmButton = {
                                 TextButton(
-                                    onClick = { commitFixedBaseHandoff(coordinate) },
+                                    onClick = { commitFixedBaseHandoff(coordinate, upload.getOrNull()) },
                                     enabled = candidate != null && upload.isSuccess,
                                 ) {
                                     Text(if (candidate?.affectedSettingsSetIds?.isNotEmpty() == true &&
@@ -6374,6 +6466,7 @@ private enum class FixedBaseProfileSelectionMode {
 private data class FixedBaseCoordinateChoices(
     val average: BaseCoordinateCandidate,
     val instant: BaseCoordinateCandidate,
+    val sessionId: String?,
 )
 
 private val DashboardSelectorSaver: Saver<DashboardSelector?, String> = Saver(

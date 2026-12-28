@@ -1,6 +1,8 @@
 package org.rtkcollector.app.profile
 
 import android.content.Context
+import android.os.Looper
+import java.time.Duration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -9,10 +11,20 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Robolectric
 import org.robolectric.RuntimeEnvironment
 import org.rtkcollector.core.session.ObservationStorage
 import org.rtkcollector.core.solution.SolutionSourcePolicy
 import org.rtkcollector.core.workflow.SessionArtifact
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.rtkcollector.app.base.AcceptedBaseCoordinateStore
+import org.rtkcollector.app.base.ConfirmedFixedBaseHandoff
+import org.rtkcollector.app.base.FixedBaseCommandAction
+import org.rtkcollector.app.base.FixedBaseHandoffPlanner
+import org.rtkcollector.app.recording.ProcessReceiverConnectionOwnership
+import org.rtkcollector.app.recording.RecordingForegroundService
+import org.rtkcollector.app.ui.MainActivity
 
 @RunWith(RobolectricTestRunner::class)
 class ActiveSelectionsStoreTest {
@@ -1006,5 +1018,65 @@ class ActiveSelectionsStoreTest {
         cache.invalidate(owner)
 
         assertEquals(null, cache.cached(owner, ActiveSetupSelections.fromJson(active.toJson())))
+    }
+
+    @Test
+    @Config(sdk = [33])
+    fun confirmedBaseHandoffSurvivesActivityRecreationWhileStopStillOwnsReceiver() {
+        // This fixture represents a configured app; do not invoke legacy secret-store migration.
+        val preferences = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
+        assertTrue(preferences.edit().putString("profileOwnershipMigrationVersion", "1").commit())
+        val store = ProfileStores(context)
+        val previous = store.selectedSettingsSetId()
+        val uploadId = "recreation-upload"
+        store.saveNtripCasterUploadProfiles(listOf(NtripCasterUploadProfile(
+            uploadId, "Casting", host = "caster.invalid", mountpoint = "BASE",
+            secretId = ntripCasterUploadSecretId(uploadId),
+        )))
+        val upload = store.ntripCasterUploadProfiles().single { it.id == uploadId }
+        val sets = store.settingsSets()
+        val commands = store.commandProfiles()
+        val candidate = FixedBaseHandoffPlanner.eligibleSettingsSets(sets, commands, ProfileDeviceFilter.UM980).single()
+        val coordinate = modelTestBaseCoordinate().copy(sourceSessionId = "temporary-session")
+        val pending = ConfirmedFixedBaseHandoffStore(context, store)
+        val targetId = "recreated-base-set"
+        val encoded = pending.stage(ConfirmedFixedBaseHandoff.capture(
+            "temporary-session", ProfileDeviceFilter.UM980, candidate, coordinate, targetId, "recreated-base-command",
+            FixedBaseCommandAction.COPY_COMMAND, sets, commands, upload,
+        ))
+
+        // The STOP fence has retired the setup bridge but not yet released receiver ownership.
+        val lease = requireNotNull(ProcessReceiverConnectionOwnership.tryAcquire())
+        val controller = Robolectric.buildActivity(MainActivity::class.java)
+        val main = shadowOf(Looper.getMainLooper())
+        try {
+            controller.setup()
+            main.idleFor(Duration.ofMillis(300))
+            controller.recreate()
+            main.idleFor(Duration.ofMillis(300))
+            assertEquals(previous, store.selectedSettingsSetId())
+            assertEquals(encoded, pending.read())
+            lease.close()
+
+            main.idleFor(Duration.ofSeconds(2))
+            assertEquals(null, pending.read())
+            assertEquals(targetId, store.selectedSettingsSetId())
+            assertEquals("fixed-base", store.selectedWorkflowId())
+            assertEquals(coordinate, AcceptedBaseCoordinateStore(context).selectedCoordinate())
+            val target = store.settingsSets().single { it.id == targetId }
+            val choices = store.activeSelections(target)
+            assertEquals(UploadSelection(true, SelectionChoice.profile(uploadId)),
+                choices.uploadSelection ?: choices.transientUploadSelection)
+            val revision = store.selectionRevision(targetId)
+
+            controller.recreate()
+            main.idleFor(Duration.ofMillis(300))
+            assertEquals(revision, store.selectionRevision(targetId))
+            assertFalse(generateSequence { shadowOf(controller.get()).nextStartedService }
+                .any { it.action == RecordingForegroundService.ACTION_START })
+        } finally {
+            lease.close()
+            controller.pause().stop().destroy()
+        }
     }
 }

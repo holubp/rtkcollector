@@ -14,6 +14,34 @@ import org.robolectric.RuntimeEnvironment
 @RunWith(RobolectricTestRunner::class)
 class ActiveSelectionsStoreTest {
     @Test
+    fun sameIdOperatorWorkflowChoiceSurvivesLegacyDecodeAndBackupRoundTrip() {
+        val prefs = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
+        assertTrue(prefs.edit().clear().commit())
+        val store = ProfileStores(context)
+        val id = M8tDefaults.RAW_RTKLIB_ID
+        val factory = store.settingsSets().single { it.id == id }
+        val edited = factory.copy(name = "Operator plain rover", isProtected = false, workflowId = "plain-rover",
+            solutionPolicyProfileRef = ProfileReference("solution-device-internal", "Device internal solution only"))
+            .withWorkflowActivationMode(WorkflowActivationMode.LET_USER_SELECT_BEFORE_START)
+        val legacy = edited.toJson()
+        legacy.getJSONObject("optionPolicies").remove("WORKFLOW")
+        val selections = ActiveSetupSelections(id).choose(edited, ActiveSetupOptionKey.WORKFLOW,
+            SelectionChoice.profile("plain-rover"))
+        assertTrue(prefs.edit().putString("settingsSets", org.json.JSONArray().put(legacy).toString())
+            .putString("activeSetupSelections", org.json.JSONObject().put(id, selections.toJson()).toString()).commit())
+
+        fun verify(current: ProfileStores) {
+            val set = current.settingsSets().single { it.id == id }
+            assertEquals(edited, set)
+            assertEquals("plain-rover", set.workflowIdAfterSettingsSetActivation(current.activeSelections(set)))
+        }
+        repeat(2) { verify(ProfileStores(context)) }
+        val backup = SettingsBackupFile.fromJson(org.json.JSONObject(store.buildCommittedBackup(SettingsSetExportOptions()).portableJson()))
+        store.replaceImportedSettings(backup, backup.settingsSets, id, null, null)
+        verify(ProfileStores(context))
+    }
+
+    @Test
     fun unsupportedImportedM8tWorkflowRequiresAChoiceAfterReopenAndKeepsSource() {
         val prefs = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
         assertTrue(prefs.edit().clear().commit())

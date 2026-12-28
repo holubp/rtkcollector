@@ -611,7 +611,7 @@ class ProfileStoresTest {
         val validUserSelection = partiallyMigrated.copy(workflowApplicationPolicy = WorkflowApplicationPolicy.LET_USER_SELECT)
         assertEquals(validUserSelection, ProfileStoreMigrations.settingsSets(listOf(validUserSelection), emptyList()).single())
 
-        for (original in listOf(set, partiallyMigrated, set.copy(ntripMountpointProfileRef = null))) {
+        for (original in listOf(partiallyMigrated, partiallyMigrated.copy(ntripMountpointProfileRef = null))) {
             val migrated = ProfileStoreMigrations.settingsSets(listOf(original), emptyList()).single()
             val selections = ActiveSetupSelections(settingsSetId = migrated.id)
             assertEquals("rover-rtklib", migrated.workflowId)
@@ -626,6 +626,11 @@ class ProfileStoresTest {
             assertTrue(ActiveSetupResolver.resolve(migrated, chosen).canStart)
             assertEquals(migrated, ProfileStoreMigrations.settingsSets(listOf(migrated), emptyList()).single())
         }
+        assertEquals(set, ProfileStoreMigrations.settingsSets(listOf(set), emptyList()).single())
+        val factory = M8tDefaults.sets().single { it.id == M8tDefaults.RAW_RTKLIB_ID }
+        val legacyFactory = factory.copy(workflowId = "plain-rover")
+            .withWorkflowActivationMode(WorkflowActivationMode.LET_USER_SELECT_BEFORE_START)
+        assertEquals(factory, ProfileStoreMigrations.settingsSets(listOf(legacyFactory), emptyList()).single())
         val customPlain = set.copy(id = "user-plain-m8t", isProtected = false)
         assertEquals(customPlain, ProfileStoreMigrations.settingsSets(listOf(customPlain), emptyList()).single())
         assertEquals(set, ProfileStoreMigrations.settingsSets(listOf(set), emptyList(), enabledRtklibIds = emptySet()).single())

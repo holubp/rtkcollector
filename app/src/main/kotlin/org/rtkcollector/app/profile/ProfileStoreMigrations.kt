@@ -170,9 +170,7 @@ private fun RecordingSettingsSet.repairRtklibWorkflow(enabledRtklibIds: Set<Stri
         return this
     }
     val workflowPolicy = optionPolicies.policyFor(ActiveSetupOptionKey.WORKFLOW)
-    val oldPlainChooser = id == M8tDefaults.RAW_RTKLIB_ID && workflowId == "plain-rover" &&
-        workflowApplicationPolicy == WorkflowApplicationPolicy.LET_USER_SELECT &&
-        workflowPolicy == SettingsSetOptionPolicy.CHOOSE_ONCE_REMEMBER
+    val oldPlainChooser = M8tDefaults.isLegacyPlainFactoryChooser(this)
     val partiallyRepaired = workflowId == "rover-rtklib" &&
         workflowApplicationPolicy == WorkflowApplicationPolicy.SET_SPECIFIC &&
         workflowPolicy in setOf(SettingsSetOptionPolicy.CHOOSE_ONCE_REMEMBER, SettingsSetOptionPolicy.ASK_EVERY_TIME)

@@ -60,6 +60,17 @@ internal object M8tDefaults {
 
     fun solutionOnlyOutputId(mock: Boolean): String = solutionOnly.single { it.mock == mock }.outputId
 
+    fun isLegacyPlainFactoryChooser(set: RecordingSettingsSet): Boolean {
+        if (!set.isProtected || set.id != RAW_RTKLIB_ID) return false
+        val factory = settingsSet(presets.single { it.id == RAW_RTKLIB_ID })
+        val previousLabel = earlierFactoryLabels.getValue(RAW_RTKLIB_ID)
+        val previous = factory.copy(name = previousLabel,
+            recordingOutputProfileRef = factory.recordingOutputProfileRef.copy(name = previousLabel))
+        fun RecordingSettingsSet.asLegacyChooser() = copy(workflowId = "plain-rover")
+            .withWorkflowActivationMode(WorkflowActivationMode.LET_USER_SELECT_BEFORE_START)
+        return set == factory.asLegacyChooser() || set == previous.asLegacyChooser()
+    }
+
     fun migrateFactorySetName(stored: RecordingSettingsSet): RecordingSettingsSet {
         if (!stored.isProtected || stored.receiverProfileId != FAMILY) return stored
         val preset = (presets + solutionOnly).singleOrNull { it.id == stored.id } ?: return stored

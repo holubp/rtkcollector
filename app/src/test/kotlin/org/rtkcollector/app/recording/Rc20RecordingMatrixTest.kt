@@ -31,6 +31,7 @@ import org.rtkcollector.app.profile.ActiveRecordingConfig
 import org.rtkcollector.app.profile.ActiveSetupOptionKey
 import org.rtkcollector.app.profile.ActiveSetupProfileGraph
 import org.rtkcollector.app.profile.ActiveSetupResolver
+import org.rtkcollector.app.profile.CorrectionChoice
 import org.rtkcollector.app.profile.ActiveSetupSelections
 import org.rtkcollector.app.profile.DisplayFamily
 import org.rtkcollector.app.profile.DisplayOrderPersistence
@@ -38,6 +39,7 @@ import org.rtkcollector.app.profile.M8tDefaults
 import org.rtkcollector.app.profile.OrderViewScope
 import org.rtkcollector.app.profile.ProfileReference
 import org.rtkcollector.app.profile.RecordingSettingsSet
+import org.rtkcollector.app.profile.StationKey
 import org.rtkcollector.app.profile.SelectionChoice
 import org.rtkcollector.app.mocklocation.MockRoverEpochsTest
 import org.rtkcollector.app.mocklocation.ProcessMockGps
@@ -98,15 +100,30 @@ class Rc20RecordingMatrixTest {
         verifyM8tPreset("ublox-m8t-rtklib-no-raw", raw = false, solver = true, mock = false,
             format = RtklibFileFormat.POS_ONLY, saf = true, failPos = true)
 
+    @Test fun switchUnderBackpressure() =
+        verifyM8tPreset("ublox-m8t-raw-rtklib-mock", raw = true, solver = true, mock = true,
+            format = RtklibFileFormat.BOTH, switchWhileMockBlocked = true)
+
     private fun verifyM8tPreset(id: String, raw: Boolean, solver: Boolean, mock: Boolean, format: RtklibFileFormat,
-        saf: Boolean = false, allowMock: Boolean = true, failPos: Boolean = false) {
+        saf: Boolean = false, allowMock: Boolean = true, failPos: Boolean = false, switchWhileMockBlocked: Boolean = false) {
         val correction = msm(System.currentTimeMillis())
+        val nextCorrection = AtomicReference<ByteArray>()
         val dials = AtomicInteger()
         val allowCorrections = CountDownLatch(1)
-        LoopbackCaster { socket, _ ->
-            dials.incrementAndGet()
+        val allowSwitchProof = CountDownLatch(if (switchWhileMockBlocked) 1 else 0)
+        val blocked = MockGpsServiceTest.Barrier().takeIf { switchWhileMockBlocked }
+        val sockets = CountedConnector()
+        LoopbackCaster { socket, request ->
+            val dial = dials.incrementAndGet()
             check(allowCorrections.await(12, TimeUnit.SECONDS)) { "test did not release first caster response" }
-            send(socket, correction)
+            if (dial == 1) {
+                check(request.startsWith("GET /BASE ")) { "Unexpected first mountpoint" }
+                send(socket, correction)
+            } else {
+                check(dial == 2 && switchWhileMockBlocked && request.startsWith("GET /BASE-B ")) { "Unexpected switch mountpoint" }
+                check(allowSwitchProof.await(12, TimeUnit.SECONDS)) { "test did not release switch proof" }
+                send(socket, msm(System.currentTimeMillis()).also(nextCorrection::set))
+            }
             while (socket.getInputStream().read() != -1) Unit
         }.use { casterSocket ->
             ReflectionHelpers.setStaticField(ProcessMockGps::class.java, "owner", null)
@@ -116,12 +133,19 @@ class Rc20RecordingMatrixTest {
             val service = controller.get()
             val sessionId = UUID.randomUUID().toString()
             try {
-                val sink = M8tPresetSolver()
-                ReflectionHelpers.setField(service, "rtklibBackendFactory", { sink })
+                val solved = AtomicInteger()
+                val sink = M8tPresetSolver(solved)
+                val newSink = M8tPresetSolver(solved)
+                val engines = AtomicInteger()
+                ReflectionHelpers.setField(service, "rtklibBackendFactory", {
+                    if (engines.incrementAndGet() == 1) sink else newSink
+                })
+                ReflectionHelpers.setField(service, "ntripConnector", sockets)
                 RecordingAlarmServiceTest.setMockAppOp(service, allowMock)
                 val location = org.robolectric.shadow.api.Shadow.extract<MockGpsServiceTest.StrictGps>(
                     service.getSystemService(LocationManager::class.java),
                 )
+                location.publishGate = blocked
                 val stores = ProfileStores(service)
                 val caster = caster("test-caster", casterSocket.port)
                 val source = NtripMountpointProfile("test-source", "Test source", caster.id, "BASE")
@@ -161,17 +185,46 @@ class Rc20RecordingMatrixTest {
                     if (solver) {
                         service.onStartCommand(Intent(RecordingForegroundService.ACTION_QUERY), 0, 2)
                         val state = state()
-                        sink.roverSeen.get() && (!(mock && allowMock) || location.published.isNotEmpty()) &&
+                        val mockProgress = if (blocked != null) blocked.entered.count == 0L
+                            else !(mock && allowMock) || location.published.isNotEmpty()
+                        sink.roverSeen.get() && mockProgress &&
                             (!format.nmea || state.rtklibOutputNmeaLines > 0) &&
                             (!format.pos || state.rtklibOutputPosLines > 0)
                     } else state().receiverRxBytes == receiver.size.toLong()
                 }
-                assertEquals(mock && allowMock, location.published.isNotEmpty())
+                assertEquals(mock && allowMock && blocked == null, location.published.isNotEmpty())
                 assertFalse(state().solutionSavingFailed)
-                if (mock && allowMock) assertEquals(51.0, location.published.first().first, .001)
+                if (mock && allowMock && blocked == null) assertEquals(51.0, location.published.first().first, .001)
                 val directory = java.io.File(requireNotNull(state().sessionPath))
                 fun artifact(name: String): ByteArray? = if (saf) io.streams[name]?.toByteArray()
                     else directory.resolve(name).takeIf { it.isFile }?.readBytes()
+                val switchedRx = if (switchWhileMockBlocked) {
+                    val request = SetupPatchRequest("mock-isolation-switch", sessionId, 0, stores.selectionRevision(set.id))
+                    val candidate = CorrectionChoice.temporary(StationKey(caster.id, "BASE-B"), null, null).source
+                    val token = RecordingSetupBridge.stageSourceUpdate(request, id, candidate, caster, null,
+                        checkNotNull(owner), temporary = true)
+                    service.onStartCommand(Intent(RecordingForegroundService.ACTION_UPDATE_NTRIP)
+                        .putExtra(RecordingForegroundService.EXTRA_SETUP_TOKEN, token), 0, 3)
+                    await { dials.get() == 2 && state().ntripSwitchPending }
+                    val unowned = MockRoverEpochsTest.rawx(2300, 1.5)
+                    io.incoming.add(unowned)
+                    await { state().receiverRxBytes == (receiver.size + unowned.size).toLong() }
+                    allowSwitchProof.countDown()
+                    await { RecordingSetupBridge.result(request.requestId)?.correctionGeneration == 2L &&
+                        newSink.correctionSeen.get() }
+                    val admitted = MockRoverEpochsTest.rawx(2300, 2.0)
+                    io.incoming.add(admitted)
+                    await {
+                        service.onStartCommand(Intent(RecordingForegroundService.ACTION_QUERY), 0, 4)
+                        solved.get() == 2 && newSink.roverSeen.get() &&
+                            state().rtklibOutputNmeaLines >= 2 && state().rtklibOutputPosLines >= 2 &&
+                            state().receiverRxBytes == (receiver.size + unowned.size + admitted.size).toLong()
+                    }
+                    assertEquals(2, engines.get())
+                    assertEquals(1L, checkNotNull(blocked).release.count)
+                    assertTrue(location.published.isEmpty())
+                    unowned + admitted
+                } else byteArrayOf()
                 val retainedPos = if (failPos) {
                     await { artifact("rtklib-solution.pos")?.isNotEmpty() == true }
                     val prior = checkNotNull(artifact("rtklib-solution.pos"))
@@ -186,7 +239,7 @@ class Rc20RecordingMatrixTest {
                     io.incoming.add(MockRoverEpochsTest.rawx(2300, 3.0))
                     await {
                         service.onStartCommand(Intent(RecordingForegroundService.ACTION_QUERY), 0, 4)
-                        sink.solved.get() >= 3 && state().rtklibFixClass == "RTK_FIXED"
+                        solved.get() >= 3 && state().rtklibFixClass == "RTK_FIXED"
                     }
                     assertTrue(state().solutionSavingFailed)
                     assertEquals(RecordingLifecycleState.RECORDING, state().lifecycle)
@@ -194,7 +247,10 @@ class Rc20RecordingMatrixTest {
                 } else null
                 service.onStartCommand(RecordingForegroundService.fixedBaseStopIntent(service, snapshot.sessionId), 0, 3)
                 helpers.awaitStop(service)
-                assertEquals(if (solver) 1 else 0, dials.get())
+                assertEquals(if (switchWhileMockBlocked) 2 else if (solver) 1 else 0, dials.get())
+                assertEquals(if (solver) 1 else 0, sockets.maximum.get())
+                assertEquals(0, sockets.open.get())
+                if (blocked != null) assertEquals(1L, blocked.release.count)
                 assertEquals(solver, sink.correctionSeen.get())
                 val metadata = JSONObject(String(checkNotNull(artifact("session.json")), Charsets.UTF_8))
                 assertEquals(if (failPos) "CLOSE_FAILED" else "FINALIZED", metadata.getString("stopOutcome"))
@@ -208,9 +264,9 @@ class Rc20RecordingMatrixTest {
                     assertEquals(name, expected, artifact(name) != null)
                     if (saf) assertEquals("open attempt for $name", expected, name in io.openedDocuments)
                 }
-                if (raw) assertArrayEquals(receiver, artifact("receiver-rx.raw"))
+                if (raw) assertArrayEquals(receiver + switchedRx, artifact("receiver-rx.raw"))
                 if (solver && raw) {
-                    assertArrayEquals(correction, artifact("correction-input.raw"))
+                    assertArrayEquals(correction + (nextCorrection.get() ?: byteArrayOf()), artifact("correction-input.raw"))
                 } else if (raw) {
                     // Raw sessions retain the legacy empty correction sidecar, but never fill it without NTRIP.
                     assertEquals(0, artifact("correction-input.raw")?.size ?: 0)
@@ -226,6 +282,8 @@ class Rc20RecordingMatrixTest {
                 assertArrayEquals(transmitted, artifact("tx-to-receiver.raw"))
             } finally {
                 allowCorrections.countDown()
+                allowSwitchProof.countDown()
+                blocked?.release?.countDown()
                 controller.destroy()
                 helpers.awaitStop(service)
                 RecordingSetupBridge.stop(sessionId)
@@ -234,10 +292,9 @@ class Rc20RecordingMatrixTest {
         }
     }
 
-    private class M8tPresetSolver : RtklibBackend, RtklibBackendFactory {
+    private class M8tPresetSolver(private val solved: AtomicInteger) : RtklibBackend, RtklibBackendFactory {
         val correctionSeen = AtomicBoolean()
         val roverSeen = AtomicBoolean()
-        val solved = AtomicInteger()
         @Volatile private var last: RtklibSolutionSnapshot? = null
         override fun create() = this
         override fun start(config: RtklibConfig) = RtklibStartResult.started()

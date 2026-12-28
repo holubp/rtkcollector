@@ -29,8 +29,14 @@ import org.rtkcollector.app.profile.ActiveNtripConfig
 import org.rtkcollector.app.profile.ActiveRecordingConfig
 import org.rtkcollector.app.profile.ActiveSetupOptionKey
 import org.rtkcollector.app.profile.ActiveSetupProfileGraph
+import org.rtkcollector.app.profile.ActiveSetupResolver
 import org.rtkcollector.app.profile.ActiveSetupSelections
+import org.rtkcollector.app.profile.DisplayFamily
+import org.rtkcollector.app.profile.DisplayOrderPersistence
 import org.rtkcollector.app.profile.M8tDefaults
+import org.rtkcollector.app.profile.OrderViewScope
+import org.rtkcollector.app.profile.ProfileReference
+import org.rtkcollector.app.profile.RecordingSettingsSet
 import org.rtkcollector.app.profile.SelectionChoice
 import org.rtkcollector.app.mocklocation.MockRoverEpochsTest
 import org.rtkcollector.app.mocklocation.ProcessMockGps
@@ -104,36 +110,38 @@ class Rc20RecordingMatrixTest {
             val helpers = RecordingAlarmServiceTest()
             val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
             val service = controller.get()
-            val sink = M8tPresetSolver()
-            ReflectionHelpers.setField(service, "rtklibBackendFactory", { sink })
-            RecordingAlarmServiceTest.setMockAppOp(service, allowMock)
-            val location = org.robolectric.shadow.api.Shadow.extract<MockGpsServiceTest.StrictGps>(
-                service.getSystemService(LocationManager::class.java),
-            )
-            val stores = ProfileStores(service)
-            val caster = caster("test-caster", casterSocket.port)
-            val source = NtripMountpointProfile("test-source", "Test source", caster.id, "BASE")
-            val set = M8tDefaults.sets().single { it.id == id }
-            val graph = ActiveSetupProfileGraph(stores.commandProfiles(), stores.usbBaudProfiles(),
-                listOf(caster), listOf(source), emptyList(), stores.rtklibProfiles(), stores.solutionPolicyProfiles(),
-                stores.recordingPolicyProfiles(), stores.storageProfiles())
-            val choices = if (solver) mapOf(ActiveSetupOptionKey.NTRIP_MOUNTPOINT to SelectionChoice.profile(source.id))
-                else emptyMap()
-            val resolved = ActiveRecordingConfig.resolve(set, ActiveSetupSelections(id, transientChoices = choices),
-                graph, set.name, { null }, currentWorkflowId = set.workflowId, rtklibFileFormat = format)
-            val config = if (!saf) resolved else {
-                val tree = Uri.parse("content://recording-test/tree/root")
-                service.contentResolver.takePersistableUriPermission(tree,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-                resolved.copy(storage = resolved.storage.copy(kind = "SAF_TREE", treeUri = tree.toString()))
-            }
-            config.validateForStart()
-            val output = stores.recordingPolicyProfiles().single { it.id == set.recordingOutputProfileRef?.id }
-            val snapshot = RunningSetupSnapshot(UUID.randomUUID().toString(), 0, id, config, output,
-                mapOf(ActiveSetupOptionKey.NTRIP_CASTER to config.ntrip.casterProfileId,
-                    ActiveSetupOptionKey.NTRIP_MOUNTPOINT to config.ntrip.sourceProfileId), emptySet(), null)
-            fun state(): RecordingServiceState = ReflectionHelpers.getField(service, "state")
+            val sessionId = UUID.randomUUID().toString()
             try {
+                val sink = M8tPresetSolver()
+                ReflectionHelpers.setField(service, "rtklibBackendFactory", { sink })
+                RecordingAlarmServiceTest.setMockAppOp(service, allowMock)
+                val location = org.robolectric.shadow.api.Shadow.extract<MockGpsServiceTest.StrictGps>(
+                    service.getSystemService(LocationManager::class.java),
+                )
+                val stores = ProfileStores(service)
+                val caster = caster("test-caster", casterSocket.port)
+                val source = NtripMountpointProfile("test-source", "Test source", caster.id, "BASE")
+                val set = M8tDefaults.sets().single { it.id == id }
+                val graph = ActiveSetupProfileGraph(stores.commandProfiles(), stores.usbBaudProfiles(),
+                    listOf(caster), listOf(source), emptyList(), stores.rtklibProfiles(), stores.solutionPolicyProfiles(),
+                    stores.recordingPolicyProfiles(), stores.storageProfiles())
+                val baseSelections = ActiveSetupSelections(id)
+                val selections = if (solver) baseSelections.choose(set, ActiveSetupOptionKey.NTRIP_MOUNTPOINT,
+                    SelectionChoice.profile(source.id)) else baseSelections
+                val setup = ActiveSetupResolver.resolve(set, selections, set.workflowId, profileGraph = graph)
+                val resolved = ActiveRecordingConfig.resolve(set, selections,
+                    graph, set.name, { null }, currentWorkflowId = set.workflowId, rtklibFileFormat = format)
+                val config = if (!saf) resolved else {
+                    val tree = Uri.parse("content://recording-test/tree/root")
+                    service.contentResolver.takePersistableUriPermission(tree,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    resolved.copy(storage = resolved.storage.copy(kind = "SAF_TREE", treeUri = tree.toString()))
+                }
+                config.validateForStart()
+                val output = stores.recordingPolicyProfiles().single { it.id == set.recordingOutputProfileRef?.id }
+                val snapshot = RunningSetupSnapshot(sessionId, 0, id, config, output,
+                    setup.snapshot().profileIds, emptySet(), null)
+                fun state(): RecordingServiceState = ReflectionHelpers.getField(service, "state")
                 stores.saveNtripCasterProfiles(listOf(caster))
                 val owner = if (solver) requireNotNull(stores.bindCorrectionDial(config.ntrip)) else null
                 helpers.startWithUsb(service, snapshot, owner, nativeUblox = true)
@@ -209,7 +217,7 @@ class Rc20RecordingMatrixTest {
                 allowCorrections.countDown()
                 controller.destroy()
                 helpers.awaitStop(service)
-                RecordingSetupBridge.stop(snapshot.sessionId)
+                RecordingSetupBridge.stop(sessionId)
                 RecordingAlarmServiceTest.startupIo = null
             }
         }
@@ -282,6 +290,10 @@ class Rc20RecordingMatrixTest {
                 val casterB = caster("candidate", b.port)
                 val old = NtripMountpointProfile("old-source", "Old", casterA.id, "OLD")
                 val next = NtripMountpointProfile("test-source-b", "Candidate", casterB.id, "NEXT")
+                val liveSet = RecordingSettingsSet.builtInRoverNtrip().copy(id = base.settingsSetId,
+                    name = "Handover settings", isProtected = false,
+                    ntripCasterProfileRef = null,
+                    ntripMountpointProfileRef = ProfileReference(old.id, old.name))
                 val snapshot = base.copy(sessionId = UUID.randomUUID().toString(),
                     config = base.config.copy(ntrip = ActiveNtripConfig.fromProfiles(casterA, old) { null },
                         initCommands = emptyList(), baudSwitchCommands = emptyList(), modeCommands = emptyList(),
@@ -298,6 +310,10 @@ class Rc20RecordingMatrixTest {
                     store.saveNtripCasterProfiles(store.ntripCasterProfiles().filterNot {
                         it.id == casterA.id || it.id == casterB.id
                     } + listOf(casterA, casterB))
+                    if (mode == Handover.ACCEPT_RETURN) {
+                        store.saveNtripMountpointProfiles(store.ntripMountpointProfiles() + listOf(old, next))
+                        store.saveSettingsSets(store.settingsSets() + liveSet)
+                    }
                     val revisionA = requireNotNull(store.casterRevision(casterA.id)) { "Missing source A caster revision" }
                     val ownerA = requireNotNull(store.resolveForDial(revisionA)) { "Cannot resolve source A caster" }
                     check(ownerA.matches(snapshot.config.ntrip)) { "Source A caster does not match the test start config" }
@@ -307,7 +323,8 @@ class Rc20RecordingMatrixTest {
                     receiveOnUsb(0x11)
                     fun requestSource(id: String, revision: Long, source: NtripMountpointProfile,
                         caster: NtripCasterProfile, owner: org.rtkcollector.app.profile.CasterDialSnapshot): SetupPatchRequest {
-                        val request = SetupPatchRequest(id, snapshot.sessionId, revision, 0)
+                        val request = SetupPatchRequest(id, snapshot.sessionId, revision,
+                            store.selectionRevision(snapshot.settingsSetId))
                         val token = RecordingSetupBridge.stageSourceUpdate(request, snapshot.settingsSetId,
                             source, caster, null, owner)
                         service.onStartCommand(Intent(RecordingForegroundService.ACTION_UPDATE_NTRIP)
@@ -332,6 +349,23 @@ class Rc20RecordingMatrixTest {
                                 state().correctionInputBytes == (fresh.size * 2 + rejected.size).toLong() }
                         }
                         Handover.ACCEPT_RETURN -> {
+                            val priorChoice = store.activeSelections(liveSet)
+                            val attempts = AtomicInteger()
+                            ReflectionHelpers.setField(store, "orderPersistence", DisplayOrderPersistence(
+                                service.filesDir.resolve("display-orders.json").toPath(), legacyOrder = { null },
+                                replace = { _, _ ->
+                                    attempts.incrementAndGet()
+                                    throw java.io.IOException("Test order replacement is blocked.")
+                                },
+                            ))
+                            val order = checkNotNull(store.displayOrderDraft(DisplayFamily.NTRIP_MOUNTPOINT, OrderViewScope.FULL))
+                            assertTrue(order.movable.size >= 2)
+                            assertFalse(store.saveDisplayOrder(order, order.movable.reversed()))
+                            assertEquals(1, attempts.get())
+                            assertTrue(store.displayOrders().isEmpty())
+                            assertEquals(priorChoice, store.activeSelections(liveSet))
+                            assertEquals(request.selectionRevision, store.selectionRevision(liveSet.id))
+                            assertNull(RecordingSetupBridge.result(request.requestId))
                             releaseRejected.countDown()
                             await { RecordingSetupBridge.result(request.requestId)?.correctionGeneration == 2L &&
                                 io.serialTx.size() == fresh.size * 2 }
@@ -339,6 +373,9 @@ class Rc20RecordingMatrixTest {
                             receiveOnUsb(0x33)
                             // The published receipt can precede release of the handover coordinator.
                             await { ReflectionHelpers.getField<Thread?>(service, "ntripReconnectThread") == null }
+                            assertEquals(SelectionChoice.profile(next.id),
+                                store.activeSelections(liveSet).activeChoices[ActiveSetupOptionKey.NTRIP_MOUNTPOINT])
+                            assertEquals(request.selectionRevision + 1, store.selectionRevision(liveSet.id))
                             val returned = requestSource("test-return", 1, old, casterA, ownerA)
                             await { RecordingSetupBridge.result(returned.requestId)?.correctionGeneration == 3L &&
                                 io.serialTx.size() == fresh.size * 3 && state().correctionsActive }

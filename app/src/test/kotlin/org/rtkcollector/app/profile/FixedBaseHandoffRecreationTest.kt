@@ -3,10 +3,18 @@ package org.rtkcollector.app.profile
 import android.content.Context
 import android.content.Intent
 import android.os.Looper
+import android.os.SystemClock
 import android.view.View
+import androidx.compose.runtime.MonotonicFrameClock
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.platform.WindowRecomposerFactory
+import androidx.compose.ui.platform.WindowRecomposerPolicy
+import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
 import java.io.Closeable
 import java.time.Duration
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -40,7 +48,7 @@ class FixedBaseHandoffRecreationTest {
     @Test
     fun recreatedHandoffWaitsForReceiverAfterSolutionAndLocationRelease() = verifyHandoff(solutionClosesLast = false)
 
-    private fun verifyHandoff(solutionClosesLast: Boolean) {
+    private fun verifyHandoff(solutionClosesLast: Boolean) = withLifecycleFrameClock {
         // This fixture represents a configured app; do not invoke legacy secret-store migration.
         val context = RuntimeEnvironment.getApplication()
         val preferences = context.getSharedPreferences("profile-manager", Context.MODE_PRIVATE)
@@ -192,7 +200,7 @@ class FixedBaseHandoffRecreationTest {
     }
 
     private fun driveMainUntil(message: () -> String, condition: () -> Boolean) {
-        val matched = driveMain(10_000, condition)
+        val matched = driveMain(5_000, condition)
         assertTrue(message(), matched)
     }
 
@@ -204,6 +212,21 @@ class FixedBaseHandoffRecreationTest {
         val height = View.MeasureSpec.makeMeasureSpec(metrics.heightPixels, View.MeasureSpec.EXACTLY)
         content.measure(width, height)
         content.layout(0, 0, metrics.widthPixels, metrics.heightPixels)
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    private fun withLifecycleFrameClock(block: () -> Unit) {
+        // A per-test dispatcher avoids a cached Compose dispatcher whose callbacks
+        // Robolectric can clear when it resets the Choreographer between tests.
+        val frameClock = object : MonotonicFrameClock {
+            override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
+                delay(16)
+                return onFrame(SystemClock.elapsedRealtimeNanos())
+            }
+        }
+        WindowRecomposerPolicy.withFactory(WindowRecomposerFactory { view ->
+            view.createLifecycleAwareWindowRecomposer(Dispatchers.Main.immediate + frameClock)
+        }, block)
     }
 
     private fun driveMain(durationMillis: Long, condition: () -> Boolean): Boolean {

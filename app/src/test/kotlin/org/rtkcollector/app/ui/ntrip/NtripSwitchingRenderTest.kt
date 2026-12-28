@@ -254,7 +254,7 @@ class NtripSwitchingRenderTest {
                 if (action is SwitchingAction.Details) ui.value = ui.value.copy(details = action.row)
             }
         }
-        val label = compose.onNodeWithTag("ntrip-row-bands").assertIsDisplayed()
+        val label = compose.onNodeWithTag("ntrip-row-bands", useUnmergedTree = true).assertIsDisplayed()
         val bounds = label.fetchSemanticsNode().boundsInRoot
         val save = compose.onNodeWithContentDescription("Saved ${first.key.mountpoint}")
             .assertIsDisplayed().fetchSemanticsNode().boundsInRoot

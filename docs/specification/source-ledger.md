@@ -50,6 +50,21 @@ owner-governance exception above; it is not universal GitHub-protected complianc
 Main protection was absent at discovery; no setting has been changed. External
 PR enforcement must be configured/verified before claiming it is active.
 
+## RC21 Decisions And Candidate Evidence
+
+Decision `2026-12-28-rc21-field-fixes`: `human:holubp` approved the exact six
+normative requirement digests recorded in `requirement-approvals.json`.
+The independent implementation review of `7de85e1` was a hold, not a pass.
+The remediated development candidate is `7fa4467415087d07f99643a40065a00f9fa7817c`;
+its [hosted qualification attempt](https://github.com/holubp/rtkcollector/actions/runs/52392314257)
+and follow-up review are separate evidence.
+
+The proposed capability inventory digest at that candidate is
+`sha256:bbe4d03e2e67ae7ef9fd998133eb04b61c9c38ff330fff4aeb809f609a769446`.
+It supersedes the earlier unapproved proposal, and its own approval is
+pending. Do not transfer RC20 attestations or turn unexecuted physical-device,
+upgrade, or publication checks into passing results.
+
 ## RC20 Requirement Digests
 
 **Approved by `human:holubp` at `f4f733a`.** Decision: `2026-12-27-rc20-contracts`.

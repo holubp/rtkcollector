@@ -234,7 +234,8 @@ class Rc20RecordingMatrixTest {
                 assertFalse(sink.correctionSeen.get())
                 allowCorrections.countDown()
                 await { state().lifecycle == RecordingLifecycleState.RECORDING && (!solver || sink.correctionSeen.get()) }
-                val receiverRtcm = if (blockExtractedRtcmOpen) msm(System.currentTimeMillis()) else byteArrayOf()
+                // This epoch intentionally puts an ASCII dollar byte inside a valid receiver RTCM frame.
+                val receiverRtcm = if (blockExtractedRtcmOpen) msm(1_798_450_000_057L) else byteArrayOf()
                 if (blockedOpen != null) assertTrue(io.entered.await(5, TimeUnit.SECONDS))
                 val deviceFix = if (!solver && mock) MockGpsServiceTest.navPvt(19, "07.038") else byteArrayOf()
                 val remainingRx = receiverRtcm + MockRoverEpochsTest.rawx(2300, 1.0) + deviceFix
@@ -242,7 +243,8 @@ class Rc20RecordingMatrixTest {
                 remainingRx.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
                 await(explain = {
                     "Receiver progress: ${state()}, solver rover=${sink.roverSeen.get()}, " +
-                        "mock publishes=${location.published.size}, blocked writer released=${io.release.count == 0L}"
+                        "mock publishes=${location.published.size}, blocked writer released=${io.release.count == 0L}, " +
+                        "solver input ranges=${sink.roverInputs.map { it.sessionOffsetBytes to it.bytes.size }}"
                 }) {
                     if (solver) {
                         service.onStartCommand(Intent(RecordingForegroundService.ACTION_QUERY), 0, 2)
@@ -254,6 +256,12 @@ class Rc20RecordingMatrixTest {
                             (!format.pos || state.rtklibOutputPosLines > 0)
                     } else state().receiverRxBytes == receiver.size.toLong() &&
                         (!(mock && allowMock) || location.published.isNotEmpty())
+                }
+                if (blockExtractedRtcmOpen) {
+                    assertEquals(1L, io.release.count)
+                    assertEquals(listOf(0L to 64, 64L to 28),
+                        sink.roverInputs.map { it.sessionOffsetBytes to it.bytes.size })
+                    assertArrayEquals(receiver, sink.roverInputs.fold(byteArrayOf()) { bytes, input -> bytes + input.bytes })
                 }
                 assertEquals(mock && allowMock && blocked == null, location.published.isNotEmpty())
                 assertFalse(state().solutionSavingFailed)
@@ -418,6 +426,7 @@ class Rc20RecordingMatrixTest {
         val correctionSeen = AtomicBoolean()
         val roverSeen = AtomicBoolean()
         val decodedRover = java.util.concurrent.CopyOnWriteArrayList<ByteArray>()
+        val roverInputs = java.util.concurrent.CopyOnWriteArrayList<RtklibInputChunk>()
         val correctionBytes = ByteArrayOutputStream()
         private val framing = UbloxStreamParser()
         @Volatile private var last: RtklibSolutionSnapshot? = null
@@ -431,6 +440,7 @@ class Rc20RecordingMatrixTest {
                 correctionSeen.set(true)
                 return RtklibNativeOutputBatch()
             }
+            roverInputs.add(chunk)
             val observation = framing.accept(chunk.bytes).singleOrNull { it.kind == "ubx" &&
                 it.bytes[2] == 2.toByte() && it.bytes[3] == 0x15.toByte() } ?: return RtklibNativeOutputBatch()
             decodedRover.add(observation.bytes)

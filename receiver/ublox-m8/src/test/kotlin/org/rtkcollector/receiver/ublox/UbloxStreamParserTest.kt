@@ -5,6 +5,21 @@ import org.junit.jupiter.api.Test
 
 class UbloxStreamParserTest {
     @Test
+    fun `binary dollar byte does not swallow a following split UBX frame`() {
+        val rtcm = byteArrayOf(0xd3.toByte(), 0, 3, 0x3e, 0xd0.toByte(), '$'.code.toByte(),
+            0xe5.toByte(), 0x4e, 0xf6.toByte())
+        val ubx = UbloxFrame.build(2, 0x15, byteArrayOf(1, 2, 3))
+        val data = rtcm + ubx
+        for (split in 1 until data.size) {
+            val parser = UbloxStreamParser()
+            val records = parser.accept(data.copyOfRange(0, split)) + parser.accept(data.copyOfRange(split, data.size))
+            val valid = records.filter { it.kind != "noise" }
+            assertEquals(listOf("ubx"), valid.map { it.kind }, "split $split")
+            assertEquals(ubx.toList(), valid.single().bytes.toList(), "split $split")
+        }
+    }
+
+    @Test
     fun `preserves a valid UBX frame at every input split point`() {
         val frame = UbloxFrame.build(0x01, 0x07, byteArrayOf(0xB5.toByte(), 0x62, 0x00, 0x7f))
 

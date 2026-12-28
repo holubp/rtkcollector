@@ -27,12 +27,12 @@ class UbloxStreamParser {
         var index = 0
         while (index < data.size) {
             if (discardingOversizedNmea) {
-                val end = findLineEnd(data, index)
+                val end = findNmeaBoundary(data, index)
                 if (end < 0) {
                     index = data.size
                 } else {
                     discardingOversizedNmea = false
-                    index = end
+                    index = if (data[end] == NMEA_LF) end + 1 else end
                 }
                 continue
             }
@@ -51,7 +51,7 @@ class UbloxStreamParser {
                     }
                 }
                 data[index] == '$'.code.toByte() -> {
-                    val end = findLineEnd(data, index)
+                    val end = findNmeaBoundary(data, index + 1)
                     if (end < 0) {
                         if (data.size - index > MAX_NMEA_LINE_LENGTH) {
                             discardingOversizedNmea = true
@@ -59,12 +59,16 @@ class UbloxStreamParser {
                             pending = data.copyOfRange(index, data.size)
                         }
                         index = data.size
-                    } else if (end - index > MAX_NMEA_LINE_LENGTH) {
+                    } else if (data[end] != NMEA_LF) {
+                        // A dollar byte in damaged or mixed binary input is not a license to eat the next UBX frame.
+                        records += UbloxStreamRecord("noise", data.copyOfRange(index, end))
                         index = end
+                    } else if (end + 1 - index > MAX_NMEA_LINE_LENGTH) {
+                        index = end + 1
                     } else {
-                        val bytes = data.copyOfRange(index, end)
+                        val bytes = data.copyOfRange(index, end + 1)
                         records += UbloxStreamRecord("nmea", bytes, bytes.decodeToString(), index - retained)
-                        index = end
+                        index = end + 1
                     }
                 }
                 else -> {
@@ -92,9 +96,10 @@ class UbloxStreamParser {
         return if (end <= data.size) end else INCOMPLETE
     }
 
-    private fun findLineEnd(input: ByteArray, start: Int): Int {
+    private fun findNmeaBoundary(input: ByteArray, start: Int): Int {
         for (i in start until input.size) {
-            if (input[i] == '\n'.code.toByte()) return i + 1
+            val byte = input[i].toInt() and 0xff
+            if (byte == '$'.code || byte != '\r'.code && byte !in 0x20..0x7e) return i
         }
         return -1
     }
@@ -102,6 +107,7 @@ class UbloxStreamParser {
     private companion object {
         const val INCOMPLETE = -1
         const val INVALID = -2
+        val NMEA_LF = '\n'.code.toByte()
         const val MAX_PAYLOAD_LENGTH = 65_535
         // Bounds retained NMEA candidates; oversized lines are discarded through LF.
         const val MAX_NMEA_LINE_LENGTH = 8 * 1024

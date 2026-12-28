@@ -55,11 +55,15 @@ PR enforcement must be configured/verified before claiming it is active.
 Decision `2026-12-28-rc21-field-fixes`: `human:holubp` approved the exact six
 normative requirement digests recorded in `requirement-approvals.json`.
 The independent implementation review of `7de85e1` was a hold, not a pass.
-The follow-up review of `7fa4467` also held publication, with five remaining
-product findings. Their repairs are in `f1d5c2728c3e723dadf9780740bfeecd9fdefc9c`;
-its [hosted qualification attempt](https://github.com/holubp/rtkcollector/actions/runs/52394427777)
-and follow-up review are separate evidence. Pending and blocked receipts were
-rebound to the hosted context without promoting an evidence state.
+The follow-up review of `7fa4467` also held publication. Subsequent fixes
+resolved the remaining owner, picker, factory identity and local cache
+findings. Astra xhigh passed full source semantics for
+`c6cc2fa6d76e6bca479730a7d7781c63d3f1d38a` with hosted scope
+`sha256:821a2a62fdc7da56eaa870f0b18e0ef2eb3cea13cf4fdefc4d6518f818f5cb54`
+(860 paths, 176 requirements, 1020 traced pairs).
+Pending and blocked receipts were rebound without promoting an evidence
+state. The [candidate's hosted CI](https://github.com/holubp/rtkcollector/actions/runs/52397485934)
+and the final assurance metadata scope remain separate release gates.
 
 The proposed capability inventory digest at that candidate is
 `sha256:d1ea08e4c38e9e06bb4aafe09ffb1289b29b69691474b04a36dea9e7a3fe637e`.

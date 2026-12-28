@@ -213,7 +213,10 @@ class Rc20RecordingMatrixTest {
                 if (blockedOpen != null) assertTrue(io.entered.await(5, TimeUnit.SECONDS))
                 val receiver = receiverRtcm + MockRoverEpochsTest.rawx(2300, 1.0)
                 receiver.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
-                await {
+                await(explain = {
+                    "Receiver progress: ${state()}, solver rover=${sink.roverSeen.get()}, " +
+                        "mock publishes=${location.published.size}, blocked writer released=${io.release.count == 0L}"
+                }) {
                     if (solver) {
                         service.onStartCommand(Intent(RecordingForegroundService.ACTION_QUERY), 0, 2)
                         val state = state()
@@ -292,7 +295,7 @@ class Rc20RecordingMatrixTest {
                 if (blocked != null) assertEquals(1L, blocked.release.count)
                 assertEquals(solver, sink.correctionSeen.get())
                 val metadata = JSONObject(String(checkNotNull(artifact("session.json")), Charsets.UTF_8))
-                assertEquals(when {
+                assertEquals(metadata.toString(), when {
                     failPos -> "CLOSE_FAILED"
                     blockPosClose || blockedOpen != null -> "EVIDENCE_INCOMPLETE"
                     else -> "FINALIZED"
@@ -683,13 +686,13 @@ class Rc20RecordingMatrixTest {
     private fun caster(id: String, port: Int) = NtripCasterProfile(id, id, host = "127.0.0.1", port = port,
         protocolPolicy = "NTRIP_V1_ONLY", transportMode = NtripTransportMode.PLAINTEXT)
 
-    private fun await(condition: () -> Boolean) {
+    private fun await(explain: () -> String = { "Service did not reach the expected gate" }, condition: () -> Boolean) {
         val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
         while (!condition() && System.nanoTime() < end) {
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10))
             Thread.sleep(10)
         }
-        assertTrue("Service did not reach the expected gate", condition())
+        if (!condition()) fail(explain())
     }
 
     private class CountedConnector : NtripSocketConnector {

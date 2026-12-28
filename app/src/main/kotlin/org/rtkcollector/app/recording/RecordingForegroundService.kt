@@ -1753,14 +1753,17 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 continue
             }
             val readRevision = usbReadFence.beforeRead()
+            var readRuntime: CaptureRuntime? = null
             var observedRead: ReceiverAdvisoryRead? = null
             var observedTag = 0L
+            usbReadFence.publish(readRevision, { running.get() && !usbRecoveryNeeded.get() }) {
+                readRuntime = runtime
+                observedRead = receiverRead
+                observedTag = observedRead?.readTag() ?: 0L
+            }
             val bytesRead = try {
                 synchronized(runtimeLock) {
-                    if (usbRecoveryNeeded.get()) return@synchronized 0
-                    observedRead = receiverRead
-                    observedTag = observedRead?.readTag() ?: 0L
-                    runtime?.readOnce(READ_BUFFER_BYTES, observedTag) ?: 0
+                    readRuntime?.readOnce(READ_BUFFER_BYTES, observedTag) ?: 0
                 }
             } catch (failure: Throwable) {
                 if (failure is RawRecordingStorageException || observedRead === receiverRead && !usbRecoveryNeeded.get()) {
@@ -1981,7 +1984,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         } catch (failure: Throwable) {
             usbReconnectThread = null
             usbIdentity.finishAttempt(lease, SystemClock.elapsedRealtime())
-            throw failure
+            recordRuntimeDiagnostic(DiagnosticCategory.USB, "ERROR", { "USB reconnect worker could not start." })
+            false
         }
     }
 
@@ -2089,6 +2093,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                 recordingHealthMonitor.receiverReopened(reopenedAt)
                                 receiverAlarmRecovery.reopened(plan.steps.any { it is Um980BaudStep.SendCommands },
                                     reopenedAt)
+                                state = state.awaitReceiverBytesAfterReconnect(alarmProtocolLost.get())
                                 usbRecoveryNeeded.set(false)
                             }
                         }
@@ -2103,8 +2108,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             sessionDiagnostics?.record("receiver-tx-generation", "Receiver reinitialization uses an independent TX audit.",
                 fields = mapOf("generation" to receiverRead?.physicalGeneration))
             recordSessionEvent("usb-reconnect-succeeded", "USB receiver reconnected and receiver profile was re-applied.")
-            state = state.awaitReceiverBytesAfterReconnect(alarmProtocolLost.get())
-            usbRecoveryStatus("awaiting-rx", "Receiver reopened; waiting for receiver bytes.")
+            recordRuntimeDiagnostic(DiagnosticCategory.USB, "NOTICE",
+                { "USB recovery: receiver reopened; awaiting receiver bytes." })
             broadcastState()
             true
         })

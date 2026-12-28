@@ -1418,7 +1418,9 @@ class RecordingAlarmServiceTest {
         @Volatile var sessionUri: String? = null
         fun block() {
             entered.countDown()
-            try { check(release.await(10, TimeUnit.SECONDS)) { "fixture timed out" } }
+            // These barriers must be retained through Stop until the test explicitly releases them.
+            val seconds = if (blockOpenArtifact != null || blockCloseArtifact != null || blockReconnectedTxOpen) 30L else 10L
+            try { check(release.await(seconds, TimeUnit.SECONDS)) { "fixture timed out in $phase" } }
             catch (error: InterruptedException) { interrupted = true; throw error }
             interrupted = interrupted || Thread.currentThread().isInterrupted
         }

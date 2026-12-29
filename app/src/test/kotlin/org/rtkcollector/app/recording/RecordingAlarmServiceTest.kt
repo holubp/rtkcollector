@@ -327,21 +327,25 @@ class RecordingAlarmServiceTest {
                 config = base.config.copy(initCommands = emptyList(), baudSwitchCommands = emptyList(),
                     modeCommands = emptyList(), shutdownCommands = emptyList(), profileBaud = 230400, serialBaud = 230400))
             val expected = java.io.ByteArrayOutputStream()
-            fun await(label: String, condition: () -> Boolean) {
+            fun await(label: String, advanceRecoveryClock: Boolean = false, condition: () -> Boolean) {
                 val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
                 while (!condition() && System.nanoTime() < deadline) {
-                    shadowOf(Looper.getMainLooper()).idle()
+                    val mainLooper = shadowOf(Looper.getMainLooper())
+                    // A detach can cancel an in-flight reopen and start a retry delay.
+                    // Wall-clock sleeps do not advance Robolectric's elapsedRealtime.
+                    if (advanceRecoveryClock) mainLooper.idleFor(java.time.Duration.ofMillis(10))
+                    else mainLooper.idle()
                     Thread.sleep(10)
                 }
                 assertTrue("$label (waiting=$waiting, state=${field("state").get(service)})", condition())
             }
             fun alarms() = (field("alarmController").get(service) as RecordingAlarmController).snapshot()
             fun hasAlarm(category: AlarmCategory) = alarms().activeEpisodes.any { it.id.cause.category == category }
-            fun send(bytes: ByteArray) {
+            fun send(bytes: ByteArray, recovering: Boolean = false) {
                 expected.write(bytes)
                 // Model a real endpoint: the transport may request one packet at a time.
                 bytes.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
-                await("receiver bytes not recorded") {
+                await("receiver bytes not recorded", advanceRecoveryClock = recovering) {
                     (field("state").get(service) as RecordingServiceState).receiverRxBytes == expected.size().toLong()
                 }
             }
@@ -381,7 +385,7 @@ class RecordingAlarmServiceTest {
                 io.disconnected = true
                 await("USB read failure not exercised") { io.readFailures.get() > 0 }
                 service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
-                await("failed USB reopen not exercised") { io.openFailures.get() > 0 }
+                await("failed USB reopen not exercised", advanceRecoveryClock = true) { io.openFailures.get() > 0 }
                 await("connection-loss alarm not raised") { hasAlarm(AlarmCategory.CONNECTION_LOST) }
                 assertNotNull("disconnect sound selection must remain active", alarms().audio)
                 assertTrue(dialog.isShowing)
@@ -390,8 +394,7 @@ class RecordingAlarmServiceTest {
                 assertSame(request, RecordingStopConfirmation.pending())
 
                 io.disconnected = false
-                shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
-                send(gga)
+                send(gga, recovering = true)
                 await("USB capture did not reopen") { io.successfulOpens.get() > opens }
                 await("connection-loss alarm not recovered") { !hasAlarm(AlarmCategory.CONNECTION_LOST) }
                 await("position alarm remained after receiver recovery") { !hasAlarm(AlarmCategory.POSITION_LOST) }

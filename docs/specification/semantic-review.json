@@ -2793,8 +2793,8 @@
       ]
     }
   ],
-  "observed_head_commit": "170abb9e56e856e7e80795b41dea0edd9432cd9d",
-  "scope_digest": "sha256:8a8a2009d7596e67ca80b2eaf216a27b73167e50093b8eea591d3c84c7791b67",
+  "observed_head_commit": "555430483663d1f310b2651f6c27ae6b1eac63fe",
+  "scope_digest": "sha256:15b5891f5b4de29adb17f025a70dd88269410a06f48267414bdcf2f6b3c982c4",
   "reviewed_paths": [
     ".github/CODEOWNERS",
     ".github/ISSUE_TEMPLATE/bug_report.yml",
@@ -4370,12 +4370,12 @@
     "WF-UPLOAD-UI-001": "implementation_required"
   },
   "reviewer": "model:codex-gpt-6.2-astra-xhigh",
-  "reviewed_at": "2026-12-29T05:41:03Z",
+  "reviewed_at": "2026-12-29T05:55:31Z",
   "result": "pass",
   "findings": [],
   "limitations": [],
-  "review_scope": "Independent full RC21 semantic review of 170abb9e56e856e7e80795b41dea0edd9432cd9d with 860 paths, 176 requirements and 1020 traced pairs.",
-  "comparison": "Astra xhigh reviewed source semantics at c6cc2fa6d76e6bca479730a7d7781c63d3f1d38a and independently passed the exact subsequent metadata scope. None of the five changed scoped paths appears in implementation, supporting, or requirement traceability. The review preserves unchanged conclusions and does not promote 355 not-run or 1 blocked receipt.",
+  "review_scope": "Independent full RC21 semantic review of 555430483663d1f310b2651f6c27ae6b1eac63fe with 860 paths, 176 requirements and 1020 traced pairs.",
+  "comparison": "Astra xhigh reviewed source semantics at c6cc2fa6d76e6bca479730a7d7781c63d3f1d38a, the exact subsequent metadata scope at 170abb9e56e856e7e80795b41dea0edd9432cd9d, and the sole later Stop-dialog fixture change. The change advances the simulated retry clock without relaxing assertions. Product code and all traced contributions are unchanged; 355 not-run receipts and one blocked receipt remain unpromoted.",
   "evidence_pending": "Source-semantic review only. No pending or blocked execution, device, in-place upgrade, USB replug or publication receipt was passed.",
   "conclusions": [
     {

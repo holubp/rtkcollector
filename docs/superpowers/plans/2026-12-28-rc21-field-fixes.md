@@ -8,7 +8,7 @@
 
 **Tech Stack:** Kotlin, Android Compose, synthetic NTRIP and RTCM fixtures, GitHub Actions.
 
-**Spec:** The six approved revisions in `docs/specification/{security-privacy,android-runtime,ui-requirements}.md`: SEC-NTRIP-OWNER-001, ANDROID-DISCOVERY-002, UI-SWITCH-001, UI-DEVICE-001, UI-DASH-004 and UI-PROFILE-001. Exact requirement approval is recorded under `2026-12-28-rc21-field-fixes`; capability-map approval and evidence remain pending.
+**Spec:** The six approved revisions in `docs/specification/{security-privacy,android-runtime,ui-requirements}.md`: SEC-NTRIP-OWNER-001, ANDROID-DISCOVERY-002, UI-SWITCH-001, UI-DEVICE-001, UI-DASH-004 and UI-PROFILE-001. Exact requirement approval is recorded under `2026-12-28-rc21-field-fixes`; exact inventory approval is recorded under `2026-12-29-rc21-capability-map`. Release qualification is separate.
 
 ## Constraints
 

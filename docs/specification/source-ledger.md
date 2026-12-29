@@ -65,10 +65,10 @@ Pending and blocked receipts were rebound without promoting an evidence
 state. The [candidate's hosted CI](https://github.com/holubp/rtkcollector/actions/runs/52397485934)
 and the final assurance metadata scope remain separate release gates.
 
-The proposed capability inventory digest at that candidate is
-`sha256:d1ea08e4c38e9e06bb4aafe09ffb1289b29b69691474b04a36dea9e7a3fe637e`.
-It supersedes the earlier unapproved proposal, and its own approval is
-pending. Do not transfer RC20 attestations or turn unexecuted physical-device,
+Decision `2026-12-29-rc21-capability-map`: `human:holubp` approved the exact
+inventory digest `sha256:d1ea08e4c38e9e06bb4aafe09ffb1289b29b69691474b04a36dea9e7a3fe637e`
+in direct response to the request naming that digest. This approves the
+inventory, not an assurance result. Do not turn unexecuted physical-device,
 upgrade, or publication checks into passing results.
 
 ## RC20 Requirement Digests

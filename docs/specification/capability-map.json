@@ -4602,6 +4602,13 @@
     }
   ],
   "approval": {
+    "inventory_digest": "sha256:d1ea08e4c38e9e06bb4aafe09ffb1289b29b69691474b04a36dea9e7a3fe637e",
+    "state": "approved",
+    "approved_by": "human:holubp",
+    "approved_at": "2026-12-29T05:37:39Z",
+    "decision_ref": "2026-12-29-rc21-capability-map"
+  },
+  "rc20_field_followup_approval": {
     "inventory_digest": "sha256:119e55406df495c418c8f897eb119829a41a279f9aec243e9f38e3689f52d10d",
     "state": "approved",
     "approved_by": "human:holubp",

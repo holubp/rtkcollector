@@ -63,4 +63,15 @@ class AppBuildInfoTest {
             info.copyText(),
         )
     }
+
+    @Test
+    fun packagedDevelopmentIdentityUsesItsStamp() {
+        val info = AppBuildInfo.parse(record("development"), 20, "Sideload")
+        assertEquals("development", info.label)
+        assertEquals(
+            "Label: development\nVersion code: 20\nPackaged UTC: $utc\n" +
+                "Revision: 01234567\nDistribution: Sideload",
+            info.copyText(),
+        )
+    }
 }

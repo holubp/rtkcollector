@@ -39,7 +39,7 @@ class BuildIdentityVerificationTest(unittest.TestCase):
         return json.dumps(identity)
 
     def test_valid_identity_and_distinct_release_labels(self):
-        for label in ("1.0-RC19", "1.0-RC20"):
+        for label in ("1.0-RC19", "1.0-RC20", "development"):
             with self.subTest(label=label):
                 self.assertEqual(
                     {"label": label, "revision": SHA, "utc": UTC},

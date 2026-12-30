@@ -15,6 +15,7 @@ class SolverAlarmEvidence {
     private var roverEpochs = 0L
     private var solutionEpoch = 0L
 
+    @Synchronized
     fun observe(workerId: Long, snapshot: RtklibEngineSnapshot, lastPathLost: Boolean): SolverTransition {
         val previousWorker = worker
         if (previousWorker != null && workerId < previousWorker || subsumed) return SolverTransition.NONE

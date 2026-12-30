@@ -556,6 +556,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private var alarmSourceSelector = AlarmSourceSelector("generic", false)
     private var alarmSolutionEvidence = AlarmSolutionEvidence()
     private var alarmRtklibEpoch = AlarmRtklibEpochTracker()
+    private var solverAlarmEvidence = SolverAlarmEvidence()
+    private val solverAlarmWorkerSequence = java.util.concurrent.atomic.AtomicLong()
     @Volatile private var alarmLastDesired = AlarmDesiredState.EMPTY
     private val alarmPlaybackDeadline = AlarmPlaybackDeadline()
     private val alarmAudioStatus get() = alarmPlaybackDeadline.status
@@ -828,7 +830,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
     }
 
-    private fun beginAlarms() {
+    private fun beginAlarms(mode: SessionMode) {
         alarmController?.userStop(alarmGeneration)
         alarmGeneration = alarmGenerationSequence.incrementAndGet()
         val revision = if (alarmSettingsReady) alarmSettingsRevision else 0
@@ -836,11 +838,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         alarmReceiverLost.set(false); alarmProtocolLost.set(false); alarmPositionSequence.set(0)
         receiverAlarmRecovery.reset()
         alarmRtklibEpoch = AlarmRtklibEpochTracker(); alarmUploadBytes = 0
+        solverAlarmEvidence = SolverAlarmEvidence()
         alarmSolutionEvidence = AlarmSolutionEvidence()
         alarmLastDesired = AlarmDesiredState.EMPTY
         alarmPlaybackDeadline.select(null, SystemClock.elapsedRealtime())
         alarmBroadcast = AlarmBroadcastSnapshot(generation = alarmGeneration)
-        alarmController?.post(AlarmCommand.Begin(alarmGeneration, alarmSettingsSnapshot, SystemClock.elapsedRealtime(), revision))
+        alarmController?.post(AlarmCommand.Begin(alarmGeneration, alarmSettingsSnapshot, SystemClock.elapsedRealtime(), revision, mode))
     }
     private fun raiseAlarm(key: AlarmCauseKey, detail: String) {
         alarmController?.post(AlarmCommand.CauseRaised(alarmGeneration, key, detail, SystemClock.elapsedRealtime()))
@@ -1231,7 +1234,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 fields = mapOf("controlId" to request.controlId, "ownerId" to request.ownerId,
                     "requestId" to request.requestId))
         }
-        beginAlarms()
+        beginAlarms(sessionModeFrom(intent.getStringExtra(EXTRA_RECEIVER_ROLE)))
         latestAcceptedSetupState = startedSetupState
         shutdownSent.set(false)
         ntripReconnectRequested.set(false)
@@ -3055,6 +3058,21 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             fun ownsSolver() = running.get() && if (generation == null) rtklibWorker === worker
                 else correctionSolver?.worker === worker
             val savingHealth = solutionRecordingHealth
+            val ownerAlarmGeneration = alarmGeneration
+            val ownerSolverEvidence = solverAlarmEvidence
+            val workerId = solverAlarmWorkerSequence.incrementAndGet()
+            fun publishSolverAlarm(snapshot: RtklibEngineSnapshot) {
+                if (stopping.get() || !ownsSolver() || alarmGeneration != ownerAlarmGeneration) return
+                val transition = ownerSolverEvidence.observe(workerId, snapshot, savingHealth?.hasFailed() == true)
+                if (transition == SolverTransition.NONE || stopping.get() || !ownsSolver()) return
+                val at = SystemClock.elapsedRealtime()
+                val key = RecordingAlarmEvidence.RTKLIB
+                val command = if (transition == SolverTransition.FAILED)
+                    AlarmCommand.CauseRaised(ownerAlarmGeneration, key, "RTKLIB processing interrupted.", at)
+                else AlarmCommand.CauseRecovered(ownerAlarmGeneration, key, at,
+                    announceRecovery = transition == SolverTransition.RESUMED)
+                alarmController?.post(command)
+            }
             worker = RtklibWorker(
                 backendFactory = rtklibBackendFactory(),
                 outputWriters = RtklibOutputWriters.fromCallbacks(
@@ -3066,6 +3084,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         snapshot.state == RtklibEngineState.FAILED
                     ) savingHealth?.observe(solutionPaths(solutions.health(), solverRecoverable = false),
                         replacementSolverPossible = generation != null)
+                    runCatching { publishSolverAlarm(snapshot) }
                     if (ownsSolver()) appendRtklibStatus(solutions, snapshot, generation)
                 },
             )
@@ -3073,9 +3092,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             correctionSolver = generation?.let { CorrectionSolver(it, worker) }
             val admission = worker.startAsync(config)
             val snapshot = worker.snapshot()
-            if (snapshot.state == RtklibEngineState.FAILED)
+            if (snapshot.state == RtklibEngineState.FAILED) {
                 savingHealth?.observe(solutionPaths(solutions.health(), solverRecoverable = false),
                     replacementSolverPossible = generation != null)
+                runCatching { publishSolverAlarm(snapshot) }
+            }
             state = state.copy(rtklibState = snapshot.state.name, rtklibRoutePlan = routePlanText,
                 rtklibSnapshotId = snapshotId, rtklibLastError = snapshot.lastError ?: admission.message)
             // A solver rejection is advisory; the accepted correction can still reach a receiver.
@@ -4847,11 +4868,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         if (rtklib != null) synchronized(rtklibPresentationLock) {
             if (rtklibOwner !== receivingRtklib()) return@synchronized
             val snapshot = rtklib
-            if (running.get() && state.observationStorage == ObservationStorage.RAW) {
-                if (snapshot.state == org.rtkcollector.core.rtklib.RtklibEngineState.FAILED)
-                    raiseAlarm(RecordingAlarmEvidence.RTKLIB, "RTKLIB processing interrupted; receiver recording continues.")
-                else if (snapshot.state == org.rtkcollector.core.rtklib.RtklibEngineState.RUNNING) recoverAlarm(RecordingAlarmEvidence.RTKLIB)
-            }
             val solution = snapshot.latestSolution
             val candidate = solution?.let { RtklibSolutionCandidateMapper.toCandidate(it, activeReceiverFamily) }
             if (candidate == null) solutionCandidates.remove("RTKLIB")

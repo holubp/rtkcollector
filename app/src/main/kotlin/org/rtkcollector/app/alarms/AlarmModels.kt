@@ -67,11 +67,12 @@ data class AlarmDeliveryStatus(val desiredRevision: Long, val visual: AlarmEffec
 sealed interface AlarmCommand {
     val generation: Long
     data class Begin(override val generation: Long, val settings: AlarmSettingsSnapshot, val nowElapsedMillis: Long,
-        val settingsRevision: Long = 0) : AlarmCommand
+        val settingsRevision: Long = 0, val mode: SessionMode = SessionMode.ROVER) : AlarmCommand
     data class Position(override val generation: Long, val evidence: AlarmPositionEvidence) : AlarmCommand
     data class CauseRaised(override val generation: Long, val key: AlarmCauseKey, val detail: String,
         val nowElapsedMillis: Long, val newEpisode: Boolean = false) : AlarmCommand
-    data class CauseRecovered(override val generation: Long, val key: AlarmCauseKey, val nowElapsedMillis: Long) : AlarmCommand
+    data class CauseRecovered(override val generation: Long, val key: AlarmCauseKey, val nowElapsedMillis: Long,
+        val announceRecovery: Boolean = true) : AlarmCommand
     data class Tick(override val generation: Long, val nowElapsedMillis: Long) : AlarmCommand
     data class Acknowledge(override val generation: Long, val episodes: Set<AlarmEpisodeId>, val nowElapsedMillis: Long) : AlarmCommand
     data class SettingsChanged(override val generation: Long, val settings: AlarmSettingsSnapshot, val nowElapsedMillis: Long,

@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.rtkcollector.core.capture.RecordingHealthEvent
 import org.rtkcollector.core.capture.RecordingHealthMonitor
+import org.rtkcollector.core.session.SessionMode
 
 class RecordingAlarmPolicyTest {
     private val connection = AlarmCauseKey(AlarmCategory.CONNECTION_LOST, "receiver", "disconnected")
@@ -26,6 +27,20 @@ class RecordingAlarmPolicyTest {
 
     @Test fun `initial acquisition never raises a position alarm`() {
         assertNull(started().accept(AlarmCommand.Tick(1, 600_000)).audio)
+    }
+
+    @Test fun `base overrides are applied on validated start and after settings updates`() {
+        val saved = AlarmSettingsSnapshot.defaults().copy(disableBeepingInBaseMode = true)
+        for (mode in listOf(SessionMode.FIXED_BASE, SessionMode.TEMPORARY_BASE_PREPARATION, SessionMode.ROVER)) {
+            val p = RecordingAlarmPolicy()
+            p.accept(AlarmCommand.Begin(1, saved, 0, mode = mode))
+            val incident = p.accept(AlarmCommand.CauseRaised(1, connection, "Receiver disconnected", 1))
+            assertEquals(mode == SessionMode.ROVER, incident.audio != null)
+            assertEquals(1, incident.visibleEpisodes.size)
+            assertNotNull(p.accept(AlarmCommand.SettingsChanged(1,
+                saved.copy(disableBeepingInBaseMode = false), 2, 1)).audio)
+        }
+        assertTrue(saved.categories.getValue(AlarmCategory.CONNECTION_LOST).acoustic)
     }
     @Test fun `five second boundary raises and recovery automatically clears both outputs`() {
         val p = started(); valid(p)

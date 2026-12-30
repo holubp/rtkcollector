@@ -1,9 +1,12 @@
 package org.rtkcollector.app.alarms
 
+import org.rtkcollector.core.session.SessionMode
+
 /** Pure, single-owner policy. All deadlines use supplied monotonic receipt time. */
 class RecordingAlarmPolicy {
     private var generation = -1L
     private var settings = AlarmSettingsSnapshot.defaults()
+    private var mode = SessionMode.ROVER
     private var settingsRevision = 0L
     private var stopped = true
     private var terminal = false
@@ -21,7 +24,10 @@ class RecordingAlarmPolicy {
     fun accept(command: AlarmCommand): AlarmDesiredState {
         if (command is AlarmCommand.Begin) {
             if (command.generation <= generation) return desired
-            generation = command.generation; settings = command.settings; settingsRevision = command.settingsRevision
+            generation = command.generation
+            mode = command.mode
+            settings = command.settings.effective(mode)
+            settingsRevision = command.settingsRevision
             now = command.nowElapsedMillis; stopped = false; terminal = false; lastValid = null
             positionGraceAfterRx = null
             causes.clear(); evidence.clear(); acknowledged.clear(); sequences.clear()
@@ -59,7 +65,7 @@ class RecordingAlarmPolicy {
             is AlarmCommand.Tick -> now = maxOf(now, command.nowElapsedMillis)
             is AlarmCommand.Acknowledge -> acknowledged.addAll(command.episodes.intersect(causes.values.map { it.id }.toSet()))
             is AlarmCommand.SettingsChanged -> if (command.settingsRevision >= settingsRevision) {
-                settings = command.settings; settingsRevision = command.settingsRevision
+                settings = command.settings.effective(mode); settingsRevision = command.settingsRevision
             }
             is AlarmCommand.DeliveryChanged -> Unit
             is AlarmCommand.Begin -> Unit

@@ -24,6 +24,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.rtkcollector.app.alarms.*
 
+// Do not share enumeration with live synthesis or retain a screen in a blocked query.
+private val alarmVoiceInventory = AlarmOfflineVoiceInventory()
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AlarmSettingsScreen(onBack: () -> Unit, onPreview: ((AlarmPreview) -> Unit)? = null) {
@@ -35,7 +38,7 @@ fun AlarmSettingsScreen(onBack: () -> Unit, onPreview: ((AlarmPreview) -> Unit)?
     var error by remember { mutableStateOf<String?>(null) }
     var visualRestrictions by remember { mutableStateOf<String?>(null) }
     var pickerCategory by remember { mutableStateOf(AlarmCategory.POSITION_LOST) }
-    var voices by remember { mutableStateOf<List<OfflineVoice>?>(null) }
+    val voices by alarmVoiceInventory.voices.collectAsState()
     LaunchedEffect(context) {
         while (true) {
             visualRestrictions = withContext(alarmSettingsUiQueries) {
@@ -50,12 +53,8 @@ fun AlarmSettingsScreen(onBack: () -> Unit, onPreview: ((AlarmPreview) -> Unit)?
             delay(1_000)
         }
     }
-    DisposableEffect(context) {
-        val renderer = androidAlarmSpeechRenderer(context)
-        val active = java.util.concurrent.atomic.AtomicBoolean(true)
-        val handler = android.os.Handler(android.os.Looper.getMainLooper())
-        renderer.voices { catalog -> handler.post { if (active.get()) voices = catalog } }
-        onDispose { active.set(false); renderer.close() }
+    LaunchedEffect(context) {
+        alarmVoiceInventory.refresh { androidAlarmSpeechRenderer(context.applicationContext) }
     }
     fun save(edit: (AlarmSettingsSnapshot) -> AlarmSettingsSnapshot) {
         if (settingsRead?.isSuccess != true || saving) return

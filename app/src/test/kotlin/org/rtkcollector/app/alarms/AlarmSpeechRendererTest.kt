@@ -7,26 +7,126 @@ import java.nio.ByteOrder
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class AlarmSpeechRendererTest {
-    @Test fun absentDeliveryTimesOutAndLateReceiptDisposesPrivateClip() {
-        var nanos = 0L
-        val deadline = SpeechDeadline.start { nanos }
+    @Test fun lateReceiptDisposesPrivateClip() = withRenderer { renderer ->
+        val deadline = SpeechDeadline.start()
         val receipt = AlarmSpeechReceipt(deadline)
         assertNull(receipt.poll())
-        nanos = java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(AlarmSpeechRenderer.READY_MS)
-        assertEquals(SpeechResult.Failed(SpeechFailure.TIMEOUT), receipt.poll())
-        val folder = java.nio.file.Files.createTempDirectory("speech-receipt").toFile()
+        receipt.close()
+        renderer.prepare(1, "late delivery", null, 1f, deadline, receipt::deliver)
+        val call = calls.next().also { it.good() }
+        assertEquals(call.file, disposed.next())
+        assertFalse(call.file.exists())
+    }
+
+    @Test fun exactStopRevokesReadyReceiptWhilePlayerCannotPoll() = withRenderer { renderer ->
+        val stopFence = AlarmPlaybackStopFence()
+        val playerBlocked = CountDownLatch(1)
+        val unblockPlayer = CountDownLatch(1)
+        val playerFinished = CountDownLatch(1)
+        val observed = AtomicReference<SpeechResult?>(null)
+        val deadline = SpeechDeadline.start { 0L }
+        val receipt = AlarmSpeechReceipt(deadline)
+        renderer.prepare(1, "old generation", null, 1f, deadline, { true }, { stopFence.retired(10) }) {
+            receipt.deliver(it)
+            playerBlocked.countDown()
+            try {
+                unblockPlayer.await()
+                observed.set(receipt.poll())
+            } finally { playerFinished.countDown() }
+        }
+        val old = calls.next().also { it.good() }
         try {
-            val file = java.io.File(folder, "speech.wav").apply { writeBytes(byteArrayOf(1)) }
-            receipt.deliver(SpeechResult.Ready(PrivateSpeechClip(file), OfflineVoice("local", "en", "test"), false, deadline))
-            assertFalse(file.exists())
-        } finally { receipt.close(); folder.deleteRecursively() }
+            assertTrue(playerBlocked.await(2, SECONDS))
+            renderer.prepare(2, "successor", null, 1f, SpeechDeadline.start { 0L }, { true },
+                { stopFence.retired(11) }) { results.add(it) }
+            val next = calls.next().also { it.good() }
+            val ready = results.next() as SpeechResult.Ready
+            stopFence.stop(10)
+            assertEquals(old.file, disposed.next())
+            assertEquals(1L, playerFinished.count)
+            assertFalse(old.file.exists())
+            assertTrue(next.file.exists())
+            unblockPlayer.countDown()
+            assertTrue(playerFinished.await(2, SECONDS))
+            assertTrue((observed.get() as SpeechResult.Ready).clip.isRevoked())
+            ready.clip.close()
+        } finally { unblockPlayer.countDown() }
+    }
+
+    @Test fun delayedStopDoesNotRevokeSuccessorOrPostStopPreview() {
+        val stopFence = AlarmPlaybackStopFence()
+        val old = stopFence.stamp()
+        stopFence.stop(10)
+        assertTrue(stopFence.retiredPreview(10, old))
+        assertFalse(stopFence.retiredPreview(11, old))
+        val new = stopFence.stamp()
+        stopFence.stop(10)
+        stopFence.stop(9)
+        assertFalse(stopFence.retiredPreview(10, new))
+        stopFence.stop(11)
+        assertTrue(stopFence.retiredPreview(10, new))
+    }
+
+    @Test fun cancelAnAlreadyDeliveredAttemptDoesNotRevokeAnotherAttempt() = withRenderer { renderer ->
+        val deadline = SpeechDeadline.start { 0L }
+        renderer.prepare(1, "old cue", null, 1f, deadline) { results.add(it) }
+        val first = calls.next().also { it.good() }
+        val old = results.next() as SpeechResult.Ready
+        renderer.prepare(2, "successor cue", null, 1f, deadline) { results.add(it) }
+        val second = calls.next().also { it.good() }
+        val successor = results.next() as SpeechResult.Ready
+        renderer.cancel(1)
+        assertEquals(first.file, disposed.next())
+        assertTrue(old.clip.isRevoked())
+        assertFalse(successor.clip.isRevoked())
+        assertTrue(second.file.exists())
+        successor.clip.close()
+    }
+
+    @Test fun cutoffUnlinksBothAnUnpolledReceiptAndAnOpenNativeSource() = withRenderer { renderer ->
+        val nanos = AtomicLong()
+        val deadline = SpeechDeadline.start(nanos::get)
+        val firstReceipt = AlarmSpeechReceipt(deadline)
+        val firstDelivered = CountDownLatch(1)
+        renderer.prepare(1, "unpolled", null, 1f, deadline) {
+            firstReceipt.deliver(it)
+            firstDelivered.countDown()
+        }
+        val unpolled = calls.next().also { it.good() }
+        assertTrue(firstDelivered.await(2, SECONDS))
+        val nativeReceipt = AlarmSpeechReceipt(deadline)
+        val nativeDelivered = CountDownLatch(1)
+        renderer.prepare(2, "native handoff", null, 1f, deadline) {
+            nativeReceipt.deliver(it)
+            nativeDelivered.countDown()
+        }
+        val native = calls.next().also { it.good() }
+        assertTrue(nativeDelivered.await(2, SECONDS))
+        val handedOff = nativeReceipt.poll() as SpeechResult.Ready
+
+        RandomAccessFile(handedOff.clip.file, "r").use { openSource ->
+            nanos.set(MILLISECONDS.toNanos(AlarmSpeechRenderer.READY_MS))
+            assertEquals(setOf(unpolled.file, native.file), setOf(disposed.next(), disposed.next()))
+            assertFalse(unpolled.file.exists())
+            assertFalse(native.file.exists())
+            assertTrue(handedOff.clip.isRevoked())
+            assertEquals(0x52494646, openSource.readInt())
+        }
+        assertEquals(SpeechResult.Failed(SpeechFailure.TIMEOUT), firstReceipt.poll())
     }
     @get:Rule val folder = TemporaryFolder()
     private val local = voice("local", "en-US", true)
@@ -44,6 +144,44 @@ class AlarmSpeechRendererTest {
         assertEquals(listOf(local.voice, voice("different-language", "fr-FR", true).voice), lists.next())
     }
 
+    @Test fun settingsReentryKeepsOneInventoryAndConflatesBlockedRefreshes() = withRenderer { renderer ->
+        val firstEntered = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        val secondEntered = CountDownLatch(1)
+        val releaseSecond = CountDownLatch(1)
+        val queries = AtomicInteger()
+        val factories = AtomicInteger()
+        val inventory = AlarmOfflineVoiceInventory()
+        val factory = { factories.incrementAndGet(); renderer }
+        val replacement = voice("installed-later", "en-US", true)
+        engine.catalogGate = {
+            when (queries.incrementAndGet()) {
+                1 -> { firstEntered.countDown(); releaseFirst.await() }
+                2 -> { secondEntered.countDown(); releaseSecond.await() }
+                else -> Unit
+            }
+        }
+        try {
+            inventory.refresh(factory)
+            assertTrue(firstEntered.await(2, SECONDS))
+            repeat(100) { inventory.refresh(factory) }
+            assertEquals(1, factories.get())
+            assertEquals(1, queries.get())
+            releaseFirst.countDown()
+            assertTrue(secondEntered.await(2, SECONDS))
+            assertNull(inventory.voices.value)
+            engine.catalog = listOf(replacement, voice("online", "en-US", false))
+            releaseSecond.countDown()
+            assertEquals(listOf(replacement.voice), runBlocking {
+                withTimeout(2_000) { inventory.voices.first { it != null } }
+            })
+            assertEquals(2, queries.get())
+        } finally {
+            releaseFirst.countDown()
+            releaseSecond.countDown()
+        }
+    }
+
     @Test fun removedVoiceUsesOnlyCompatibleOfflineDefault() = withRenderer { renderer ->
         engine.catalog = listOf(voice("other-script", "en-Shaw", true), voice("network", "en-US", false), local)
         renderer.prepare(1, "Receiver disconnected", "gone", 0.5f) { results.add(it) }
@@ -59,6 +197,7 @@ class AlarmSpeechRendererTest {
         assertTrue(clip.clip.file.isFile)
         clip.clip.close()
         clip.clip.close()
+        assertEquals(call.file, disposed.next())
         assertFalse(call.file.exists())
     }
 

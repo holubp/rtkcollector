@@ -14,7 +14,10 @@ import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -45,9 +48,26 @@ internal sealed interface SpeechResult {
     data class Failed(val reason: SpeechFailure) : SpeechResult
 }
 
-internal class PrivateSpeechClip internal constructor(val file: File) : AutoCloseable {
-    /** Dispose on the audio effect/cleanup lane, never on a capture or service-control loop. */
-    override fun close() = discardSpeechFile(file)
+internal class PrivateSpeechClip internal constructor(val file: File, private val revoked: AtomicBoolean) : AutoCloseable {
+    fun isRevoked(): Boolean = revoked.get()
+    override fun close() { revoked.set(true) }
+}
+
+/** One replaceable process inventory. No renderer request holds a screen or its callback. */
+internal class AlarmOfflineVoiceInventory {
+    private val lock = Any()
+    private var renderer: AlarmSpeechRenderer? = null
+    private var revision = 0L
+    private val catalog = MutableStateFlow<List<OfflineVoice>?>(null)
+    val voices = catalog.asStateFlow()
+
+    fun refresh(create: () -> AlarmSpeechRenderer) = synchronized(lock) {
+        val source = renderer ?: create().also { renderer = it }
+        val request = ++revision
+        source.voices { result ->
+            synchronized(lock) { if (revision == request) catalog.value = result }
+        }
+    }
 }
 
 internal interface AlarmSpeechEngine : AutoCloseable {
@@ -75,12 +95,9 @@ internal interface SpeechAdmission {
  * One instance per alarm effect owner. No caller performs engine or file work. Callbacks run
  * off-caller and must only post a result to the owning coordinator. Delivery is bounded:
  * if recipients fill both delivery workers and their queue, further deliveries are dropped.
- * Pending work is replaceable; replaced, cancelled and closed work do not deliver. An already
- * handed-off clip belongs to its recipient, including when its captured cue identity is stale.
- * The cue owner must schedule its own watchdog using the deadline from prepare (or supply
- * one created at cue admission). At expiry, retire unresolved attempts and cancel renderer
- * work even if no callback arrived. Recheck the deadline and cue identity when accepting Ready
- * from the callback queue; dispose stale clips. This does not time-limit playback already admitted.
+ * Pending work is replaceable. Ready grants use of the path, not ownership of the file:
+ * the renderer reclaims it on revocation or deadline, even after result delivery or media
+ * handoff. An already-open reader can drain after unlink; the cue owner still gates playback.
  */
 internal class AlarmSpeechRenderer(
     private val engine: AlarmSpeechEngine,
@@ -91,6 +108,7 @@ internal class AlarmSpeechRenderer(
 ) : AutoCloseable {
     private class Slot(val file: File) {
         val discarded = CountDownLatch(1)
+        val revoked = AtomicBoolean()
         var discardScheduled = false
     }
 
@@ -103,7 +121,8 @@ internal class AlarmSpeechRenderer(
 
     private class Request(
         val attempt: Long, val text: String, val voiceId: String?, val rate: Float,
-        deadline: SpeechDeadline, val current: () -> Boolean, val done: (SpeechResult) -> Unit,
+        deadline: SpeechDeadline, val current: () -> Boolean, val revoked: () -> Boolean,
+        val done: (SpeechResult) -> Unit,
     ) : Work(deadline, { done(SpeechResult.Failed(SpeechFailure.TIMEOUT)) })
 
     private class Inventory(val deliver: (List<OfflineVoice>) -> Unit) : Work(SpeechDeadline.start(), { deliver(emptyList()) })
@@ -112,8 +131,11 @@ internal class AlarmSpeechRenderer(
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "alarm-tts-engine").apply { isDaemon = true } }
     private val deadlines = ScheduledThreadPoolExecutor(1) { Thread(it, "alarm-tts-deadline").apply { isDaemon = true } }
         .apply { removeOnCancelPolicy = true }
-    // At most the active slot and the bounded delivery queue can require cleanup.
-    private val cleanup = Executors.newSingleThreadExecutor { Thread(it, "alarm-tts-cleanup").apply { isDaemon = true } }
+    // Admission caps the number of slots, including those queued for a blocked cleanup.
+    private val cleanup = ThreadPoolExecutor(
+        1, 1, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(MAX_SLOTS),
+        ThreadFactory { Thread(it, "alarm-tts-cleanup").apply { isDaemon = true } },
+    )
     private val deliveries = ThreadPoolExecutor(
         2, 2, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(2),
         ThreadFactory { Thread(it, "alarm-tts-result").apply { isDaemon = true } },
@@ -122,7 +144,10 @@ internal class AlarmSpeechRenderer(
     private var pending: Request? = null
     private var inventory: Inventory? = null
     // At most the jobs accepted by the bounded delivery executor, until callback entry.
-    private val awaitingDelivery = mutableMapOf<Work, Slot?>()
+    private val awaitingDelivery = mutableSetOf<Work>()
+    private val ready = mutableMapOf<Request, Slot>()
+    private var readyWatch: ScheduledFuture<*>? = null
+    private var ownedSlots = 0
     private var latestDisposal: Slot? = null
     private var running = false
     private var closed = false
@@ -148,10 +173,16 @@ internal class AlarmSpeechRenderer(
     fun prepare(
         attempt: Long, text: String, voiceId: String?, rate: Float, deadline: SpeechDeadline,
         current: () -> Boolean, done: (SpeechResult) -> Unit,
+    ): SpeechDeadline = prepare(attempt, text, voiceId, rate, deadline, current, { false }, done)
+
+    /** [revoked] is a memory-only fence: no platform calls or service locks on the deadline lane. */
+    fun prepare(
+        attempt: Long, text: String, voiceId: String?, rate: Float, deadline: SpeechDeadline,
+        current: () -> Boolean, revoked: () -> Boolean, done: (SpeechResult) -> Unit,
     ): SpeechDeadline =
         synchronized(lock) {
             if (!closed) {
-                val request = Request(attempt, text, voiceId, rate, deadline, current, done)
+                val request = Request(attempt, text, voiceId, rate, deadline, current, revoked, done)
                 if (deadline.isExpired()) {
                     endLocked(request)
                     publishLocked(request, request.timeout)
@@ -168,8 +199,9 @@ internal class AlarmSpeechRenderer(
         synchronized(lock) {
             pending?.takeIf { it.attempt == attempt }?.let(::revokeLocked)
             (active as? Request)?.takeIf { it.attempt == attempt }?.let(::revokeLocked)
-            val waiting = awaitingDelivery.keys.filterIsInstance<Request>().filter { it.attempt == attempt }
+            val waiting = awaitingDelivery.filterIsInstance<Request>().filter { it.attempt == attempt }
             waiting.forEach(::retireDeliveryLocked)
+            ready.keys.filter { it.attempt == attempt }.forEach(::retireReadyLocked)
         }
     }
 
@@ -179,11 +211,10 @@ internal class AlarmSpeechRenderer(
         pending?.let(::revokeLocked)
         inventory?.let(::revokeLocked)
         active?.let(::revokeLocked)
-        awaitingDelivery.forEach { (work, slot) ->
-            work.timer?.cancel(false)
-            slot?.let(::discardLocked)
-        }
+        awaitingDelivery.forEach { it.timer?.cancel(false) }
         awaitingDelivery.clear()
+        ready.keys.toList().forEach(::retireReadyLocked)
+        readyWatch?.cancel(false)
         worker.execute {
             cleanup.shutdown()
             runCatching { engine.close() }
@@ -200,8 +231,7 @@ internal class AlarmSpeechRenderer(
                     publishLocked(work, work.timeout)
                     work.slot?.let(::discardLocked)
                 } else {
-                    // A queued Ready is still renderer-owned. Reclaim it even if no callback can run.
-                    awaitingDelivery[work]?.let(::discardLocked)
+                    (work as? Request)?.let(::retireReadyLocked)
                 }
             }
         }, work.deadline.remainingNanos(), TimeUnit.NANOSECONDS)
@@ -213,37 +243,68 @@ internal class AlarmSpeechRenderer(
 
     private fun retireDeliveryLocked(work: Work) {
         work.timer?.cancel(false)
-        awaitingDelivery.remove(work)?.let(::discardLocked)
+        awaitingDelivery.remove(work)
+        (work as? Request)?.let(::retireReadyLocked)
+    }
+
+    private fun retireReadyLocked(request: Request) {
+        val slot = ready.remove(request) ?: return
+        request.timer?.cancel(false)
+        discardLocked(slot)
+    }
+
+    private fun watchReadyLocked() {
+        if (readyWatch != null || ready.isEmpty()) return
+        // Only while a file is leased. Stop/preview replace atomics; no producer posts cleanup tasks.
+        readyWatch = deadlines.schedule({
+            synchronized(lock) {
+                readyWatch = null
+                reapReadyLocked()
+                watchReadyLocked()
+            }
+        }, 25, TimeUnit.MILLISECONDS)
+    }
+
+    private fun reapReadyLocked() {
+        ready.toList().forEach { (request, slot) ->
+            if (request.deadline.isExpired()) retireReadyLocked(request)
+            else if (slot.revoked.get() || request.revoked()) retireDeliveryLocked(request)
+        }
     }
 
     private fun discardLocked(slot: Slot) {
         if (slot.discardScheduled) return
         slot.discardScheduled = true
+        slot.revoked.set(true)
         latestDisposal = slot
         cleanup.execute {
             try {
                 runCatching { discard(slot.file) }
             } finally {
+                synchronized(lock) { ownedSlots-- }
                 slot.discarded.countDown()
             }
         }
     }
 
-    private fun publishLocked(work: Work, deliver: () -> Unit, readySlot: Slot? = null): Boolean {
+    private fun publishLocked(work: Work, deliver: () -> Unit): Boolean {
         if (closed) return false
-        awaitingDelivery[work] = readySlot
+        awaitingDelivery.add(work)
         return try {
             deliveries.execute {
                 val callback = synchronized(lock) {
-                    if (!awaitingDelivery.containsKey(work)) return@execute
-                    val slot = awaitingDelivery.remove(work)
-                    work.timer?.cancel(false)
+                    if (!awaitingDelivery.remove(work)) return@execute
                     if (work.deadline.isExpired()) {
-                        slot?.let(::discardLocked)
+                        (work as? Request)?.let(::retireReadyLocked)
                         work.timeout
+                    } else if (work is Request && work.revoked()) {
+                        retireReadyLocked(work)
+                        return@execute
                     } else deliver
                 }
-                if (runCatching(callback).isFailure && callback === deliver) readySlot?.file?.let(::discardSpeechFile)
+                if (runCatching(callback).isFailure && callback === deliver && work is Request) {
+                    synchronized(lock) { retireReadyLocked(work) }
+                }
             }
             true
         } catch (_: RejectedExecutionException) {
@@ -297,9 +358,11 @@ internal class AlarmSpeechRenderer(
 
     private fun withinDeadline(work: Work): Boolean = !work.deadline.isExpired()
 
-    private fun live(work: Work): Boolean = synchronized(lock) {
-        !work.ended && withinDeadline(work) && ((work as? Request)?.current?.invoke() != false)
-    }
+    private fun liveLocked(work: Work): Boolean =
+        !work.ended && withinDeadline(work) && (work as? Request)?.revoked?.invoke() != true
+
+    private fun live(work: Work): Boolean =
+        synchronized(lock) { liveLocked(work) } && (work as? Request)?.current?.invoke() != false
 
     private fun localVoices(): List<OfflineVoice> =
         if (engineFailed || !engine.supportsBoundedSynthesis) emptyList()
@@ -311,11 +374,15 @@ internal class AlarmSpeechRenderer(
         val completed = AtomicReference<Boolean>()
         val admission = object : SpeechAdmission {
             override fun isLive() = live(request)
-            override fun trySubmit() = synchronized(lock) {
-                if (submitted || request.ended || !withinDeadline(request) || !request.current()) false
-                else {
-                    submitted = true
-                    true
+            override fun trySubmit(): Boolean {
+                // Service cue checks must not hold the renderer's deadline/cleanup lock.
+                if (!live(request)) return false
+                return synchronized(lock) {
+                    if (submitted || !liveLocked(request)) false
+                    else {
+                        submitted = true
+                        true
+                    }
                 }
             }
         }
@@ -351,13 +418,22 @@ internal class AlarmSpeechRenderer(
                 }
                 if (!live(request)) return@runCatching SpeechResult.Failed(SpeechFailure.TIMEOUT)
                 // A stuck cleanup lane cannot accumulate staging files or stop independent deadlines.
-                synchronized(lock) { latestDisposal }?.discarded?.await()
+                synchronized(lock) {
+                    reapReadyLocked()
+                    latestDisposal
+                }?.discarded?.await()
                 if (!live(request)) return@runCatching SpeechResult.Failed(SpeechFailure.TIMEOUT)
-                val output = slot?.file ?: createFile().also { file ->
-                    val created = Slot(file)
+                val output = slot?.file ?: run {
+                    if (synchronized(lock) { ownedSlots >= MAX_SLOTS })
+                        return@runCatching SpeechResult.Failed(SpeechFailure.ENGINE)
+                    val created = Slot(createFile())
                     slot = created
-                    synchronized(lock) { request.slot = created }
+                    synchronized(lock) {
+                        ownedSlots++
+                        request.slot = created
+                    }
                     if (!live(request)) return@runCatching SpeechResult.Failed(SpeechFailure.TIMEOUT)
+                    created.file
                 }
                 val id = UUID.randomUUID().toString()
                 val submission = engine.synthesize(request.text, output, id, admission) { callbackId, ok ->
@@ -380,7 +456,8 @@ internal class AlarmSpeechRenderer(
                 return@runCatching when {
                     completed.get() != true -> SpeechResult.Failed(SpeechFailure.ENGINE)
                     !engine.materialize(output) || !validSpeechFile(output) -> SpeechResult.Failed(SpeechFailure.INVALID_AUDIO)
-                    else -> SpeechResult.Ready(PrivateSpeechClip(output), actual.voice, missing, request.deadline)
+                    else -> SpeechResult.Ready(PrivateSpeechClip(output, checkNotNull(slot).revoked),
+                        actual.voice, missing, request.deadline)
                 }
             }
             SpeechResult.Unavailable(missing)
@@ -388,8 +465,10 @@ internal class AlarmSpeechRenderer(
 
         val dispose = synchronized(lock) {
             val readySlot = slot.takeIf { result is SpeechResult.Ready }
-            val delivered = withinDeadline(request) && endLocked(request, keepTimer = readySlot != null) &&
-                publishLocked(request, { request.done(result) }, readySlot)
+            val delivered = liveLocked(request) && endLocked(request, keepTimer = readySlot != null) && run {
+                if (readySlot != null) ready[request] = readySlot
+                publishLocked(request) { request.done(result) }.also { watchReadyLocked() }
+            }
             if (delivered && result is SpeechResult.Ready) null else slot?.also(::discardLocked)
         }
         if (submitted && (completed.get() != true || result !is SpeechResult.Ready) &&
@@ -427,6 +506,7 @@ internal class AlarmSpeechRenderer(
     companion object {
         internal const val READY_MS = 3_000L
         internal const val MAX_BYTES = 4L * 1024 * 1024
+        private const val MAX_SLOTS = 3
         private const val CLIP_PREFIX = "clip-"
         private const val CLIP_NAME = "speech.wav"
     }

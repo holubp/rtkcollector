@@ -7,6 +7,36 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 class RecordingAlarmControllerTest {
+    @Test fun ackTwoEpisodesOneTick() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val controller = RecordingAlarmController({ 100L }, { state ->
+            if (state.visibleEpisodes.size == 3) {
+                entered.countDown()
+                release.await(10, TimeUnit.SECONDS)
+            }
+        })
+        try {
+            assertTrue(controller.post(AlarmCommand.Begin(1, AlarmSettingsSnapshot.defaults(), 0)))
+            listOf("first", "second", "unchanged").forEachIndexed { index, name ->
+                val key = AlarmCauseKey(AlarmCategory.CONNECTION_LOST, "receiver", name)
+                assertTrue(controller.post(AlarmCommand.CauseRaised(1, key, name, index + 1L)))
+            }
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            val episodes = controller.snapshot().activeEpisodes.associateBy { it.id.cause.code }
+            assertTrue(controller.post(AlarmCommand.Acknowledge(1, setOf(episodes.getValue("first").id), 4)))
+            assertTrue(controller.post(AlarmCommand.Acknowledge(1, setOf(episodes.getValue("second").id), 5)))
+            release.countDown()
+            val untouched = episodes.getValue("unchanged").id
+            // Permission for one row to be silenced must never silence a third row.
+            await { controller.snapshot().audio?.episodeId == untouched }
+            assertEquals(episodes.values.map { it.id }.toSet(), controller.snapshot().activeEpisodes.map { it.id }.toSet())
+        } finally {
+            release.countDown()
+            controller.close()
+        }
+    }
+
     @Test fun `settings update has one reserved conflated mailbox slot`() {
         val entered = CountDownLatch(1); val release = CountDownLatch(1)
         val controller = RecordingAlarmController({ 0L }, { state ->

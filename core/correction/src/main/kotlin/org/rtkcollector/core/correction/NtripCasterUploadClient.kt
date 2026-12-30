@@ -115,12 +115,17 @@ enum class NtripCasterUploadFailureKind {
     STREAM_FAILED,
 }
 
+enum class NtripCasterUploadAlarmHint {
+    SOURCE_METHOD_NOT_ALLOWED,
+}
+
 data class NtripCasterUploadFailure(
     val kind: NtripCasterUploadFailureKind,
     val message: String,
     val state: NtripConnectionState,
     val stopReason: NtripCasterUploadStopReason? = null,
     val cause: Throwable? = null,
+    val alarmHint: NtripCasterUploadAlarmHint? = null,
 )
 
 sealed class NtripCasterUploadResult {
@@ -267,6 +272,11 @@ class NtripCasterUploadClient(
             kind = kind,
             message = "NTRIP caster upload rejected source upload request.",
             state = NtripConnectionState.AUTHENTICATING,
+            alarmHint = if (kind == NtripCasterUploadFailureKind.UNSUPPORTED_RESPONSE && HTTP_405_STATUS.matches(response)) {
+                NtripCasterUploadAlarmHint.SOURCE_METHOD_NOT_ALLOWED
+            } else {
+                null
+            },
         )
     }
 
@@ -281,6 +291,7 @@ class NtripCasterUploadClient(
 
     private companion object {
         val HTTP_200_STATUS = Regex("""HTTP/1\.[01] 200(?:\s+.+)?""", RegexOption.IGNORE_CASE)
+        val HTTP_405_STATUS = Regex("""HTTP/1\.[01] 405(?:[ \t]+.*)?""", RegexOption.IGNORE_CASE)
     }
 }
 

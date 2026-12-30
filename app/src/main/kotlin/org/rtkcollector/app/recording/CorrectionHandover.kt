@@ -6,6 +6,7 @@ import org.rtkcollector.core.correction.CorrectionDialLifecycle
 import org.rtkcollector.core.correction.CorrectionProbe
 import org.rtkcollector.core.correction.CorrectionStatus
 import org.rtkcollector.core.correction.NtripConnectionState
+import org.rtkcollector.core.correction.NtripFailureKind
 import org.rtkcollector.core.correction.NtripRuntimeSnapshot
 import org.rtkcollector.core.correction.NtripRuntimeState
 import org.rtkcollector.core.correction.ProbeResult
@@ -76,6 +77,8 @@ internal class CorrectionHandoverDial(
     private val onState: (Long, CorrectionStatus) -> Unit,
     private val expectedStationId: Int? = null,
     private val withDialAuthority: ((() -> Boolean) -> Boolean)? = null,
+    private val onAcceptedPayload: (generation: Long, elapsedMillis: Long) -> Unit = { _, _ -> },
+    private val onPhysicalOutcome: (generation: Long, failure: NtripFailureKind?, elapsedMillis: Long) -> Unit = { _, _, _ -> },
 ) : CorrectionDialLifecycle {
     private class Dial(val generation: Long, val probe: CorrectionProbe?, var live: LiveCorrectionExtent? = null)
 
@@ -124,7 +127,7 @@ internal class CorrectionHandoverDial(
                 admit(dial, result)
                 if (sessionCurrent()) onState(generation, CorrectionStatus(NtripConnectionState.STREAMING))
                 for (frame in result.admittedFrames) {
-                    if (!emit(dial, frame.bytes)) return
+                    if (!emit(dial, frame.bytes, countsAsProgress = false)) return
                     val live = checkNotNull(dial.live)
                     dial.live = live.copy(probeFrames = live.probeFrames + 1)
                 }
@@ -135,6 +138,10 @@ internal class CorrectionHandoverDial(
                     bytes.copyOfRange(suffix.toInt(), bytes.size))
             }
         }
+    }
+
+    override fun onOutcome(generation: Long, failure: NtripFailureKind?) {
+        if (current?.generation == generation && sessionCurrent()) onPhysicalOutcome(generation, failure, elapsed())
     }
 
     private fun admit(dial: Dial, proof: ProbeResult.Verified?) {
@@ -160,8 +167,13 @@ internal class CorrectionHandoverDial(
         dial.live = LiveCorrectionExtent(0, resume)
     }
 
-    private fun emit(dial: Dial, bytes: ByteArray): Boolean =
-        sessionCurrent() && current === dial && ingress.acceptedGeneration() == dial.generation && deliver(dial.generation, bytes)
+    private fun emit(dial: Dial, bytes: ByteArray, countsAsProgress: Boolean = true): Boolean {
+        fun accepted() = sessionCurrent() && current === dial && ingress.acceptedGeneration() == dial.generation
+        if (!accepted()) return false
+        // The ingress has accepted these bytes; USB transmit and solver delivery can fail independently.
+        if (countsAsProgress && bytes.isNotEmpty()) runCatching { onAcceptedPayload(dial.generation, elapsed()) }
+        return accepted() && deliver(dial.generation, bytes)
+    }
 
     private fun emitSuffix(dial: Dial, start: Long, end: Long, bytes: ByteArray) {
         val live = checkNotNull(dial.live)

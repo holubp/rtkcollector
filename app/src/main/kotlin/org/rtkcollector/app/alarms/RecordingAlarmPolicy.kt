@@ -16,6 +16,12 @@ class RecordingAlarmPolicy {
     private val acknowledged = mutableSetOf<AlarmEpisodeId>()
     private var desired = AlarmDesiredState.EMPTY
     private val positionKey = AlarmCauseKey(AlarmCategory.POSITION_LOST, "position", "stale")
+    private var transfers = TransferDirection.entries.associateWith(::NtripAlarmTracker)
+    private val transferPaused = mutableSetOf<AlarmCauseKey>()
+
+    fun noteTransferGap(generation: Long, direction: TransferDirection) {
+        if (generation == this.generation && !stopped && !terminal) transfers.getValue(direction).noteEvidenceGap()
+    }
 
     fun accept(command: AlarmCommand): AlarmDesiredState {
         if (command is AlarmCommand.Begin) {
@@ -23,6 +29,8 @@ class RecordingAlarmPolicy {
             generation = command.generation; settings = command.settings; settingsRevision = command.settingsRevision
             now = command.nowElapsedMillis; stopped = false; terminal = false; lastValid = null
             causes.clear(); evidence.clear(); acknowledged.clear(); sequences.clear()
+            transfers = TransferDirection.entries.associateWith(::NtripAlarmTracker)
+            transferPaused.clear()
             return render()
         }
         if (command.generation != generation || stopped) return desired
@@ -45,11 +53,27 @@ class RecordingAlarmPolicy {
             is AlarmCommand.CauseRaised -> if (!terminal) {
                 if (command.newEpisode) remove(command.key)
                 now = maxOf(now, command.nowElapsedMillis); raise(command.key, command.detail, false)
+                // This uploader's eligible RTCM is audited from the USB receiver only.
+                // A fresh admitted frame, not USB enumeration, ends its prerequisite wait.
+                if (command.key == RecordingAlarmEvidence.CONNECTION) {
+                    val tracker = transfers.getValue(TransferDirection.UPLOAD)
+                    transferChanges(TransferDirection.UPLOAD, tracker.waitForOwnerPrerequisite(command.nowElapsedMillis, settings))
+                }
             }
             is AlarmCommand.CauseRecovered -> if (!terminal) {
                 now = maxOf(now, command.nowElapsedMillis); remove(command.key)
             }
-            is AlarmCommand.Tick -> now = maxOf(now, command.nowElapsedMillis)
+            is AlarmCommand.Transfer -> if (!terminal) {
+                now = maxOf(now, command.evidence.elapsedMs)
+                val tracker = transfers.getValue(command.direction)
+                transferChanges(command.direction, tracker.accept(command.evidence, settings, command.continuityLost))
+            }
+            is AlarmCommand.Tick -> {
+                now = maxOf(now, command.nowElapsedMillis)
+                if (!terminal) transfers.forEach { (direction, tracker) ->
+                    transferChanges(direction, tracker.tick(command.nowElapsedMillis, settings))
+                }
+            }
             is AlarmCommand.Acknowledge -> acknowledged.addAll(command.episodes.intersect(causes.values.map { it.id }.toSet()))
             is AlarmCommand.SettingsChanged -> if (command.settingsRevision >= settingsRevision) {
                 settings = command.settings; settingsRevision = command.settingsRevision
@@ -61,6 +85,36 @@ class RecordingAlarmPolicy {
             raise(positionKey, "No fresh valid position. Receiver recording may still be continuing.", false)
         }
         return render()
+    }
+
+    private fun transferChanges(direction: TransferDirection, changes: List<TransferChange>) {
+        for (change in changes) {
+            val key = AlarmCauseKey(change.category, "NTRIP ${direction.name}", change.sourceGeneration.toString())
+            when (change.kind) {
+                TransferChangeKind.RAISE -> {
+                    val detail = when (change.reason) {
+                        TransferReason.AUTHENTICATION -> "Caster authentication failed."
+                        TransferReason.AUTHORIZATION -> "Caster access was denied."
+                        TransferReason.TLS_VALIDATION -> "Caster TLS validation failed."
+                        TransferReason.NONRETRYABLE_DENIAL -> "Caster rejected the connection."
+                        TransferReason.NETWORK_FAILURE -> "Caster connection interrupted."
+                        else -> if (direction == TransferDirection.DOWNLOAD) "No corrections received." else "No corrections sent."
+                    }
+                    raise(key, detail, false)
+                    if (change.waiting) causes[key]?.let { causes[key] = it.copy(waiting = true) }
+                }
+                TransferChangeKind.PAUSE -> {
+                    transferPaused.add(key)
+                    causes[key]?.let { causes[key] = it.copy(waiting = true) }
+                }
+                TransferChangeKind.WAIT_CLEARED -> causes[key]?.let { causes[key] = it.copy(waiting = false) }
+                TransferChangeKind.RESUME_REPEATS -> transferPaused.remove(key)
+                TransferChangeKind.RECOVER, TransferChangeKind.RETIRE -> {
+                    transferPaused.remove(key)
+                    remove(key)
+                }
+            }
+        }
     }
 
     private fun raise(key: AlarmCauseKey, detail: String, fatal: Boolean) {
@@ -79,7 +133,9 @@ class RecordingAlarmPolicy {
         val operational = causes.values.filterNot { it.terminal && it.id in acknowledged }
             .sortedByDescending { it.id.cause.category.priority }
         val eligible = operational.filterNot { receiverLost && it.id.cause.category == AlarmCategory.POSITION_LOST }
-        val audio = eligible.firstOrNull { it.id !in acknowledged && settings.categories.getValue(it.id.cause.category).acoustic }
+        val audio = eligible.firstOrNull {
+            it.id !in acknowledged && it.id.cause !in transferPaused && settings.categories.getValue(it.id.cause.category).acoustic
+        }
         val next = AlarmDesiredState(generation, desired.revision,
             eligible.filter {
                 settings.categories.getValue(it.id.cause.category).visual &&

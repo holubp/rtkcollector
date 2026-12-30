@@ -475,6 +475,8 @@ interface CorrectionDialLifecycle {
     fun beginDial(): Long
     fun onStatus(generation: Long, status: CorrectionStatus) {}
     fun onPayload(generation: Long, bytes: ByteArray)
+    /** Typed physical outcome before teardown; null denotes end-of-stream, not usable progress. */
+    fun onOutcome(generation: Long, failure: NtripFailureKind?) {}
     fun endDial(generation: Long)
 }
 
@@ -596,6 +598,9 @@ class NtripClient(
             attempt()
         } catch (_: Exception) {
             ownershipFailure {}
+        }
+        if (generation != null && !cancelled.get()) {
+            runCatching { dialLifecycle?.onOutcome(generation, (result as? NtripConnectionResult.Failure)?.failure?.kind) }
         }
         return finishDial(generation, result, onState)
     }

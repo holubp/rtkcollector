@@ -58,13 +58,13 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
     private var repeatGraceSince: Long? = null
     private var independentFailureSince: Long? = null
 
-    fun accept(event: TransferEvidence, settings: AlarmSettingsSnapshot): List<TransferChange> {
+    fun accept(event: TransferEvidence, settings: AlarmSettingsSnapshot, continuityLost: Boolean = false): List<TransferChange> {
         if (event.elapsedMs < lastEvidenceTime) return emptyList()
         if (event.kind == TransferEvidenceKind.ENABLE) {
             if (sourceWatermark != null && event.sourceGeneration <= sourceWatermark!!) return emptyList()
             lastEvidenceTime = event.elapsedMs
             policyTime = maxOf(policyTime, event.elapsedMs)
-            return enable(event) + evaluate(event.elapsedMs, settings)
+            return enable(event) + if (continuityLost) emptyList() else evaluate(event.elapsedMs, settings)
         }
         if (event.sourceGeneration != source || event.attempt != attempt &&
             !(event.kind == TransferEvidenceKind.RETRY && event.attempt > attempt)) return emptyList()
@@ -72,10 +72,12 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
                 TransferEvidenceKind.DISCONNECT, TransferEvidenceKind.REJECTION)) return emptyList()
         lastEvidenceTime = event.elapsedMs
         policyTime = maxOf(policyTime, event.elapsedMs)
-        return acceptCurrent(event, settings) + evaluate(event.elapsedMs, settings)
+        if (continuityLost) recoverySince = null
+        return acceptCurrent(event, settings, continuityLost) +
+            if (continuityLost) emptyList() else evaluate(event.elapsedMs, settings)
     }
 
-    private fun acceptCurrent(event: TransferEvidence, settings: AlarmSettingsSnapshot): List<TransferChange> {
+    private fun acceptCurrent(event: TransferEvidence, settings: AlarmSettingsSnapshot, continuityLost: Boolean): List<TransferChange> {
         val now = event.elapsedMs
         return when (event.kind) {
             TransferEvidenceKind.ENABLE -> emptyList()
@@ -89,7 +91,8 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
             }
             TransferEvidenceKind.PAYLOAD -> {
                 if (waiting || !attemptLive) return emptyList()
-                val overdue = raiseIfDue(now, settings)
+                // Compaction guarantees a real receipt, not what happened between its edges.
+                val overdue = if (continuityLost) emptyList() else raiseIfDue(now, settings)
                 val previous = lastPayload
                 if (previous != null && now - previous >= freshnessMs(settings)) recoverySince = null
                 flowed = true
@@ -156,6 +159,16 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
         if (nowMs < policyTime) return emptyList()
         policyTime = nowMs
         return evaluate(nowMs, settings)
+    }
+
+    fun noteEvidenceGap() {
+        recoverySince = null
+    }
+
+    fun waitForOwnerPrerequisite(nowMs: Long, settings: AlarmSettingsSnapshot): List<TransferChange> {
+        val owner = source ?: return emptyList()
+        return accept(TransferEvidence(owner, attempt, nowMs, TransferEvidenceKind.WAIT,
+            TransferReason.MISSING_PREREQUISITE), settings)
     }
 
     private fun evaluate(nowMs: Long, settings: AlarmSettingsSnapshot): List<TransferChange> {

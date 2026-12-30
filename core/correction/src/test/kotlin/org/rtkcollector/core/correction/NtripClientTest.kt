@@ -474,6 +474,26 @@ class NtripClientTest {
     }
 
     @Test
+    fun `typed rejection arrives before dial retirement without trusting observer delivery`() {
+        val progress = mutableListOf<String>()
+        val socket = FakeNtripSocket("HTTP/1.1 401 Unauthorized\r\n\r\n".toByteArray())
+        val client = NtripClient(defaultRequest(), FakeNtripSocketConnector(socket), dialLifecycle =
+            object : CorrectionDialLifecycle {
+                override fun beginDial(): Long = 7L
+                override fun onPayload(generation: Long, bytes: ByteArray) = error("Rejected stream sent payload")
+                override fun onOutcome(generation: Long, failure: NtripFailureKind?) {
+                    progress += "outcome:$generation:$failure"
+                    error("Advisory observer failed")
+                }
+                override fun endDial(generation: Long) { progress += "retired:$generation" }
+            },
+        )
+        val result = client.connectOnce() as NtripConnectionResult.Failure
+        assertEquals(NtripFailureKind.AUTHENTICATION_FAILED, result.failure.kind)
+        assertEquals(listOf("outcome:7:AUTHENTICATION_FAILED", "retired:7"), progress)
+    }
+
+    @Test
     fun `failed socket close prevents compatibility replacement and does not report retirement`() {
         var begins = 0
         var dials = 0

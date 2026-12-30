@@ -66,7 +66,7 @@ class NtripAlarmTrackerTest {
             assertTrue(f.tick(delay - 1).isEmpty())
             assertChange(f.tick(delay), direction, TransferPhase.INITIAL, TransferChangeKind.RAISE)
             val start = delay + 1_000
-            for (second in 0 until seconds) assertTrue(f.event(start + second * 1_000L, TransferEvidenceKind.PAYLOAD).isEmpty())
+            for (step in 0 until seconds * 2) assertTrue(f.event(start + step * 500L, TransferEvidenceKind.PAYLOAD).isEmpty())
             assertChange(f.event(start + delay, TransferEvidenceKind.PAYLOAD), direction, TransferPhase.INITIAL, TransferChangeKind.RECOVER)
             assertTrue(f.tick(start + 2 * delay - 1).isEmpty())
             assertChange(f.tick(start + 2 * delay), direction, TransferPhase.ESTABLISHED, TransferChangeKind.RAISE)
@@ -158,5 +158,76 @@ class NtripAlarmTrackerTest {
         assertChange(download.tick(16_000), TransferDirection.DOWNLOAD, TransferPhase.ESTABLISHED, TransferChangeKind.RAISE)
         assertTrue(upload.tick(29_999).isEmpty())
         assertChange(upload.tick(30_000), TransferDirection.UPLOAD, TransferPhase.INITIAL, TransferChangeKind.RAISE)
+    }
+
+    @Test fun exactStaleBoundaryBreaksRecovery() {
+        for (direction in TransferDirection.entries) {
+            val f = Fixture(direction, settings(1, 1, 1))
+            f.event(0, TransferEvidenceKind.ENABLE)
+            assertChange(f.tick(1_000), direction, TransferPhase.INITIAL, TransferChangeKind.RAISE)
+            assertTrue(f.event(2_000, TransferEvidenceKind.PAYLOAD).isEmpty())
+            assertTrue(f.event(3_000, TransferEvidenceKind.PAYLOAD).isEmpty())
+            assertTrue(f.event(3_500, TransferEvidenceKind.PAYLOAD).isEmpty())
+            assertChange(f.event(4_000, TransferEvidenceKind.PAYLOAD), direction, TransferPhase.INITIAL, TransferChangeKind.RECOVER)
+            assertTrue(f.tick(4_001).isEmpty())
+        }
+    }
+
+    @Test fun endedAndOutOfOrderAttemptsCannotHeal() {
+        for (direction in TransferDirection.entries) {
+            val f = Fixture(direction, defaults)
+            f.event(0, TransferEvidenceKind.ENABLE)
+            assertChange(f.tick(30_000), direction, TransferPhase.INITIAL, TransferChangeKind.RAISE)
+            f.event(31_000, TransferEvidenceKind.DISCONNECT, reason = TransferReason.NETWORK_FAILURE)
+            assertTrue(f.event(32_000, TransferEvidenceKind.PAYLOAD).isEmpty())
+            f.event(33_000, TransferEvidenceKind.RETRY, attempt = 2)
+            assertTrue(f.event(32_500, TransferEvidenceKind.PAYLOAD, attempt = 2).isEmpty())
+            for (second in 34..43) assertTrue(f.event(second * 1_000L, TransferEvidenceKind.PAYLOAD, attempt = 2).isEmpty())
+            assertChange(f.event(44_000, TransferEvidenceKind.PAYLOAD, attempt = 2), direction, TransferPhase.INITIAL, TransferChangeKind.RECOVER)
+            assertTrue(f.event(45_000, TransferEvidenceKind.PAYLOAD, attempt = 2).isEmpty())
+        }
+    }
+
+    @Test fun waitResetsRecoveryAndIndependentNetworkLossStillRaises() {
+        for (direction in TransferDirection.entries) {
+            val f = Fixture(direction, defaults)
+            f.event(0, TransferEvidenceKind.ENABLE)
+            assertChange(f.tick(30_000), direction, TransferPhase.INITIAL, TransferChangeKind.RAISE)
+            for (second in 31..35) assertTrue(f.event(second * 1_000L, TransferEvidenceKind.PAYLOAD).isEmpty())
+            assertChange(f.event(36_000, TransferEvidenceKind.WAIT, reason = TransferReason.MISSING_PREREQUISITE), direction, TransferPhase.INITIAL, TransferChangeKind.PAUSE)
+            f.event(60_000, TransferEvidenceKind.ELIGIBLE)
+            for (second in 61..70) assertTrue(f.event(second * 1_000L, TransferEvidenceKind.PAYLOAD).isEmpty())
+            assertChange(f.event(71_000, TransferEvidenceKind.PAYLOAD), direction, TransferPhase.INITIAL, TransferChangeKind.RECOVER)
+
+            val other = Fixture(direction, defaults)
+            other.event(0, TransferEvidenceKind.ENABLE)
+            other.event(1_000, TransferEvidenceKind.WAIT, reason = TransferReason.MISSING_PREREQUISITE)
+            other.event(2_000, TransferEvidenceKind.DISCONNECT, reason = TransferReason.NETWORK_FAILURE)
+            assertTrue(other.tick(31_999).isEmpty())
+            assertChange(other.tick(32_000), direction, TransferPhase.INITIAL, TransferChangeKind.RAISE)
+        }
+    }
+
+    @Test fun replacementRetiresOnceAndOldGenerationCannotReturn() {
+        for (direction in TransferDirection.entries) {
+            val f = Fixture(direction, defaults)
+            f.event(0, TransferEvidenceKind.ENABLE)
+            assertChange(f.tick(30_000), direction, TransferPhase.INITIAL, TransferChangeKind.RAISE)
+            assertChange(f.event(31_000, TransferEvidenceKind.ENABLE, source = 2), direction, TransferPhase.INITIAL, TransferChangeKind.RETIRE)
+            assertTrue(f.event(32_000, TransferEvidenceKind.ENABLE, source = 1).isEmpty())
+            assertTrue(f.event(33_000, TransferEvidenceKind.RETIRE, source = 1).isEmpty())
+            assertTrue(f.tick(60_999).isEmpty())
+            assertChange(f.tick(61_000), direction, TransferPhase.INITIAL, TransferChangeKind.RAISE, source = 2)
+        }
+    }
+
+    @Test fun lateFirstPayloadDoesNotEraseAnElapsedInitialDeadline() {
+        for (direction in TransferDirection.entries) {
+            val f = Fixture(direction, defaults)
+            f.event(0, TransferEvidenceKind.ENABLE)
+            assertChange(f.event(30_000, TransferEvidenceKind.PAYLOAD), direction, TransferPhase.INITIAL, TransferChangeKind.RAISE)
+            for (second in 31..39) assertTrue(f.event(second * 1_000L, TransferEvidenceKind.PAYLOAD).isEmpty())
+            assertChange(f.event(40_000, TransferEvidenceKind.PAYLOAD), direction, TransferPhase.INITIAL, TransferChangeKind.RECOVER)
+        }
     }
 }

@@ -34,25 +34,30 @@ internal class AlarmPlaybackStopFence {
 /** A single replaceable intent; only the process worker can resolve or call the player. */
 internal class AlarmPreviewOwner(
     private val nanos: () -> Long = System::nanoTime,
-    private val acquire: (Context) -> (Request) -> Boolean,
+    private val readBluetoothPreference: (Context) -> Boolean = { AlarmSettingsStore(it).read().preferBluetoothAudio },
+    private val acquire: (Context) -> (Request, Boolean) -> Boolean,
 ) : AutoCloseable {
+    private data class Admission(val stopEpoch: Long = 0, val latest: Request? = null)
+
     inner class Scope internal constructor(internal val app: Context) : AutoCloseable {
         private val closed = AtomicBoolean()
 
-        fun submit(category: AlarmCategory, material: AlarmCueMaterial) {
+        fun submit(category: AlarmCategory, material: AlarmCueMaterial): Request? {
+            val stopEpoch = admission.get().stopEpoch
             val item = Request(this, category, material)
             while (true) {
-                val old = latest.get()
-                if (closed.get()) return
-                if (latest.compareAndSet(old, item)) break
+                val old = admission.get()
+                if (closed.get() || old.stopEpoch != stopEpoch) return null
+                if (admission.compareAndSet(old, old.copy(latest = item))) break
             }
             if (closed.get()) item.retire()
             schedule()
+            return item
         }
 
         override fun close() {
             closed.set(true)
-            latest.updateAndGet { if (it?.scope === this) null else it }
+            admission.updateAndGet { if (it.latest?.scope === this) it.copy(latest = null) else it }
         }
 
         internal fun isOpen() = !closed.get()
@@ -62,33 +67,40 @@ internal class AlarmPreviewOwner(
         val material: AlarmCueMaterial) {
         val deadline = SpeechDeadline.start(nanos)
         val dispatched = AtomicBoolean()
-        fun isCurrent() = latest.get() === this && scope.isOpen()
+        fun isCurrent() = admission.get().latest === this && scope.isOpen()
         fun mayAdmit() = isCurrent() && !deadline.isExpired()
-        fun retire() { latest.compareAndSet(this, null) }
+        fun retire() { admission.updateAndGet { if (it.latest === this) it.copy(latest = null) else it } }
     }
 
-    private val latest = AtomicReference<Request?>()
+    // A confirmed Stop advances the epoch and clears the slot in one operation. An
+    // already-started submit cannot retry into the new epoch, even if the slot was empty.
+    private val admission = AtomicReference(Admission())
     private val scheduled = AtomicBoolean()
     private val worker = ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(1),
         ThreadFactory { Thread(it, "rtkcollector-alarm-preview").apply { isDaemon = true } })
 
     fun open(app: Context) = Scope(app)
 
+    fun revokeForStop() { admission.updateAndGet { Admission(stopEpoch = it.stopEpoch + 1) } }
+
     private fun schedule() {
         if (!scheduled.compareAndSet(false, true)) return
         try {
             worker.execute {
                 try {
-                    latest.get()?.takeIf { it.dispatched.compareAndSet(false, true) }?.let { item ->
+                    admission.get().latest?.takeIf { it.dispatched.compareAndSet(false, true) }?.let { item ->
                         val admitted = item.mayAdmit() && runCatching {
-                            val submit = acquire(item.scope.app)
-                            item.mayAdmit() && submit(item)
+                            val app = item.scope.app
+                            val preferBluetooth = readBluetoothPreference(app)
+                            if (!item.mayAdmit()) return@runCatching false
+                            val submit = acquire(app)
+                            item.mayAdmit() && submit(item, preferBluetooth)
                         }.getOrDefault(false)
                         if (!admitted) item.retire()
                     }
                 } finally {
                     scheduled.set(false)
-                    if (latest.get()?.dispatched?.get() == false) schedule()
+                    if (admission.get().latest?.dispatched?.get() == false) schedule()
                 }
             }
         } catch (_: RejectedExecutionException) {
@@ -97,7 +109,7 @@ internal class AlarmPreviewOwner(
     }
 
     override fun close() {
-        latest.set(null)
+        revokeForStop()
         worker.shutdown()
     }
 }
@@ -106,7 +118,7 @@ internal class AlarmPreviewOwner(
 class AlarmAudioPlayer private constructor(private val context: Context) : ManagedAlarmEffect {
     private class RoutingPreference(val enabled: Boolean)
     private class Preview(val request: AlarmPreviewOwner.Request, val cue: AlarmCue, val readyBy: Long,
-        val generation: Long, val stopStamp: Long)
+        val generation: Long, val stopStamp: Long, val routingPreference: RoutingPreference)
     private class Preparation(val cue: AlarmCue, val preview: Preview?, val request: Long,
         val receipt: QueuedAlarmSpeech) {
         var result: SpeechResult? = null
@@ -185,7 +197,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
         preview.get()?.takeIf(::previewRetired)?.let(::clearPreview)
     }
     fun suppress(selection: AlarmAudioSelection) { suppressed.set(selection); startTicks() }
-    private fun enqueuePreview(request: AlarmPreviewOwner.Request): Boolean {
+    private fun enqueuePreview(request: AlarmPreviewOwner.Request, preferBluetooth: Boolean): Boolean {
         val stopStamp = stopFence.stamp()
         val generation = real.get().desired.generation
         if (!request.mayAdmit() || isAlarmActive) return false
@@ -193,7 +205,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
         val id = AlarmEpisodeId(-1, AlarmCauseKey(request.category, "preview", "preview"), System.nanoTime())
         val item = Preview(request, AlarmCue(AlarmCueId(id, CuePhase.FIRST_SOUND), now, material = request.material),
             now + TimeUnit.NANOSECONDS.toMillis(request.deadline.remainingNanos()),
-            generation, stopStamp)
+            generation, stopStamp, RoutingPreference(preferBluetooth))
         preview.set(item)
         if (!ownsPreview(item)) { clearPreview(item); return false }
         startTicks()
@@ -212,6 +224,8 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
     private fun speechRevoked(cue: AlarmCue, item: Preview?): Boolean =
         if (item != null) !item.request.isCurrent() || preview.get() !== item || previewRetired(item)
         else stopFence.retired(cue.id.episode.generation) || !real.get().listsCue(cue, exactMaterial = true)
+
+    private fun routingPreference(item: Preview?) = item?.routingPreference ?: bluetoothPreference.get()
 
     private fun AlarmAudioRequest.listsCue(cue: AlarmCue, exactMaterial: Boolean = false): Boolean =
         desired.generation == cue.id.episode.generation && desired.cues.any {
@@ -245,7 +259,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
             if (!realWork && ownsPreview(it)) it else { clearPreview(it); null }
         }
         val desiredFocus = if (realWork) FocusOwner(request.desired.generation, request.desired.terminalAlertPending) else item
-        val preference = bluetoothPreference.get()
+        val preference = routingPreference(item)
         val scopeChanged = desiredFocus != focusOwner
         val routeChanged = preference !== routing
         if (scopeChanged || routeChanged) {
@@ -372,7 +386,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
         fun admitted() = ownsFlight(flight) && canPlayFlight(flight)
         if (!admitted()) return
         fun current() = admitted() && focus == AlarmFocusState.AVAILABLE &&
-            bluetoothPreference.get() === preference
+            routingPreference(flight.preview) === preference
         fun progress(status: AlarmEffectStatus) { flight.ticket?.let { flight.session?.progress(it, status) } }
         val group = focusOwner ?: return
         if (request == null) {
@@ -747,6 +761,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
     companion object {
         private val previews = AlarmPreviewOwner { app -> get(app)::enqueuePreview }
         internal fun previewScope(app: Context) = previews.open(app)
+        internal fun revokePreviewsForStop() = previews.revokeForStop()
         @Volatile private var instance: AlarmAudioPlayer? = null
         internal fun initialized(): AlarmAudioPlayer? = instance
         fun get(context: Context): AlarmAudioPlayer = instance ?: synchronized(this) {

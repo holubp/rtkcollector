@@ -713,6 +713,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 if (!confirmed && !transition && !terminalAlarm) return START_NOT_STICKY
                 if (!intent.hasExtra(AlarmActions.GENERATION) || intent.getLongExtra(AlarmActions.GENERATION, -1) == alarmGeneration ||
                     alarmGeneration < 0 && !alarmOwnsRecording()) {
+                    if (confirmed) {
+                        alarmEffects?.revokePreviewsForStop() ?: AlarmAudioPlayer.revokePreviewsForStop()
+                    }
                     retireMockSession()
                     if (alarmGeneration < 0) {
                         alarmGeneration = alarmGenerationSequence.incrementAndGet()

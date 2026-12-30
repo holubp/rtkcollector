@@ -3,12 +3,14 @@ package org.rtkcollector.app.alarms
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class AlarmEffectsRuntimeTest {
     @Test fun visualOnlyStateDoesNotConstructTheAudioPlatform() {
         val visual = CountDownLatch(1)
-        val foreground = CountDownLatch(1)
+        val foreground = LinkedBlockingQueue<Long>()
         val constructed = CountDownLatch(1)
         val effects = AlarmEffectsRuntime(
             notificationFactory = { AlarmEffect { _, _ -> visual.countDown() } },
@@ -17,7 +19,7 @@ class AlarmEffectsRuntimeTest {
         val host = object : AlarmForegroundHost {
             override fun ownsAlarmGeneration(generation: Long) = generation == 1L
             override fun applyAlarmForeground(state: AlarmDesiredState, current: () -> Boolean): Boolean {
-                if (state.cues.isEmpty()) foreground.countDown()
+                if (state.cues.isEmpty()) foreground.offer(state.revision)
                 return current() && state.cues.isNotEmpty()
             }
             override fun alarmDeliveryFailed(lane: String) {}
@@ -28,12 +30,50 @@ class AlarmEffectsRuntimeTest {
             material = AlarmCueMaterial.Pattern(audio.sound))
         try {
             effects.attach(host)
-            effects.offer(state.copy(audio = null, managedPlayback = true))
-            assertTrue(foreground.await(5, TimeUnit.SECONDS))
+            val reset = state.copy(audio = null, managedPlayback = true,
+                visibleEpisodes = emptyList(), activeEpisodes = emptyList())
+            effects.offer(reset)
+            assertEquals(1L, foreground.poll(5, TimeUnit.SECONDS))
+            assertEquals(1L, constructed.count)
+            effects.offer(state.copy(revision = 2, audio = null, managedPlayback = true))
+            assertEquals(2L, foreground.poll(5, TimeUnit.SECONDS))
             assertTrue(visual.await(5, TimeUnit.SECONDS))
             assertEquals(1L, constructed.count)
-            effects.offer(state.copy(revision = state.revision + 1, audio = null, cues = listOf(first), managedPlayback = true))
+            effects.offer(state.copy(revision = 3, audio = null, cues = listOf(first), managedPlayback = true))
             assertTrue(constructed.await(5, TimeUnit.SECONDS))
+        } finally { effects.close() }
+    }
+
+    @Test fun cachedAudioFactoryFailureDoesNotBlockLaterSilentForeground() {
+        val attempts = AtomicInteger()
+        val failures = LinkedBlockingQueue<Pair<String, Long>>()
+        val quiet = LinkedBlockingQueue<Long>()
+        val effects = AlarmEffectsRuntime(
+            notificationFactory = { AlarmEffect { _, _ -> } },
+            audioFactory = { attempts.incrementAndGet(); error("Injected audio construction failure") },
+        )
+        val host = object : AlarmForegroundHost {
+            override fun ownsAlarmGeneration(generation: Long) = generation == 1L
+            override fun applyAlarmForeground(state: AlarmDesiredState, current: () -> Boolean): Boolean {
+                if (current() && state.audio == null && state.cues.isEmpty()) quiet.offer(state.revision)
+                return false
+            }
+            override fun alarmDeliveryFailed(lane: String) = Unit
+            override fun alarmDeliveryFailed(lane: String, state: AlarmDesiredState) {
+                failures.offer(lane to state.revision)
+            }
+        }
+        val state = desired(1)
+        try {
+            effects.attach(host)
+            effects.offer(state)
+            assertEquals("audio" to 1L, failures.poll(5, TimeUnit.SECONDS))
+            effects.offer(state.copy(revision = 2, audio = null))
+            assertEquals(2L, quiet.poll(5, TimeUnit.SECONDS))
+            effects.offer(state.copy(revision = 3))
+            // Same lane: any spurious failure for the quiet revision must precede this one.
+            assertEquals("audio" to 3L, failures.poll(5, TimeUnit.SECONDS))
+            assertEquals(1, attempts.get())
         } finally { effects.close() }
     }
 

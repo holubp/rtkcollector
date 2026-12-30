@@ -3,6 +3,12 @@ package org.rtkcollector.app.alarms
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -15,6 +21,71 @@ import org.robolectric.annotation.Config
 @Config(sdk = [26, 27, 33])
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class AlarmPlatformTest {
+    @Test fun submissionRacingStopCannotReplaceAPostStopPreview() {
+        val starting = CountDownLatch(1)
+        val finishOldSubmission = CountDownLatch(1)
+        val firstClockRead = AtomicBoolean(true)
+        val submitted = LinkedBlockingQueue<AlarmPreviewOwner.Request>()
+        val handoff: (AlarmPreviewOwner.Request, Boolean) -> Boolean = { item, _ -> submitted.add(item) }
+        val owner = AlarmPreviewOwner(nanos = {
+            if (firstClockRead.compareAndSet(true, false)) {
+                starting.countDown()
+                check(finishOldSubmission.await(5, SECONDS))
+            }
+            0L
+        }, readBluetoothPreference = { false }) { handoff }
+        val submitter = Executors.newSingleThreadExecutor()
+        val scope = owner.open(RuntimeEnvironment.getApplication())
+        val category = AlarmCategory.CONNECTION_LOST
+        try {
+            val old = submitter.submit<AlarmPreviewOwner.Request?> {
+                scope.submit(category, AlarmCueMaterial.Phrase("Before Stop", null, 1f))
+            }
+            assertTrue(starting.await(5, SECONDS))
+            owner.revokeForStop()
+            val next = requireNotNull(scope.submit(category, AlarmCueMaterial.Phrase("After Stop", null, 1f)))
+            finishOldSubmission.countDown()
+            assertNull(old.get(5, SECONDS))
+            assertSame(next, submitted.poll(5, SECONDS))
+            assertTrue(next.isCurrent())
+            assertTrue(submitted.isEmpty())
+        } finally {
+            finishOldSubmission.countDown()
+            scope.close()
+            owner.close()
+            submitter.shutdownNow()
+        }
+    }
+
+    @Test fun firstPreviewReadsSavedBluetoothPreferenceWithoutPriorAudioConfiguration() {
+        val app = RuntimeEnvironment.getApplication()
+        val store = AlarmSettingsStore(app)
+        val settings = store.read()
+        val acquired = AtomicInteger()
+        val routing = LinkedBlockingQueue<Boolean>()
+        val handoff: (AlarmPreviewOwner.Request, Boolean) -> Boolean = { _, bluetooth -> routing.add(bluetooth) }
+        val owner = AlarmPreviewOwner(nanos = { 0L }) {
+            acquired.incrementAndGet()
+            handoff
+        }
+        val scope = owner.open(app)
+        val category = AlarmCategory.CONNECTION_LOST
+        val sound = AlarmCueMaterial.Pattern(AlarmSettingsSnapshot.defaultSound(category))
+        try {
+            store.write(settings.copy(preferBluetoothAudio = true))
+            assertEquals(0, acquired.get())
+            scope.submit(category, sound)
+            assertEquals(true, routing.poll(5, SECONDS))
+            store.write(settings.copy(preferBluetoothAudio = false))
+            scope.submit(category, sound)
+            assertEquals(false, routing.poll(5, SECONDS))
+        } finally {
+            scope.close()
+            owner.close()
+            store.write(settings)
+        }
+    }
+
     @Test fun catalogIdsAreScopedToObservationsAndExcludeAmbiguousVoiceNames() {
         fun voice(name: String, locale: java.util.Locale, network: Boolean = false) =
             android.speech.tts.Voice(name, locale, 300, 300, network, emptySet())

@@ -47,7 +47,8 @@ interface ManagedAlarmEffect : AlarmEffect {
 class AlarmEffectsRuntime internal constructor(notificationFactory: () -> AlarmEffect, audioFactory: () -> AlarmEffect,
     retireNotifications: (Long) -> Unit = {},
     acknowledgeNotification: (AlarmNotificationAck) -> Unit = {},
-    private val existingPlayer: () -> AlarmAudioPlayer? = { null }) : Closeable {
+    private val existingPlayer: () -> AlarmAudioPlayer? = { null },
+    private val revokePreviewAdmission: () -> Unit = { AlarmAudioPlayer.revokePreviewsForStop() }) : Closeable {
     constructor(notification: AlarmEffect, audio: AlarmEffect, retireNotifications: (Long) -> Unit = {}) :
         this({ notification }, { audio }, retireNotifications)
 
@@ -76,13 +77,13 @@ class AlarmEffectsRuntime internal constructor(notificationFactory: () -> AlarmE
         val owner = host.get()?.get()?.takeIf { valid() } ?: return@AlarmEffect
         fun promote() = if (valid()) runCatching { owner.applyAlarmForeground(state, valid) }
             .onFailure { if (valid()) owner.alarmDeliveryFailed("foreground", state) }.getOrDefault(false) else false
-        val published = readyPlayer()
-        if (published == null && !audio.isInitialized() && state.audio == null && state.cues.isEmpty()) {
-            // Idle or visual-only updates have no native audio work to start or cancel.
-            promote()
-            return@AlarmEffect
+        val effect = readyPlayer() ?: when {
+            state.audio != null || state.cues.isNotEmpty() -> audio.value.getOrThrow()
+            // Cancel an existing effect, but never construct one or rethrow a cached audio
+            // failure here: quiet foreground reconciliation is independent of audio.
+            audio.isInitialized() -> audio.value.getOrNull()
+            else -> null
         }
-        val effect = published ?: audio.value.getOrThrow()
         if (!valid() || host.get()?.get() !== owner) return@AlarmEffect
         (effect as? AlarmAudioPlayer)?.let { player ->
             player.onStatus = { generation, revision, status, message ->
@@ -91,7 +92,7 @@ class AlarmEffectsRuntime internal constructor(notificationFactory: () -> AlarmE
             player.setBluetoothPreference(owner.alarmPrefersBluetooth())
         }
         val play = promote()
-        if (valid()) {
+        if (effect != null && valid()) {
             if (state.managedPlayback && effect is ManagedAlarmEffect) {
                 val reference = WeakReference(owner)
                 val generation = state.generation
@@ -120,6 +121,7 @@ class AlarmEffectsRuntime internal constructor(notificationFactory: () -> AlarmE
     fun detach(owner: AlarmForegroundHost) { host.updateAndGet { if (it?.get() === owner) null else it } }
     fun offer(desired: AlarmDesiredState) = dispatcher.offer(desired)
     internal fun acknowledge(ack: AlarmNotificationAck) = dispatcher.acknowledge(ack)
+    internal fun revokePreviewsForStop() = revokePreviewAdmission()
     internal fun cancelAudio(generation: Long) { readyPlayer()?.cancel(generation) }
     internal fun suppress(selection: AlarmAudioSelection) { readyPlayer()?.suppress(selection) }
     internal fun lastAudioProgress(): Long? = readyPlayer()?.lastProgressElapsedMillis

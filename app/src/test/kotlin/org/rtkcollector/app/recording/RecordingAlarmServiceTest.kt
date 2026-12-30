@@ -2565,13 +2565,15 @@ class RecordingAlarmServiceTest {
     }
 
     private fun blockAudioAcquisition(service: RecordingForegroundService, block: AlarmBarrier,
-        constructionMonitor: Any = Any()): AlarmEffectsRuntime {
+        constructionMonitor: Any = Any(),
+        revokePreviewAdmission: () -> Unit = { AlarmAudioPlayer.revokePreviewsForStop() }): AlarmEffectsRuntime {
         val publisher = lazy { AlarmNotificationPublisher(service) }
         return AlarmEffectsRuntime(
             notificationFactory = { publisher.value },
             audioFactory = { synchronized(constructionMonitor) { block.block(); AlarmEffect { _, _ -> } } },
             retireNotifications = { publisher.value.cancelRetiredThrough(it) },
             acknowledgeNotification = { publisher.value.cancelAcknowledged(it) },
+            revokePreviewAdmission = revokePreviewAdmission,
         ).also {
             ReflectionHelpers.getField<AlarmEffectsRuntime?>(service, "alarmEffects")?.detach(service)
             it.attach(service)
@@ -2590,17 +2592,18 @@ class RecordingAlarmServiceTest {
         val owner = Robolectric.buildService(RecordingForegroundService::class.java).create()
         val service = owner.get()
         val constructionMonitor = Any()
-        val effects = blockAudioAcquisition(service, block, constructionMonitor)
         val previewLookup = CountDownLatch(1)
         val previewAcquired = CountDownLatch(1)
         val submitted = java.util.concurrent.LinkedBlockingQueue<AlarmPreviewOwner.Request>()
-        val previews = AlarmPreviewOwner(nanos = { 0L }) {
+        val handoff: (AlarmPreviewOwner.Request, Boolean) -> Boolean = { item, _ -> submitted.add(item) }
+        val previews = AlarmPreviewOwner(nanos = { 0L }, readBluetoothPreference = { false }) {
             previewLookup.countDown()
             synchronized(constructionMonitor) {
                 previewAcquired.countDown()
-                submitted::add
+                handoff
             }
         }
+        val effects = blockAudioAcquisition(service, block, constructionMonitor, previews::revokeForStop)
         val oldScreen = previews.open(service.application)
         val currentScreen = previews.open(service.application)
         val bytes = byteArrayOf(0x55, 0x7f, 0, 0x31)
@@ -2630,25 +2633,30 @@ class RecordingAlarmServiceTest {
                     manager.activeNotifications.any { it.id == AlarmNotificationPublisher.notificationId(category) }
             }
             // Same scoped admission as Main; the injected player lookup shares the blocked audio monitor.
-            oldScreen.submit(category, AlarmCueMaterial.Phrase("Old screen", null, 1f))
+            val acquiring = requireNotNull(oldScreen.submit(category, AlarmCueMaterial.Phrase("Old screen", null, 1f)))
             assertTrue("Preview did not queue its lookup", previewLookup.await(5, TimeUnit.SECONDS))
             currentScreen.submit(category, AlarmCueMaterial.Phrase("Replaced request", null, 1f))
-            val latest = AlarmCueMaterial.Phrase("Current request", null, 1f)
-            currentScreen.submit(category, latest)
+            val pending = requireNotNull(currentScreen.submit(category, AlarmCueMaterial.Phrase("Before Stop", null, 1f)))
             oldScreen.close()
+            assertTrue("Older screen disposal cleared the pending request", pending.isCurrent())
             assertEquals(1L, previewAcquired.count)
-            service.onStartCommand(confirmedStopForTest(service), 0, 2)
+            service.onStartCommand(Intent(RecordingForegroundService.ACTION_STOP), 0, 2)
+            assertTrue("Unconfirmed Stop revoked Preview", pending.mayAdmit())
+            service.onStartCommand(confirmedStopForTest(service), 0, 3)
             awaitStop(service)
             assertFalse(policy.acceptsGeneration(generation))
             assertEquals(1L, block.release.count)
             assertEquals("Preview lookup returned before construction was released", 1L, previewAcquired.count)
+            assertFalse(acquiring.mayAdmit())
+            assertFalse("Confirmed Stop left a queued Preview eligible", pending.mayAdmit())
             assertArrayEquals(bytes, raw.readBytes())
             awaitAlarmFence("Stop did not retire the upload notification") {
                 manager.activeNotifications.none { it.tag?.startsWith("alarm-$generation-") == true }
             }
+            val afterStop = currentScreen.submit(category, AlarmCueMaterial.Phrase("After Stop", null, 1f))
             block.release.countDown()
             val admitted = requireNotNull(submitted.poll(5, TimeUnit.SECONDS))
-            assertEquals(latest, admitted.material)
+            assertSame(afterStop, admitted)
             assertTrue(admitted.isCurrent())
             currentScreen.close()
             assertFalse(admitted.isCurrent())

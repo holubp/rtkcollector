@@ -32,6 +32,7 @@ python3 tools/check_spec_requirements.py docs/specification
 # unittest discovery alone exits successfully for an empty selection.
 python3 -B - <<'PY'
 from pathlib import Path
+import os
 import unittest
 
 required = {
@@ -45,7 +46,9 @@ required = {
 required.update(p.name for p in Path("tools").glob("test_spec*.py"))
 suite = unittest.TestSuite()
 for module in sorted(required):
-    tests = unittest.defaultTestLoader.discover("tools", pattern=module)
+    directory = (Path(os.environ["RUNNER_TEMP"]) / "tools"
+                 if module == "test_verify_build_identity.py" else Path("tools"))
+    tests = unittest.defaultTestLoader.discover(str(directory), pattern=module)
     if not tests.countTestCases():
         raise SystemExit(f"Empty or missing required suite: {module}")
     suite.addTests(tests)

@@ -113,6 +113,11 @@ access is enabled.
    Stop on mismatch. The artifact expires after seven days. If unavailable,
    requalify the same commit using Actions. Never substitute a workstation
    build, debug APK or artifact from another SHA.
+   This qualification bundle identifies itself as development. For an authorized
+   release, use the separately packaged unsigned Google Play AAB and
+   `aab-identity.json` from the release staging artifact, and verify
+   `googleplay.sha256` before signing. Keep the matching reviewed dispatcher
+   revision of `tools/verify_build_identity.py` on the signing machine.
 4. Verify `applicationId = "org.rtkcollector.app"` in `app/build.gradle.kts`.
    Confirm the actual signed manifest separately in Step 4.
 
@@ -166,6 +171,18 @@ Keep the Play upload key out of GitHub Actions and out of the repository.
    keytool -printcert -jarfile $bundle
    Get-FileHash $bundle -Algorithm SHA256
    ```
+
+   After signing, without providing the upload key or its passwords to the
+   verifier, compare the embedded record with the staged expected record using
+   the trusted dispatcher tool. Substitute the validated label and qualified
+   source SHA from the release record (the label omits the tag's leading `v`):
+
+   ```powershell
+   python .\verify_build_identity.py verify --expected .\aab-identity.json --archive $bundle --kind aab --label <release-label> --sha <qualified-sha> --flavor googlePlay --build-type release
+   ```
+
+   Stop if the record is missing or differs. This check is separate from
+   certificate verification and does not upload the bundle.
 
 4. Inspect the exact signed file with a trusted `bundletool` JAR. Retain the
    output, confirm the package is `org.rtkcollector.app`, and verify version

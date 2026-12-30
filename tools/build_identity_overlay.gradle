@@ -1,0 +1,59 @@
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.OutputFile
+import org.gradle.api.tasks.TaskAction
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+
+abstract class TrustedBuildIdentityTask extends DefaultTask {
+    @Input abstract Property<String> getIdentity()
+    @OutputDirectory abstract DirectoryProperty getOutputDirectory()
+    @OutputFile abstract RegularFileProperty getExpectedRecord()
+
+    @TaskAction void writeIdentity() {
+        def directory = outputDirectory.get().asFile
+        directory.mkdirs()
+        def record = new JsonSlurper().parseText(identity.get())
+        record.utc = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString()
+        def content = JsonOutput.toJson(record) + '\n'
+        new File(directory, 'rtk-build.json').setText(content, 'UTF-8')
+        expectedRecord.get().asFile.setText(content, 'UTF-8')
+    }
+}
+
+gradle.beforeProject { project ->
+    if (project.path != ':app') return
+    project.pluginManager.withPlugin('com.android.application') {
+        def target = System.getenv('RTK_IDENTITY_VARIANT')
+        def record = System.getenv('RTK_IDENTITY_JSON')
+        def expected = System.getenv('RTK_EXPECTED_IDENTITY')
+        if (!target || !record || !expected) throw new GradleException('Trusted identity inputs are required')
+        def metadata = new JsonSlurper().parseText(record)
+        if (!(metadata.flavor in ['sideload', 'googlePlay']) || !(metadata.buildType in ['debug', 'release']) ||
+            !(metadata.container in ['apk', 'aab']) || target != metadata.flavor + metadata.buildType.capitalize()) {
+            throw new GradleException('Identity target does not match the selected variant')
+        }
+        def packageTask = metadata.container == 'apk' ? "assemble${target.capitalize()}" : 'validateGooglePlayReleaseBundle'
+        if ((metadata.container == 'aab' && target != 'googlePlayRelease') ||
+            gradle.startParameter.taskNames.collect { it.tokenize(':').last() } != [packageTask]) {
+            throw new GradleException('Identity target does not match the requested packaging task')
+        }
+        def components = project.extensions.getByName('androidComponents')
+        components.onVariants(components.selector().all()) { variant ->
+            if (variant.name != target) return
+            def task = project.tasks.register("generateTrustedIdentity${target.capitalize()}", TrustedBuildIdentityTask) {
+                identity.set(record)
+                outputDirectory.set(project.layout.buildDirectory.dir("generated/trusted-identity/${target}"))
+                expectedRecord.set(project.layout.file(project.provider { new File(expected) }))
+                outputs.upToDateWhen { false }
+            }
+            variant.sources.assets.addGeneratedSourceDirectory(task) { it.outputDirectory }
+        }
+    }
+}

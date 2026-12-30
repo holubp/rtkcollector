@@ -20,7 +20,8 @@ from verify_build_identity import validate_identity, validate_release_tag, verif
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
 UTC = "2026-12-30T12:34:56Z"
-IDENTITY = {"label": "1.0-RC20", "revision": SHA, "utc": UTC}
+IDENTITY = {"label": "1.0-RC20", "revision": SHA, "utc": UTC,
+            "flavor": "sideload", "buildType": "release", "container": "apk"}
 
 
 class BuildIdentityVerificationTest(unittest.TestCase):
@@ -31,6 +32,11 @@ class BuildIdentityVerificationTest(unittest.TestCase):
 
     def write_archive(self, entries):
         with zipfile.ZipFile(self.archive, "w") as archive:
+            if not any(name.endswith("AndroidManifest.xml") for name, _ in entries):
+                manifest = ("base/manifest/AndroidManifest.xml"
+                            if any(name.startswith("base/") for name, _ in entries)
+                            else "AndroidManifest.xml")
+                archive.writestr(manifest, "synthetic manifest")
             for name, value in entries:
                 archive.writestr(name, value)
 
@@ -71,13 +77,22 @@ class BuildIdentityVerificationTest(unittest.TestCase):
         for kind, asset in (("apk", "assets/rtk-build.json"),
                             ("aab", "base/assets/rtk-build.json")):
             with self.subTest(kind=kind):
-                self.write_archive([(asset, self.encoded(IDENTITY))])
-                self.assertIsNone(verify_archive(self.archive, kind, IDENTITY))
+                identity = {**IDENTITY, "container": kind,
+                            "flavor": "googlePlay" if kind == "aab" else "sideload"}
+                self.write_archive([(asset, self.encoded(identity))])
+                self.assertIsNone(verify_archive(self.archive, kind, identity))
 
     def test_packaged_development_identity(self):
         identity = {**IDENTITY, "label": "development"}
         self.write_archive([("assets/rtk-build.json", self.encoded(identity))])
         self.assertIsNone(verify_archive(self.archive, "apk", identity))
+
+    def test_debug_is_bound_to_debug_not_release(self):
+        identity = {**IDENTITY, "label": "development", "buildType": "debug"}
+        self.write_archive([("assets/rtk-build.json", self.encoded(identity))])
+        self.assertIsNone(verify_archive(self.archive, "apk", identity))
+        with self.assertRaises(ValueError):
+            verify_archive(self.archive, "apk", {**identity, "buildType": "release"})
 
     def test_reject_duplicate_fields_and_invalid_expected_identity(self):
         self.write_archive([("assets/rtk-build.json", self.encoded(IDENTITY))])
@@ -90,14 +105,18 @@ class BuildIdentityVerificationTest(unittest.TestCase):
 
     def test_mismatch_in_any_field_is_rejected(self):
         changes = {"label": "1.0-RC19", "revision": "a" * 40,
-                   "utc": "2026-12-30T12:34:57Z"}
+                   "utc": "2026-12-30T12:34:57Z", "flavor": "googlePlay",
+                   "buildType": "debug", "container": "other"}
         for kind, asset in (("apk", "assets/rtk-build.json"),
                             ("aab", "base/assets/rtk-build.json")):
             for key, value in changes.items():
                 with self.subTest(kind=kind, field=key):
-                    self.write_archive([(asset, self.encoded({**IDENTITY, key: value}))])
+                    expected = {**IDENTITY, "container": kind,
+                                "flavor": "googlePlay" if kind == "aab" else "sideload"}
+                    changed = "sideload" if key == "flavor" and kind == "aab" else value
+                    self.write_archive([(asset, self.encoded({**expected, key: changed}))])
                     with self.assertRaises(ValueError):
-                        verify_archive(self.archive, kind, IDENTITY)
+                        verify_archive(self.archive, kind, expected)
 
     def test_wrong_layout_legacy_missing_and_invalid_records_are_rejected(self):
         fixtures = (
@@ -114,7 +133,23 @@ class BuildIdentityVerificationTest(unittest.TestCase):
             with self.subTest(kind=kind, entries=entries):
                 self.write_archive(entries)
                 with self.assertRaises(ValueError):
-                    verify_archive(self.archive, kind, IDENTITY)
+                    verify_archive(self.archive, kind, {**IDENTITY, "container": kind,
+                                                       "flavor": "googlePlay" if kind == "aab" else "sideload"})
+
+    def test_wrong_flavor_or_container_cannot_be_substituted(self):
+        self.write_archive([("assets/rtk-build.json", self.encoded(IDENTITY))])
+        with self.assertRaises(ValueError):
+            verify_archive(self.archive, "apk", {**IDENTITY, "flavor": "googlePlay"})
+        with self.assertRaises(ValueError):
+            verify_archive(self.archive, "aab", {**IDENTITY, "container": "aab", "flavor": "googlePlay"})
+        with self.assertRaises(ValueError):
+            verify_archive(self.archive, "apk", {key: value for key, value in IDENTITY.items() if key != "buildType"})
+
+    def test_ambiguous_container_is_rejected(self):
+        self.write_archive([("assets/rtk-build.json", self.encoded(IDENTITY)),
+                            ("base/assets/rtk-build.json", self.encoded(IDENTITY))])
+        with self.assertRaises(ValueError):
+            verify_archive(self.archive, "apk", IDENTITY)
 
     def test_invalid_archive_and_kind_are_rejected(self):
         self.archive.write_bytes(b"not a zip")

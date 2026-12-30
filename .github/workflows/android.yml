@@ -30,7 +30,7 @@ jobs:
       - name: Load lane driver from the dispatcher, not a historical tag
         shell: bash
         run: |
-          git archive "$GITHUB_SHA" scripts/pre_push_check.sh tools/check_android_test_compilation.py |
+          git archive "$GITHUB_SHA" scripts/pre_push_check.sh tools/check_android_test_compilation.py tools/verify_build_identity.py tools/test_verify_build_identity.py tools/build_identity_overlay.gradle |
             tar -x -C "$RUNNER_TEMP"
 
       - name: Check candidate diff formatting
@@ -78,7 +78,7 @@ jobs:
       - name: Load lane driver from the dispatcher, not a historical tag
         shell: bash
         run: |
-          git archive "$GITHUB_SHA" scripts/pre_push_check.sh tools/check_android_test_compilation.py |
+          git archive "$GITHUB_SHA" scripts/pre_push_check.sh tools/check_android_test_compilation.py tools/verify_build_identity.py tools/test_verify_build_identity.py tools/build_identity_overlay.gradle |
             tar -x -C "$RUNNER_TEMP"
 
       - name: Set up JDK 21
@@ -242,6 +242,20 @@ jobs:
           ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
 
+      - name: Check out dispatcher identity tooling
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .identity-tooling
+          sparse-checkout: |
+            tools/verify_build_identity.py
+            tools/build_identity_overlay.gradle
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Verify dispatcher tooling revision
+        run: test "$(git -C .identity-tooling rev-parse HEAD)" = "$GITHUB_SHA"
+
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -271,16 +285,20 @@ jobs:
           if-no-files-found: warn
 
       - name: Verify foreground location permissions in release APK
+        env:
+          CANDIDATE_SHA: ${{ inputs.source_sha || github.sha }}
         shell: bash
         run: |
-          export RTK_BUILD_LABEL=development RTK_BUILD_SHA="$(git rev-parse HEAD)" RTK_BUILD_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          printf 'RTK_BUILD_LABEL=%s\nRTK_BUILD_SHA=%s\nRTK_BUILD_UTC=%s\n' "$RTK_BUILD_LABEL" "$RTK_BUILD_SHA" "$RTK_BUILD_UTC" >> "$GITHUB_ENV"
-          python3 tools/verify_build_identity.py create --label "$RTK_BUILD_LABEL" --sha "$RTK_BUILD_SHA" --utc "$RTK_BUILD_UTC" --output "$RUNNER_TEMP/identity.json"
-          sh gradlew :app:assemble${{ matrix.task }}Release --no-parallel
+          SHA="$(git rev-parse HEAD)"
+          test "$SHA" = "$CANDIDATE_SHA"
+          UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          python3 .identity-tooling/tools/verify_build_identity.py create --label development --sha "$SHA" --utc "$UTC" --flavor '${{ matrix.flavor }}' --build-type release --kind apk --output "$RUNNER_TEMP/apk-input.json"
+          export RTK_IDENTITY_VARIANT='${{ matrix.flavor }}Release' RTK_IDENTITY_JSON="$(cat "$RUNNER_TEMP/apk-input.json")" RTK_EXPECTED_IDENTITY="$RUNNER_TEMP/apk-identity.json"
+          sh gradlew :app:assemble${{ matrix.task }}Release --no-parallel --rerun-tasks --init-script .identity-tooling/tools/build_identity_overlay.gradle
           ANALYZER="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
           flavor="${{ matrix.flavor }}"
           APK="app/build/outputs/apk/$flavor/release/app-$flavor-release-unsigned.apk"
-          python3 tools/verify_build_identity.py verify --expected "$RUNNER_TEMP/identity.json" --archive "$APK" --kind apk --label "$RTK_BUILD_LABEL" --sha "$RTK_BUILD_SHA"
+          python3 .identity-tooling/tools/verify_build_identity.py verify --expected "$RUNNER_TEMP/apk-identity.json" --archive "$APK" --kind apk --label development --sha "$SHA" --flavor "$flavor" --build-type release
           test "$("$ANALYZER" manifest debuggable "$APK")" = false
           PERMISSIONS="$("$ANALYZER" manifest permissions "$APK")"
           grep -Fx android.permission.ACCESS_MOCK_LOCATION <<< "$PERMISSIONS"
@@ -293,10 +311,17 @@ jobs:
 
       - name: Validate unsigned Google Play bundle and both native ABIs
         if: matrix.flavor == 'googlePlay'
+        env:
+          CANDIDATE_SHA: ${{ inputs.source_sha || github.sha }}
         shell: bash
         run: |
-          sh gradlew :app:validateGooglePlayReleaseBundle --no-parallel
-          python3 tools/verify_build_identity.py verify --expected "$RUNNER_TEMP/identity.json" --archive app/build/outputs/bundle/googlePlayRelease/app-googlePlay-release.aab --kind aab --label "$RTK_BUILD_LABEL" --sha "$RTK_BUILD_SHA"
+          SHA="$(git rev-parse HEAD)"
+          test "$SHA" = "$CANDIDATE_SHA"
+          UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          python3 .identity-tooling/tools/verify_build_identity.py create --label development --sha "$SHA" --utc "$UTC" --flavor googlePlay --build-type release --kind aab --output "$RUNNER_TEMP/aab-input.json"
+          export RTK_IDENTITY_VARIANT=googlePlayRelease RTK_IDENTITY_JSON="$(cat "$RUNNER_TEMP/aab-input.json")" RTK_EXPECTED_IDENTITY="$RUNNER_TEMP/aab-identity.json"
+          sh gradlew :app:validateGooglePlayReleaseBundle --no-parallel --rerun-tasks --init-script .identity-tooling/tools/build_identity_overlay.gradle
+          python3 .identity-tooling/tools/verify_build_identity.py verify --expected "$RUNNER_TEMP/aab-identity.json" --archive app/build/outputs/bundle/googlePlayRelease/app-googlePlay-release.aab --kind aab --label development --sha "$SHA" --flavor googlePlay --build-type release
           cd app/build/outputs/bundle/googlePlayRelease
           sha256sum app-googlePlay-release.aab | tee app-googlePlay-release.aab.sha256
 
@@ -319,6 +344,20 @@ jobs:
           ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
 
+      - name: Check out dispatcher identity tooling
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .identity-tooling
+          sparse-checkout: |
+            tools/verify_build_identity.py
+            tools/build_identity_overlay.gradle
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Verify dispatcher tooling revision
+        run: test "$(git -C .identity-tooling rev-parse HEAD)" = "$GITHUB_SHA"
+
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
@@ -338,6 +377,23 @@ jobs:
 
       - name: Assemble debug bootstrap
         run: sh gradlew assembleDebug --no-parallel
+
+      - name: Stamp and verify each debug variant
+        env:
+          CANDIDATE_SHA: ${{ inputs.source_sha || github.sha }}
+        shell: bash
+        run: |
+          SHA="$(git rev-parse HEAD)"
+          test "$SHA" = "$CANDIDATE_SHA"
+          for flavor in sideload googlePlay; do
+            case "$flavor" in sideload) task=Sideload ;; googlePlay) task=GooglePlay ;; esac
+            UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            python3 .identity-tooling/tools/verify_build_identity.py create --label development --sha "$SHA" --utc "$UTC" --flavor "$flavor" --build-type debug --kind apk --output "$RUNNER_TEMP/$flavor-debug-input.json"
+            export RTK_IDENTITY_VARIANT="${flavor}Debug" RTK_IDENTITY_JSON="$(cat "$RUNNER_TEMP/$flavor-debug-input.json")" RTK_EXPECTED_IDENTITY="$RUNNER_TEMP/$flavor-debug-identity.json"
+            sh gradlew ":app:assemble${task}Debug" --no-parallel --rerun-tasks --init-script .identity-tooling/tools/build_identity_overlay.gradle
+            APK="app/build/outputs/apk/$flavor/debug/app-$flavor-debug.apk"
+            python3 .identity-tooling/tools/verify_build_identity.py verify --expected "$RTK_EXPECTED_IDENTITY" --archive "$APK" --kind apk --label development --sha "$SHA" --flavor "$flavor" --build-type debug
+          done
 
       - name: Exercise APK signing with disposable CI identity
         shell: bash

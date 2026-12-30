@@ -1152,6 +1152,11 @@
       "reason": "Checks the packaged build identity before handoff and after signing."
     },
     {
+      "pattern": "tools/build_identity_overlay.gradle",
+      "category": "tooling",
+      "reason": "Adds the generated build identity to the selected packaging variant."
+    },
+    {
       "pattern": "app/src/main/assets/**",
       "category": "asset",
       "reason": "Application-distributed assets."

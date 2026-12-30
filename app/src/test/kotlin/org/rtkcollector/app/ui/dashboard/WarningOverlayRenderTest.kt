@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -15,9 +16,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.platform.testTag
 import android.graphics.Bitmap
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -84,16 +87,30 @@ class WarningOverlayRenderTest {
 
     @Test fun draggingWarningsDoesNotActivateUnderlyingDashboard() {
         var underlyingClicks = 0
+        var viewport: DashboardWarningViewportMetrics? = null
         val rows = (1..10).map { DashboardWarning(WarningKey(1, "drag", it.toLong()), "Warning $it",
             actions = listOf(WarningAction.Hide)) }
         val fixture = ComposeRenderFixture(compose) { compose.activity.findViewById(android.R.id.content) }
         fixture.capture("warning-drag", 360, 240, false, 1f) {
-            Box(Modifier.fillMaxSize().clickable { underlyingClicks++ }) {
-                DashboardWarningOverlay(rows, rows.size, 0, {}, 170, { _, _ -> })
+            Box(Modifier.fillMaxSize().testTag("warning-underlay").clickable { underlyingClicks++ }) {
+                DashboardWarningOverlay(rows, rows.size, 0, {}, 170, { _, _ -> }, onMetrics = { viewport = it })
             }
         }
-        compose.onNodeWithTag("warning-list").performTouchInput { swipeUp() }
-        compose.runOnIdle { assertEquals(0, underlyingClicks) }
+        // The clickable dashboard ancestor merges the list's tag in the default semantics tree.
+        val list = compose.onNodeWithTag("warning-list", useUnmergedTree = true)
+        list.performScrollToIndex(0)
+        val before = compose.runOnIdle { requireNotNull(viewport) }
+        assertEquals(rows.first().key, before.firstVisibleKey)
+        list.performTouchInput { swipeUp() }
+        compose.runOnIdle {
+            val after = requireNotNull(viewport)
+            assertTrue("The swipe must advance the warning list", after.firstVisibleKey != before.firstVisibleKey ||
+                after.firstVisibleOffsetPx < before.firstVisibleOffsetPx)
+            assertEquals(0, underlyingClicks)
+        }
+        // The area below the warnings still receives dashboard taps.
+        compose.onNodeWithTag("warning-underlay").performTouchInput { click(bottomCenter) }
+        compose.runOnIdle { assertEquals(1, underlyingClicks) }
     }
 
     @Test fun homeControlsRemainFixedWhenWarningAppears() {
@@ -164,9 +181,14 @@ class WarningOverlayRenderTest {
         compose.onNodeWithContentDescription("Acknowledge Warning 5").performClick()
         compose.onNodeWithContentDescription("Acknowledge Warning 5").assertDoesNotExist()
         compose.onNodeWithContentDescription("Hide Warning 5").performClick()
+        compose.onNodeWithText("Warning 5").assertDoesNotExist()
         compose.onNodeWithContentDescription("5 active warnings, 1 hidden. Restore hidden warnings").performClick()
         compose.onNodeWithText("Warning 5").assertIsDisplayed()
+        compose.onNodeWithContentDescription("5 active warnings, 0 hidden. Restore hidden warnings").assertIsDisplayed()
         compose.onNodeWithContentDescription("Acknowledge Warning 5").assertDoesNotExist()
+        assertEquals(menu, bounds("home-menu"))
+        assertEquals(footer, bounds("home-bottom-controls"))
+        assertTrue(bounds("warning-overlay").bottom <= footer.top)
         File(dir, "native-recalled-$name.png").outputStream().use {
             org.junit.Assert.assertTrue(fixture.draw("warning-reference-home").compress(Bitmap.CompressFormat.PNG, 100, it))
         }

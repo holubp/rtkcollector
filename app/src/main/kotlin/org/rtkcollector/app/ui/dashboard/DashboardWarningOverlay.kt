@@ -85,27 +85,37 @@ fun DashboardWarningOverlay(
     val scope = rememberCoroutineScope()
     val currentOnMetrics by rememberUpdatedState(onMetrics)
     var previousKeys by remember { mutableStateOf(emptySet<WarningKey>()) }
+    var beforeRecall by remember { mutableStateOf<Set<WarningKey>?>(null) }
     var unread by remember { mutableIntStateOf(0) }
     val keys = rows.map { it.key }
-    LaunchedEffect(keys) {
+    val headerCount = if (extraContent != null) 1 else 0
+    LaunchedEffect(keys, hiddenCount, headerCount) {
+        val recalledIndex = beforeRecall?.takeIf { hiddenCount == 0 }?.let { visibleBefore ->
+            beforeRecall = null
+            keys.indexOfLast { it !in visibleBefore }.takeIf { it >= 0 }
+        }
         val layout = listState.layoutInfo
         val lastVisible = layout.visibleItemsInfo.lastOrNull()
         val following = previousKeys.isEmpty() || lastVisible != null &&
             lastVisible.index == layout.totalItemsCount - 1 &&
             lastVisible.offset + lastVisible.size <= layout.viewportEndOffset
         val added = keys.count { it !in previousKeys }
-        if (following && rows.isNotEmpty()) {
-            listState.scrollToItem(rows.lastIndex + if (extraContent != null) 1 else 0)
+        if (recalledIndex != null) {
+            // An explicit bell press may move the viewport; background arrivals still preserve it.
+            listState.scrollToItem(recalledIndex + headerCount)
+            unread = 0
+        } else if (following && rows.isNotEmpty()) {
+            listState.scrollToItem(rows.lastIndex + headerCount)
             unread = 0
         } else unread += added
         previousKeys = keys.toSet()
     }
-    LaunchedEffect(keys, extraContent != null) {
+    LaunchedEffect(keys, headerCount) {
         snapshotFlow {
             val info = listState.layoutInfo
             val first = info.visibleItemsInfo.firstOrNull()
             DashboardWarningViewportMetrics(
-                rows.getOrNull((first?.index ?: -1) - if (extraContent != null) 1 else 0)?.key,
+                rows.getOrNull((first?.index ?: -1) - headerCount)?.key,
                 first?.offset ?: 0, info.viewportStartOffset, info.viewportEndOffset,
                 info.visibleItemsInfo.lastOrNull()?.index ?: -1,
             )
@@ -152,7 +162,7 @@ fun DashboardWarningOverlay(
             if (unread > 0) {
                 TextButton(onClick = {
                     scope.launch {
-                        if (rows.isNotEmpty()) listState.animateScrollToItem(rows.lastIndex + if (extraContent != null) 1 else 0)
+                        if (rows.isNotEmpty()) listState.animateScrollToItem(rows.lastIndex + headerCount)
                         unread = 0
                     }
                 }, modifier = Modifier.semantics { contentDescription = "$unread new warnings. Show latest" }) {
@@ -160,7 +170,10 @@ fun DashboardWarningOverlay(
                     Text("$unread")
                 }
             } else {
-                IconButton(onClick = onRecall, modifier = Modifier.semantics {
+                IconButton(onClick = {
+                    if (hiddenCount > 0) beforeRecall = keys.toSet()
+                    onRecall()
+                }, modifier = Modifier.semantics {
                     contentDescription = "$activeCount active warnings, $hiddenCount hidden. Restore hidden warnings"
                 }) {
                     Box {

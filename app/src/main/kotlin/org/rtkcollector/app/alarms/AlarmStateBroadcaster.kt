@@ -30,7 +30,8 @@ class AlarmStateBroadcaster(private val deliver: (AlarmBroadcastSnapshot) -> Uni
         if (closed.get()) return
         while (true) {
             val old = latest.get()
-            if (snapshot.generation < old.generation) return
+            if (snapshot.generation < old.generation ||
+                snapshot.generation == old.generation && snapshot.presentationRevision < old.presentationRevision) return
             if (latest.compareAndSet(old, snapshot)) break
         }
         if (pending.getAndUpdate { if (snapshot == latest.get()) snapshot else it } == null) ready.release()

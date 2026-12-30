@@ -11,5 +11,7 @@ data class AlarmUiState(
 ) {
     val hasContent: Boolean get() = message != null || terminalPending || delivery != null || tokens.isNotEmpty()
     val hasActions: Boolean get() = tokens.isNotEmpty() || terminalPending
-    fun accept(next: AlarmUiState): AlarmUiState = if (next.generation >= generation) next else this
+    fun accept(next: AlarmUiState): AlarmUiState =
+        if (next.generation > generation ||
+            next.generation == generation && next.presentationRevision >= presentationRevision) next else this
 }

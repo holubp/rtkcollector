@@ -76,7 +76,6 @@ class AlarmNotificationPublisher(context: Context) : AlarmEffect {
                     "upload" -> "Caster upload"
                     "processing" -> "RTKLIB processing"
                     "storage" -> "Raw storage"
-                    "receiver protocol" -> "Receiver protocol"
                     else -> "Recording"
                 } }.distinct().joinToString(", ")
                 val text = when (category) {
@@ -86,8 +85,6 @@ class AlarmNotificationPublisher(context: Context) : AlarmEffect {
                         episodes.any { it.terminal } -> "$components: recording stopped unexpectedly. Open app for details."
                         episodes.any { it.id.cause == RecordingAlarmEvidence.SOLUTION_SAVING } ->
                             org.rtkcollector.app.recording.NO_POSITIONS_SAVING_MESSAGE
-                        episodes.any { it.id.cause == RecordingAlarmEvidence.PROTOCOL } ->
-                            "No valid receiver messages. Open app for details."
                         else -> "$components interrupted. Open app for details."
                     }
                     else -> "Alarm condition active. Open app for details."

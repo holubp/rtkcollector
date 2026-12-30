@@ -954,7 +954,7 @@ class RecordingAlarmServiceTest {
         } finally { RecordingStopConfirmation.retire("dialog-owner"); activityController.stop().destroy() }
     }
 
-    private fun confirmedStopForTest(service: RecordingForegroundService): Intent {
+    internal fun confirmedStopForTest(service: RecordingForegroundService): Intent {
         val owner = field("activeSetupSessionId").get(service) as? String ?: "test-owner".also {
             field("activeSetupSessionId").set(service, it)
             // Older finalization fixtures seed fields instead of starting a receiver.

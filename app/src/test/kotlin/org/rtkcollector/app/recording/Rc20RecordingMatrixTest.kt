@@ -26,6 +26,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
 import org.rtkcollector.app.alarms.AlarmCommand
+import org.rtkcollector.app.alarms.AlarmCategory
+import org.rtkcollector.app.alarms.AlarmCauseKey
 import org.rtkcollector.app.alarms.AlarmEffect
 import org.rtkcollector.app.alarms.AlarmEffectsRuntime
 import org.rtkcollector.app.alarms.AlarmSettingsFence
@@ -54,6 +56,7 @@ import org.rtkcollector.app.profile.NtripMountpointProfile
 import org.rtkcollector.app.profile.ProfileStores
 import org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry
 import org.rtkcollector.app.sessions.SessionArchiveManager
+import org.rtkcollector.core.capture.RecordingHealthEvent
 import org.rtkcollector.core.correction.JavaNtripSocketConnector
 import org.rtkcollector.core.correction.NtripEndpointSecurityPolicy
 import org.rtkcollector.core.correction.NtripSocket
@@ -277,10 +280,11 @@ class Rc20RecordingMatrixTest {
                 allowCorrections.countDown()
                 await { state().lifecycle == RecordingLifecycleState.RECORDING && (!solver || sink.correctionSeen.get()) }
                 // This epoch intentionally puts an ASCII dollar byte inside a valid receiver RTCM frame.
-                val receiverRtcm = if (blockExtractedRtcmOpen) msm(1_798_450_000_057L) else byteArrayOf()
+                val receiverRtcm = if (blockExtractedRtcmOpen || blockAlarmEffects) msm(1_798_450_000_057L) else byteArrayOf()
                 if (blockedOpen != null) assertTrue(io.entered.await(5, TimeUnit.SECONDS))
                 val deviceFix = if (!solver && mock) MockGpsServiceTest.navPvt(19, "07.038") else byteArrayOf()
-                val remainingRx = receiverRtcm + MockRoverEpochsTest.rawx(2300, 1.0) + deviceFix
+                val roverObservation = MockRoverEpochsTest.rawx(2300, 1.0)
+                val remainingRx = receiverRtcm + roverObservation + deviceFix
                 val receiver = earlyRx + remainingRx
                 remainingRx.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
                 await(explain = {
@@ -351,12 +355,24 @@ class Rc20RecordingMatrixTest {
                 val retainedPos = if (failPos) {
                     await { artifact("rtklib-solution.pos")?.isNotEmpty() == true }
                     val prior = checkNotNull(artifact("rtklib-solution.pos"))
+                    val generation = ReflectionHelpers.getField<Long>(service, "alarmGeneration")
+                    val alarms = ReflectionHelpers.getField<RecordingAlarmController>(service, "alarmController")
+                    val marker = AlarmCauseKey(AlarmCategory.POSITION_LOST, "fixture", "after-protocol-stall")
+                    service.publishReceiverProtocolStall(RecordingHealthEvent.ReceiverProtocolStalled("ublox", 10_000, 32))
+                    assertTrue(alarms.post(AlarmCommand.CauseRaised(generation, marker, "Fixture policy barrier",
+                        android.os.SystemClock.elapsedRealtime())))
+                    await { alarms.snapshot().activeEpisodes.any { it.id.cause == marker } }
+                    assertFalse(alarms.snapshot().activeEpisodes.any { it.id.cause.category == AlarmCategory.RECORDING_INTERRUPTED })
+                    assertFalse(state().solutionSavingFailed)
+                    alarms.post(AlarmCommand.CauseRecovered(generation, marker, android.os.SystemClock.elapsedRealtime(),
+                        announceRecovery = false))
                     io.failWriteArtifact = "rtklib-solution.pos"
                     io.incoming.add(MockRoverEpochsTest.rawx(2300, 2.0))
                     await {
                         service.onStartCommand(Intent(RecordingForegroundService.ACTION_QUERY), 0, 3)
                         state().solutionSavingFailed
                     }
+                    await { alarms.snapshot().activeEpisodes.any { it.id.cause == RecordingAlarmEvidence.SOLUTION_SAVING } }
                     assertEquals(listOf("rtklib-solution.pos"), state().failedSolutionFiles)
                     assertEquals(RecordingLifecycleState.RECORDING, state().lifecycle)
                     io.incoming.add(MockRoverEpochsTest.rawx(2300, 3.0))
@@ -369,7 +385,17 @@ class Rc20RecordingMatrixTest {
                     prior
                 } else null
                 if (blockPosClose) io.blockCloseArtifact = "rtklib-solution.pos"
-                service.onStartCommand(RecordingForegroundService.fixedBaseStopIntent(service, snapshot.sessionId), 0, 3)
+                if (blockAlarmEffects) {
+                    await {
+                        service.onStartCommand(Intent(RecordingForegroundService.ACTION_QUERY), 0, 2)
+                        val latest = shadowOf(service.application).broadcastIntents.toTypedArray().filterIsInstance<Intent>()
+                            .lastOrNull { it.action == RecordingForegroundService.ACTION_STATE &&
+                                it.getStringExtra(RecordingForegroundService.EXTRA_STATE_SETUP_SESSION_ID) == sessionId }
+                        latest?.getLongExtra(RecordingForegroundService.EXTRA_STATE_RTCM_FRAMES, -1) == 2L
+                    }
+                }
+                service.onStartCommand(if (blockAlarmEffects) helpers.confirmedStopForTest(service)
+                    else RecordingForegroundService.fixedBaseStopIntent(service, snapshot.sessionId), 0, 3)
                 if (blockPosClose) assertTrue(io.entered.await(5, TimeUnit.SECONDS))
                 helpers.awaitStop(service)
                 assertEquals(if (switchWhileMockBlocked) 2 else if (solver) 1 else 0, dials.get())
@@ -456,9 +482,12 @@ class Rc20RecordingMatrixTest {
                 if (blockAlarmEffects) {
                     assertEquals(1L, effectsReleased.count)
                     assertEquals(1, solved.get())
-                    assertEquals(1L, service.rtcmFrameCount())
+                    assertEquals(2L, service.rtcmFrameCount())
                     assertArrayEquals(correction, sink.correctionBytes.toByteArray())
-                    assertArrayEquals(remainingRx, sink.decodedRover.single())
+                    assertArrayEquals(roverObservation, sink.decodedRover.single())
+                    assertTrue(checkNotNull(artifact("events.jsonl")).decodeToString().lineSequence().filter { it.isNotBlank() }
+                        .map(::JSONObject).any { it.optString("type") == "stop-source" &&
+                            it.optString("message") == "CONFIRMED_CONTROL" })
                     effectsReleased.countDown()
                     assertTrue(effectsExited.await(5, TimeUnit.SECONDS))
                     assertFalse("Confirmed Stop must revoke both blocked effects", lateEffect.get())

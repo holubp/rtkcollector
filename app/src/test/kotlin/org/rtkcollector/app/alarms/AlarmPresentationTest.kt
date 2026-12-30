@@ -71,7 +71,7 @@ class AlarmPresentationTest {
         val saving = AlarmRow.fromEpisode(AlarmEpisode(
             AlarmEpisodeId(7, RecordingAlarmEvidence.SOLUTION_SAVING, 5), "private file path", false))
         val unrelated = AlarmRow.fromEpisode(AlarmEpisode(
-            AlarmEpisodeId(7, RecordingAlarmEvidence.PROTOCOL, 6), "private receiver bytes", false))
+            AlarmEpisodeId(7, RecordingAlarmEvidence.STORAGE, 6), "private storage details", false))
         val rows = listOf(row, saving, unrelated)
         val snapshot = AlarmBroadcastSnapshot(generation = 7, presentationRevision = 3, rows = rows)
         val live = AlarmUiState.fromIntent(Intent().putAlarmSnapshot(snapshot))

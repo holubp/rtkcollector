@@ -134,6 +134,27 @@ class WarningOverlayRenderTest {
         org.junit.Assert.assertTrue(overlay.bottom <= controls.top)
     }
 
+    @Test fun footerDoesNotKeepAnUnreadRecallActionAfterWarningsClear() {
+        fun warning(index: Int) = DashboardWarning(WarningKey(1, "history", index.toLong()), "History $index",
+            actions = listOf(WarningAction.Hide))
+        val rows = mutableStateOf((1..10).map(::warning))
+        val state = DashboardState.planned(workflow = "Rover", mountpoint = "Base", initProfile = "Receiver", storage = "Private")
+        val fixture = ComposeRenderFixture(compose) { compose.activity.findViewById(android.R.id.content) }
+        fixture.capture("warning-footer-clear", 360, 780, dark = false, fontScale = 1f) {
+            HomeDashboard(state = state, externalWarnings = rows.value, onPrimaryAction = {}, onMenu = {},
+                onNtrip = {}, onUsbPermission = {}, onMockGps = {}, onWorkflow = {}, onSettingsSet = {},
+                onDevice = {}, onInitProfiles = {}, onUpload = {}, onStorage = {}, onSessions = {})
+        }
+        val primary = compose.onNodeWithTag("home-primary-action").fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithTag("warning-list").performScrollToIndex(2)
+        compose.runOnIdle { rows.value = rows.value + warning(11) }
+        compose.onNodeWithContentDescription("1 new warnings. Show latest").assertIsDisplayed()
+        compose.runOnIdle { rows.value = emptyList() }
+        compose.onNodeWithTag("warning-recall").assertDoesNotExist()
+        compose.onNodeWithTag("warning-overlay").assertDoesNotExist()
+        assertEquals(primary, compose.onNodeWithTag("home-primary-action").fetchSemanticsNode().boundsInRoot)
+    }
+
     @Test fun phoneLightGeometry() = captureGeometry(320, 640, false, 1f)
     @Test fun phoneDarkLargeGeometry() = captureGeometry(360, 780, true, 1.5f)
     @Test fun landscapeLightGeometry() = captureGeometry(780, 360, false, 1f)

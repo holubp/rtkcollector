@@ -27,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -160,6 +161,12 @@ fun DashboardWarningOverlay(
     SideEffect {
         recallControl?.unread = unread
         recallControl?.activate = activate
+    }
+    DisposableEffect(recallControl) {
+        onDispose {
+            recallControl?.unread = 0
+            recallControl?.activate = {}
+        }
     }
     Row(modifier.heightIn(max = cap).testTag("warning-overlay"), verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.spacedBy(4.dp)) {

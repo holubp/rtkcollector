@@ -628,7 +628,7 @@ private fun BottomActionBar(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (warningActiveCount > 0 || warningHiddenCount > 0 || warningRecall.unread > 0) {
+            if (warningActiveCount > 0) {
                 WarningRecallControl(warningActiveCount, warningHiddenCount, warningRecall.unread) { warningRecall.activate() }
             } else {
                 Spacer(Modifier.size(width = 56.dp, height = 40.dp))

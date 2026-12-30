@@ -17,7 +17,6 @@ object RecordingAlarmEvidence {
     val SOLUTION_SAVING = AlarmCauseKey(AlarmCategory.RECORDING_INTERRUPTED, "positions", "not-saved")
     val STORAGE = AlarmCauseKey(AlarmCategory.RECORDING_INTERRUPTED, "storage", "write-failed")
     val SERVICE = AlarmCauseKey(AlarmCategory.RECORDING_INTERRUPTED, "recording", "unexpected-stop")
-    val PROTOCOL = AlarmCauseKey(AlarmCategory.RECORDING_INTERRUPTED, "receiver protocol", "unavailable")
     fun matchesMainEngine(sourceIsRtklib: Boolean, screenPolicy: SolutionSourcePolicy, autoIsRtklib: Boolean): Boolean = when (screenPolicy) {
         SolutionSourcePolicy.OFF -> false
         SolutionSourcePolicy.RTKLIB_ONLY -> sourceIsRtklib

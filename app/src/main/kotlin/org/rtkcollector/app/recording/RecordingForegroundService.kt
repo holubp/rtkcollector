@@ -2110,17 +2110,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     if (bytesRead > 0 && !alarmProtocolLost.get()) updated.clearRecoverableUsbError() else updated
                 }
                 (receiverProtocolHealthEvents.firstOrNull() as? RecordingHealthEvent.ReceiverProtocolStalled)
-                    ?.let { event ->
-                        alarmProtocolLost.set(true)
-                        if (!recorder.savesObservations) {
-                            raiseAlarm(RecordingAlarmEvidence.PROTOCOL, "No valid receiver messages.")
-                        }
-                        state = state.copy(
-                            lastError = receiverProtocolStallMessage(event),
-                            errorCategory = RecordingErrorCategory.USB,
-                            errorSeverity = RecordingErrorSeverity.DEGRADED,
-                        )
-                    }
+                    ?.let(::publishReceiverProtocolStall)
                 }
                 if (!published) return@runCatching
                 if (recovered) {
@@ -3131,6 +3121,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             "were decoded for ${event.staleForMillis / 1000}s " +
             "(${event.bytesSinceLastValidFrame} bytes since last valid frame); reconnecting."
 
+    internal fun publishReceiverProtocolStall(event: RecordingHealthEvent.ReceiverProtocolStalled) {
+        // A protocol gap doesn't prove that a solution writer or other live engine stopped saving.
+        alarmProtocolLost.set(true)
+        state = state.copy(lastError = receiverProtocolStallMessage(event),
+            errorCategory = RecordingErrorCategory.USB, errorSeverity = RecordingErrorSeverity.DEGRADED)
+    }
+
     private fun markValidReceiverProtocolFrame(read: AdvisoryReadContext) {
         val origin = read.origin as? ReceiverAdvisoryRead ?: return
         var events = emptyList<RecordingHealthEvent>()
@@ -3138,7 +3135,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             if (origin.mockStamp?.resumeAfterProof(read.generation) == true) {
                 dashboardPublicationEpoch.incrementAndGet()
             }
-            if (alarmProtocolLost.getAndSet(false)) recoverAlarm(RecordingAlarmEvidence.PROTOCOL)
+            alarmProtocolLost.set(false)
             events = recordingHealthMonitor.recordValidReceiverProtocolFrame(read.receivedMillis, activeReceiverFamily)
             if (events.isNotEmpty() && !alarmReceiverLost.get()) {
                 state = state.copy(rawRecordingActive = activeRecorder?.savesObservations == true).clearRecoverableUsbError()

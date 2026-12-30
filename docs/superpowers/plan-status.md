@@ -1,6 +1,12 @@
 # Superpowers Plan Status
 
-Last reviewed: 2026-12-28
+Last reviewed: 2026-12-30
+
+## Post-RC21 alarms and warnings
+
+**Open.** [Design for review](specs/2026-12-30-post-rc21-alarms-design.md)
+and [interactive visual reference](specs/references/post-rc21-alarms.html).
+No implementation plan, formal requirement approval or Android verification yet.
 
 ## RC21 field fixes
 

@@ -90,11 +90,11 @@ class RecordingAlarmPolicy {
             }
             is AlarmCommand.Transfer -> if (!terminal) {
                 now = maxOf(now, command.evidence.elapsedMs)
-                if (command.evidence.kind == TransferEvidenceKind.ENABLE || command.evidence.kind == TransferEvidenceKind.RETIRE) {
-                    cuePolicy.retirement(command.direction)
-                }
                 val tracker = transfers.getValue(command.direction)
-                transferChanges(command.direction, tracker.accept(command.evidence, settings, command.continuityLost))
+                val previousSource = tracker.logicalGeneration()
+                val changes = tracker.accept(command.evidence, settings, command.continuityLost)
+                if (previousSource != tracker.logicalGeneration()) cuePolicy.retirement(command.direction)
+                transferChanges(command.direction, changes)
             }
             is AlarmCommand.Tick -> {
                 now = maxOf(now, command.nowElapsedMillis)

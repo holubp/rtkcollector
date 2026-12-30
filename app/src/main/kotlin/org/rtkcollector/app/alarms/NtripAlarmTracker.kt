@@ -165,6 +165,8 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
         recoverySince = null
     }
 
+    fun logicalGeneration(): Long? = source
+
     fun waitForOwnerPrerequisite(nowMs: Long, settings: AlarmSettingsSnapshot): List<TransferChange> {
         val owner = source ?: return emptyList()
         return accept(TransferEvidence(owner, attempt, nowMs, TransferEvidenceKind.WAIT,

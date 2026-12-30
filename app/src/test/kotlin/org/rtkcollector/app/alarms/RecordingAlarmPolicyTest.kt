@@ -60,6 +60,25 @@ class RecordingAlarmPolicyTest {
         assertTrue(enabled.cues.isEmpty())
     }
 
+    @Test fun staleTransferOwnerCannotRevokeCurrentRecoveryCue() {
+        val p = started()
+        val direction = TransferDirection.DOWNLOAD
+        fun event(source: Long, attempt: Long, at: Long, kind: TransferEvidenceKind,
+            reason: TransferReason = TransferReason.NONE) =
+            p.accept(AlarmCommand.Transfer(1, direction, TransferEvidence(source, attempt, at, kind, reason)))
+        event(2, 1, 0, TransferEvidenceKind.ENABLE)
+        val raised = event(2, 1, 1, TransferEvidenceKind.REJECTION, TransferReason.AUTHENTICATION)
+        val id = raised.activeEpisodes.single().id
+        p.accept(AlarmCommand.Acknowledge(1, setOf(id), 2))
+        event(2, 2, 3, TransferEvidenceKind.RETRY)
+        event(2, 2, 4, TransferEvidenceKind.PAYLOAD)
+        val recovered = event(2, 2, 10_004, TransferEvidenceKind.PAYLOAD)
+        val cue = AlarmCueId(id, CuePhase.RECOVERY)
+        assertEquals(cue, recovered.cues.single().id)
+        assertEquals(cue, event(1, 9, 10_005, TransferEvidenceKind.ENABLE).cues.single().id)
+        assertTrue(event(3, 1, 10_006, TransferEvidenceKind.ENABLE).cues.isEmpty())
+    }
+
     @Test fun speechOnlyDndUsesTheValidatedRunningMode() {
         val defaults = AlarmSettingsSnapshot.defaults()
         val speechOnly = defaults.copy(categories = defaults.categories.mapValues { it.value.copy(acoustic = false) })

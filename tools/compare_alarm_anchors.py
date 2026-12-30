@@ -51,16 +51,26 @@ def main():
         actual = json.loads(metrics.read_text())
         close(actual["width"], ref_view["screen"]["w"], 1, f"{name} viewport width")
         close(actual["height"], ref_view["screen"]["h"], 1, f"{name} viewport height")
-        for control in ("menu", "footer"):
+        for control in ("menu", "footer", "primary"):
             for field in ("x", "y", "w", "h"):
                 close(actual[control + "Before"][field], actual[control + "After"][field], 1,
                       f"{name} {control} {field} moved")
-        overlay, footer = actual["overlay"], actual["footerAfter"]
+        overlay, footer = actual["panel"], actual["footerAfter"]
+        reference_panel = ref_view.get("warningPanel", ref_view["overlay"])
         if overlay["h"] <= 0 or overlay["y"] + overlay["h"] > footer["y"] + 1:
             raise ValueError(f"{name}: overlay obscures fixed controls")
-        close(overlay["x"], ref_view["overlay"]["x"], 3, f"{name} left edge")
-        close(overlay["w"], ref_view["overlay"]["w"], 4, f"{name} width")
-        close(overlay["h"], ref_view["overlay"]["h"], 25, f"{name} height")
+        close(overlay["x"], reference_panel["x"], 3, f"{name} panel left edge")
+        close(overlay["w"], reference_panel["w"], 4, f"{name} panel width")
+        close(overlay["h"], reference_panel["h"], 25, f"{name} panel height")
+        ref_row = ref_view["rows"][-1]
+        close(actual["row"]["h"], ref_row["bounds"]["h"], 5, f"{name} row height")
+        close(actual["row"]["w"], ref_row["bounds"]["w"], 4, f"{name} row width")
+        for action in ("ack", "hide"):
+            close(actual[action]["w"], ref_row[action]["w"], 12, f"{name} {action} width")
+            close(actual[action]["h"], ref_row[action]["h"], 8, f"{name} {action} height")
+        recall = actual["recall"]
+        if recall["y"] < footer["y"] - 1 or recall["y"] + recall["h"] > footer["y"] + footer["h"] + 1:
+            raise ValueError(f"{name}: recall control is outside footer")
         ack, hide = actual["ack"], actual["hide"]
         if ack["x"] + ack["w"] > hide["x"] + 1:
             raise ValueError(f"{name}: Ack and Hide overlap")

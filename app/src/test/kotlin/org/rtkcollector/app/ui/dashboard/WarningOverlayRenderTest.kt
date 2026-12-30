@@ -124,9 +124,12 @@ class WarningOverlayRenderTest {
         }
         val menu = compose.onNodeWithTag("home-menu").fetchSemanticsNode().boundsInRoot
         val controls = compose.onNodeWithTag("home-bottom-controls").fetchSemanticsNode().boundsInRoot
+        val primary = compose.onNodeWithTag("home-primary-action").fetchSemanticsNode().boundsInRoot
         compose.runOnIdle { warning.value = "Receiver needs attention" }
         assertEquals(menu, compose.onNodeWithTag("home-menu").fetchSemanticsNode().boundsInRoot)
         assertEquals(controls, compose.onNodeWithTag("home-bottom-controls").fetchSemanticsNode().boundsInRoot)
+        assertEquals(primary, compose.onNodeWithTag("home-primary-action").fetchSemanticsNode().boundsInRoot)
+        compose.onNodeWithContentDescription("1 active warnings, 0 hidden. Restore hidden warnings").assertIsDisplayed()
         val overlay = compose.onNodeWithTag("warning-overlay").fetchSemanticsNode().boundsInRoot
         org.junit.Assert.assertTrue(overlay.bottom <= controls.top)
     }
@@ -159,13 +162,18 @@ class WarningOverlayRenderTest {
             .put("w", r.width.toDouble()).put("h", r.height.toDouble())
         val menu = bounds("home-menu")
         val footer = bounds("home-bottom-controls")
+        val primary = bounds("home-primary-action")
         compose.runOnIdle {
             rows.value = (1..5).map { DashboardWarning(WarningKey(1, "alarm-$it", 1), "Warning $it",
                 "Recording continues", actions = listOf(WarningAction.Ack, WarningAction.Hide)) }
         }
-        val overlay = bounds("warning-overlay")
+        val overlay = bounds("warning-panel")
+        val row = bounds("warning-row-alarm-5")
+        val recall = bounds("warning-recall")
         assertEquals(menu, bounds("home-menu"))
         assertEquals(footer, bounds("home-bottom-controls"))
+        assertEquals(primary, bounds("home-primary-action"))
+        assertTrue(recall.top >= footer.top && recall.bottom <= footer.bottom)
         val ack = compose.onNodeWithContentDescription("Acknowledge Warning 5").fetchSemanticsNode().boundsInRoot
         val hide = compose.onNodeWithContentDescription("Hide Warning 5").fetchSemanticsNode().boundsInRoot
         org.junit.Assert.assertTrue(ack.right <= hide.left + 1)
@@ -195,7 +203,9 @@ class WarningOverlayRenderTest {
         File(dir, "native-$name.json").writeText(JSONObject().put("width", width).put("height", height)
             .put("menuBefore", rect(menu)).put("menuAfter", rect(bounds("home-menu")))
             .put("footerBefore", rect(footer)).put("footerAfter", rect(bounds("home-bottom-controls")))
-            .put("overlay", rect(overlay)).put("ack", rect(ack)).put("hide", rect(hide)).toString())
+            .put("panel", rect(overlay)).put("row", rect(row)).put("recall", rect(recall))
+            .put("primaryBefore", rect(primary)).put("primaryAfter", rect(bounds("home-primary-action")))
+            .put("ack", rect(ack)).put("hide", rect(hide)).toString())
     }
 
     private fun captureGeometry(width: Int, height: Int, dark: Boolean, fontScale: Float) {

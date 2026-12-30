@@ -35,6 +35,7 @@ def metrics(page):
         footer: bounds(by('stop').closest('footer')),
         stop: bounds(by('stop')),
         overlay: bounds(by('dock')),
+        warningPanel: bounds(panel),
         boardOffset: board.scrollTop,
         cardIndex: index,
         cardOffset: index < 0 ? null : (cards[index].getBoundingClientRect().top - top)/zoom,

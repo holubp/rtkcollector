@@ -175,6 +175,7 @@ fun HomeDashboard(
     val blurAvailable = Build.VERSION.SDK_INT >= 31 && hardwareAccelerated
     val warningHeightPercent = remember(context) { WarningAreaSettings(context).heightPercent }
     val warnings = remember { DashboardWarnings() }
+    val warningRecall = remember { WarningRecallControlState() }
     var warningsRevision by remember { mutableStateOf(0) }
     val copyErrorToClipboard = {
         state.errorClipboardText()?.let { text ->
@@ -274,6 +275,9 @@ fun HomeDashboard(
                 onPrimaryAction = onPrimaryAction,
                 onNtrip = onNtrip,
                 onUsbPermission = onUsbPermission,
+                warningActiveCount = warnings.activeCount,
+                warningHiddenCount = warnings.hiddenCount,
+                warningRecall = warningRecall,
             )
         },
     ) { padding ->
@@ -402,6 +406,7 @@ fun HomeDashboard(
                         modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 6.dp, end = 6.dp, bottom = 3.dp),
                         backdropLayer = backdropLayer.takeIf { blurAvailable },
                         backdropOrigin = dashboardOrigin,
+                        recallControl = warningRecall,
                         onExpand = { key -> warnings.setDetailsExpanded(key, true); warningsRevision++ },
                     )
                 }
@@ -598,6 +603,9 @@ private fun BottomActionBar(
     onPrimaryAction: () -> Unit,
     onNtrip: () -> Unit,
     onUsbPermission: () -> Unit,
+    warningActiveCount: Int,
+    warningHiddenCount: Int,
+    warningRecall: WarningRecallControlState,
 ) {
     Surface(shadowElevation = 3.dp) {
         Row(
@@ -619,6 +627,11 @@ private fun BottomActionBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            if (warningActiveCount > 0 || warningHiddenCount > 0 || warningRecall.unread > 0) {
+                WarningRecallControl(warningActiveCount, warningHiddenCount, warningRecall.unread, warningRecall.activate)
+            } else {
+                Spacer(Modifier.size(width = 56.dp, height = 40.dp))
             }
             state.secondaryActions
                 .filter { action ->

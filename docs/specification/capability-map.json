@@ -1572,6 +1572,12 @@
           ]
         },
         {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/alarms/NtripAlarmTracker.kt",
+          "requirement_ids": [
+            "ANDROID-ALARM-010"
+          ]
+        },
+        {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/alarms/AlarmAudioPlayer.kt",
           "requirement_ids": [
             "ANDROID-ALARM-011",
@@ -4035,6 +4041,14 @@
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/DisplayOrder.kt",
           "requirement_ids": [
             "UI-ORDER-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/dashboard/DashboardWarnings.kt",
+          "requirement_ids": [
+            "UI-DASH-006",
+            "UI-DASH-007",
+            "UI-DASH-008"
           ]
         },
         {

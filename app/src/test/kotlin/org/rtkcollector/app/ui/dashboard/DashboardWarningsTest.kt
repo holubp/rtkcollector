@@ -1,0 +1,194 @@
+package org.rtkcollector.app.ui.dashboard
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class DashboardWarningsTest {
+    @Test
+    fun hideIsNotAck() {
+        val warning = warning(
+            occurrence = 1,
+            ackToken = "ack-1",
+            actions = listOf(WarningAction.Ack, WarningAction.Hide),
+        )
+        val model = DashboardWarnings()
+        model.update(listOf(warning))
+
+        model.hide(warning.key)
+
+        assertTrue(model.visible.isEmpty())
+        assertEquals(1, model.activeCount)
+        assertEquals(1, model.hiddenCount)
+        model.restoreHidden()
+        assertEquals("ack-1", model.visible.single().ackToken)
+        assertEquals(warning.actions, model.visible.single().actions)
+    }
+
+    @Test
+    fun hiddenDoesNotReturnOnTick() {
+        val warning = warning(occurrence = 2)
+        val model = DashboardWarnings()
+        model.update(listOf(warning))
+        model.hide(warning.key)
+
+        model.update(listOf(warning))
+
+        assertTrue(model.visible.isEmpty())
+        assertEquals(1, model.activeCount)
+        assertEquals(1, model.hiddenCount)
+    }
+
+    @Test
+    fun sameTextNewEpisodeIsVisible() {
+        val previous = warning(occurrence = 3, title = "Correction stream lost")
+        val next = warning(occurrence = 4, title = "Correction stream lost")
+        val model = DashboardWarnings()
+        model.update(listOf(previous))
+        model.hide(previous.key)
+
+        model.update(listOf(next))
+
+        assertEquals(listOf(next), model.visible)
+        assertEquals(1, model.activeCount)
+        assertEquals(0, model.hiddenCount)
+    }
+
+    @Test
+    fun fatalAndLastSavingLatchStayNamed() {
+        val fatal = warning(occurrence = 5, title = "Recording storage failed", pinned = true)
+        val lastSaving = warning(occurrence = 6, title = "No usable solution output", pinned = true)
+        val model = DashboardWarnings()
+        model.update(listOf(fatal, lastSaving))
+
+        model.hide(fatal.key)
+        model.hide(lastSaving.key)
+
+        assertEquals(listOf(fatal.title, lastSaving.title), model.visible.map { it.title })
+        assertTrue(model.visible.all { it.pinned })
+        assertEquals(2, model.activeCount)
+        assertEquals(0, model.hiddenCount)
+    }
+
+    @Test
+    fun pinnedHideCollapsesDetailsWithoutClearingTitle() {
+        val warning = warning(
+            occurrence = 7,
+            title = "Receiver capture is degraded",
+            detail = "No receiver bytes have arrived within the configured interval.",
+            pinned = true,
+        )
+        val model = DashboardWarnings()
+        model.update(listOf(warning))
+
+        model.hide(warning.key)
+
+        assertEquals(1, model.visible.size)
+        val visible = model.visible.single()
+        assertEquals(warning.title, visible.title)
+        assertFalse(visible.detailsExpanded)
+        assertEquals(warning.detail, visible.detail)
+        assertEquals(1, model.activeCount)
+        assertEquals(0, model.hiddenCount)
+
+        model.setDetailsExpanded(warning.key, expanded = true)
+
+        assertEquals(1, model.visible.size)
+        val restored = model.visible.single()
+        assertEquals(warning.title, restored.title)
+        assertTrue(restored.detailsExpanded)
+        assertEquals(warning.detail, restored.detail)
+    }
+
+    @Test
+    fun nonfatalExpiresAtConfiguredBoundary() {
+        val snapshot = DashboardErrorSnapshot(
+            category = "NTRIP",
+            severity = "DEGRADED",
+            message = "Correction stream lost",
+        )
+
+        assertTrue(snapshot.shouldDisplay(ageMillis = 14_999))
+        assertFalse(snapshot.shouldDisplay(ageMillis = 15_000))
+    }
+
+    @Test
+    fun warningCapUsesInsetSafeUsableHeightAndAvailableSpace() {
+        assertEquals(160, warningCapPx(usableHeight = 800, availableHeight = 600, rowHeight = 52, percent = 20))
+        assertEquals(52, warningCapPx(usableHeight = 320, availableHeight = 200, rowHeight = 52, percent = 10))
+        assertEquals(40, warningCapPx(usableHeight = 800, availableHeight = 40, rowHeight = 52, percent = 20))
+        assertEquals(0, warningCapPx(usableHeight = 800, availableHeight = 0, rowHeight = 52, percent = 20))
+        assertEquals(80, warningCapPx(usableHeight = 800, availableHeight = 600, rowHeight = 52, percent = 12))
+        assertEquals(400, warningCapPx(usableHeight = 800, availableHeight = 600, rowHeight = 52, percent = 90))
+        assertEquals(0, warningCapPx(usableHeight = -10, availableHeight = -1, rowHeight = 52, percent = 20))
+    }
+
+    @Test
+    fun simultaneousInsertAndRemovalPreservesExistingOrder() {
+        val a = warning(occurrence = 20, title = "A")
+        val b = warning(occurrence = 21, title = "B")
+        val c = warning(occurrence = 22, title = "C")
+        val d = warning(occurrence = 23, title = "D")
+        val e = warning(occurrence = 24, title = "E")
+        val model = DashboardWarnings()
+        model.update(listOf(a, b, c))
+
+        model.update(listOf(c, d, b, e))
+
+        assertEquals(listOf(b, c, d, e), model.visible)
+        assertEquals(4, model.activeCount)
+    }
+
+    @Test
+    fun removedKeysDoNotRetainHiddenOrPinnedPresentationState() {
+        val hidden = warning(occurrence = 30)
+        val pinned = warning(occurrence = 31, detail = "Details", pinned = true)
+        val model = DashboardWarnings()
+        model.update(listOf(hidden, pinned))
+        model.hide(hidden.key)
+        model.hide(pinned.key)
+
+        model.update(emptyList())
+        assertEquals(0, model.activeCount)
+        assertEquals(0, model.hiddenCount)
+        model.update(listOf(hidden, pinned))
+
+        assertEquals(listOf(hidden, pinned), model.visible)
+        assertTrue(model.visible.last().detailsExpanded)
+        assertEquals(2, model.activeCount)
+        assertEquals(0, model.hiddenCount)
+    }
+
+    @Test
+    fun pinnedOccurrenceBecomesVisibleWhenItWasPreviouslyHidden() {
+        val warning = warning(occurrence = 40, title = "Receiver failure")
+        val model = DashboardWarnings()
+        model.update(listOf(warning))
+        model.hide(warning.key)
+
+        val pinned = warning.copy(pinned = true, detail = "Capture has stopped.")
+        model.update(listOf(pinned))
+
+        assertEquals(listOf(pinned.copy(detailsExpanded = false)), model.visible)
+        assertEquals(1, model.activeCount)
+        assertEquals(0, model.hiddenCount)
+    }
+
+    private fun warning(
+        occurrence: Long,
+        title: String = "Warning $occurrence",
+        detail: String? = null,
+        ackToken: String? = null,
+        pinned: Boolean = false,
+        actions: List<WarningAction> = emptyList(),
+    ) = DashboardWarning(
+        key = WarningKey(owner = 1L, source = "test", occurrence = occurrence),
+        title = title,
+        detail = detail,
+        ackToken = ackToken,
+        pinned = pinned,
+        actions = actions,
+        detailsExpanded = detail != null,
+    )
+}

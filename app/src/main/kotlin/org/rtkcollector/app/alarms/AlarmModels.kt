@@ -51,7 +51,16 @@ fun isValidAlarmVoiceRate(rate: Float): Boolean = rate.isFinite() && rate in 0.5
 data class AlarmCauseKey(val category: AlarmCategory, val component: String, val code: String)
 data class AlarmEpisodeId(val generation: Long, val cause: AlarmCauseKey, val revision: Long)
 data class AlarmPositionEvidence(val sourceId: String, val sequence: Long, val receivedElapsedMillis: Long, val valid: Boolean)
-data class AlarmEpisode(val id: AlarmEpisodeId, val detail: String, val terminal: Boolean, val waiting: Boolean = false)
+data class AlarmEpisode(val id: AlarmEpisodeId, val detail: String, val terminal: Boolean,
+    val acknowledged: Boolean = false, val waiting: Boolean = false)
+data class AlarmRow(val token: String, val category: AlarmCategory, val detail: String,
+    val acknowledged: Boolean, val waiting: Boolean, val terminal: Boolean) {
+    companion object {
+        fun fromEpisode(episode: AlarmEpisode) = AlarmRow(AlarmActions.token(episode.id),
+            episode.id.cause.category, episode.id.cause.category.title,
+            episode.acknowledged, episode.waiting, episode.terminal)
+    }
+}
 data class AlarmEpisodeEvidence(val firstElapsedMillis: Long, val lastElapsedMillis: Long, val detail: String)
 data class AlarmAudioSelection(val episodeId: AlarmEpisodeId, val sound: AlarmSoundChoice)
 data class AlarmDesiredState(val generation: Long, val revision: Long, val visibleEpisodes: List<AlarmEpisode>,

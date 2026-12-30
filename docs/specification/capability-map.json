@@ -4052,6 +4052,18 @@
           ]
         },
         {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/settings/WarningAreaSettings.kt",
+          "requirement_ids": [
+            "UI-DASH-008"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/diagnostics/AppDiagnosticsScreen.kt",
+          "requirement_ids": [
+            "UI-DASH-008"
+          ]
+        },
+        {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/DisplayOrderPersistence.kt",
           "requirement_ids": [
             "UI-ORDER-001"

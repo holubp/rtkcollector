@@ -46,6 +46,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import org.rtkcollector.app.ui.common.ProfileSingleLineTextField
 import org.rtkcollector.app.settings.StopConfirmationSettings
+import org.rtkcollector.app.settings.WarningAreaSettings
 import org.rtkcollector.app.recording.StopConfirmationTiming
 import org.rtkcollector.core.rtklib.RtklibFileFormat
 
@@ -68,6 +69,8 @@ fun AppDiagnosticsScreen(
     val context = LocalContext.current
     val buildInfo = remember(context) { AppBuildInfo.read(context) }
     val stopSettings = remember(context) { StopConfirmationSettings(context) }
+    val warningAreaSettings = remember(context) { WarningAreaSettings(context) }
+    var warningHeightPercent by remember { mutableStateOf(warningAreaSettings.heightPercent) }
     var savedTiming by remember { mutableStateOf(stopSettings.timing) }
     var delayText by remember { mutableStateOf(savedTiming.delaySeconds.toString()) }
     var timeoutText by remember { mutableStateOf(savedTiming.timeoutSeconds.toString()) }
@@ -115,6 +118,13 @@ fun AppDiagnosticsScreen(
                     isError = timeoutText.toIntOrNull() !in 1..120)
                 Button(onClick = { draftTiming?.let { stopSettings.timing = it; savedTiming = it } },
                     enabled = draftTiming != null && draftTiming != savedTiming) { Text("Save") }
+            }
+            DiagnosticsCard("Warnings") {
+                val heights = (10..50 step 5).toList()
+                LogChoice("Warning area height", "$warningHeightPercent%", heights.map { "$it%" }) { index ->
+                    warningHeightPercent = heights[index]
+                    warningAreaSettings.heightPercent = warningHeightPercent
+                }
             }
             DiagnosticsCard("Logging") {
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {

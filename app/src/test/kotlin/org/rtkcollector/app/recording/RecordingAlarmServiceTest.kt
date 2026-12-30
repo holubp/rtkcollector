@@ -1159,7 +1159,16 @@ class RecordingAlarmServiceTest {
             await("receiver did not promote while raw append was open") { state().lifecycle == RecordingLifecycleState.RECORDING }
             io.rawWriteRelease.countDown()
             io.incoming.add(split.copyOfRange(2, split.size) + live)
-            await("not all RTCM frames were processed") { state().rtcmFrames == 3L }
+            try {
+                await("not all RTCM frames were processed") { state().rtcmFrames == 3L }
+            } catch (failure: AssertionError) {
+                val evidence = listOf("receiver-rx.raw", "rtcm-extracted.rtcm3", "base-caster-upload.rtcm3", "quality-live.jsonl")
+                    .joinToString { name -> "$name=${io.streams[name]?.size() ?: -1}" }
+                throw AssertionError(
+                    "Startup RTCM fixture counter=${state().rtcmFrames}, pending input=${io.incoming.size}, $evidence",
+                    failure,
+                )
+            }
             service.onStartCommand(confirmedStopForTest(service), 0, 3)
             awaitStop(service)
             assertArrayEquals(early + split + live, io.streams.getValue("receiver-rx.raw").toByteArray())

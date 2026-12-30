@@ -9,7 +9,7 @@ enum class TransferReason {
     NONE, MISSING_PREREQUISITE, SAFETY_SUSPENSION, NETWORK_FAILURE,
     AUTHENTICATION, AUTHORIZATION, TLS_VALIDATION, NONRETRYABLE_DENIAL
 }
-enum class TransferChangeKind { RAISE, PAUSE, RESUME_REPEATS, RECOVER, RETIRE }
+enum class TransferChangeKind { RAISE, PAUSE, WAIT_CLEARED, RESUME_REPEATS, RECOVER, RETIRE }
 
 data class TransferEvidence(
     val sourceGeneration: Long,
@@ -25,31 +25,55 @@ data class TransferChange(
     val category: AlarmCategory,
     val kind: TransferChangeKind,
     val reason: TransferReason = TransferReason.NONE,
+    val waiting: Boolean = false,
 )
 
+// Owner evidence must be serialized in timestamp order per direction, using the same
+// monotonic clock as ticks and never a future timestamp. Drain evidence before ticks
+// when possible: an already emitted alarm cannot be retracted retrospectively.
+// Ticks may overtake the queue: evidence retains its owner timestamp, never dequeue
+// time. Payload at or before an existing raise, or aged at least the freshness bound
+// at policy time, cannot qualify recovery. RETIRE remains valid despite tick delay.
+// Generations and attempts increase; only committed replacement sends ENABLE/RETIRE.
+// PAYLOAD means accepted intake bytes or an accepted upload write AND flush. Task 5
+// must gate RESUME_REPEATS using the existing incident Ack and effective settings.
+// WAIT_CLEARED changes presentation only; a RAISE while waiting still delivers its
+// independent rejection/network cue, with waiting=true for presentation.
 class NtripAlarmTracker(private val direction: TransferDirection) {
     private var source: Long? = null
     private var sourceWatermark: Long? = null
     private var attempt = 0L
     private var attemptLive = false
-    private var lastTime = Long.MIN_VALUE
+    private var lastEvidenceTime = Long.MIN_VALUE
+    private var policyTime = Long.MIN_VALUE
     private var flowed = false
     private var waiting = false
     private var lossSince = 0L
     private var lastPayload: Long? = null
     private var recoverySince: Long? = null
     private var incident: TransferPhase? = null
+    private var raisedAt = Long.MIN_VALUE
     private var repeatGraceSince: Long? = null
     private var independentFailureSince: Long? = null
 
     fun accept(event: TransferEvidence, settings: AlarmSettingsSnapshot): List<TransferChange> {
-        if (event.elapsedMs < lastTime) return emptyList()
-        if (event.kind == TransferEvidenceKind.ENABLE) return enable(event)
+        if (event.elapsedMs < lastEvidenceTime) return emptyList()
+        if (event.kind == TransferEvidenceKind.ENABLE) {
+            if (sourceWatermark != null && event.sourceGeneration <= sourceWatermark!!) return emptyList()
+            lastEvidenceTime = event.elapsedMs
+            policyTime = maxOf(policyTime, event.elapsedMs)
+            return enable(event) + tick(policyTime, settings)
+        }
         if (event.sourceGeneration != source || event.attempt != attempt &&
             !(event.kind == TransferEvidenceKind.RETRY && event.attempt > attempt)) return emptyList()
         if (!attemptLive && event.kind in setOf(TransferEvidenceKind.PAYLOAD,
                 TransferEvidenceKind.DISCONNECT, TransferEvidenceKind.REJECTION)) return emptyList()
-        lastTime = event.elapsedMs
+        lastEvidenceTime = event.elapsedMs
+        policyTime = maxOf(policyTime, event.elapsedMs)
+        return acceptCurrent(event, settings) + tick(policyTime, settings)
+    }
+
+    private fun acceptCurrent(event: TransferEvidence, settings: AlarmSettingsSnapshot): List<TransferChange> {
         val now = event.elapsedMs
         return when (event.kind) {
             TransferEvidenceKind.ENABLE -> emptyList()
@@ -66,6 +90,7 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
                 val overdue = if (incident == null && now - lossSince >= delayMs(phase(), settings)) {
                     val phase = phase()
                     incident = phase
+                    raisedAt = policyTime
                     listOf(change(phase, TransferChangeKind.RAISE))
                 } else emptyList()
                 val previous = lastPayload
@@ -75,6 +100,10 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
                 lossSince = now
                 independentFailureSince = null
                 val active = incident ?: return overdue
+                if ((overdue.isEmpty() && now <= raisedAt) || policyTime - now >= freshnessMs(settings)) {
+                    recoverySince = null
+                    return overdue
+                }
                 val start = recoverySince
                 if (start == null) {
                     recoverySince = now
@@ -89,7 +118,7 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
             TransferEvidenceKind.DISCONNECT -> {
                 attemptLive = false
                 recoverySince = null
-                if (waiting && event.reason == TransferReason.NETWORK_FAILURE && independentFailureSince == null) {
+                if (event.reason == TransferReason.NETWORK_FAILURE && independentFailureSince == null) {
                     independentFailureSince = now
                 }
                 emptyList()
@@ -100,6 +129,7 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
                 if (event.reason in definitiveReasons && incident == null) {
                     val phase = phase()
                     incident = phase
+                    raisedAt = policyTime
                     listOf(change(phase, TransferChangeKind.RAISE, event.reason))
                 } else emptyList()
             }
@@ -107,7 +137,6 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
                 if (event.reason !in waitReasons || waiting) return emptyList()
                 waiting = true
                 recoverySince = null
-                independentFailureSince = null
                 repeatGraceSince = null
                 incident?.let { listOf(change(it, TransferChangeKind.PAUSE, event.reason)) } ?: emptyList()
             }
@@ -117,8 +146,8 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
                     lossSince = now
                     lastPayload = null
                     recoverySince = null
-                    independentFailureSince = null
                     repeatGraceSince = if (incident != null) now else null
+                    return incident?.let { listOf(change(it, TransferChangeKind.WAIT_CLEARED)) } ?: emptyList()
                 }
                 emptyList()
             }
@@ -127,8 +156,9 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
     }
 
     fun tick(nowMs: Long, settings: AlarmSettingsSnapshot): List<TransferChange> {
-        if (source == null || nowMs < lastTime) return emptyList()
-        lastTime = nowMs
+        if (nowMs < policyTime) return emptyList()
+        policyTime = nowMs
+        if (source == null) return emptyList()
         val last = lastPayload
         if (last != null && nowMs - last >= freshnessMs(settings)) recoverySince = null
         val active = incident
@@ -137,6 +167,7 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
             if (active == null && failure != null && nowMs - failure >= delayMs(phase(), settings)) {
                 val phase = phase()
                 incident = phase
+                raisedAt = nowMs
                 return listOf(change(phase, TransferChangeKind.RAISE, TransferReason.NETWORK_FAILURE))
             }
             return emptyList()
@@ -153,9 +184,13 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
             return emptyList()
         }
         val phase = phase()
-        if (nowMs - lossSince >= delayMs(phase, settings)) {
+        val independent = independentFailureSince
+        val since = if (independent == null) lossSince else minOf(lossSince, independent)
+        if (nowMs - since >= delayMs(phase, settings)) {
             incident = phase
-            return listOf(change(phase, TransferChangeKind.RAISE))
+            raisedAt = nowMs
+            return listOf(change(phase, TransferChangeKind.RAISE,
+                if (independent != null && nowMs - independent >= delayMs(phase, settings)) TransferReason.NETWORK_FAILURE else TransferReason.NONE))
         }
         return emptyList()
     }
@@ -167,7 +202,6 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
         sourceWatermark = event.sourceGeneration
         attempt = event.attempt
         attemptLive = true
-        lastTime = event.elapsedMs
         flowed = false
         waiting = false
         lossSince = event.elapsedMs
@@ -196,10 +230,11 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
         (settings.categories.getValue(category(phase)).delaySeconds ?: if (phase == TransferPhase.INITIAL) 30 else 15) * 1_000L
 
     private fun freshnessMs(settings: AlarmSettingsSnapshot): Long =
+        // Intake already uses 15s; upload adopts that cap for alarm evidence only.
         minOf(RecordingHealthMonitor.DEFAULT_CORRECTION_STALL_MILLIS, delayMs(TransferPhase.ESTABLISHED, settings))
 
     private fun change(phase: TransferPhase, kind: TransferChangeKind, reason: TransferReason = TransferReason.NONE) =
-        TransferChange(source!!, phase, category(phase), kind, reason)
+        TransferChange(source!!, phase, category(phase), kind, reason, waiting)
 
     private companion object {
         val definitiveReasons = setOf(TransferReason.AUTHENTICATION, TransferReason.AUTHORIZATION,

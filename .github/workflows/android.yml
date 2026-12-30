@@ -17,6 +17,37 @@ permissions:
   contents: read
 
 jobs:
+  alarm-evidence-policy:
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      required: ${{ steps.applicability.outputs.required }}
+    steps:
+      - name: Decide whether alarm evidence is required
+        id: applicability
+        env:
+          CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
+          RELEASE_TAG: ${{ github.event.inputs.tag }}
+          EXPECTED_SHA: ${{ github.event.inputs.expected_sha }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        shell: bash
+        run: |
+          # No candidate checkout or execution in this job. Exempt only reviewed
+          # pre-RC22 tag/commit pairs dispatched through the main release workflow.
+          required=true
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch &&
+                "$GITHUB_REF" == refs/heads/main &&
+                "$CALLER_WORKFLOW_REF" == "$GITHUB_REPOSITORY/.github/workflows/release-debug-apk.yml@refs/heads/main" &&
+                "$GITHUB_ACTOR" == "$GITHUB_REPOSITORY_OWNER" &&
+                "$GITHUB_TRIGGERING_ACTOR" == "$GITHUB_REPOSITORY_OWNER" &&
+                "$EXPECTED_SHA" == "$SOURCE_SHA" ]]; then
+            case "$RELEASE_TAG:$SOURCE_SHA" in
+              v1.0-RC20:4507698e50686e019ea768907978db5ea3e9be70|v1.0-RC21:a5dc3a4de8118069e42d648d681082995e555b52)
+                required=false ;;
+            esac
+          fi
+          echo "required=$required" >> "$GITHUB_OUTPUT"
+
   assurance:
     runs-on: ubuntu-latest
     steps:
@@ -65,6 +96,7 @@ jobs:
           if-no-files-found: error
 
   kotlin-tests:
+    needs: alarm-evidence-policy
     runs-on: ubuntu-latest
 
     steps:
@@ -127,13 +159,13 @@ jobs:
           if-no-files-found: warn
 
       - name: Bind alarm Compose evidence to source
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.alarm-evidence-policy.outputs.required != 'false' }}
         run: |
           test -d app/build/reports/alarm-visual
           git rev-parse HEAD > app/build/reports/alarm-visual/source-commit.txt
 
       - name: Upload alarm Compose visual evidence
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.alarm-evidence-policy.outputs.required != 'false' }}
         uses: actions/upload-artifact@v4
         with:
           name: rc22-native-visual-${{ inputs.source_sha || github.sha }}
@@ -141,6 +173,7 @@ jobs:
           if-no-files-found: error
 
   visual-reference:
+    needs: alarm-evidence-policy
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
@@ -160,7 +193,7 @@ jobs:
           "$RUNNER_TEMP/rc20-visual/bin/python" tools/capture_rc20_visual_reference.py "$RUNNER_TEMP/rc20-reference"
 
       - name: Capture the approved alarm reference
-        if: ${{ hashFiles('tools/capture_alarm_reference.py') != '' }}
+        if: ${{ needs.alarm-evidence-policy.outputs.required != 'false' }}
         run: |
           "$RUNNER_TEMP/rc20-visual/bin/python" tools/capture_alarm_reference.py "$RUNNER_TEMP/rc22-reference"
           git rev-parse HEAD > "$RUNNER_TEMP/rc22-reference/source-commit.txt"
@@ -174,7 +207,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload alarm reference evidence
-        if: ${{ hashFiles('tools/capture_alarm_reference.py') != '' }}
+        if: ${{ needs.alarm-evidence-policy.outputs.required != 'false' }}
         uses: actions/upload-artifact@v4
         with:
           name: rc22-browser-visual-${{ inputs.source_sha || github.sha }}
@@ -468,7 +501,7 @@ jobs:
           retention-days: 7
 
   visual-comparison:
-    needs: [kotlin-tests, visual-reference]
+    needs: [kotlin-tests, visual-reference, alarm-evidence-policy]
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -491,22 +524,27 @@ jobs:
           python3 tools/compare_rc20_visual_anchors.py \
             "$RUNNER_TEMP/rc20-pair/browser" "$RUNNER_TEMP/rc20-pair/native" "$RUNNER_TEMP/rc20-pair/comparison.json"
       - name: Download alarm reference
+        if: ${{ needs.alarm-evidence-policy.outputs.required != 'false' }}
         uses: actions/download-artifact@v4
         with:
           name: rc22-browser-visual-${{ inputs.source_sha || github.sha }}
           path: ${{ runner.temp }}/rc22-pair/browser
       - name: Download alarm Compose renders
+        if: ${{ needs.alarm-evidence-policy.outputs.required != 'false' }}
         uses: actions/download-artifact@v4
         with:
           name: rc22-native-visual-${{ inputs.source_sha || github.sha }}
           path: ${{ runner.temp }}/rc22-pair/native
       - name: Compare source-bound alarm geometry
+        if: ${{ needs.alarm-evidence-policy.outputs.required != 'false' }}
+        shell: bash
         run: |
           python3 tools/compare_alarm_anchors.py \
             "$RUNNER_TEMP/rc22-pair/browser" "$RUNNER_TEMP/rc22-pair/native" "$RUNNER_TEMP/rc22-pair/comparison.json" \
             --source-commit "$(git rev-parse HEAD)"
+          test -s "$RUNNER_TEMP/rc22-pair/comparison.json"
       - name: Publish paired alarm evidence
-        if: ${{ !cancelled() }}
+        if: ${{ needs.alarm-evidence-policy.outputs.required != 'false' }}
         uses: actions/upload-artifact@v4
         with:
           name: rc22-paired-visual-${{ inputs.source_sha || github.sha }}
@@ -522,7 +560,7 @@ jobs:
 
   build:
     if: always()
-    needs: [kotlin-tests, assurance, native, release-variant, debug-apk, visual-reference, visual-comparison]
+    needs: [kotlin-tests, assurance, native, release-variant, debug-apk, visual-reference, visual-comparison, alarm-evidence-policy]
     runs-on: ubuntu-latest
     outputs:
       qualified_sha: ${{ steps.qualified.outputs.sha }}
@@ -530,7 +568,7 @@ jobs:
       - name: Require every validation job to pass
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: test "$RESULTS" = "success success success success success success success"
+        run: test "$RESULTS" = "success success success success success success success success"
       - name: Identify qualified source
         id: qualified
         env:

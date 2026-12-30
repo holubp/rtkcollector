@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -66,13 +67,16 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
             self.assertIn("uses: actions/checkout@", checkout)
             self.assertIn("ref: ${{ inputs.source_sha || github.sha }}", checkout)
             self.assertIn("persist-credentials: false", checkout)
-        for job in ("kotlin-tests", "assurance"):
+        assurance = jobs.split("\n  assurance:\n", 1)[1].split("steps:", 1)[0]
+        self.assertNotIn("needs:", assurance)
+        for job in ("kotlin-tests", "visual-reference"):
             header = jobs.split(f"\n  {job}:\n", 1)[1].split("steps:", 1)[0]
-            self.assertNotIn("needs:", header)
+            self.assertIn("needs: alarm-evidence-policy", header)
         self.assertIn('run: sh "$RUNNER_TEMP/scripts/pre_push_check.sh" android', jobs)
         self.assertIn('run: sh "$RUNNER_TEMP/scripts/pre_push_check.sh" assurance', jobs)
-        self.assertIn("needs: [kotlin-tests, assurance, native, release-variant, debug-apk, visual-reference, visual-comparison]", jobs)
-        self.assertIn("needs: [kotlin-tests, visual-reference]", jobs)
+        self.assertIn("needs: [kotlin-tests, assurance, native, release-variant, debug-apk, visual-reference, "
+                      "visual-comparison, alarm-evidence-policy]", jobs)
+        self.assertIn("needs: [kotlin-tests, visual-reference, alarm-evidence-policy]", jobs)
         self.assertIn("tools/compare_rc20_visual_anchors.py", jobs)
         script = (root / "scripts/pre_push_check.sh").read_text()
         self.assertIn("tools/specification/spec_check.py --root . --full --summary-json", jobs)
@@ -102,9 +106,119 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
         command = aggregate.split("run: ", 1)[1].splitlines()[0]
         for status in ("success", "skipped", "cancelled", "failure", ""):
             with self.subTest(status=status):
-                results = ("success success success success success success " + status).strip()
+                results = ("success success success success success success success " + status).strip()
                 run = subprocess.run(["sh", "-c", command], env={"RESULTS": results})
                 self.assertEqual(run.returncode == 0, status == "success")
+
+    def test_alarm_evidence_exemption_requires_a_reviewed_release_tag_and_sha(self) -> None:
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/android.yml").read_text()
+        policy = workflow.split("\n  alarm-evidence-policy:\n", 1)[1].split("\n  assurance:", 1)[0]
+        self.assertNotIn("uses:", policy)
+        self.assertIn("required: ${{ steps.applicability.outputs.required }}", policy)
+        for binding in (
+            "CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}",
+            "RELEASE_TAG: ${{ github.event.inputs.tag }}",
+            "EXPECTED_SHA: ${{ github.event.inputs.expected_sha }}",
+            "SOURCE_SHA: ${{ inputs.source_sha }}",
+        ):
+            self.assertIn(binding, policy)
+        decision = textwrap.dedent(policy.split("run: |\n", 1)[1])
+        rc20 = "4507698e50686e019ea768907978db5ea3e9be70"
+        rc21 = "a5dc3a4de8118069e42d648d681082995e555b52"
+        unknown = "f" * 40
+        caller = "owner/rtkcollector/.github/workflows/release-debug-apk.yml@refs/heads/main"
+        older_tags = (
+            ("v1.0-RC17", "43533460ce464206d2a81477128b0051fe98f012"),
+            ("v1.0-RC18", "a39d690651dc2cc45720c93ce55d000e4f530916"),
+            ("v1.0-RC19", "9924166343fcf94d32fd181fa8d6fe296a9c5261"),
+        )
+        cases = (
+            ("RC21 exact", {}, "false"),
+            ("RC20 exact", dict(RELEASE_TAG="v1.0-RC20", SOURCE_SHA=rc20, EXPECTED_SHA=rc20), "false"),
+            ("RC21 moved", dict(SOURCE_SHA=unknown, EXPECTED_SHA=unknown), "true"),
+            ("RC21 unpeeled tag", dict(SOURCE_SHA="77395f0be1183824b4cfce478576aebf489cc8a3",
+                                      EXPECTED_SHA="77395f0be1183824b4cfce478576aebf489cc8a3"), "true"),
+            ("RC21 abbreviated", dict(SOURCE_SHA=rc21[:8], EXPECTED_SHA=rc21[:8]), "true"),
+            ("wrong reviewed SHA", dict(EXPECTED_SHA=unknown), "true"),
+            ("wrong historical tag", dict(RELEASE_TAG="v1.0-RC20"), "true"),
+            ("RC22 new", dict(RELEASE_TAG="v1.0-RC22", SOURCE_SHA=unknown, EXPECTED_SHA=unknown), "true"),
+            ("RC22 with historical SHA", dict(RELEASE_TAG="v1.0-RC22"), "true"),
+            ("unknown tag", dict(RELEASE_TAG="v1.0-RC23"), "true"),
+            ("development dispatch", dict(RELEASE_TAG="development"), "true"),
+            ("push at historical SHA", dict(GITHUB_EVENT_NAME="push"), "true"),
+            ("PR at historical SHA", dict(GITHUB_EVENT_NAME="pull_request"), "true"),
+            ("wrong workflow", dict(CALLER_WORKFLOW_REF=caller.replace("release-debug-apk.yml", "android.yml")), "true"),
+            ("wrong ref", dict(GITHUB_REF="refs/heads/dev/archive"), "true"),
+            ("wrong actor", dict(GITHUB_ACTOR="collaborator"), "true"),
+            ("wrong triggering actor", dict(GITHUB_TRIGGERING_ACTOR="collaborator"), "true"),
+            ("no caller inputs", dict(RELEASE_TAG="", EXPECTED_SHA="", SOURCE_SHA=""), "true"),
+        ) + tuple((tag, dict(RELEASE_TAG=tag, SOURCE_SHA=sha, EXPECTED_SHA=sha), "true") for tag, sha in older_tags)
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            env = dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",
+                       GITHUB_REPOSITORY="owner/rtkcollector", GITHUB_REPOSITORY_OWNER="owner",
+                       GITHUB_ACTOR="owner", GITHUB_TRIGGERING_ACTOR="owner", CALLER_WORKFLOW_REF=caller,
+                       RELEASE_TAG="v1.0-RC21", EXPECTED_SHA=rc21, SOURCE_SHA=rc21, GITHUB_OUTPUT=str(output))
+            for label, inputs, required in cases:
+                with self.subTest(case=label):
+                    output.write_text("", encoding="utf-8")
+                    subprocess.run(["bash", "-eo", "pipefail", "-c", decision], cwd=directory,
+                                   env={**env, **inputs}, check=True, capture_output=True, text=True)
+                    self.assertEqual(output.read_text(), f"required={required}\n")
+
+    def test_alarm_evidence_is_fail_closed_when_required(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/android.yml").read_text()
+        guard = "needs.alarm-evidence-policy.outputs.required != 'false'"
+        self.assertNotIn("hashFiles(", workflow)
+        for step in ("Bind alarm Compose evidence to source", "Upload alarm Compose visual evidence"):
+            self.assertIn(f"- name: {step}\n        if: ${{{{ !cancelled() && {guard} }}}}", workflow)
+        for step in ("Capture the approved alarm reference", "Upload alarm reference evidence",
+                     "Download alarm reference", "Download alarm Compose renders",
+                     "Compare source-bound alarm geometry", "Publish paired alarm evidence"):
+            self.assertIn(f"- name: {step}\n        if: ${{{{ {guard} }}}}", workflow)
+        for step in ("Upload alarm Compose visual evidence", "Upload alarm reference evidence",
+                     "Publish paired alarm evidence"):
+            body = workflow.split(f"- name: {step}\n", 1)[1].split("\n      - ", 1)[0]
+            self.assertIn("if-no-files-found: error", body)
+        for step, artifact in (("Download alarm reference", "rc22-browser-visual"),
+                               ("Download alarm Compose renders", "rc22-native-visual")):
+            body = workflow.split(f"- name: {step}\n", 1)[1].split("\n      - ", 1)[0]
+            self.assertIn("uses: actions/download-artifact@v4", body)
+            self.assertIn(f"name: {artifact}-${{{{ inputs.source_sha || github.sha }}}}", body)
+
+        def step_script(name: str) -> str:
+            body = workflow.split(f"- name: {name}\n", 1)[1].split("\n      - ", 1)[0]
+            return textwrap.dedent(body.split("run: |\n", 1)[1])
+
+        with tempfile.TemporaryDirectory() as directory:
+            checkout = Path(directory) / "checkout"
+            checkout.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                            "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "Fixture"],
+                           cwd=checkout, check=True)
+            env = dict(os.environ, RUNNER_TEMP=directory)
+
+            def execute(name: str) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(["bash", "-eo", "pipefail", "-c", step_script(name)], cwd=checkout,
+                                      env=env, capture_output=True, text=True)
+
+            self.assertNotEqual(execute("Bind alarm Compose evidence to source").returncode, 0)
+            comparison = "Compare source-bound alarm geometry"
+            missing_comparator = execute(comparison)
+            self.assertNotEqual(missing_comparator.returncode, 0)
+            self.assertIn("compare_alarm_anchors.py", missing_comparator.stderr)
+            comparator = checkout / "tools/compare_alarm_anchors.py"
+            comparator.parent.mkdir()
+            comparator.write_bytes((root / "tools/compare_alarm_anchors.py").read_bytes())
+            for kind in ("browser", "native"):
+                (Path(directory) / "rc22-pair" / kind).mkdir(parents=True)
+            missing_evidence = execute(comparison)
+            self.assertNotEqual(missing_evidence.returncode, 0)
+            self.assertIn("source-commit.txt", missing_evidence.stderr)
+            comparator.write_text("pass\n", encoding="utf-8")
+            self.assertNotEqual(execute(comparison).returncode, 0)
 
     def test_release_qualifies_and_builds_the_same_sha_before_using_secrets(self) -> None:
         release = (Path(__file__).resolve().parents[1] / ".github/workflows/release-debug-apk.yml").read_text()

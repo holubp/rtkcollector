@@ -162,6 +162,12 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
         recoverySince = null
     }
 
+    fun waitForOwnerPrerequisite(nowMs: Long, settings: AlarmSettingsSnapshot): List<TransferChange> {
+        val owner = source ?: return emptyList()
+        return accept(TransferEvidence(owner, attempt, nowMs, TransferEvidenceKind.WAIT,
+            TransferReason.MISSING_PREREQUISITE), settings)
+    }
+
     private fun evaluate(nowMs: Long, settings: AlarmSettingsSnapshot): List<TransferChange> {
         if (source == null) return emptyList()
         val last = lastPayload

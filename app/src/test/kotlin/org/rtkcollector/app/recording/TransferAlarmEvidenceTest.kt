@@ -13,6 +13,8 @@ import org.rtkcollector.app.alarms.TransferDirection
 import org.rtkcollector.app.alarms.TransferEvidence
 import org.rtkcollector.app.alarms.TransferEvidenceKind
 import org.rtkcollector.app.alarms.TransferReason
+import org.rtkcollector.core.correction.UploadProgress
+import org.rtkcollector.core.correction.UploadProgressKind
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -104,5 +106,28 @@ class TransferAlarmEvidenceTest {
             release.countDown()
             controller.close()
         }
+    }
+
+    @Test fun bufferedFramesCannotEndUploadWaitButFreshFlushCanPrecedeTheAuditCallback() {
+        var clock = 0L
+        val upload = UploadTransferAlarmEvidence(endpoint) { clock }
+        val tracker = NtripAlarmTracker(TransferDirection.UPLOAD)
+        val defaults = AlarmSettingsSnapshot.defaults()
+        fun changes(events: List<TransferEvidence>) = events.flatMap { tracker.accept(it, defaults) }
+        changes(upload.started())
+        changes(upload.observe(UploadProgress(1, UploadProgressKind.DIALING, 1_000_000)))
+        changes(upload.frameAdmitted(2_000_000))
+        assertTrue(changes(upload.observe(UploadProgress(1, UploadProgressKind.PAYLOAD_FLUSHED, 3_000_000,
+            admittedNanos = 2_000_000))).isEmpty())
+        clock = 4_000_000
+        upload.receiverLost()
+        tracker.waitForOwnerPrerequisite(4, defaults)
+        assertTrue(upload.observe(UploadProgress(1, UploadProgressKind.PAYLOAD_FLUSHED, 5_000_000,
+            admittedNanos = 3_000_000)).isEmpty())
+        assertTrue(upload.frameAdmitted(3_000_000).isEmpty())
+        val fresh = upload.observe(UploadProgress(1, UploadProgressKind.PAYLOAD_FLUSHED, 8_000_000, admittedNanos = 7_000_000))
+        assertEquals(listOf(TransferEvidenceKind.ELIGIBLE, TransferEvidenceKind.PAYLOAD), fresh.map { it.kind })
+        assertTrue(changes(fresh).isEmpty())
+        assertEquals(AlarmCategory.UPLOAD_INTERRUPTED, tracker.tick(15_008, defaults).single().category)
     }
 }

@@ -53,6 +53,12 @@ class RecordingAlarmPolicy {
             is AlarmCommand.CauseRaised -> if (!terminal) {
                 if (command.newEpisode) remove(command.key)
                 now = maxOf(now, command.nowElapsedMillis); raise(command.key, command.detail, false)
+                // This uploader's eligible RTCM is audited from the USB receiver only.
+                // A fresh admitted frame, not USB enumeration, ends its prerequisite wait.
+                if (command.key == RecordingAlarmEvidence.CONNECTION) {
+                    val tracker = transfers.getValue(TransferDirection.UPLOAD)
+                    transferChanges(TransferDirection.UPLOAD, tracker.waitForOwnerPrerequisite(command.nowElapsedMillis, settings))
+                }
             }
             is AlarmCommand.CauseRecovered -> if (!terminal) {
                 now = maxOf(now, command.nowElapsedMillis); remove(command.key)

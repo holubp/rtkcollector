@@ -3,7 +3,12 @@ package org.rtkcollector.app.recording
 import org.rtkcollector.app.alarms.TransferEvidence
 import org.rtkcollector.app.alarms.TransferEvidenceKind
 import org.rtkcollector.app.alarms.TransferReason
+import org.rtkcollector.core.correction.NtripCasterUploadFailureKind
+import org.rtkcollector.core.correction.UploadProgress
+import org.rtkcollector.core.correction.UploadProgressKind
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 internal data class TransferEndpoint(val host: String, val port: Int, val mountpoint: String) {
     fun normalized() = copy(host = host.trim().trimEnd('.').lowercase(Locale.ROOT), mountpoint = mountpoint.trimStart('/'))
@@ -86,4 +91,65 @@ internal class TransferAlarmEvidence {
         val PHYSICAL_EVENTS = setOf(TransferEvidenceKind.PAYLOAD, TransferEvidenceKind.DISCONNECT,
             TransferEvidenceKind.REJECTION, TransferEvidenceKind.WAIT)
     }
+}
+
+/** One non-replaceable upload controller per validated recording. */
+internal class UploadTransferAlarmEvidence(
+    private val endpoint: TransferEndpoint,
+    private val elapsedNanos: () -> Long,
+) {
+    private data class Admission(val afterNanos: Long = Long.MIN_VALUE, val seen: Boolean = false, val safetyPaused: Boolean = false)
+    private val source = TransferAlarmEvidence()
+    private val admission = AtomicReference(Admission())
+    private val worker = 1L
+
+    fun started(): List<TransferEvidence> = source.committed(endpoint, worker, ms(elapsedNanos()), waitForPayload = true)
+
+    fun receiverLost() {
+        val now = elapsedNanos()
+        admission.updateAndGet { it.copy(afterNanos = maxOf(now, it.afterNanos), seen = false) }
+    }
+
+    fun frameAdmitted(atNanos: Long): List<TransferEvidence> {
+        val previous = admission.getAndUpdate {
+            if (atNanos > it.afterNanos && !it.safetyPaused) it.copy(seen = true) else it
+        }
+        return if (!previous.seen && !previous.safetyPaused && atNanos > previous.afterNanos) {
+            source.prerequisite(worker, ms(atNanos), eligible = true)
+        } else emptyList()
+    }
+
+    fun observe(progress: UploadProgress): List<TransferEvidence> {
+        val at = ms(progress.monotonicNanos)
+        val attempt = progress.attempt
+        return when (progress.kind) {
+            UploadProgressKind.ELIGIBLE -> frameAdmitted(progress.monotonicNanos)
+            UploadProgressKind.DIALING -> source.dialing(worker, attempt, at)
+            UploadProgressKind.PAYLOAD_FLUSHED -> {
+                val valid = admission.get().let { !it.safetyPaused && (progress.admittedNanos ?: Long.MIN_VALUE) > it.afterNanos }
+                val flushed = source.physical(worker, attempt, at, TransferEvidenceKind.PAYLOAD)
+                // A flush can win the handoff race against the audit callback, but
+                // it can end a receiver wait only with a newly admitted frame.
+                if (valid && flushed.isNotEmpty()) source.prerequisite(worker, at, eligible = true) + flushed
+                else emptyList()
+            }
+            UploadProgressKind.WAITING -> {
+                admission.updateAndGet { it.copy(safetyPaused = true) }
+                source.physical(worker, attempt, at, TransferEvidenceKind.WAIT, TransferReason.SAFETY_SUSPENSION)
+            }
+            UploadProgressKind.NO_DATA_WATCHDOG -> source.physical(worker, attempt, at, TransferEvidenceKind.DISCONNECT)
+            UploadProgressKind.OUTAGE -> source.physical(worker, attempt, at,
+                TransferEvidenceKind.DISCONNECT, TransferReason.NETWORK_FAILURE)
+            UploadProgressKind.REJECTION -> source.physical(worker, attempt, at, TransferEvidenceKind.REJECTION,
+                when (progress.failureKind) {
+                    NtripCasterUploadFailureKind.AUTHENTICATION_FAILED -> TransferReason.AUTHENTICATION
+                    NtripCasterUploadFailureKind.AUTHORIZATION_FAILED -> TransferReason.AUTHORIZATION
+                    NtripCasterUploadFailureKind.TLS_FAILED -> TransferReason.TLS_VALIDATION
+                    else -> TransferReason.NONRETRYABLE_DENIAL
+                })
+            UploadProgressKind.RETIRED -> source.retire(worker, at)
+        }
+    }
+
+    private fun ms(nanos: Long): Long = TimeUnit.NANOSECONDS.toMillis(nanos)
 }

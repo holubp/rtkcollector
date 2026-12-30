@@ -408,7 +408,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val evidence: UploadTransferAlarmEvidence)
     @Volatile private var boundUploadAlarm: BoundUploadAlarm? = null
     @Volatile private var rtklibWorker: RtklibWorker? = null
-    private data class CorrectionSolver(val generation: Long, val worker: RtklibWorker)
+    private data class CorrectionSolver(
+        val generation: Long,
+        val worker: RtklibWorker,
+        val publishCommittedSnapshot: () -> Unit,
+    )
     @Volatile private var correctionSolver: CorrectionSolver? = null
     @Volatile private var correctionSolverStart: ((Long) -> Boolean)? = null
     private val correctionCommitLock = Any()
@@ -2465,6 +2469,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     },
                     expectedStationId = runtimeConfig.expectedStationId,
                     withDialAuthority = runtimeConfig.withDialAuthority,
+                    onCommitted = { generation ->
+                        correctionSolver?.takeIf { it.generation == generation }?.publishCommittedSnapshot?.invoke()
+                    },
                     onAcceptedPayload = { generation, at ->
                         postTransfer(transferEvidence.physical(transferWorker, generation, at, TransferEvidenceKind.PAYLOAD))
                     },
@@ -3134,14 +3141,16 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             lateinit var worker: RtklibWorker
             fun ownsSolver() = running.get() && if (generation == null) rtklibWorker === worker
                 else correctionSolver?.worker === worker
+            fun ownsCommittedSolver() = ownsSolver() && (generation == null ||
+                activeRecorder?.correctionIngress?.acceptedGeneration() == generation)
             val savingHealth = solutionRecordingHealth
             val ownerAlarmGeneration = alarmGeneration
             val ownerSolverEvidence = solverAlarmEvidence
             val workerId = solverAlarmWorkerSequence.incrementAndGet()
             fun publishSolverAlarm(snapshot: RtklibEngineSnapshot) {
-                if (stopping.get() || !ownsSolver() || alarmGeneration != ownerAlarmGeneration) return
+                if (stopping.get() || !ownsCommittedSolver() || alarmGeneration != ownerAlarmGeneration) return
                 val transition = ownerSolverEvidence.observe(workerId, snapshot, savingHealth?.hasFailed() == true)
-                if (transition == SolverTransition.NONE || stopping.get() || !ownsSolver()) return
+                if (transition == SolverTransition.NONE || stopping.get() || !ownsCommittedSolver()) return
                 val at = SystemClock.elapsedRealtime()
                 val key = RecordingAlarmEvidence.RTKLIB
                 val command = if (transition == SolverTransition.FAILED)
@@ -3150,6 +3159,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     announceRecovery = transition == SolverTransition.RESUMED)
                 alarmController?.post(command)
             }
+            fun observeCommittedSnapshot(snapshot: RtklibEngineSnapshot) {
+                if (stopping.get() || !ownsCommittedSolver() || liveSolutionWriters !== solutions) return
+                if (snapshot.state == RtklibEngineState.FAILED) {
+                    savingHealth?.observe(solutionPaths(solutions.health(), solverRecoverable = false),
+                        replacementSolverPossible = generation != null)
+                }
+                publishSolverAlarm(snapshot)
+            }
             worker = RtklibWorker(
                 backendFactory = rtklibBackendFactory(),
                 outputWriters = RtklibOutputWriters.fromCallbacks(
@@ -3157,24 +3174,18 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     appendPosLine = if (outputPos) ({ if (ownsSolver()) solutions.offer(SessionArtifactFile.RTKLIB_SOLUTION_POS, it) }) else null,
                 ),
                 statusSink = { snapshot ->
-                    if (rtklibWorker === worker && liveSolutionWriters === solutions &&
-                        snapshot.state == RtklibEngineState.FAILED
-                    ) savingHealth?.observe(solutionPaths(solutions.health(), solverRecoverable = false),
-                        replacementSolverPossible = generation != null)
-                    runCatching { publishSolverAlarm(snapshot) }
+                    runCatching { observeCommittedSnapshot(snapshot) }
                     if (ownsSolver()) appendRtklibStatus(solutions, snapshot, generation)
                 },
             )
             rtklibWorker = worker
-            correctionSolver = generation?.let { CorrectionSolver(it, worker) }
+            correctionSolver = generation?.let { CorrectionSolver(it, worker) {
+                observeCommittedSnapshot(worker.snapshot())
+            } }
             val admission = worker.startAsync(config)
             val snapshot = worker.snapshot()
-            if (snapshot.state == RtklibEngineState.FAILED) {
-                savingHealth?.observe(solutionPaths(solutions.health(), solverRecoverable = false),
-                    replacementSolverPossible = generation != null)
-                runCatching { publishSolverAlarm(snapshot) }
-            }
-            state = state.copy(rtklibState = snapshot.state.name, rtklibRoutePlan = routePlanText,
+            if (generation == null) runCatching { observeCommittedSnapshot(snapshot) }
+            if (generation == null) state = state.copy(rtklibState = snapshot.state.name, rtklibRoutePlan = routePlanText,
                 rtklibSnapshotId = snapshotId, rtklibLastError = snapshot.lastError ?: admission.message)
             // A solver rejection is advisory; the accepted correction can still reach a receiver.
             return true
@@ -3193,6 +3204,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun receivingRtklib(): RtklibWorker? =
         if (correctionSolverStart == null) rtklibWorker else correctionSolver?.worker
+
+    private fun committedRtklib(): RtklibWorker? {
+        if (correctionSolverStart == null) return rtklibWorker
+        val solver = correctionSolver ?: return null
+        return solver.worker.takeIf { activeRecorder?.correctionIngress?.acceptedGeneration() == solver.generation }
+    }
 
     private fun rtklibPresetFrom(value: String?): RtklibPreset =
         runCatching { RtklibPreset.valueOf(value.orEmpty()) }
@@ -4950,13 +4967,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         casterUploadController?.snapshot()?.let { snapshot ->
             state = state.withCasterUploadSnapshot(snapshot)
         }
-        val rtklibOwner = receivingRtklib()
+        val rtklibOwner = committedRtklib()
         val rtklib = rtklibOwner?.snapshot()
         val outputs = liveSolutionWriters?.health().orEmpty()
-        val activeSolverState = rtklib?.takeIf { rtklibOwner === receivingRtklib() }?.state
+        val activeSolverState = rtklib?.takeIf { rtklibOwner === committedRtklib() }?.state
         updateSolutionSavingHealth(outputs, activeSolverState)
         if (rtklib != null) synchronized(rtklibPresentationLock) {
-            if (rtklibOwner !== receivingRtklib()) return@synchronized
+            if (rtklibOwner !== committedRtklib()) return@synchronized
             val snapshot = rtklib
             val solution = snapshot.latestSolution
             val candidate = solution?.let { RtklibSolutionCandidateMapper.toCandidate(it, activeReceiverFamily) }
@@ -5897,7 +5914,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                             enqueueAuditedUpload = { frameBytes, messageType ->
                                 solutions.offerBytes(SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3, frameBytes) { audited ->
                                     val receiptTime = SystemClock.elapsedRealtimeNanos()
-                                    if (ownsUpload() && uploader?.offer(audited, messageType) == true) {
+                                    if (ownsUpload() && uploader?.offer(audited, messageType, receiptTime) == true) {
                                         boundUploadAlarm?.takeIf { it.controller === uploader }?.let {
                                             postUploadAlarm(it) { it.evidence.frameAdmitted(receiptTime) }
                                         }

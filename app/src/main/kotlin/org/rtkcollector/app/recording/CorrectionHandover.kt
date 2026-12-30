@@ -79,6 +79,7 @@ internal class CorrectionHandoverDial(
     private val withDialAuthority: ((() -> Boolean) -> Boolean)? = null,
     private val onAcceptedPayload: (generation: Long, elapsedMillis: Long) -> Unit = { _, _ -> },
     private val onPhysicalOutcome: (generation: Long, failure: NtripFailureKind?, elapsedMillis: Long) -> Unit = { _, _, _ -> },
+    private val onCommitted: (generation: Long) -> Unit = {},
 ) : CorrectionDialLifecycle {
     private class Dial(val generation: Long, val probe: CorrectionProbe?, var live: LiveCorrectionExtent? = null)
 
@@ -165,6 +166,9 @@ internal class CorrectionHandoverDial(
         }
         if (proof != null) ingress.rememberObservation(sourceRef, dial.generation, proof.epochUtcMs)
         dial.live = LiveCorrectionExtent(0, resume)
+        if (sessionCurrent() && ingress.acceptedGeneration() == dial.generation) {
+            runCatching { onCommitted(dial.generation) }
+        }
     }
 
     private fun emit(dial: Dial, bytes: ByteArray, countsAsProgress: Boolean = true): Boolean {

@@ -184,10 +184,10 @@ class NtripCasterUploadController(
         }
     }
 
-    fun offer(bytes: ByteArray, messageType: Int? = null): Boolean {
+    // A caller which fences receiver ownership supplies the timestamp from before that check.
+    fun offer(bytes: ByteArray, messageType: Int? = null, admittedNanos: Long = monotonicNanos()): Boolean {
         val accepted = synchronized(lifecycleLock) {
             if (!running) return false
-            val admittedNanos = monotonicNanos()
             val queued = queue.offer(UploadChunk(bytes.copyOf(), messageType, admittedNanos))
             if (queued && bytes.isNotEmpty() && !eligibilityRecorded) {
                 eligibilityRecorded = true

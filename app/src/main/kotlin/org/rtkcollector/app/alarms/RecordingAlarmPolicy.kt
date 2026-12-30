@@ -70,7 +70,12 @@ class RecordingAlarmPolicy {
                     }
                 }
             }
-            is AlarmCommand.CauseRaised -> if (!terminal) {
+            is AlarmCommand.CauseRaised -> if (!terminal &&
+                (command.key != RecordingAlarmEvidence.RTKLIB || RecordingAlarmEvidence.SOLUTION_SAVING !in causes)) {
+                if (command.key == RecordingAlarmEvidence.SOLUTION_SAVING) {
+                    remove(RecordingAlarmEvidence.RTKLIB)
+                    cuePolicy.retirement(RecordingAlarmEvidence.RTKLIB)
+                }
                 if (command.newEpisode) remove(command.key)
                 now = maxOf(now, command.nowElapsedMillis); raise(command.key, command.detail, false)
                 // This uploader's eligible RTCM is audited from the USB receiver only.
@@ -80,7 +85,7 @@ class RecordingAlarmPolicy {
                     transferChanges(TransferDirection.UPLOAD, tracker.waitForOwnerPrerequisite(command.nowElapsedMillis, settings))
                 }
             }
-            is AlarmCommand.CauseRecovered -> if (!terminal) {
+            is AlarmCommand.CauseRecovered -> if (!terminal && command.key != RecordingAlarmEvidence.SOLUTION_SAVING) {
                 now = maxOf(now, command.nowElapsedMillis)
                 val receiverWasLost = causes.containsKey(command.key) && command.key.category == AlarmCategory.CONNECTION_LOST
                 remove(command.key, announceRecovery = command.announceRecovery)

@@ -27,6 +27,10 @@ internal class AlarmCuePolicy {
         recoveries.keys.removeAll { it.cause.component == "NTRIP ${direction.name}" }
     }
 
+    fun retirement(cause: AlarmCauseKey) {
+        recoveries.keys.removeAll { it.cause == cause }
+    }
+
     fun remove(episode: AlarmEpisodeId, settings: AlarmCategorySettings, at: Long, acked: Boolean, announce: Boolean) {
         val previous = active.remove(episode)
         if (announce && settings.speech && settings.speakOnRecovery && (acked || previous?.warningWasSpoken == true)) {

@@ -110,6 +110,7 @@ class NtripCasterUploadControllerTest {
         val stopReturned = CountDownLatch(1)
         val active = AtomicBoolean(true)
         val applied = AtomicInteger()
+        val flushedReceipt = AtomicLong(-1)
         val controller = NtripCasterUploadController(
             sessionFactory = { object : CasterUploadSession {
                 override fun connectOnce(onState: (NtripConnectionState) -> Unit, writeRtcmBytes: (OutputStream) -> Unit): NtripCasterUploadResult {
@@ -122,6 +123,7 @@ class NtripCasterUploadControllerTest {
             } },
             progressObserver = {
                 if (it.kind == UploadProgressKind.PAYLOAD_FLUSHED) {
+                    flushedReceipt.set(it.admittedNanos ?: -1)
                     // Deliberately pause an admitted callback to model the race, not a valid production observer.
                     callbackEntered.countDown()
                     releaseCallback.await()
@@ -133,8 +135,9 @@ class NtripCasterUploadControllerTest {
         try {
             controller.start(runtimeConfig())
             assertTrue(entered.await(2, TimeUnit.SECONDS))
-            assertTrue(controller.offer(validRtcmFrame(), 1005))
+            assertTrue(controller.offer(validRtcmFrame(), 1005, admittedNanos = 1234L))
             assertTrue(callbackEntered.await(2, TimeUnit.SECONDS))
+            assertEquals(1234L, flushedReceipt.get())
             active.set(false)
             stopper.start()
             assertTrue(stopReturned.await(2, TimeUnit.SECONDS))
@@ -258,11 +261,12 @@ class NtripCasterUploadControllerTest {
             assertNull(controller.firstEligibleFrame())
             assertTrue(controller.offer(byteArrayOf()))
             assertNull(controller.firstEligibleFrame())
-            now.set(200)
-            assertTrue(controller.offer(validRtcmFrame(), 1005))
+            val receiptBeforeOwnershipChange = 200L
+            now.set(225)
+            assertTrue(controller.offer(validRtcmFrame(), 1005, receiptBeforeOwnershipChange))
             val first = controller.firstEligibleFrame()!!
             assertEquals(UploadProgressKind.ELIGIBLE, first.kind)
-            assertEquals(200L, first.monotonicNanos)
+            assertEquals(receiptBeforeOwnershipChange, first.monotonicNanos)
             now.set(250)
             assertTrue(controller.offer(validRtcmFrame(), 1005))
             assertEquals(first, controller.firstEligibleFrame())

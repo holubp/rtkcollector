@@ -193,6 +193,25 @@ class RecordingAlarmPolicyTest {
         valid(p, 3, 3)
         assertTrue(p.accept(AlarmCommand.Tick(1, 10_000)).visibleEpisodes.isEmpty())
     }
+    @Test fun `saving loss cancels solver alarms and queued solver recovery`() {
+        for (recovered in listOf(false, true)) {
+            val p = started()
+            val solver = RecordingAlarmEvidence.RTKLIB
+            val saving = RecordingAlarmEvidence.SOLUTION_SAVING
+            val failed = p.accept(AlarmCommand.CauseRaised(1, solver, "Solver failed", 1))
+            if (recovered) {
+                p.accept(AlarmCommand.Acknowledge(1, setOf(failed.activeEpisodes.single().id), 1))
+                val resumed = p.accept(AlarmCommand.CauseRecovered(1, solver, 2, announceRecovery = true))
+                assertTrue(resumed.cues.any { it.id.episode.cause == solver && it.id.phase == CuePhase.RECOVERY })
+            }
+            val escalated = p.accept(AlarmCommand.CauseRaised(1, saving, "No positions saved", 3))
+            assertEquals(listOf(saving), escalated.activeEpisodes.map { it.id.cause })
+            assertTrue(escalated.cues.none { it.id.episode.cause == solver })
+            val late = p.accept(AlarmCommand.CauseRaised(1, solver, "Late failure", 4))
+            assertEquals(listOf(saving), late.activeEpisodes.map { it.id.cause })
+        }
+    }
+
     @Test fun `manual Stop late finalization never makes second audio`() {
         val p = started()
         val first = p.accept(AlarmCommand.CauseRaised(1, RecordingAlarmEvidence.SOLUTION_SAVING,

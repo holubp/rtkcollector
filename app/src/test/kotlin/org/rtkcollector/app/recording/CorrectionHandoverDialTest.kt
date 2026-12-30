@@ -23,16 +23,22 @@ class CorrectionHandoverDialTest {
     fun downloadProofIsNotUsbTx() {
         val raw = ByteArrayOutputStream()
         val proof = mutableListOf<Pair<Long, Long>>()
+        val commitments = mutableListOf<Long>()
         val ingress = IndexedCorrectionIngress(RoverAdmission(), true, { raw.write(it) }, {})
         val packet = msm(epoch)
         val dial = CorrectionHandoverDial(
             "base-a", ingress, { 10L }, { now }, { null }, { true }, { true }, { false }, 15_000L,
             commit = { _, _ -> true }, retire = {},
             deliver = { generation, _ ->
+                assertEquals(listOf(generation), commitments)
                 assertEquals(listOf(generation to 10L), proof)
                 false // Simulate a downstream delivery failure after authoritative receipt.
             },
             onState = { _, _ -> },
+            onCommitted = { generation ->
+                assertEquals(generation, ingress.acceptedGeneration())
+                commitments += generation
+            },
             onAcceptedPayload = { generation, at ->
                 assertEquals(generation, ingress.acceptedGeneration())
                 assertArrayEquals(packet, raw.toByteArray())
@@ -41,6 +47,7 @@ class CorrectionHandoverDialTest {
         )
         val generation = dial.beginDial()
         dial.onStatus(generation, streaming)
+        assertEquals(listOf(generation), commitments)
         assertTrue(proof.isEmpty())
         dial.onPayload(generation, packet)
         dial.endDial(generation)
@@ -169,6 +176,7 @@ class CorrectionHandoverDialTest {
         var running = true
         var committed = false
         var routed = false
+        var observedCommit = false
         val raw = ByteArrayOutputStream()
         val rover = RoverAdmission()
         val index = StringBuilder()
@@ -189,6 +197,7 @@ class CorrectionHandoverDialTest {
             "base-b", ingress, { 10L }, { now }, { null }, { true }, { running }, { true }, 15_000L,
             commit = { _, _ -> committed = true; true }, retire = {},
             deliver = { _, _ -> routed = true; true }, onState = { _, _ -> },
+            onCommitted = { observedCommit = true },
         )
         val generation = dial.beginDial()
         val payload = msm(epoch)
@@ -201,6 +210,7 @@ class CorrectionHandoverDialTest {
         dial.endDial(generation)
         assertFalse(committed)
         assertFalse(routed)
+        assertFalse(observedCommit)
         assertNull(rover.admit(8, 1).correctionGeneration)
         running = true
         val restoredA = msm(epoch + 1000)

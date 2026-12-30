@@ -10,9 +10,44 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.rtkcollector.app.ui.alarms.AlarmUiState
+import org.rtkcollector.app.profile.ProfileStores
+import org.rtkcollector.app.profile.SettingsSetExportOptions
 
 @RunWith(RobolectricTestRunner::class)
 class AlarmPresentationTest {
+    @Test fun customPhraseNeverExportedOrPublished() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = AlarmSettingsStore(context)
+        val prior = store.read()
+        val canary = "Private spoken alarm fixture 3c1f."
+        val category = AlarmCategory.CONNECTION_LOST
+        val configured = prior.copy(categories = prior.categories + (category to prior.categories.getValue(category)
+            .copy(speech = true, warningText = canary, recoveryText = canary)))
+        try {
+            store.write(configured)
+            val policy = RecordingAlarmPolicy()
+            policy.accept(AlarmCommand.Begin(7, store.read(), 0))
+            val desired = policy.accept(AlarmCommand.CauseRaised(7, RecordingAlarmEvidence.CONNECTION, "Receiver lost", 1))
+            val phrase = desired.cues.single { it.id.phase == CuePhase.WARNING }.material as AlarmCueMaterial.Phrase
+            assertEquals(canary, phrase.text)
+            assertFalse(desired.toString().contains(canary))
+            val backup = ProfileStores(context).buildCommittedBackup(SettingsSetExportOptions())
+            assertFalse(backup.toJson().toString().contains(canary))
+            val snapshot = AlarmBroadcastSnapshot(generation = 7, rows = desired.activeEpisodes.map(AlarmRow::fromEpisode))
+            val broadcast = Intent().putAlarmSnapshot(snapshot)
+            assertFalse(broadcast.extras.toString().contains(canary))
+            assertFalse(AlarmUiState.fromIntent(broadcast).toString().contains(canary))
+            val publisher = AlarmNotificationPublisher(context)
+            publisher.apply(desired) { true }
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val row = manager.activeNotifications.single { it.id == AlarmNotificationPublisher.notificationId(category) }
+            assertFalse(row.notification.extras.toString().contains(canary))
+            assertTrue(row.notification.actions.none { it.title.toString().contains(canary) })
+        } finally {
+            store.write(prior)
+        }
+    }
+
     @Test fun liveAndReplayUseIdenticalTypedPayloadWithoutPrivateDetails() {
         val episode = AlarmEpisode(AlarmEpisodeId(7, AlarmCauseKey(AlarmCategory.DOWNLOAD_INTERRUPTED,
             "private component", "private code"), 4), "private supplied phrase", false)

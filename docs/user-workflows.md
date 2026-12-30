@@ -1160,6 +1160,9 @@ The installed **offline voice** and speech rate apply to all categories. Rate
 defaults to **1.0**, adjustable from 0.5 to 2.0. If an installed voice disappears,
 you can select another; speech is unavailable if no compatible offline voice
 works. The app does not download voices or send phrases for online synthesis.
+Spoken alarms require Android 11 or later and an engine that can render to
+the app's bounded private audio buffer. If speech is unavailable, tones and
+visual warnings still work.
 Both **temporary** and **fixed base** mute automatic speech by default. You can
 change that separately from muting base alarm sounds, which are on by default.
 These settings do not mute rover alarms, notifications or Home warnings.

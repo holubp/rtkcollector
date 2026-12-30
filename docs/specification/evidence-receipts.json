@@ -1887,7 +1887,7 @@
       "artifact_ref": "",
       "artifact_digest": "",
       "reason": "Rebound to the Actions-only qualification scope. No trusted passing receipt is enrolled; CI results and manual evidence are separate.",
-      "supporting_digest": "sha256:e9bacf1410dae9d98ec31d5b8335754cb32471f1f7f32530f6f466e6c521bc2f"
+      "supporting_digest": "sha256:cf110f06a52785f9e778bb26aefcbedc6234ca8700d4a747438969daa34ef959"
     },
     {
       "id": "EV-RELEASE-SIGN-001-MANUAL",
@@ -1903,7 +1903,7 @@
       "artifact_ref": "",
       "artifact_digest": "",
       "reason": "Rebound to the Actions-only qualification scope. No trusted passing receipt is enrolled; CI results and manual evidence are separate.",
-      "supporting_digest": "sha256:e9bacf1410dae9d98ec31d5b8335754cb32471f1f7f32530f6f466e6c521bc2f"
+      "supporting_digest": "sha256:cf110f06a52785f9e778bb26aefcbedc6234ca8700d4a747438969daa34ef959"
     },
     {
       "id": "EV-RELEASE-SIGN-001-OWNER",
@@ -1919,7 +1919,7 @@
       "artifact_ref": "",
       "artifact_digest": "",
       "reason": "Rebound to the Actions-only qualification scope. No trusted passing receipt is enrolled; CI results and manual evidence are separate.",
-      "supporting_digest": "sha256:e9bacf1410dae9d98ec31d5b8335754cb32471f1f7f32530f6f466e6c521bc2f"
+      "supporting_digest": "sha256:cf110f06a52785f9e778bb26aefcbedc6234ca8700d4a747438969daa34ef959"
     },
     {
       "id": "EV-PLAY-DISCLOSURE-001-REVIEW",
@@ -1935,7 +1935,7 @@
       "artifact_ref": "",
       "artifact_digest": "",
       "reason": "Rebound to the Actions-only qualification scope. No trusted passing receipt is enrolled; CI results and manual evidence are separate.",
-      "supporting_digest": "sha256:c23229b00f9fc33b118119017da5966aff7c399d69a1688146cc80450d0a62b0"
+      "supporting_digest": "sha256:09464c32e754195439f1e3cd0695468869097e74b260350f2e580472475223b4"
     },
     {
       "id": "EV-PLAY-DISCLOSURE-001-MANUAL",
@@ -1951,7 +1951,7 @@
       "artifact_ref": "",
       "artifact_digest": "",
       "reason": "Rebound to the Actions-only qualification scope. No trusted passing receipt is enrolled; CI results and manual evidence are separate.",
-      "supporting_digest": "sha256:c23229b00f9fc33b118119017da5966aff7c399d69a1688146cc80450d0a62b0"
+      "supporting_digest": "sha256:09464c32e754195439f1e3cd0695468869097e74b260350f2e580472475223b4"
     },
     {
       "id": "EV-PLAY-DATA-001-REVIEW",

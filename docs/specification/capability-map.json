@@ -1158,13 +1158,13 @@
     },
     {
       "pattern": "tools/verify_build_identity.py",
-      "category": "tooling",
-      "reason": "Checks the packaged build identity before handoff and after signing."
+      "category": "implementation",
+      "reason": "Implements packaged identity verification before handoff and after signing."
     },
     {
       "pattern": "tools/build_identity_overlay.gradle",
-      "category": "tooling",
-      "reason": "Adds the generated build identity to the selected packaging variant."
+      "category": "implementation",
+      "reason": "Implements embedding the generated build identity in the selected packaging variant."
     },
     {
       "pattern": "app/src/main/assets/**",
@@ -4603,6 +4603,18 @@
           ]
         },
         {
+          "pattern": "tools/build_identity_overlay.gradle",
+          "requirement_ids": [
+            "ANDROID-DIAGNOSTICS-006"
+          ]
+        },
+        {
+          "pattern": "tools/verify_build_identity.py",
+          "requirement_ids": [
+            "ANDROID-DIAGNOSTICS-006"
+          ]
+        },
+        {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/diagnostics/AppDiagnosticsScreen.kt",
           "requirement_ids": [
             "ANDROID-DIAGNOSTICS-006"
@@ -4834,7 +4846,7 @@
     }
   ],
   "approval": {
-    "inventory_digest": "sha256:56a716bd56d14706c34a585015cdf2c1e912ff2672699e515298f97db6aebb98",
+    "inventory_digest": "sha256:58cecf0040c38f658118949aaac5084438ebba4123913678c0249a5d4525e620",
     "state": "approved",
     "approved_by": "human:holubp",
     "approved_at": "2026-12-30T09:50:09Z",

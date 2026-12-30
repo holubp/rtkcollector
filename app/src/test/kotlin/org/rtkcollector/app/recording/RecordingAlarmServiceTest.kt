@@ -1333,7 +1333,7 @@ class RecordingAlarmServiceTest {
             await("raw RX waited for the initial TX audit") {
                 io.streams["receiver-rx.raw"]?.toByteArray()?.contentEquals(payload) == true
             }
-            await("startup RTCM was not classified locally") { state().rtcmFrames > 0 }
+            await("startup RTCM was not classified locally") { service.receiverRtcmFrameCount() > 0 }
             assertEquals(RecordingLifecycleState.STARTING, state().lifecycle)
             assertFalse("unused correction file was opened", "correction-input.raw" in io.openedDocuments)
             val lateRx = byteArrayOf(21, 22)
@@ -1400,7 +1400,14 @@ class RecordingAlarmServiceTest {
             await("receiver did not promote while raw append was open") { state().lifecycle == RecordingLifecycleState.RECORDING }
             io.rawWriteRelease.countDown()
             io.incoming.add(split.copyOfRange(2, split.size) + live)
-            await("not all RTCM frames were processed") { state().rtcmFrames == 3L }
+            val expires = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (service.receiverRtcmFrameCount() != 3L && System.nanoTime() < expires) Thread.sleep(10)
+            val observed = state()
+            val artifacts = listOf("receiver-rx.raw", "rtcm-extracted.rtcm3", "base-caster-upload.rtcm3")
+                .associateWith { io.streams[it]?.size() ?: -1 }
+            assertEquals("Frame count did not settle: retained artifact bytes $artifacts, " +
+                "raw read bytes ${observed.receiverRxBytes}, runtime error ${observed.lastError}", 3L,
+                service.receiverRtcmFrameCount())
             service.onStartCommand(confirmedStopForTest(service), 0, 3)
             awaitStop(service)
             assertArrayEquals(early + split + live, io.streams.getValue("receiver-rx.raw").toByteArray())

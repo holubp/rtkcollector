@@ -1363,6 +1363,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             lastError = null,
             receiverRxBytes = 0,
             receiverBytesReceived = 0,
+            rtcmFrames = 0,
             observationStorage = snapshot.config.recording.observationStorage,
             txToReceiverBytes = 0,
             correctionInputBytes = 0,
@@ -4510,6 +4511,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         activeSessionMetadata = null
         startedSetupState = null
         latestAcceptedSetupState = null
+        val finalReceiverRtcmFrames = receiverRtcmFrameCount()
         activeRecorder = null
         activeEventSink = null
         sessionDiagnostics = null
@@ -4552,6 +4554,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             },
             rawRecordingActive = false,
             correctionsActive = false,
+            rtcmFrames = finalReceiverRtcmFrames,
             baseCasterUploadState = "Disabled",
             baseCasterUploadUrl = "n/a",
             baseCasterUploadBytes = 0,
@@ -5347,7 +5350,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 putExtra(EXTRA_STATE_LON_ERROR, state.positionLonError)
                 putExtra(EXTRA_STATE_DIFFERENTIAL_AGE, state.differentialAge)
                 putExtra(EXTRA_STATE_BASELINE, state.baseline)
-                putExtra(EXTRA_STATE_RTCM_FRAMES, state.rtcmFrames)
+                putExtra(EXTRA_STATE_RTCM_FRAMES, receiverRtcmFrameCount())
                 putExtra(EXTRA_STATE_ERROR, state.lastError)
                 putExtra(EXTRA_STATE_SOLUTION_SAVING_FAILED, state.solutionSavingFailed)
                 putExtra(EXTRA_STATE_SOLUTION_SAVING_GENERATION, state.solutionSavingGeneration)
@@ -6037,11 +6040,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         )
                         recordSatelliteMonitorRtcmMsm(frame)
                         val referenceStation = Rtcm3ReferenceStationParser.parse(frame)
-                        state = if (referenceStation != null) {
-                            state.withRtcmReferenceStation(referenceStation).copy(rtcmFrames = state.rtcmFrames + 1)
-                        } else {
-                            state.copy(rtcmFrames = state.rtcmFrames + 1)
-                        }
+                        recorder.countReceiverRtcmFrame()
+                        if (referenceStation != null) state = state.withRtcmReferenceStation(referenceStation)
                     }
                 },
             ),
@@ -6187,6 +6187,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun Intent.optionalDoubleExtra(name: String): Double? =
         if (hasExtra(name)) getDoubleExtra(name, Double.NaN).takeUnless { it.isNaN() } else null
 
+    internal fun receiverRtcmFrameCount(): Long = activeRecorder?.receiverRtcmFrames ?: state.rtcmFrames
+
     internal class SessionRawRecorder(
         private val writers: RecordingSessionWriters,
         val savesObservations: Boolean,
@@ -6207,6 +6209,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
         }
         val admission = RoverAdmission()
+        // The dashboard state is copied by several producers. The extractor owns this count.
+        private val receivedRtcm = java.util.concurrent.atomic.AtomicLong()
+        val receiverRtcmFrames: Long get() = receivedRtcm.get()
+        fun countReceiverRtcmFrame() { receivedRtcm.incrementAndGet() }
         @Volatile var correctionIngress: IndexedCorrectionIngress? = null
             private set
         private var unflushedReceiverRxBytes: Long = 0

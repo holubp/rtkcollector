@@ -3,12 +3,18 @@ package org.rtkcollector.app.recording
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.rtkcollector.app.alarms.AlarmSettingsSnapshot
+import org.rtkcollector.app.alarms.AlarmCategory
+import org.rtkcollector.app.alarms.AlarmCommand
 import org.rtkcollector.app.alarms.NtripAlarmTracker
+import org.rtkcollector.app.alarms.RecordingAlarmController
+import org.rtkcollector.app.alarms.RecordingAlarmPolicy
 import org.rtkcollector.app.alarms.TransferChangeKind
 import org.rtkcollector.app.alarms.TransferDirection
 import org.rtkcollector.app.alarms.TransferEvidence
 import org.rtkcollector.app.alarms.TransferEvidenceKind
 import org.rtkcollector.app.alarms.TransferReason
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class TransferAlarmEvidenceTest {
     private val endpoint = TransferEndpoint("caster.example", 2101, "TARGET")
@@ -49,5 +55,54 @@ class TransferAlarmEvidenceTest {
         assertTrue(producer.physical(1, 12, 40_004, TransferEvidenceKind.PAYLOAD).isEmpty())
         val eligible = producer.prerequisite(1, 40_005, eligible = true).single()
         assertEquals(TransferChangeKind.WAIT_CLEARED, tracker.accept(eligible, settings).single().kind)
+    }
+
+    @Test fun ackWaitRetryKeepsTheOriginalIncidentQuiet() {
+        val producer = TransferAlarmEvidence()
+        val policy = RecordingAlarmPolicy()
+        val direction = TransferDirection.DOWNLOAD
+        val defaults = AlarmSettingsSnapshot.defaults()
+        policy.accept(AlarmCommand.Begin(1, defaults.copy(categories = defaults.categories.mapValues {
+            if (it.key == AlarmCategory.DOWNLOAD_START_FAILED) it.value.copy(repeat = true) else it.value
+        }), 0))
+        fun apply(events: List<TransferEvidence>) = events.forEach { policy.accept(AlarmCommand.Transfer(1, direction, it)) }
+        apply(producer.committed(endpoint, 1, 0, currentDial = 10))
+        val raised = policy.accept(AlarmCommand.Tick(1, 30_000)).audio!!.episodeId
+        policy.accept(AlarmCommand.Acknowledge(1, setOf(raised), 30_001))
+        apply(producer.prerequisite(1, 30_002, eligible = false))
+        assertTrue(policy.accept(AlarmCommand.Tick(1, 50_000)).activeEpisodes.single().waiting)
+        apply(producer.dialing(1, 11, 50_001))
+        apply(producer.prerequisite(1, 50_002, eligible = true))
+        val afterGrace = policy.accept(AlarmCommand.Tick(1, 90_000))
+        assertEquals(raised, afterGrace.activeEpisodes.single().id)
+        assertFalse(afterGrace.activeEpisodes.single().waiting)
+        assertNull(afterGrace.audio)
+    }
+
+    @Test fun overflowCannotManufactureRecoveryOrDropARejection() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val reduced = CountDownLatch(1)
+        val producer = TransferAlarmEvidence()
+        val direction = TransferDirection.DOWNLOAD
+        val controller = RecordingAlarmController({ 25_000L }, { desired ->
+            if (desired.revision == 1L) { entered.countDown(); release.await(10, TimeUnit.SECONDS) }
+            if (desired.activeEpisodes.isNotEmpty()) reduced.countDown()
+        })
+        try {
+            assertTrue(controller.post(AlarmCommand.Begin(1, AlarmSettingsSnapshot.defaults(), 0)))
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            fun apply(events: List<TransferEvidence>) = assertTrue(controller.postTransfers(1, direction, events))
+            apply(producer.committed(endpoint, 1, 0, currentDial = 10))
+            apply(producer.physical(1, 10, 1, TransferEvidenceKind.REJECTION, TransferReason.AUTHENTICATION))
+            apply(producer.dialing(1, 11, 2))
+            repeat(200) { apply(producer.physical(1, 11, 100L + it * 100L, TransferEvidenceKind.PAYLOAD)) }
+            release.countDown()
+            assertTrue(reduced.await(10, TimeUnit.SECONDS))
+            assertEquals(AlarmCategory.DOWNLOAD_START_FAILED, controller.snapshot().activeEpisodes.single().id.cause.category)
+        } finally {
+            release.countDown()
+            controller.close()
+        }
     }
 }

@@ -599,6 +599,9 @@ class NtripClient(
         } catch (_: Exception) {
             ownershipFailure {}
         }
+        if (generation != null && !cancelled.get()) {
+            runCatching { dialLifecycle?.onOutcome(generation, (result as? NtripConnectionResult.Failure)?.failure?.kind) }
+        }
         return finishDial(generation, result, onState)
     }
 

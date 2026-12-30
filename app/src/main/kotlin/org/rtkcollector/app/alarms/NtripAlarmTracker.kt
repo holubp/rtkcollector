@@ -158,6 +158,10 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
         return evaluate(nowMs, settings)
     }
 
+    fun noteEvidenceGap() {
+        recoverySince = null
+    }
+
     private fun evaluate(nowMs: Long, settings: AlarmSettingsSnapshot): List<TransferChange> {
         if (source == null) return emptyList()
         val last = lastPayload

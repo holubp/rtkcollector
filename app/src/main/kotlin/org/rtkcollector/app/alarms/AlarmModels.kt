@@ -51,7 +51,7 @@ fun isValidAlarmVoiceRate(rate: Float): Boolean = rate.isFinite() && rate in 0.5
 data class AlarmCauseKey(val category: AlarmCategory, val component: String, val code: String)
 data class AlarmEpisodeId(val generation: Long, val cause: AlarmCauseKey, val revision: Long)
 data class AlarmPositionEvidence(val sourceId: String, val sequence: Long, val receivedElapsedMillis: Long, val valid: Boolean)
-data class AlarmEpisode(val id: AlarmEpisodeId, val detail: String, val terminal: Boolean)
+data class AlarmEpisode(val id: AlarmEpisodeId, val detail: String, val terminal: Boolean, val waiting: Boolean = false)
 data class AlarmEpisodeEvidence(val firstElapsedMillis: Long, val lastElapsedMillis: Long, val detail: String)
 data class AlarmAudioSelection(val episodeId: AlarmEpisodeId, val sound: AlarmSoundChoice)
 data class AlarmDesiredState(val generation: Long, val revision: Long, val visibleEpisodes: List<AlarmEpisode>,
@@ -69,6 +69,8 @@ sealed interface AlarmCommand {
     data class Begin(override val generation: Long, val settings: AlarmSettingsSnapshot, val nowElapsedMillis: Long,
         val settingsRevision: Long = 0) : AlarmCommand
     data class Position(override val generation: Long, val evidence: AlarmPositionEvidence) : AlarmCommand
+    data class Transfer(override val generation: Long, val direction: TransferDirection,
+        val evidence: TransferEvidence) : AlarmCommand
     data class CauseRaised(override val generation: Long, val key: AlarmCauseKey, val detail: String,
         val nowElapsedMillis: Long, val newEpisode: Boolean = false) : AlarmCommand
     data class CauseRecovered(override val generation: Long, val key: AlarmCauseKey, val nowElapsedMillis: Long) : AlarmCommand

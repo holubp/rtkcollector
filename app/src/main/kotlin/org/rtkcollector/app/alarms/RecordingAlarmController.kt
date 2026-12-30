@@ -12,7 +12,9 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
     private val onInvalidate: (Long) -> Unit = {}, private val onTick: (Long) -> Unit = {}) : Closeable {
     private data class Entry(val command: AlarmCommand, val sequence: Long)
     private data class Mailbox(val generation: Long = -1, val commands: Map<String, Entry> = emptyMap(),
-        val sequence: Long = 0, val terminalPendingUntil: Long? = null, val terminalReduced: Boolean = false)
+        val sequence: Long = 0, val terminalPendingUntil: Long? = null, val terminalReduced: Boolean = false,
+        val transfers: Map<TransferDirection, List<Entry>> = emptyMap(),
+        val transferGaps: Set<TransferDirection> = emptySet())
     private val mailbox = AtomicReference(Mailbox())
     private val stopped = AtomicLong(-1)
     private val closed = AtomicBoolean(false)
@@ -22,12 +24,21 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
     private val worker = Thread({
         while (!closed.get()) {
             try { ready.tryAcquire(250, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) { break }
-            val batch = mailbox.getAndUpdate { it.copy(commands = emptyMap()) }
+            val batch = mailbox.getAndUpdate { it.copy(commands = emptyMap(), transfers = emptyMap(), transferGaps = emptySet()) }
             if (batch.generation < 0 || mailbox.get().generation != batch.generation) continue
-            val commands = batch.commands.values.distinct().sortedWith(compareBy<Entry>(
+            val transferEntries = batch.transfers.flatMap { (direction, entries) ->
+                if (direction in batch.transferGaps) entries.filterNot { it.transfer().kind == TransferEvidenceKind.PAYLOAD }
+                else entries
+            }
+            val commands = (batch.commands.values + transferEntries).distinct().sortedWith(compareBy<Entry>(
                 { if (it.command is AlarmCommand.Begin) 0 else 1 }, { elapsed(it.command) }, { it.sequence })).map { it.command }
             var result = latest
-            commands.forEach { result = policy.accept(it) }
+            fun applyGaps() = batch.transferGaps.forEach { policy.noteTransferGap(batch.generation, it) }
+            applyGaps()
+            commands.forEach {
+                result = policy.accept(it)
+                if (it is AlarmCommand.Begin) applyGaps()
+            }
             result = policy.accept(if (stopped.get() == batch.generation)
                 AlarmCommand.UserStop(batch.generation, clock()) else AlarmCommand.Tick(batch.generation, clock()))
             if (result != latest) { latest = result; runCatching { onChange(result) } }
@@ -42,6 +53,7 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
     fun post(command: AlarmCommand): Boolean {
         if (closed.get()) return false
         if (command is AlarmCommand.UserStop) { userStop(command.generation); return true }
+        if (command is AlarmCommand.Transfer) return postTransfers(command.generation, command.direction, listOf(command.evidence))
         var accepted = false
         mailbox.updateAndGet { old ->
             accepted = false
@@ -74,6 +86,51 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
         if (accepted && ready.availablePermits() == 0) ready.release()
         return accepted
     }
+
+    fun postTransfers(generation: Long, direction: TransferDirection, events: List<TransferEvidence>): Boolean {
+        require(events.size <= 4)
+        if (events.isEmpty() || closed.get()) return false
+        var accepted = false
+        mailbox.updateAndGet { old ->
+            accepted = old.generation == generation && stopped.get() != generation
+            if (!accepted) return@updateAndGet old
+            val added = events.mapIndexed { index, event ->
+                Entry(AlarmCommand.Transfer(generation, direction, event), old.sequence + index + 1)
+            }
+            val pending = old.transfers[direction].orEmpty() + added
+            val overflow = pending.size > TRANSFER_CAPACITY
+            old.copy(
+                sequence = old.sequence + added.size,
+                transfers = old.transfers + (direction to if (overflow) compactTransfers(pending) else pending),
+                transferGaps = if (overflow) old.transferGaps + direction else old.transferGaps,
+            )
+        }
+        if (accepted && ready.availablePermits() == 0) ready.release()
+        return accepted
+    }
+
+    private fun Entry.transfer(): TransferEvidence = (command as AlarmCommand.Transfer).evidence
+
+    private fun compactTransfers(pending: List<Entry>): List<Entry> {
+        val source = pending.maxOf { it.transfer().sourceGeneration }
+        val control = pending.filter { it.transfer().sourceGeneration == source && it.transfer().kind != TransferEvidenceKind.PAYLOAD }
+        if (control.size <= TRANSFER_CAPACITY) return control
+        // Keep the new owner, the latest explicit prerequisite boundaries, and a
+        // stamped failure even if an observer is stalled through many retries.
+        val anchors = listOfNotNull(
+            control.firstOrNull { it.transfer().kind == TransferEvidenceKind.ENABLE },
+            control.lastOrNull { it.transfer().kind == TransferEvidenceKind.WAIT },
+            control.lastOrNull { it.transfer().kind == TransferEvidenceKind.ELIGIBLE },
+            control.firstOrNull { it.transfer().kind == TransferEvidenceKind.REJECTION },
+            control.firstOrNull { it.transfer().kind == TransferEvidenceKind.DISCONNECT },
+        )
+        val ownerAttempts = anchors.mapNotNull { anchor ->
+            control.firstOrNull { it.transfer().kind == TransferEvidenceKind.RETRY &&
+                it.transfer().attempt == anchor.transfer().attempt }
+        }
+        val kept = (anchors + ownerAttempts + control.takeLast(TRANSFER_CAPACITY - 10)).distinct()
+        return kept.sortedBy { it.sequence }
+    }
     fun userStop(generation: Long) {
         if (mailbox.get().generation != generation) return
         stopped.set(generation)
@@ -96,6 +153,7 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
     private fun elapsed(command: AlarmCommand): Long = when (command) {
         is AlarmCommand.Begin -> command.nowElapsedMillis
         is AlarmCommand.Position -> command.evidence.receivedElapsedMillis
+        is AlarmCommand.Transfer -> command.evidence.elapsedMs
         is AlarmCommand.CauseRaised -> command.nowElapsedMillis
         is AlarmCommand.CauseRecovered -> command.nowElapsedMillis
         is AlarmCommand.Tick -> command.nowElapsedMillis
@@ -104,5 +162,9 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
         is AlarmCommand.UserStop -> command.nowElapsedMillis
         is AlarmCommand.TerminalStop -> command.nowElapsedMillis
         is AlarmCommand.DeliveryChanged -> command.nowElapsedMillis
+    }
+
+    private companion object {
+        const val TRANSFER_CAPACITY = 128
     }
 }

@@ -126,6 +126,20 @@ jobs:
           path: app/build/reports/rc20-visual/
           if-no-files-found: warn
 
+      - name: Bind alarm Compose evidence to source
+        if: ${{ !cancelled() }}
+        run: |
+          test -d app/build/reports/alarm-visual
+          git rev-parse HEAD > app/build/reports/alarm-visual/source-commit.txt
+
+      - name: Upload alarm Compose visual evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: rc22-native-visual-${{ inputs.source_sha || github.sha }}
+          path: app/build/reports/alarm-visual/
+          if-no-files-found: error
+
   visual-reference:
     runs-on: ubuntu-24.04
     steps:
@@ -149,6 +163,7 @@ jobs:
         if: ${{ hashFiles('tools/capture_alarm_reference.py') != '' }}
         run: |
           "$RUNNER_TEMP/rc20-visual/bin/python" tools/capture_alarm_reference.py "$RUNNER_TEMP/rc22-reference"
+          git rev-parse HEAD > "$RUNNER_TEMP/rc22-reference/source-commit.txt"
 
       - name: Upload browser visual evidence
         if: always()
@@ -475,6 +490,28 @@ jobs:
         run: |
           python3 tools/compare_rc20_visual_anchors.py \
             "$RUNNER_TEMP/rc20-pair/browser" "$RUNNER_TEMP/rc20-pair/native" "$RUNNER_TEMP/rc20-pair/comparison.json"
+      - name: Download alarm reference
+        uses: actions/download-artifact@v4
+        with:
+          name: rc22-browser-visual-${{ inputs.source_sha || github.sha }}
+          path: ${{ runner.temp }}/rc22-pair/browser
+      - name: Download alarm Compose renders
+        uses: actions/download-artifact@v4
+        with:
+          name: rc22-native-visual-${{ inputs.source_sha || github.sha }}
+          path: ${{ runner.temp }}/rc22-pair/native
+      - name: Compare source-bound alarm geometry
+        run: |
+          python3 tools/compare_alarm_anchors.py \
+            "$RUNNER_TEMP/rc22-pair/browser" "$RUNNER_TEMP/rc22-pair/native" "$RUNNER_TEMP/rc22-pair/comparison.json" \
+            --source-commit "$(git rev-parse HEAD)"
+      - name: Publish paired alarm evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: rc22-paired-visual-${{ inputs.source_sha || github.sha }}
+          path: ${{ runner.temp }}/rc22-pair/
+          if-no-files-found: error
       - name: Publish paired source-bound evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4

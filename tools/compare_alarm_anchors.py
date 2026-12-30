@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Compare source-bound reference and native warning geometry and archive hashes."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+
+NAMES = ("compact-portrait", "p30-portrait", "p30-landscape", "tablet-portrait")
+REFERENCE_SHA = "15a14d8fbd0bec5464043a378418397bf0a28b38495e9ccaf3b502cbb7a2da54"
+
+
+def sha(path):
+    data = path.read_bytes()
+    if not data:
+        raise ValueError(f"empty evidence: {path}")
+    return hashlib.sha256(data).hexdigest()
+
+
+def png(path):
+    if path.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"not a PNG: {path}")
+    return sha(path)
+
+
+def close(a, b, tolerance, label):
+    if abs(a - b) > tolerance:
+        raise ValueError(f"{label}: {a} versus {b} (tolerance {tolerance})")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("reference", type=Path)
+    parser.add_argument("native", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--source-commit", required=True)
+    args = parser.parse_args()
+    ref, native = args.reference.resolve(strict=True), args.native.resolve(strict=True)
+    ref_commit = (ref / "source-commit.txt").read_text().strip()
+    native_commit = (native / "source-commit.txt").read_text().strip()
+    if len(ref_commit) != 40 or ref_commit != native_commit or ref_commit != args.source_commit or not all(c in "0123456789abcdef" for c in ref_commit):
+        raise ValueError("reference and native source commits differ or are invalid")
+    metrics_path = ref / "alarm-reference-metrics.json"
+    reference = json.loads(metrics_path.read_text())
+    if reference["sha256"] != REFERENCE_SHA:
+        raise ValueError("reference HTML digest mismatch")
+    result = {"sourceCommit": ref_commit, "referenceMetricsSha256": sha(metrics_path), "viewports": {}}
+    for name in NAMES:
+        ref_view = reference["viewports"][name]["burst"]
+        metrics = native / f"native-{name}.json"
+        actual = json.loads(metrics.read_text())
+        close(actual["width"], ref_view["screen"]["w"], 1, f"{name} viewport width")
+        close(actual["height"], ref_view["screen"]["h"], 1, f"{name} viewport height")
+        for control in ("menu", "footer"):
+            for field in ("x", "y", "w", "h"):
+                close(actual[control + "Before"][field], actual[control + "After"][field], 1,
+                      f"{name} {control} {field} moved")
+        overlay, footer = actual["overlay"], actual["footerAfter"]
+        if overlay["h"] <= 0 or overlay["y"] + overlay["h"] > footer["y"] + 1:
+            raise ValueError(f"{name}: overlay obscures fixed controls")
+        close(overlay["x"], ref_view["overlay"]["x"], 3, f"{name} left edge")
+        close(overlay["w"], ref_view["overlay"]["w"], 4, f"{name} width")
+        close(overlay["h"], ref_view["overlay"]["h"], 25, f"{name} height")
+        ack, hide = actual["ack"], actual["hide"]
+        if ack["x"] + ack["w"] > hide["x"] + 1:
+            raise ValueError(f"{name}: Ack and Hide overlap")
+        result["viewports"][name] = {
+            "nativeMetricsSha256": sha(metrics),
+            "nativeImageSha256": png(native / f"native-{name}.png"),
+            "nativeRecalledSha256": png(native / f"native-recalled-{name}.png"),
+            "referenceImageSha256": png(ref / f"alarm-reference-burst-{name}.png"),
+            "referenceRecalledSha256": png(ref / f"alarm-reference-recalled-{name}.png"),
+        }
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(result, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    main()

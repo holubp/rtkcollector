@@ -45,6 +45,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +55,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalGraphicsContext
+import androidx.compose.ui.platform.LocalView
+import android.os.Build
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.platform.LocalContext
@@ -120,8 +128,8 @@ fun HomeDashboard(
     usbCompatibilityWarning: String? = null,
     recordingReliabilityWarning: String? = null,
     loggingAdvisory: String? = null,
-    alarmContent: (@Composable () -> Unit)? = null,
-    firmwareAdvisory: (@Composable () -> Unit)? = null,
+    externalWarnings: List<DashboardWarning> = emptyList(),
+    onExternalWarningAction: (DashboardWarning, WarningAction) -> Unit = { _, _ -> },
     onOpenLoggingSettings: () -> Unit = {},
     onOpenBatterySettings: () -> Unit = {},
     onSetupExpandedPreferenceChange: (Boolean) -> Unit = {},
@@ -148,6 +156,23 @@ fun HomeDashboard(
     var helpTopic by remember { mutableStateOf<HelpTopic?>(null) }
     var resetToken by remember { mutableStateOf<Long?>(null) }
     val context = LocalContext.current
+    val graphicsContext = LocalGraphicsContext.current
+    val view = LocalView.current
+    val backdropLayer = remember(graphicsContext) { graphicsContext.createGraphicsLayer() }
+    DisposableEffect(graphicsContext, backdropLayer) { onDispose { graphicsContext.releaseGraphicsLayer(backdropLayer) } }
+    var hardwareAccelerated by remember(view) { mutableStateOf(view.isHardwareAccelerated) }
+    DisposableEffect(view) {
+        val refresh = Runnable { hardwareAccelerated = view.isHardwareAccelerated }
+        val listener = object : android.view.View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: android.view.View) { v.post(refresh) }
+            override fun onViewDetachedFromWindow(v: android.view.View) { hardwareAccelerated = false }
+        }
+        view.addOnAttachStateChangeListener(listener)
+        view.post(refresh)
+        onDispose { view.removeCallbacks(refresh); view.removeOnAttachStateChangeListener(listener) }
+    }
+    var dashboardOrigin by remember { mutableStateOf(Offset.Zero) }
+    val blurAvailable = Build.VERSION.SDK_INT >= 31 && hardwareAccelerated
     val warningHeightPercent = remember(context) { WarningAreaSettings(context).heightPercent }
     val warnings = remember { DashboardWarnings() }
     var warningsRevision by remember { mutableStateOf(0) }
@@ -167,7 +192,9 @@ fun HomeDashboard(
     var displayedErrorFingerprint by remember { mutableStateOf<String?>(null) }
     var errorFirstSeenAtMillis by remember { mutableStateOf(0L) }
     var errorNowMillis by remember { mutableStateOf(System.currentTimeMillis()) }
-    val currentErrorFingerprint = errorSnapshot.fingerprint
+    val currentErrorFingerprint = errorSnapshot.message?.takeIf { it.isNotBlank() }?.let {
+        "${errorSnapshot.category}|${errorSnapshot.severity}"
+    }
     val setupNeedsAttention = state.status.requiresSetupAttention()
     val setupExpanded = effectiveDashboardSetupExpanded(setupExpandedPreference, state.status)
     val toggleSetupExpanded = {
@@ -209,7 +236,7 @@ fun HomeDashboard(
             add(DashboardWarning(WarningKey(0, "saving", 1), it, pinned = true, actions = listOf(WarningAction.Hide)))
         }
         if (state.solutionOnlyStorage) add(DashboardWarning(WarningKey(0, "solution-only", 1),
-            org.rtkcollector.app.sessions.NO_RAW_REPLAY_LABEL, actions = listOf(WarningAction.Hide)))
+            org.rtkcollector.app.sessions.NO_RAW_REPLAY_LABEL, pinned = true, actions = listOf(WarningAction.Hide)))
         recordingReliabilityWarning?.takeIf { it.isNotBlank() }?.let {
             add(DashboardWarning(WarningKey(0, "battery", 1), it,
                 actions = listOf(WarningAction.FixIt, WarningAction.Hide)))
@@ -218,35 +245,25 @@ fun HomeDashboard(
             add(DashboardWarning(WarningKey(0, "logging", 1), it,
                 actions = listOf(WarningAction.FixIt, WarningAction.Hide)))
         }
+        val recovery = state.mockGps.recoveryAction
+        val recoveryToken = state.mockGps.recoveryToken
+        if (state.mockGps.cleanupPending || recoveryToken != null && recovery in setOf("RETRY_CLEANUP", "RESET")) {
+            add(DashboardWarning(WarningKey(0, "mock", recoveryToken ?: 0),
+                if (state.mockGps.permissionRequired) "Select mock location app in Developer options to finish cleanup"
+                else "Mock GPS cleanup pending",
+                actions = buildList {
+                    if (recoveryToken != null && recovery in setOf("RETRY_CLEANUP", "RESET"))
+                        add(WarningAction.Firmware(if (recovery == "RESET") "Reset mock GPS" else "Retry cleanup"))
+                    add(WarningAction.Hide)
+                }))
+        }
+        addAll(externalWarnings)
     }
     val visibleWarnings = remember(warningsRevision, warningInput) {
         warnings.update(warningInput)
         warnings.visible
     }
 
-    val mockRecoveryContent: @Composable () -> Unit = {
-        val token = state.mockGps.recoveryToken
-        val recovery = state.mockGps.recoveryAction
-        val actionable = token != null && recovery in setOf("RETRY_CLEANUP", "RESET")
-        if (state.mockGps.cleanupPending || actionable) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    if (state.mockGps.permissionRequired) {
-                        "Select mock location app in Developer options to finish cleanup"
-                    } else {
-                        "Mock GPS cleanup pending"
-                    },
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.labelMedium,
-                )
-                if (token != null && actionable) {
-                    TextButton(onClick = {
-                        if (recovery == "RESET") resetToken = token else onMockRecovery(token, false)
-                    }) { Text(if (recovery == "RESET") "Reset mock GPS" else "Retry cleanup") }
-                }
-            }
-        }
-    }
 
     Scaffold(
         topBar = {
@@ -276,6 +293,13 @@ fun HomeDashboard(
                     warningCapPx(usableHeight, (contentHeight - 3.dp.roundToPx()).coerceAtLeast(0),
                         50.dp.roundToPx(), 50).toDp() + 3.dp
                 }
+                Box(Modifier.fillMaxSize().onGloballyPositioned { dashboardOrigin = it.positionInRoot() }
+                    .drawWithContent {
+                        if (blurAvailable) {
+                            backdropLayer.record { this@drawWithContent.drawContent() }
+                            drawLayer(backdropLayer)
+                        } else drawContent()
+                    }) {
                 if (useRailLayout) {
                     RailDashboard(
                         state = state,
@@ -301,9 +325,6 @@ fun HomeDashboard(
                         usbCompatibilityWarning = usbCompatibilityWarning,
                         recordingReliabilityWarning = recordingReliabilityWarning,
                         loggingAdvisory = loggingAdvisory,
-                        alarmContent = alarmContent,
-                        firmwareAdvisory = firmwareAdvisory,
-                        mockRecoveryContent = mockRecoveryContent,
                         onOpenLoggingSettings = onOpenLoggingSettings,
                         onOpenBatterySettings = onOpenBatterySettings,
                         coordinateAveraging = coordinateAveraging,
@@ -340,9 +361,6 @@ fun HomeDashboard(
                         usbCompatibilityWarning = usbCompatibilityWarning,
                         recordingReliabilityWarning = recordingReliabilityWarning,
                         loggingAdvisory = loggingAdvisory,
-                        alarmContent = alarmContent,
-                        firmwareAdvisory = firmwareAdvisory,
-                        mockRecoveryContent = mockRecoveryContent,
                         onOpenLoggingSettings = onOpenLoggingSettings,
                         onOpenBatterySettings = onOpenBatterySettings,
                         coordinateAveraging = coordinateAveraging,
@@ -353,10 +371,8 @@ fun HomeDashboard(
                         onCasterUploadDetails = onCasterUploadDetails,
                     )
                 }
-                val mockWarning = state.mockGps.cleanupPending || state.mockGps.recoveryToken != null &&
-                    state.mockGps.recoveryAction in setOf("RETRY_CLEANUP", "RESET")
-                val hasLegacyContent = mockWarning || alarmContent != null || firmwareAdvisory != null
-                if (visibleWarnings.isNotEmpty() || warnings.hiddenCount > 0 || hasLegacyContent) {
+                }
+                if (visibleWarnings.isNotEmpty() || warnings.hiddenCount > 0) {
                     val cap = with(density) {
                         val contentHeight = maxHeight.roundToPx()
                         val usableHeight = (maxHeight + padding.calculateTopPadding() + padding.calculateBottomPadding()).roundToPx()
@@ -374,17 +390,18 @@ fun HomeDashboard(
                                 WarningAction.Hide -> { warnings.hide(key); warningsRevision++ }
                                 WarningAction.Copy -> copyErrorToClipboard()
                                 WarningAction.FixIt -> if (key.source == "battery") onOpenBatterySettings() else onOpenLoggingSettings()
-                                else -> Unit
+                                is WarningAction.Firmware -> if (key.source == "mock") {
+                                    state.mockGps.recoveryToken?.let { token ->
+                                        if (state.mockGps.recoveryAction == "RESET") resetToken = token
+                                        else if (state.mockGps.recoveryAction == "RETRY_CLEANUP") onMockRecovery(token, false)
+                                    }
+                                } else externalWarnings.firstOrNull { it.key == key }?.let { onExternalWarningAction(it, action) }
+                                else -> externalWarnings.firstOrNull { it.key == key }?.let { onExternalWarningAction(it, action) }
                             }
                         },
                         modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 6.dp, end = 6.dp, bottom = 3.dp),
-                        extraContent = if (hasLegacyContent) ({
-                            Column {
-                                if (mockWarning) mockRecoveryContent()
-                                alarmContent?.invoke()
-                                firmwareAdvisory?.invoke()
-                            }
-                        }) else null,
+                        backdropLayer = backdropLayer.takeIf { blurAvailable },
+                        backdropOrigin = dashboardOrigin,
                         onExpand = { key -> warnings.setDetailsExpanded(key, true); warningsRevision++ },
                     )
                 }
@@ -664,9 +681,6 @@ private fun CompactDashboard(
     usbCompatibilityWarning: String?,
     recordingReliabilityWarning: String?,
     loggingAdvisory: String?,
-    alarmContent: (@Composable () -> Unit)?,
-    firmwareAdvisory: (@Composable () -> Unit)?,
-    mockRecoveryContent: @Composable () -> Unit,
     onOpenLoggingSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     coordinateAveraging: CoordinateAveragingState,
@@ -742,9 +756,6 @@ private fun RailDashboard(
     usbCompatibilityWarning: String?,
     recordingReliabilityWarning: String?,
     loggingAdvisory: String?,
-    alarmContent: (@Composable () -> Unit)?,
-    firmwareAdvisory: (@Composable () -> Unit)?,
-    mockRecoveryContent: @Composable () -> Unit,
     onOpenLoggingSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     coordinateAveraging: CoordinateAveragingState,

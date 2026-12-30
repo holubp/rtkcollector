@@ -2,6 +2,10 @@ package org.rtkcollector.app.ui.dashboard
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -9,6 +13,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import android.graphics.Bitmap
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -19,9 +25,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.rtkcollector.app.ui.ComposeRenderFixture
+import org.json.JSONObject
+import androidx.compose.ui.geometry.Rect
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33], qualifiers = "w900dp-h1000dp-mdpi")
+@Config(sdk = [33], qualifiers = "w900dp-h1500dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class WarningOverlayRenderTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
@@ -74,6 +82,20 @@ class WarningOverlayRenderTest {
         compose.onNodeWithContentDescription("1 new warnings. Show latest").assertIsDisplayed()
     }
 
+    @Test fun draggingWarningsDoesNotActivateUnderlyingDashboard() {
+        var underlyingClicks = 0
+        val rows = (1..10).map { DashboardWarning(WarningKey(1, "drag", it.toLong()), "Warning $it",
+            actions = listOf(WarningAction.Hide)) }
+        val fixture = ComposeRenderFixture(compose) { compose.activity.findViewById(android.R.id.content) }
+        fixture.capture("warning-drag", 360, 240, false, 1f) {
+            Box(Modifier.fillMaxSize().clickable { underlyingClicks++ }) {
+                DashboardWarningOverlay(rows, rows.size, 0, {}, 170, { _, _ -> })
+            }
+        }
+        compose.onNodeWithTag("warning-list").performTouchInput { swipeUp() }
+        compose.runOnIdle { assertEquals(0, underlyingClicks) }
+    }
+
     @Test fun homeControlsRemainFixedWhenWarningAppears() {
         val warning = mutableStateOf<String?>(null)
         val state = DashboardState.planned(workflow = "Rover", mountpoint = "Base", initProfile = "Receiver", storage = "Private")
@@ -96,6 +118,63 @@ class WarningOverlayRenderTest {
     @Test fun phoneDarkLargeGeometry() = captureGeometry(360, 780, true, 1.5f)
     @Test fun landscapeLightGeometry() = captureGeometry(780, 360, false, 1f)
     @Test fun tabletDarkLargeGeometry() = captureGeometry(800, 1280, true, 1.5f)
+
+    @Test fun referenceCompact() = captureHome("compact-portrait", 360, 640)
+    @Test fun referencePhone() = captureHome("p30-portrait", 360, 780)
+    @Test fun referenceLandscape() = captureHome("p30-landscape", 780, 360)
+    @Test fun referenceTablet() = captureHome("tablet-portrait", 800, 1280)
+
+    private fun captureHome(name: String, width: Int, height: Int) {
+        val rows = mutableStateOf(emptyList<DashboardWarning>())
+        val state = DashboardState.planned(workflow = "Rover", mountpoint = "Base", initProfile = "Receiver", storage = "Private")
+        val fixture = ComposeRenderFixture(compose) { compose.activity.findViewById(android.R.id.content) }
+        fixture.capture("warning-reference-home", width, height, dark = false, fontScale = 1f) {
+            HomeDashboard(state = state, externalWarnings = rows.value, onExternalWarningAction = { warning, action ->
+                if (action == WarningAction.Ack) rows.value = rows.value.map {
+                    if (it.key == warning.key) it.copy(detail = "Acknowledged", actions = it.actions - WarningAction.Ack) else it
+                }
+            }, onPrimaryAction = {}, onMenu = {},
+                onNtrip = {}, onUsbPermission = {}, onMockGps = {}, onWorkflow = {}, onSettingsSet = {},
+                onDevice = {}, onInitProfiles = {}, onUpload = {}, onStorage = {}, onSessions = {})
+        }
+        fun bounds(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+        fun rect(r: Rect) = JSONObject().put("x", r.left.toDouble()).put("y", r.top.toDouble())
+            .put("w", r.width.toDouble()).put("h", r.height.toDouble())
+        val menu = bounds("home-menu")
+        val footer = bounds("home-bottom-controls")
+        compose.runOnIdle {
+            rows.value = (1..5).map { DashboardWarning(WarningKey(1, "alarm-$it", 1), "Warning $it",
+                "Recording continues", actions = listOf(WarningAction.Ack, WarningAction.Hide)) }
+        }
+        val overlay = bounds("warning-overlay")
+        assertEquals(menu, bounds("home-menu"))
+        assertEquals(footer, bounds("home-bottom-controls"))
+        val ack = compose.onNodeWithContentDescription("Acknowledge Warning 5").fetchSemanticsNode().boundsInRoot
+        val hide = compose.onNodeWithContentDescription("Hide Warning 5").fetchSemanticsNode().boundsInRoot
+        org.junit.Assert.assertTrue(ack.right <= hide.left + 1)
+        org.junit.Assert.assertTrue(overlay.bottom <= footer.top)
+        val dir = File("build/reports/alarm-visual").also { it.mkdirs() }
+        val burst = fixture.draw("warning-reference-home")
+        val sample = mutableSetOf<Int>()
+        for (x in 0 until burst.width step 20) for (y in 0 until burst.height step 20) sample.add(burst.getPixel(x, y))
+        org.junit.Assert.assertTrue("blank native capture", sample.size > 2)
+        File(dir, "native-$name.png").outputStream().use {
+            org.junit.Assert.assertTrue(burst.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+        compose.onNodeWithContentDescription("Acknowledge Warning 5").performClick()
+        compose.onNodeWithContentDescription("Acknowledge Warning 5").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Hide Warning 5").performClick()
+        compose.onNodeWithContentDescription("5 active warnings, 1 hidden. Restore hidden warnings").performClick()
+        compose.onNodeWithText("Warning 5").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Acknowledge Warning 5").assertDoesNotExist()
+        File(dir, "native-recalled-$name.png").outputStream().use {
+            org.junit.Assert.assertTrue(fixture.draw("warning-reference-home").compress(Bitmap.CompressFormat.PNG, 100, it))
+        }
+        File(dir, "native-$name.json").writeText(JSONObject().put("width", width).put("height", height)
+            .put("menuBefore", rect(menu)).put("menuAfter", rect(bounds("home-menu")))
+            .put("footerBefore", rect(footer)).put("footerAfter", rect(bounds("home-bottom-controls")))
+            .put("overlay", rect(overlay)).put("ack", rect(ack)).put("hide", rect(hide)).toString())
+    }
 
     private fun captureGeometry(width: Int, height: Int, dark: Boolean, fontScale: Float) {
         val rows = (1..5).map { DashboardWarning(WarningKey(1, "geometry", it.toLong()),

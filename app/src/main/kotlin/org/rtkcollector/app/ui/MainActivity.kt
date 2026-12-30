@@ -237,6 +237,10 @@ import org.rtkcollector.app.ui.dashboard.FixCardState
 import org.rtkcollector.app.ui.dashboard.ProfilesCardState
 import org.rtkcollector.app.ui.dashboard.RtklibCardState
 import org.rtkcollector.app.ui.dashboard.HomeDashboard
+import org.rtkcollector.app.ui.dashboard.DashboardWarning
+import org.rtkcollector.app.ui.dashboard.WarningAction
+import org.rtkcollector.app.ui.dashboard.WarningKey
+import org.rtkcollector.app.ui.dashboard.alarmWarningRows
 import org.rtkcollector.app.ui.dashboard.MockGpsDashboardState
 import org.rtkcollector.app.ui.dashboard.matchesPendingMockSnapshot
 import org.rtkcollector.app.ui.dashboard.matchesPendingMockReceipt
@@ -2276,6 +2280,19 @@ fun RtkCollectorApp(
                     val firmwareWarning = firmwareEvidence?.takeIf {
                         it.eligible(firmwareConnection, dismissedFirmwareEvidence, suppressedFirmwareVersions)
                     }
+                    val homeWarnings = buildList {
+                        addAll(alarmWarningRows(alarmUiState.generation, alarmUiState.rows, alarmUiState.terminalPending))
+                        alarmUiState.delivery?.let { add(DashboardWarning(WarningKey(alarmUiState.generation, "alarm-delivery", 0),
+                            it, actions = listOf(WarningAction.Hide))) }
+                        alarmAudioWarning?.let { add(DashboardWarning(WarningKey(0, "alarm-audibility", 0),
+                            it, actions = listOf(WarningAction.Hide))) }
+                        firmwareWarning?.let { evidence ->
+                            add(DashboardWarning(WarningKey(evidence.connection.generation.toLong(), "firmware", 0),
+                                "Newer UM980 firmware listed", "${evidence.update.newer} (installed: ${evidence.update.installed}). Verify compatibility before updating.",
+                                actions = listOf(WarningAction.Firmware("Dismiss"),
+                                    WarningAction.Firmware("Don't warn for this version"), WarningAction.Hide)))
+                        }
+                    }
                     Box(modifier = Modifier.weight(1f)) {
                         HomeDashboard(
                             state = displayState,
@@ -2291,54 +2308,34 @@ fun RtkCollectorApp(
                             setupExpandedPreference = dashboardSetupExpanded,
                             startInProgress = startInProgress,
                             recordingReliabilityWarning = batteryWarning.message.takeIf { batteryWarning.show },
-                            firmwareAdvisory = firmwareWarning?.let { evidence ->
-                                @Composable {
-                                    org.rtkcollector.app.ui.receiver.FirmwareHomeAdvisory(evidence.update,
-                                        onDismiss = { dismissedFirmwareEvidence = evidence },
-                                        onSuppressVersion = {
-                                            val installed = evidence.update.installed
-                                            firmwarePreferences.suppress(installed)
-                                            suppressedFirmwareVersions = suppressedFirmwareVersions + installed
-                                        },
-                                    )
+                            loggingAdvisory = diagnosticLevel.advisory,
+                            externalWarnings = homeWarnings,
+                            onExternalWarningAction = { warning, action ->
+                                when (action) {
+                                    WarningAction.Ack -> warning.ackToken?.let { token ->
+                                        runCatching { context.startService(Intent(context, RecordingForegroundService::class.java)
+                                            .setAction(AlarmActions.ACK).putExtra(AlarmActions.GENERATION, warning.key.owner)
+                                            .putExtra(AlarmActions.TOKEN, token)) }
+                                            .onFailure { Toast.makeText(context, "Could not acknowledge alarm.", Toast.LENGTH_SHORT).show() }
+                                    }
+                                    WarningAction.Stop -> runCatching { context.startService(RecordingForegroundService.stopIntent(context)
+                                        .putExtra(AlarmActions.GENERATION, warning.key.owner)) }
+                                        .onFailure { Toast.makeText(context, "Could not stop alarm.", Toast.LENGTH_SHORT).show() }
+                                    is WarningAction.Firmware -> firmwareWarning?.takeIf {
+                                        warning.key.source == "firmware" && warning.key.owner == it.connection.generation.toLong()
+                                    }?.let { evidence ->
+                                        when (action.actionId) {
+                                            "Dismiss" -> dismissedFirmwareEvidence = evidence
+                                            "Don't warn for this version" -> {
+                                                val installed = evidence.update.installed
+                                                firmwarePreferences.suppress(installed)
+                                                suppressedFirmwareVersions = suppressedFirmwareVersions + installed
+                                            }
+                                        }
+                                    }
+                                    else -> Unit
                                 }
                             },
-                            loggingAdvisory = diagnosticLevel.advisory,
-                            alarmContent = if (alarmUiState.hasContent || alarmAudioWarning != null) ({
-                                Column {
-                                    alarmUiState.rows.forEach { row ->
-                                        Row {
-                                            Text(row.detail + if (row.acknowledged) " (acknowledged)" else "",
-                                                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium,
-                                                modifier = Modifier.weight(1f))
-                                            if (!row.acknowledged) TextButton(onClick = {
-                                                runCatching { context.startService(Intent(context, RecordingForegroundService::class.java)
-                                                    .setAction(AlarmActions.ACK).putExtra(AlarmActions.GENERATION, alarmUiState.generation)
-                                                    .putExtra(AlarmActions.TOKEN, row.token)) }
-                                                    .onFailure { Toast.makeText(context, "Could not acknowledge alarm.", Toast.LENGTH_SHORT).show() }
-                                            }) { Text("Ack") }
-                                        }
-                                    }
-                                    alarmUiState.delivery?.let {
-                                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                                    }
-                                    alarmAudioWarning?.let {
-                                        Surface(color = MaterialTheme.colorScheme.tertiaryContainer,
-                                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                                            modifier = Modifier.fillMaxWidth()) {
-                                            Text(it, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                                style = MaterialTheme.typography.labelMedium)
-                                        }
-                                    }
-                                    if (alarmUiState.terminalPending) Row {
-                                        TextButton(onClick = {
-                                            runCatching { context.startService(RecordingForegroundService.stopIntent(context)
-                                                .putExtra(AlarmActions.GENERATION, alarmUiState.generation)) }
-                                                .onFailure { Toast.makeText(context, "Could not stop alarm.", Toast.LENGTH_SHORT).show() }
-                                        }) { Text("Stop alarm") }
-                                    }
-                                }
-                            }) else null,
                             onOpenLoggingSettings = { screen = AppScreen.APP_DIAGNOSTICS },
                             onOpenBatterySettings = {
                                 if (!openBatteryOptimisationSettings(context)) {

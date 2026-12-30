@@ -29,6 +29,7 @@ import org.rtkcollector.core.capture.RawRecorder
 import org.rtkcollector.core.capture.RecordingHealthEvent
 import org.rtkcollector.core.capture.RecordingHealthMonitor
 import org.rtkcollector.core.rtklib.*
+import org.rtkcollector.core.session.SegmentDecision
 import org.rtkcollector.core.solution.SolutionSourcePolicy
 import org.rtkcollector.core.workflow.RtklibRoverInputFormat
 import org.rtkcollector.receiver.ublox.UbloxStreamParser
@@ -939,11 +940,17 @@ class MockGpsServiceTest {
             val initialPublishes = f.gps.published.size
             try {
                 f.start()
-                // Attach the fixture's already-running playback engine to one correction generation.
-                val generation = 12L
+                // Attach and publish a transient correction owner without changing the fixture's file plan.
+                val recorder = ReflectionHelpers.getField<RecordingForegroundService.SessionRawRecorder>(
+                    f.service, "activeRecorder")
+                val ingress = IndexedCorrectionIngress(recorder.admission, false, {}, {})
+                ReflectionHelpers.setField(recorder, "correctionIngress", ingress)
+                val generation = ingress.begin("test-correction-source")
                 ReflectionHelpers.setField(f.service, "correctionSolver",
-                    nativeScope.newInstance(generation, f.worker))
+                    nativeScope.newInstance(generation, f.worker, {}))
                 ReflectionHelpers.setField(f.service, "correctionSolverStart", { _: Long -> false })
+                ingress.decide(generation, SegmentDecision.Admit(emptyList(), 0))
+                ingress.primeRover(generation) { _, _ -> error("No rover data queued before the test starts") }
                 val session = ReflectionHelpers.getField<Any>(f.service, "mockSession")
                 val feed = ReflectionHelpers.getField<MockFixFeed>(session, "feed")
                 val usbGeneration = feed.generation()
@@ -954,6 +961,7 @@ class MockGpsServiceTest {
                 f.await("second old-base fix is eligible but GPS is still blocked") {
                     feed.select(android.os.SystemClock.elapsedRealtime())?.latDeg == 52.0
                 }
+                ingress.end(generation)
                 ReflectionHelpers.callInstanceMethod<Unit>(f.service, "retireCorrectionGeneration",
                     ReflectionHelpers.ClassParameter.from(Long::class.javaPrimitiveType!!, generation))
                 assertNull(feed.select(android.os.SystemClock.elapsedRealtime()))

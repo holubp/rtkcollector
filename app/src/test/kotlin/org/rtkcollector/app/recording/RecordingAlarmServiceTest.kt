@@ -504,6 +504,9 @@ class RecordingAlarmServiceTest {
             }
             fun alarms() = (field("alarmController").get(service) as RecordingAlarmController).snapshot()
             fun hasAlarm(category: AlarmCategory) = alarms().activeEpisodes.any { it.id.cause.category == category }
+            fun hasSound(category: AlarmCategory) = alarms().cues.any {
+                it.id.episode.cause.category == category && it.material is AlarmCueMaterial.Pattern
+            }
             fun send(bytes: ByteArray, recovering: Boolean = false) {
                 expected.write(bytes)
                 // Model a real endpoint: the transport may request one packet at a time.
@@ -539,7 +542,7 @@ class RecordingAlarmServiceTest {
                 val lossDelay = (field("alarmSettingsSnapshot").get(service) as AlarmSettingsSnapshot).positionLossDelayMillis
                 shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(lossDelay + 1_000))
                 await("position-loss alarm not raised") { hasAlarm(AlarmCategory.POSITION_LOST) }
-                assertNotNull("dialog must not acknowledge/suppress sound selection", alarms().audio)
+                assertTrue("dialog must not acknowledge or suppress the positioning sound cue", hasSound(AlarmCategory.POSITION_LOST))
                 send(gga)
                 await("position-loss alarm not recovered") { !hasAlarm(AlarmCategory.POSITION_LOST) }
 
@@ -550,7 +553,7 @@ class RecordingAlarmServiceTest {
                 service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
                 await("failed USB reopen not exercised", advanceRecoveryClock = true) { io.openFailures.get() > 0 }
                 await("connection-loss alarm not raised") { hasAlarm(AlarmCategory.CONNECTION_LOST) }
-                assertNotNull("disconnect sound selection must remain active", alarms().audio)
+                assertTrue("disconnect sound cue must remain active", hasSound(AlarmCategory.CONNECTION_LOST))
                 assertTrue(dialog.isShowing)
                 assertTrue((field("running").get(service) as java.util.concurrent.atomic.AtomicBoolean).get())
                 assertFalse((field("stopping").get(service) as java.util.concurrent.atomic.AtomicBoolean).get())
@@ -2235,6 +2238,9 @@ class RecordingAlarmServiceTest {
         fun state() = field("state").get(service) as RecordingServiceState
         fun alarms() = (field("alarmController").get(service) as RecordingAlarmController).snapshot()
         fun connection() = alarms().activeEpisodes.singleOrNull { it.id.cause == RecordingAlarmEvidence.CONNECTION }
+        fun hasConnectionSound() = alarms().cues.any {
+            it.id.episode.cause == RecordingAlarmEvidence.CONNECTION && it.material is AlarmCueMaterial.Pattern
+        }
         fun notification() = manager.activeNotifications.singleOrNull {
             it.id == AlarmNotificationPublisher.notificationId(AlarmCategory.CONNECTION_LOST)
         }?.notification
@@ -2266,11 +2272,13 @@ class RecordingAlarmServiceTest {
             }
             inject(version)
             advance(10_001)
-            await("first connection alarm not delivered") { connection() != null && alarms().audio != null && notification() != null }
+            await("first connection alarm not delivered") { connection() != null && hasConnectionSound() && notification() != null }
             val first = requireNotNull(connection()).id
             val pending = requireNotNull(notification()).actions.single().actionIntent
             service.onStartCommand(shadowOf(pending).savedIntent, 0, 2)
-            await("acknowledgment did not silence episode") { alarms().audio == null && notification() == null }
+            await("acknowledgment did not silence episode") {
+                connection()?.acknowledged == true && alarms().cues.none { it.id.episode == first } && notification() == null
+            }
             repeat(2) { retry ->
                 await("reinit did not replay both commands") { state().txToReceiverBytes == initTx.size.toLong() * (retry + 2) }
                 await("completed reinit still owns USB recovery") { field("usbReconnectThread").get(service) == null }
@@ -2279,14 +2287,14 @@ class RecordingAlarmServiceTest {
             }
             await("next reconnect did not complete") { state().txToReceiverBytes == initTx.size.toLong() * 4 }
             assertEquals(first, connection()?.id)
-            assertNull(alarms().audio)
+            assertTrue(alarms().cues.none { it.id.episode == first })
             assertNull(notification())
 
             advance(100)
             inject(gga)
             await("fresh navigation did not clear the warning") { connection() == null && notification() == null }
             advance(10_001)
-            await("new RX loss did not rearm") { connection()?.id?.let { it != first } == true && alarms().audio != null }
+            await("new RX loss did not rearm") { connection()?.id?.let { it != first } == true && hasConnectionSound() }
             val raw = java.io.File(requireNotNull(state().sessionPath), "receiver-rx.raw")
             service.onStartCommand(RecordingForegroundService.fixedBaseStopIntent(service, snapshot.sessionId), 0, 3)
             awaitStop(service)

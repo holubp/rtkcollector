@@ -89,11 +89,56 @@ class AlarmPlaybackProgressTest {
             progress.observe(2, false, false, true, false, mayRetry = false))
     }
 
-    @Test fun `confirmed playback without a drain cannot hold the player indefinitely`() {
+    @Test fun `preview readiness does not consume the playback deadline after first PCM`() {
+        val preview = AlarmPreviewRequest.create(AlarmCategory.RTKLIB_FAILED,
+            AlarmSoundChoice.SystemNotification("content://sounds/bad"), 10L, 123L)
+        assertEquals(BuiltInAlarmSound.DOUBLE_MEDIUM, alarmCustomSoundFallback(preview.selection))
+        val networkPreview = AlarmPreviewRequest.create(AlarmCategory.DOWNLOAD_INTERRUPTED,
+            preview.selection.sound, 10L, 124L)
+        assertEquals(BuiltInAlarmSound.DOUBLE_LOW, alarmCustomSoundFallback(networkPreview.selection))
+        assertEquals(3_010L, preview.readyBy)
         val progress = AlarmPlaybackProgress()
-        progress.start(0)
-        progress.observe(1, true, false, false, true)
-        assertEquals(AlarmPlaybackAction.FAILED, progress.observe(30_000, true, false, false, true))
+        progress.start(10)
+        assertEquals(AlarmPlaybackAction.CONTINUE, progress.observe(3_010, true, false, false, true, firstPcmAt = 3_009))
+        assertEquals(AlarmPlaybackAction.CONTINUE, progress.observe(30_010, true, false, false, true, firstPcmAt = 3_009))
+        assertEquals(AlarmPlaybackAction.FAILED, progress.observe(33_009, true, false, false, true, firstPcmAt = 3_009))
+    }
+
+    @Test fun `queued tail keeps its verified route through a Bluetooth arrival and fails on loss before end`() {
+        val tail = AlarmClipTail()
+        val speaker = AlarmTailRoute(1, 10)
+        tail.begin(speaker) { 1 }
+        var switched = false
+        assertFalse(tail.beforeDrain { switched = true })
+        assertFalse(switched)
+        assertNull(tail.failedRoute(null, 10)) // Stopped tracks can no longer report an actual route.
+        assertEquals(speaker, tail.failedRoute(null, null))
+        assertEquals(speaker, tail.failedRoute(null, 11)) // Same ID disconnected and came back.
+    }
+
+    @Test fun `queued tail observes a mismatched native route at drain start even if Media3 ends`() {
+        val tail = AlarmClipTail()
+        val bluetooth = AlarmTailRoute(2, 20)
+        tail.begin(bluetooth) { 1 }
+        assertEquals(bluetooth, tail.failedRoute(null, 20))
+    }
+
+    @Test fun `post PCM Bluetooth write failure requests speaker without restarting the current cursor`() {
+        val policy = AlarmRoutingPolicy()
+        val speaker = AlarmRouteDevice(1, AlarmRouteKind.SPEAKER)
+        val bluetooth = AlarmRouteDevice(2, AlarmRouteKind.BLUETOOTH)
+        val outputs = listOf(speaker, bluetooth)
+        policy.decide(true, outputs, 2, 0, 1)
+        val recovery = recoverAlarmOutput(policy, outputs, 2, 100,
+            AlarmPlaybackAttempt(2, false), submitted = true, canRetainCursor = true)
+        assertEquals(AlarmOutputRecovery.RESUME_CURSOR, recovery)
+        assertEquals(1, policy.decide(true, outputs, 1, 101, 2).deviceId)
+        val lost = recoverAlarmOutput(policy, outputs, 2, 102,
+            AlarmPlaybackAttempt(2, false), submitted = true, canRetainCursor = false)
+        assertEquals(AlarmOutputRecovery.INCOMPLETE_NEXT_SPEAKER, lost)
+        assertEquals(1, policy.decide(true, outputs, 1, 103, 2).deviceId)
+        assertEquals(AlarmOutputRecovery.FAIL, recoverAlarmOutput(policy, outputs, 2, 104,
+            AlarmPlaybackAttempt(1, true), submitted = true, canRetainCursor = false))
     }
 
     @Test fun invalidCustomSoundUsesCategoryDefault() {

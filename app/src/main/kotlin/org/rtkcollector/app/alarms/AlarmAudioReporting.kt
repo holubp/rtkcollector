@@ -24,3 +24,13 @@ internal fun alarmCustomSoundFallback(selection: AlarmAudioSelection): BuiltInAl
     if (selection.sound is AlarmSoundChoice.SystemNotification)
         (AlarmSettingsSnapshot.defaultSound(selection.episodeId.cause.category) as AlarmSoundChoice.BuiltIn).pattern
     else null
+
+internal const val ALARM_PREVIEW_READY_MILLIS = 3_000L
+
+internal data class AlarmPreviewRequest(val selection: AlarmAudioSelection, val readyBy: Long) {
+    companion object {
+        fun create(category: AlarmCategory, sound: AlarmSoundChoice, now: Long, identity: Long) =
+            AlarmPreviewRequest(AlarmAudioSelection(AlarmEpisodeId(-1,
+                AlarmCauseKey(category, "preview", "preview"), identity), sound), now + ALARM_PREVIEW_READY_MILLIS)
+    }
+}

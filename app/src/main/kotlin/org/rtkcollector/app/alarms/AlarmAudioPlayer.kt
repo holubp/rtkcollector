@@ -16,10 +16,9 @@ import java.util.concurrent.atomic.AtomicLong
 
 /** Application-scoped playback owner shared by recording and short UI previews. */
 class AlarmAudioPlayer private constructor(private val context: Context) : AlarmEffect {
-    private data class Preview(val selection: AlarmAudioSelection, val expires: Long)
     private class RoutingPreference(val enabled: Boolean)
     private val real = AtomicReference(AlarmAudioRequest(AlarmDesiredState.EMPTY) { false })
-    private val preview = AtomicReference<Preview?>(null)
+    private val preview = AtomicReference<AlarmPreviewRequest?>(null)
     private val canceledGeneration = AtomicLong(-1)
     private val suppressed = AtomicReference<AlarmAudioSelection?>(null)
     private val scheduled = AtomicBoolean(false)
@@ -49,6 +48,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
     private var routing = bluetoothPreference.get()
     private var nextCycle = 0L
     private var fallback = false
+    private var previewFallbackReadyBy: Long? = null
     private var lastReport: List<Any?>? = null
 
     override fun apply(state: AlarmDesiredState, isCurrent: () -> Boolean) {
@@ -65,11 +65,10 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
         preview.set(null); startTicks()
     }
     fun suppress(selection: AlarmAudioSelection) { suppressed.set(selection); startTicks() }
-    fun preview(sound: AlarmSoundChoice) {
+    fun preview(category: AlarmCategory, sound: AlarmSoundChoice) {
         if (isAlarmActive) return
         val now = SystemClock.elapsedRealtime()
-        preview.set(Preview(AlarmAudioSelection(AlarmEpisodeId(-1,
-            AlarmCauseKey(AlarmCategory.POSITION_LOST, "preview", "preview"), System.nanoTime()), sound), now + 3_000))
+        preview.set(AlarmPreviewRequest.create(category, sound, now, System.nanoTime()))
         startTicks()
     }
     fun stopPreview() { preview.set(null); startTicks() }
@@ -81,14 +80,13 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
     private fun admittedAudio(request: AlarmAudioRequest): AlarmAudioSelection? =
         request.takeIf { it.desired.generation > canceledGeneration.get() }
             ?.admittedAudio()?.takeIf { it != suppressed.get() }
-    private fun wanted(now: Long, request: AlarmAudioRequest = real.get()): AlarmAudioSelection? =
-        admittedAudio(request) ?: preview.get()?.takeIf { now < it.expires }?.selection
+    private fun wanted(request: AlarmAudioRequest = real.get()): AlarmAudioSelection? =
+        admittedAudio(request) ?: preview.get()?.selection
     private fun playbackIsCurrent(origin: AlarmAudioReportOrigin): Boolean {
         val request = real.get()
-        val now = SystemClock.elapsedRealtime()
-        val next = origin.selection ?: return origin.accepts(request.desired, wanted(now, request))
+        val next = origin.selection ?: return origin.accepts(request.desired, wanted(request))
         return (next != origin.desired.audio || origin.desired.settingsRevision == request.desired.settingsRevision) &&
-            next == wanted(now, request)
+            next == wanted(request)
     }
     private fun startTicks() {
         val origin = reportOrigin()
@@ -99,7 +97,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
         val beforeReal = real.get()
         val beforePreview = preview.get()
         val beforeRouting = bluetoothPreference.get()
-        val origin = AlarmAudioReportOrigin(beforeReal.desired, wanted(SystemClock.elapsedRealtime(), beforeReal))
+        val origin = AlarmAudioReportOrigin(beforeReal.desired, wanted(beforeReal))
         try { updatePlayback(origin) } catch (_: Exception) {
             if (playbackIsCurrent(origin)) {
                 focus = AlarmFocusState.PERMANENTLY_LOST
@@ -114,7 +112,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
         if (focus == AlarmFocusState.PERMANENTLY_LOST) {
             runCatching { cleanupFailedAlarmPlayback(::abandonFocus, ::stopClip) }
         }
-        if (wanted(now) != null && focus != AlarmFocusState.PERMANENTLY_LOST) {
+        if (wanted() != null && focus != AlarmFocusState.PERMANENTLY_LOST) {
             runCatching { check(handler.postDelayed(::tick, 100)) }
                 .onFailure {
                     scheduled.set(false)
@@ -122,7 +120,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
                     runCatching { cleanupFailedAlarmPlayback(::abandonFocus, ::stopClip) }
                 }
         } else {
-            if (wanted(now) == null) {
+            if (wanted() == null) {
                 runCatching { cleanupFailedAlarmPlayback(::abandonFocus, ::stopClip) }
                 selected = null
                 policy.decide(null, now, AlarmFocusState.WAITING)
@@ -139,6 +137,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
         if (next != selected) {
             cleanupFailedAlarmPlayback(::abandonFocus, ::stopClip)
             selected = next; fallback = false; focus = AlarmFocusState.WAITING; nextCycle = 0
+            previewFallbackReadyBy = null
             if (next != null) {
                 val identity = next
                 val token = Any().also { focusToken = it }
@@ -168,6 +167,13 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
             }
         }
         if (next == null) { report(origin, AlarmEffectStatus.IDLE, null); return }
+        val activePreview = preview.get()?.takeIf { it.selection == next }
+        val readyBy = activePreview?.let { previewFallbackReadyBy ?: it.readyBy }
+        if (!clips.hasClip && readyBy != null && now >= readyBy) {
+            focus = AlarmFocusState.PERMANENTLY_LOST
+            report(origin, AlarmEffectStatus.FAILED, "Alarm sound was not ready in time.")
+            return
+        }
         val decision = policy.decide(next, now, focus)
         if (decision.unavailable) {
             focus = AlarmFocusState.PERMANENTLY_LOST
@@ -183,11 +189,12 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
             report(origin, AlarmEffectStatus.PENDING, "Waiting for Android audio focus.")
             return
         }
-        updateClip(origin, next, now, preference)
+        updateClip(origin, next, now, preference, activePreview, readyBy)
     }
 
     /** Legacy repeat caller. A Media3 clip cannot start the next pattern, even on route changes. */
-    private fun updateClip(origin: AlarmAudioReportOrigin, next: AlarmAudioSelection, now: Long, preference: RoutingPreference) {
+    private fun updateClip(origin: AlarmAudioReportOrigin, next: AlarmAudioSelection, now: Long,
+        preference: RoutingPreference, activePreview: AlarmPreviewRequest?, readyBy: Long?) {
         val settingsRevision = origin.desired.settingsRevision.takeIf { next == origin.desired.audio }
         fun current() = focus == AlarmFocusState.AVAILABLE &&
             bluetoothPreference.get() === preference && playbackIsCurrent(origin)
@@ -205,12 +212,12 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
             if (defaultPattern != null && customUri == null) fallback = true
             val pattern = (sound as? AlarmSoundChoice.BuiltIn)?.pattern ?: defaultPattern.takeIf { fallback }
             val uri = if (pattern != null) builtinUri(context, pattern) else Uri.parse(checkNotNull(customUri))
-            val clip = ClipRequest(uri, preference.enabled, pattern != null, ++attempt)
+            val clip = ClipRequest(uri, preference.enabled, pattern != null, ++attempt, readyBy)
             clips.install({
                 val audioDevices = if (preference.enabled)
                     devices ?: AlarmAudioDevices(manager, handler).also { devices = it } else null
                 Media3AlarmClip(context, handler, clip, audioDevices, routes, ::current)
-            }, ::current)
+            }, ::current, attempt = clip.attempt)
             clipSettingsRevision = settingsRevision
         }
         val state = clips.poll(SystemClock.elapsedRealtime()) ?: return
@@ -218,7 +225,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
         routeBrief = state.route
         when (state.state) {
             AlarmClipState.ENDED -> {
-                val activePreview = preview.get()?.takeIf { it.selection == next }
+                report(origin, AlarmEffectStatus.ACTIVE, state.warning ?: fallbackWarning.takeIf { fallback })
                 if (activePreview != null) {
                     preview.compareAndSet(activePreview, null)
                 } else {
@@ -226,13 +233,18 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
                     nextCycle = SystemClock.elapsedRealtime() +
                         if (!fallback && next.sound is AlarmSoundChoice.SystemNotification) 1_600 else 0
                 }
-                report(origin, AlarmEffectStatus.ACTIVE, state.warning ?: fallbackWarning.takeIf { fallback })
             }
             AlarmClipState.FAILED -> {
                 if (state.failure == AlarmClipFailure.SOURCE && !fallback && defaultPattern != null) {
                     fallback = true
                     nextCycle = 0
+                    if (activePreview != null) previewFallbackReadyBy = SystemClock.elapsedRealtime() + ALARM_PREVIEW_READY_MILLIS
                     report(origin, AlarmEffectStatus.PENDING, fallbackWarning)
+                } else if (state.nextOnSpeaker && activePreview == null) {
+                    nextCycle = 0
+                    // FAILED would suppress this selection in the legacy service. The attempt
+                    // itself already ended with a typed failure; the next pattern is new work.
+                    report(origin, AlarmEffectStatus.PENDING, state.warning)
                 } else {
                     focus = AlarmFocusState.PERMANENTLY_LOST
                     report(origin, AlarmEffectStatus.FAILED, state.warning ?: "Alarm audio unavailable.")
@@ -257,12 +269,12 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
         request = null
         abandoned?.let { runCatching { manager.abandonAudioFocusRequest(it) } }
     }
-    private fun reportOrigin() = real.get().let { AlarmAudioReportOrigin(it.desired, wanted(SystemClock.elapsedRealtime(), it)) }
+    private fun reportOrigin() = real.get().let { AlarmAudioReportOrigin(it.desired, wanted(it)) }
     private fun report(origin: AlarmAudioReportOrigin, status: AlarmEffectStatus, message: String?) {
         val now = SystemClock.elapsedRealtime()
         val request = real.get()
         if (origin.selection == null && origin.desired.audio != null ||
-            !origin.accepts(request.desired, wanted(now, request))) return
+            !origin.accepts(request.desired, wanted(request))) return
         lastProgressElapsedMillis = now
         statusBrief = message
         val report = listOf(origin.desired.generation, origin.desired.revision, origin.selection, status, message)

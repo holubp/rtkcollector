@@ -31,6 +31,7 @@ import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /** Local clips have no network transfer to estimate; ExoPlayer forbids its NO_OP sentinel. */
@@ -81,14 +82,18 @@ internal class Media3AlarmClip(context: Context, handler: Handler, private val r
         current: () -> Boolean) : this(context, handler, ClipRequest(uri, true, builtIn, 0), devices,
         AlarmRoutingPolicy(), current)
 
+    private data class WriteFailure(val track: AudioTrack?, val route: AlarmTailRoute, val canRetainCursor: Boolean)
+
     private val alive = AtomicBoolean(true)
     private val track = AtomicReference<AudioTrack?>(null)
     private val gate = AlarmFrameGate<AudioTrack>(request.preferBluetooth)
-    private val submitted = AtomicBoolean(false)
+    private val firstPcmAt = AtomicLong(-1)
+    private val tail = AlarmClipTail()
+    private val stopFailed = AtomicBoolean(false)
+    private val writeFailure = AtomicReference<WriteFailure?>(null)
     private val preferred = AtomicReference<AudioDeviceInfo?>(null)
     private var appliedTrack: AudioTrack? = null
-    private var appliedDevice: Int? = null
-    private var retriedSpeaker = false
+    private var appliedRoute: AlarmTailRoute? = null
     private var started = false
     private var terminal: AlarmClipStatus? = null
     private var lastRoute: AlarmRouteDecision? = null
@@ -139,17 +144,41 @@ internal class Media3AlarmClip(context: Context, handler: Handler, private val r
                 }
                 track.set(native)
                 return object : AudioOutput by output {
+                    private var lastWrittenRoute: AlarmTailRoute? = null
                     override fun play() { if (alive.get() && current()) output.play() }
                     override fun write(buffer: ByteBuffer, size: Int, presentationTimeUs: Long): Boolean {
-                        if (!gate.canWrite(native, { alive.get() && current() && track.get() === native }) {
-                            runCatching { native?.routedDevice?.id }.getOrNull()
-                        }) return false
+                        fun writable() = alive.get() && current() && track.get() === native && writeFailure.get() == null &&
+                            (firstPcmAt.get() >= 0 || request.readyBy?.let { SystemClock.elapsedRealtime() < it } != false)
+                        val route = if (request.preferBluetooth)
+                            gate.permit(native, ::writable) { actualDevice(native) } ?: return false
+                        else {
+                            if (!writable()) return false
+                            null
+                        }
                         val before = buffer.position()
+                        var fault: WriteFailure? = null
                         try {
                             return output.write(buffer, size, presentationTimeUs)
+                        } catch (failure: Exception) {
+                            if (route == null) {
+                                if (failure is AudioOutput.WriteException) throw failure
+                                throw AudioOutput.WriteException(AudioTrack.ERROR_INVALID_OPERATION, false)
+                            }
+                            // Keep Media3's current buffer; the worker decides whether the same
+                            // AudioTrack can keep draining it or whether this attempt is incomplete.
+                            fault = WriteFailure(native, route, failure is AudioOutput.WriteException && !failure.isRecoverable)
+                            return false
                         } finally {
-                            if (buffer.position() > before) submitted.set(true)
+                            if (buffer.position() > before) {
+                                lastWrittenRoute = route
+                                firstPcmAt.compareAndSet(-1, SystemClock.elapsedRealtime())
+                            }
+                            fault?.let { writeFailure.compareAndSet(null, it) }
                         }
+                    }
+                    override fun stop() {
+                        lastWrittenRoute?.let { tail.begin(it) { actualDevice(native) } }
+                        try { output.stop() } catch (_: RuntimeException) { stopFailed.set(true) }
                     }
                     // Let the clip deadline handle stalls. Media3's stall recovery can discard
                     // the held input buffer, which is not an acceptable route transition.
@@ -186,8 +215,12 @@ internal class Media3AlarmClip(context: Context, handler: Handler, private val r
         started = true
         val now = SystemClock.elapsedRealtime()
         progress.start(now)
+        prepareClip(now)
+    }
+
+    private fun prepareClip(now: Long) {
         startCurrentAlarmPlayback(current, { player.setMediaSource(source) }, {
-            val route = applyRoute(now).also { lastRoute = it }
+            val route = applyRoute(now)
             if (route.failed) finish(AlarmClipState.FAILED, AlarmClipFailure.OUTPUT)
             !route.failed
         }, player::prepare, player::play)
@@ -196,11 +229,31 @@ internal class Media3AlarmClip(context: Context, handler: Handler, private val r
     override fun poll(now: Long): AlarmClipStatus {
         terminal?.let { return it }
         if (!current() || !alive.get()) return finish(AlarmClipState.ENDED)
-        // Media3 reaches ENDED only after renderer drain. A later device change cannot revive it.
-        if (player.playbackState == Player.STATE_ENDED &&
-            progress.observe(now, playing = false, ended = true, error = false, speaker = false) == AlarmPlaybackAction.ENDED) {
-            return if (submitted.get()) finish(AlarmClipState.ENDED)
-                else finish(AlarmClipState.FAILED, AlarmClipFailure.SOURCE)
+        val ended = player.playbackState == Player.STATE_ENDED
+        val firstPcm = firstPcmAt.get().takeIf { it >= 0 }
+        val queuedTail = tail.drain
+        if (ended && queuedTail != null) devices?.recheckAvailability()
+        val failedTail = queuedTail?.let {
+            tail.failedRoute(actualDevice(track.get()), devices?.incarnation(it.route.deviceId))
+        }
+        if (failedTail != null || stopFailed.get()) {
+            val route = failedTail ?: queuedTail?.route
+            return recoverOutput(now, route?.let { AlarmPlaybackAttempt(it.deviceId, it.speaker) }
+                ?: attempts.failure(), submitted = firstPcm != null, retainCursor = false)
+        }
+        writeFailure.get()?.let { fault ->
+            return recoverOutput(now, AlarmPlaybackAttempt(fault.route.deviceId, fault.route.speaker),
+                submitted = firstPcmAt.get() >= 0, retainCursor = fault.canRetainCursor && fault.track != null &&
+                    track.get() === fault.track &&
+                    runCatching { fault.track.state == AudioTrack.STATE_INITIALIZED }.getOrDefault(false))
+        }
+        if (ended) {
+            // Media3's drained state alone is insufficient if an opted-in output lost its tail.
+            return when {
+                firstPcm == null -> finish(AlarmClipState.FAILED, AlarmClipFailure.SOURCE)
+                request.preferBluetooth && queuedTail == null -> finish(AlarmClipState.FAILED, AlarmClipFailure.INCOMPLETE)
+                else -> finish(AlarmClipState.ENDED)
+            }
         }
         val error = player.playerError
         if (error != null && error.errorCode != PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED &&
@@ -208,46 +261,102 @@ internal class Media3AlarmClip(context: Context, handler: Handler, private val r
             error.errorCode != PlaybackException.ERROR_CODE_TIMEOUT) {
             return finish(AlarmClipState.FAILED, AlarmClipFailure.SOURCE)
         }
-        var decision = if (error == null) applyRoute(now).also { lastRoute = it } else lastRoute
-        val failedAttempt = attempts.failure()
-        if (decision?.failed == true) return finish(AlarmClipState.FAILED, AlarmClipFailure.OUTPUT)
-        val playing = decision?.confirmed == true && submitted.get() && player.isPlaying
-        val canRetry = request.preferBluetooth && !retriedSpeaker && !submitted.get() && failedAttempt.deviceId != null
-        when (progress.observe(now, playing, false, error != null, failedAttempt.speaker, canRetry)) {
-            AlarmPlaybackAction.RETRY_SPEAKER -> {
-                retriedSpeaker = true
-                failedAttempt.deviceId?.let { routes.reject(it, AlarmRouteKind.BLUETOOTH) }
-                progress.retryOnSpeaker(now)
-                gate.clear()
-                startCurrentAlarmPlayback({ current() && !submitted.get() }, {}, {
-                    val route = applyRoute(now)
-                    lastRoute = route
-                    decision = route
-                    !route.failed
-                }, { if (error != null) player.prepare() }, { if (error != null) player.play() })
-                if (decision?.failed == true) return finish(AlarmClipState.FAILED, AlarmClipFailure.OUTPUT)
-            }
+        if (error != null) return recoverOutput(now, attempts.failure(), firstPcm != null, retainCursor = false)
+        if (firstPcm == null && request.readyBy?.let { now >= it } == true)
+            return finish(AlarmClipState.FAILED, AlarmClipFailure.READINESS)
+
+        val decision = applyRoute(now)
+        if (decision.failed) return finish(AlarmClipState.FAILED,
+            if (firstPcm == null) AlarmClipFailure.OUTPUT else AlarmClipFailure.INCOMPLETE)
+        val playing = firstPcm != null && (queuedTail != null || decision.confirmed && player.isPlaying)
+        val attempted = attempts.failure()
+        val canRetry = request.preferBluetooth && firstPcm == null && attempted.deviceId != null
+        when (progress.observe(now, playing, false, false, attempted.speaker, canRetry, firstPcmAt = firstPcm)) {
+            AlarmPlaybackAction.RETRY_SPEAKER ->
+                return recoverOutput(now, attempted, firstPcmAt.get() >= 0, retainCursor = true)
             AlarmPlaybackAction.FAILED -> return finish(AlarmClipState.FAILED,
-                if (error == null && track.get() == null && !submitted.get()) AlarmClipFailure.SOURCE
-                else AlarmClipFailure.OUTPUT)
+                if (firstPcm != null) AlarmClipFailure.INCOMPLETE
+                else if (track.get() == null) AlarmClipFailure.SOURCE else AlarmClipFailure.OUTPUT)
             AlarmPlaybackAction.ENDED -> return finish(AlarmClipState.ENDED)
             AlarmPlaybackAction.CONTINUE -> Unit
         }
-        return AlarmClipStatus(if (playing) AlarmClipState.PLAYING else AlarmClipState.PREPARING,
-            decision?.label?.takeIf { request.preferBluetooth }, decision?.warning, attempt = request.attempt)
+        return pendingOrPlaying(playing)
     }
 
-    private fun finish(state: AlarmClipState, failure: AlarmClipFailure? = null): AlarmClipStatus {
+    private fun recoverOutput(now: Long, failed: AlarmPlaybackAttempt, submitted: Boolean,
+        retainCursor: Boolean): AlarmClipStatus {
+        gate.clear()
+        val audioDevices = devices?.takeIf { request.preferBluetooth }
+        val recovery = if (audioDevices == null) AlarmOutputRecovery.FAIL else
+            recoverAlarmOutput(routes, audioDevices.devices, audioDevices.version, now, failed, submitted, retainCursor)
+        when (recovery) {
+            AlarmOutputRecovery.RESUME_CURSOR -> {
+                val heldFault = writeFailure.get()
+                val oldOutput = heldFault?.track
+                val decision = applyRoute(now, recoveringWrite = true)
+                if (decision.failed || oldOutput != null && track.get() !== oldOutput) {
+                    if (submitted || firstPcmAt.get() >= 0) return incompleteOnSpeaker(now)
+                    // A timed-out output without a held write fault could still have a native
+                    // write in flight. Do not start a second copy in that case.
+                    return if (heldFault != null) restartUnheardOnSpeaker(now)
+                    else finish(AlarmClipState.FAILED, AlarmClipFailure.OUTPUT)
+                }
+                writeFailure.set(null)
+                progress.retryOnSpeaker(now)
+            }
+            AlarmOutputRecovery.RESTART_UNHEARD -> return restartUnheardOnSpeaker(now)
+            AlarmOutputRecovery.INCOMPLETE_NEXT_SPEAKER -> return incompleteOnSpeaker(now)
+            AlarmOutputRecovery.FAIL -> return finish(AlarmClipState.FAILED,
+                if (submitted) AlarmClipFailure.INCOMPLETE else AlarmClipFailure.OUTPUT)
+        }
+        return pendingOrPlaying(false)
+    }
+
+    private fun restartUnheardOnSpeaker(now: Long): AlarmClipStatus {
+        gate.clear()
+        if (firstPcmAt.get() >= 0) return incompleteOnSpeaker(now)
+        player.stop()
+        writeFailure.set(null)
+        stopFailed.set(false)
+        progress.retryOnSpeaker(now)
+        prepareClip(now)
+        return terminal ?: pendingOrPlaying(false)
+    }
+
+    private fun incompleteOnSpeaker(now: Long): AlarmClipStatus {
+        gate.clear()
+        val speaker = applyRoute(now, emergency = true)
+        return finish(AlarmClipState.FAILED, AlarmClipFailure.INCOMPLETE, nextOnSpeaker = speaker.fallback && !speaker.failed)
+    }
+
+    private fun pendingOrPlaying(playing: Boolean) =
+        AlarmClipStatus(if (playing) AlarmClipState.PLAYING else AlarmClipState.PREPARING,
+            lastRoute?.label?.takeIf { request.preferBluetooth }, lastRoute?.warning, attempt = request.attempt)
+
+    private fun finish(state: AlarmClipState, failure: AlarmClipFailure? = null, nextOnSpeaker: Boolean = false): AlarmClipStatus {
         alive.set(false)
         gate.clear()
         val route = lastRoute
-        val warning = if (failure == null) route?.warning else
-            route?.takeIf { it.failed }?.warning ?: "Alarm sound could not be played."
+        val warning = when (failure) {
+            null -> route?.warning
+            AlarmClipFailure.INCOMPLETE -> if (nextOnSpeaker) "Alarm sound was incomplete; switching to phone speaker."
+                else "Alarm sound was incomplete."
+            AlarmClipFailure.READINESS -> "Alarm sound was not ready in time."
+            else -> route?.takeIf { it.failed }?.warning ?: "Alarm sound could not be played."
+        }
         return AlarmClipStatus(state, route?.label?.takeIf { request.preferBluetooth }, warning,
-            failure, request.attempt).also { terminal = it }
+            failure, request.attempt, nextOnSpeaker).also { terminal = it }
     }
 
-    private fun applyRoute(now: Long): AlarmRouteDecision {
+    private fun actualDevice(output: AudioTrack?): Int? = runCatching { output?.routedDevice?.id }.getOrNull()
+
+    private fun applyRoute(now: Long, emergency: Boolean = false, recoveringWrite: Boolean = false): AlarmRouteDecision {
+        if (emergency) lastRoute = chooseRoute(now, retiringOutput = true, recoveringWrite = false)
+        else tail.beforeDrain { lastRoute = chooseRoute(now, retiringOutput = false, recoveringWrite = recoveringWrite) }
+        return checkNotNull(lastRoute)
+    }
+
+    private fun chooseRoute(now: Long, retiringOutput: Boolean, recoveringWrite: Boolean): AlarmRouteDecision {
         val audioDevices = devices?.takeIf { request.preferBluetooth }
             ?: return AlarmRouteDecision(null, true, false, false, "System audio")
         val output = track.get()?.takeIf {
@@ -255,8 +364,8 @@ internal class Media3AlarmClip(context: Context, handler: Handler, private val r
         }
         // During drain Media3 may stop AudioTrack while queued frames still play. Do not start a
         // new confirmation timer on a stopped track.
-        val playing = runCatching { output?.playState == AudioTrack.PLAYSTATE_PLAYING }.getOrDefault(false)
-        val actual = if (playing) runCatching { output?.routedDevice?.id }.getOrNull() else null
+        val playing = !retiringOutput && runCatching { output?.playState == AudioTrack.PLAYSTATE_PLAYING }.getOrDefault(false)
+        val actual = if (playing) actualDevice(output) else null
         val available = audioDevices.devices
         val version = audioDevices.version
         repeat(2) {
@@ -268,21 +377,34 @@ internal class Media3AlarmClip(context: Context, handler: Handler, private val r
                 return decision
             }
             val device = audioDevices.find(requested)
+            val incarnation = audioDevices.incarnation(requested)
             preferred.set(device)
+            if (retiringOutput) {
+                // A failed/stopped track may refuse any route. Reserve speaker for the next
+                // attempt without rejecting it on the evidence of this retired track.
+                if (decision.fallback && device != null && output != null)
+                    runCatching { output.setPreferredDevice(device) }
+                return decision
+            }
             if (output == null) {
                 gate.clear()
                 attempts.prepare(decision)
                 return decision
             }
-            if (requested == appliedDevice && output === appliedTrack) return decision
-            gate.clear()
-            if (device != null && runCatching { output.setPreferredDevice(device) }.getOrDefault(false)) {
-                appliedTrack = output
-                appliedDevice = requested
-                attempts.request(decision)
-                gate.request(output, requested)
+            val route = incarnation?.let { AlarmTailRoute(requested, it, decision.fallback) }
+            if (route != null && route == appliedRoute && output === appliedTrack) {
+                gate.request(output, requested, route.incarnation, route.speaker)
                 return decision
             }
+            gate.clear()
+            if (device != null && route != null && runCatching { output.setPreferredDevice(device) }.getOrDefault(false)) {
+                appliedTrack = output
+                appliedRoute = route
+                attempts.request(decision)
+                gate.request(output, requested, route.incarnation, route.speaker)
+                return decision
+            }
+            if (recoveringWrite && decision.fallback) return decision.copy(failed = true)
             routes.reject(requested)
         }
         return routes.decide(true, available, actual, now, version, playing)

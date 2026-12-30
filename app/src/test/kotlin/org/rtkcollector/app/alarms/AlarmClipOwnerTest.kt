@@ -10,9 +10,10 @@ class AlarmClipOwnerTest {
         var played = false
         var stopped = false
         var failStop = false
+        var failStart = false
         var state = AlarmClipState.PLAYING
         var polls = 0
-        override fun play() { played = true }
+        override fun play() { if (failStart) error("start failed"); played = true }
         override fun poll(now: Long): AlarmClipStatus {
             polls++
             return AlarmClipStatus(state)
@@ -49,6 +50,37 @@ class AlarmClipOwnerTest {
         assertEquals(AlarmClipState.FAILED, owner.poll(0)?.state)
         assertNull(owner.poll(2_000))
         assertTrue(clip.stopped)
+    }
+
+    @Test fun `failed release returns one typed terminal result for the owned attempt`() {
+        for (endState in listOf(AlarmClipState.ENDED, AlarmClipState.FAILED)) {
+            val owner = AlarmClipOwner()
+            val clip = Clip().apply { state = endState; failStop = true }
+            owner.install({ clip }, { true }, attempt = 42)
+            val terminal = owner.poll(0)
+            assertEquals(AlarmClipState.FAILED, terminal?.state)
+            assertEquals(AlarmClipFailure.RELEASE, terminal?.failure)
+            assertEquals(42L, terminal?.attempt)
+            assertNull(owner.poll(1))
+            assertTrue(owner.hasClip)
+            var allocated = false
+            assertThrows(IllegalStateException::class.java) {
+                owner.install({ allocated = true; Clip() }, { true })
+            }
+            assertFalse(allocated)
+        }
+    }
+
+    @Test fun `a throwing start with unconfirmed shutdown cannot escape or lose its attempt identity`() {
+        val owner = AlarmClipOwner()
+        val clip = Clip().apply { failStart = true; failStop = true }
+        owner.install({ clip }, { true }, attempt = 43)
+        val terminal = owner.poll(0)
+        assertEquals(AlarmClipFailure.RELEASE, terminal?.failure)
+        assertEquals(43L, terminal?.attempt)
+        assertNull(owner.poll(1))
+        assertEquals(0, clip.polls)
+        assertTrue(owner.hasClip)
     }
 
     @Test fun canceledPreparationDoesNotReportCompletionForReplacement() {
@@ -92,8 +124,9 @@ class AlarmClipOwnerTest {
         assertFalse(created)
         assertTrue(owner.hasClip)
         clip.failStop = false
-        owner.stop()
-        assertFalse(owner.hasClip)
+        assertThrows(IllegalStateException::class.java) { owner.stop() }
+        assertFalse(clip.stopped)
+        assertTrue(owner.hasClip)
     }
 
     @Test fun `cancel immediately after play stops created player`() {

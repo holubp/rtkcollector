@@ -14,19 +14,66 @@ class AlarmPlaybackAttempts {
     fun failure(): AlarmPlaybackAttempt = active
 }
 
+internal enum class AlarmOutputRecovery { RESUME_CURSOR, RESTART_UNHEARD, INCOMPLETE_NEXT_SPEAKER, FAIL }
+
+/** Rejection belongs to the failing write, not to whichever device is preferred at poll time. */
+internal fun recoverAlarmOutput(routes: AlarmRoutingPolicy, outputs: List<AlarmRouteDevice>, version: Long, now: Long,
+    failed: AlarmPlaybackAttempt, submitted: Boolean, canRetainCursor: Boolean): AlarmOutputRecovery {
+    val device = failed.deviceId ?: return AlarmOutputRecovery.FAIL
+    routes.decide(true, outputs, null, now, version, playing = false)
+    routes.reject(device, if (failed.speaker) AlarmRouteKind.SPEAKER else AlarmRouteKind.BLUETOOTH)
+    if (failed.speaker || routes.decide(true, outputs, null, now, version, playing = false).failed)
+        return AlarmOutputRecovery.FAIL
+    return when {
+        canRetainCursor -> AlarmOutputRecovery.RESUME_CURSOR
+        submitted -> AlarmOutputRecovery.INCOMPLETE_NEXT_SPEAKER
+        else -> AlarmOutputRecovery.RESTART_UNHEARD
+    }
+}
+
+internal data class AlarmTailRoute(val deviceId: Int, val incarnation: Long, val speaker: Boolean = false)
+
+/** Serializes optional native route changes with the transition to a queued tail. */
+internal class AlarmClipTail {
+    data class Drain(val route: AlarmTailRoute, val confirmedAtStop: Boolean)
+    @Volatile var drain: Drain? = null
+        private set
+
+    @Synchronized fun begin(route: AlarmTailRoute, actualDeviceId: () -> Int?) {
+        if (drain == null) drain = Drain(route, route.deviceId == actualDeviceId())
+    }
+
+    @Synchronized fun beforeDrain(change: () -> Unit): Boolean {
+        if (drain != null) return false
+        change()
+        return true
+    }
+
+    fun failedRoute(actualDeviceId: Int?, incarnation: Long?): AlarmTailRoute? = drain?.let {
+        it.route.takeIf { route -> !it.confirmedAtStop || route.incarnation != incarnation ||
+            actualDeviceId != null && actualDeviceId != route.deviceId }
+    }
+}
+
 /** A preference is not permission to send PCM. Hold the same buffer until its track actually routes. */
 internal class AlarmFrameGate<T : Any>(private val preferBluetooth: Boolean) {
-    private class Target<T>(val track: T, val deviceId: Int)
+    private class Target<T>(val track: T, val route: AlarmTailRoute)
     private val target = AtomicReference<Target<T>?>(null)
 
     fun clear() { target.set(null) }
-    fun request(track: T, deviceId: Int) { target.set(Target(track, deviceId)) }
+    fun request(track: T, deviceId: Int, incarnation: Long = 0, speaker: Boolean = false) {
+        val route = AlarmTailRoute(deviceId, incarnation, speaker)
+        target.updateAndGet { if (it != null && it.track === track && it.route == route) it else Target(track, route) }
+    }
     fun canWrite(track: T?, current: () -> Boolean, actualDeviceId: () -> Int?): Boolean {
-        if (!current()) return false
-        if (!preferBluetooth) return true
-        val requested = target.get() ?: return false
-        return requested.track === track && actualDeviceId() == requested.deviceId &&
-            target.get() === requested && current()
+        return if (!preferBluetooth) current() else permit(track, current, actualDeviceId) != null
+    }
+    fun permit(track: T?, current: () -> Boolean, actualDeviceId: () -> Int?): AlarmTailRoute? {
+        if (!current()) return null
+        val requested = target.get() ?: return null
+        return requested.route.takeIf {
+            requested.track === track && actualDeviceId() == it.deviceId && target.get() === requested && current()
+        }
     }
 }
 
@@ -54,18 +101,21 @@ internal fun <T> createCurrentAlarmOutput(current: () -> Boolean, create: () -> 
 /** A clip is finite, including preparation and drain. Repeats belong to its caller. */
 class AlarmPlaybackProgress {
     private var startedAt: Long? = null
+    private var playbackSince: Long? = null
     private var preparingSince: Long? = null
     private var terminal: AlarmPlaybackAction? = null
-    fun start(now: Long) { startedAt = now; preparingSince = now; terminal = null }
+    fun start(now: Long) { startedAt = now; playbackSince = null; preparingSince = now; terminal = null }
     fun retryOnSpeaker(now: Long) { preparingSince = now }
     fun observe(now: Long, playing: Boolean, ended: Boolean, error: Boolean, speaker: Boolean,
-        mayRetry: Boolean = true): AlarmPlaybackAction {
+        mayRetry: Boolean = true, firstPcmAt: Long? = null): AlarmPlaybackAction {
         terminal?.let { return it }
         fun finish(result: AlarmPlaybackAction): AlarmPlaybackAction = result.also { terminal = it }
         fun failure() = if (!speaker && mayRetry) AlarmPlaybackAction.RETRY_SPEAKER
             else finish(AlarmPlaybackAction.FAILED)
         if (ended) return finish(AlarmPlaybackAction.ENDED)
-        if (now - (startedAt ?: now.also { startedAt = it }) >= 30_000) return finish(AlarmPlaybackAction.FAILED)
+        if (playbackSince == null) playbackSince = firstPcmAt ?: now.takeIf { playing }
+        if (now - (playbackSince ?: startedAt ?: now.also { startedAt = it }) >= 30_000)
+            return finish(AlarmPlaybackAction.FAILED)
         if (error) return failure()
         if (playing) preparingSince = null
         else if (now - (preparingSince ?: now.also { preparingSince = it }) >= 10_000) return failure()

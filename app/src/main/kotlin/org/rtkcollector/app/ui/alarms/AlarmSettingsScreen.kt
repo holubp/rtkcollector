@@ -164,7 +164,7 @@ fun AlarmSettingsScreen(onBack: () -> Unit) {
                         val latest = requireNotNull(settingsRead?.getOrNull())
                         val audioPlayer = requireNotNull(player)
                         audioPlayer.setBluetoothPreference(latest.preferBluetoothAudio)
-                        audioPlayer.preview(latest.categories.getValue(category).sound)
+                        audioPlayer.preview(category, latest.categories.getValue(category).sound)
                     }.onFailure { error = "Sound preview unavailable." } }, enabled = player != null && !previewBlocked) {
                         Icon(painterResource(android.R.drawable.ic_media_play), "Preview ${category.title} sound")
                     }

@@ -6,6 +6,22 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class AlarmStateBroadcasterTest {
+    @Test fun delayedPublicationCannotReopenAStoppedSession() {
+        val store = AlarmPresentationStore()
+        val raise = AlarmBroadcastSnapshot(10, "lost", audibleEnabled = true)
+        val before = requireNotNull(store.publish(raise))
+        store.retire(10)
+        val stopped = store.snapshot()
+        assertTrue(stopped.presentationRevision > before.presentationRevision)
+        assertFalse(stopped.audibleEnabled)
+        assertNull(store.publish(raise))
+        assertNull(store.update(10) { it.copy(delivery = "Old alarm failed.") })
+        assertEquals(stopped, store.snapshot())
+        val restarted = requireNotNull(store.publish(raise.copy(generation = 11)))
+        store.retire(10)
+        assertEquals(restarted, store.snapshot())
+    }
+
     @Test fun sameGenerationOlderOfferCannotReplacePendingClear() {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)

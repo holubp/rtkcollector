@@ -95,9 +95,13 @@ class AlarmNotificationPublisher(context: Context) : AlarmEffect {
     }
     fun cancelAcknowledged(intent: Intent) {
         val category = runCatching { AlarmCategory.valueOf(intent.getStringExtra(AlarmActions.CATEGORY).orEmpty()) }.getOrNull() ?: return
-        val revision = intent.getStringExtra(AlarmActions.TOKEN)?.substringAfterLast('|')?.toLongOrNull() ?: return
-        manager.activeNotifications.firstOrNull { it.id == notificationId(category) &&
-            it.notification.extras.getLong(AlarmActions.GENERATION, -1) == intent.getLongExtra(AlarmActions.GENERATION, -2) &&
+        val token = intent.getStringExtra(AlarmActions.TOKEN) ?: return
+        val revision = token.substringAfter('|').toLongOrNull()?.takeIf { it > 0 } ?: return
+        if (token != "${category.name}|$revision") return
+        val generation = intent.getLongExtra(AlarmActions.GENERATION, -1)
+        if (generation < 0) return
+        manager.activeNotifications.firstOrNull { it.id == notificationId(category) && it.tag == "alarm-$generation" &&
+            it.notification.extras.getLong(AlarmActions.GENERATION, -1) == generation &&
             it.notification.extras.getLong("alarmRevision", -1) == revision }?.let { manager.cancel(it.tag, it.id) }
     }
     companion object {

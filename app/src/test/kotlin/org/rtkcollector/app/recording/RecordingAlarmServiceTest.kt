@@ -2227,8 +2227,8 @@ class RecordingAlarmServiceTest {
             service.alarmDeliveryFailed("audio", old)
             service.onStartCommand(confirmedStopForTest(service), 0, 1)
             shadowOf(Looper.getMainLooper()).idle()
-            val broadcast = RecordingForegroundService::class.java.getDeclaredField("alarmBroadcast").apply { isAccessible = true }
-            assertNull((broadcast.get(service) as AlarmBroadcastSnapshot).delivery)
+            val presentation = field("alarmPresentation").get(service) as org.rtkcollector.app.alarms.AlarmPresentationStore
+            assertNull(presentation.snapshot().delivery)
         } finally { owner.destroy() }
     }
     @Test fun `posted delivery failures cannot repaint a recovered revision`() {
@@ -2240,13 +2240,14 @@ class RecordingAlarmServiceTest {
             val recovered = AlarmDesiredState(77, 2, emptyList(), null, false)
             RecordingForegroundService::class.java.getDeclaredField("alarmLastDesired")
                 .apply { isAccessible = true }.set(service, recovered)
-            val broadcast = RecordingForegroundService::class.java.getDeclaredField("alarmBroadcast").apply { isAccessible = true }
+            val presentation = field("alarmPresentation").get(service) as org.rtkcollector.app.alarms.AlarmPresentationStore
+            presentation.publish(AlarmBroadcastSnapshot(generation = 77))
             service.alarmDeliveryFailed("notification", recovered.copy(revision = 1))
             shadowOf(Looper.getMainLooper()).idle()
-            assertNull((broadcast.get(service) as AlarmBroadcastSnapshot).delivery)
+            assertNull(presentation.snapshot().delivery)
             service.alarmDeliveryFailed("notification", recovered)
             shadowOf(Looper.getMainLooper()).idle()
-            assertEquals("Alarm notification delivery unavailable.", (broadcast.get(service) as AlarmBroadcastSnapshot).delivery)
+            assertEquals("Alarm notification delivery unavailable.", presentation.snapshot().delivery)
         } finally { owner.destroy() }
     }
     @Test fun `fenced terminal audio exits at the decision deadline and late settings retain evidence only`() {
@@ -2274,7 +2275,7 @@ class RecordingAlarmServiceTest {
             service.handleAlarmDesired(loaded, 30_101)
             assertFalse(service.alarmKeepsAlive(30_101))
             assertFalse(playback.allowed(requireNotNull(loaded.audio)))
-            val broadcast = field("alarmBroadcast").get(service) as AlarmBroadcastSnapshot
+            val broadcast = (field("alarmPresentation").get(service) as org.rtkcollector.app.alarms.AlarmPresentationStore).snapshot()
             assertTrue(broadcast.terminalPending)
             assertTrue(broadcast.tokens.isNotEmpty())
         } finally { controller.close() }

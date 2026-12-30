@@ -94,6 +94,8 @@ class AlarmPresentationTest {
         publisher.apply(AlarmDesiredState(900001, 2, listOf(replacement), null, false)) { true }
         publisher.cancelAcknowledged(intent)
         assertTrue(manager.activeNotifications.any { it.id == id && it.tag == "alarm-900001" })
+        publisher.cancelAcknowledged(Intent(intent).putExtra(AlarmActions.TOKEN, "POSITION_LOST|2"))
+        assertTrue(manager.activeNotifications.any { it.id == id && it.tag == "alarm-900001" })
     }
 
     @Test fun encodedRowsAreBounded() {

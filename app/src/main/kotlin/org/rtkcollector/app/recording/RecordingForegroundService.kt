@@ -569,8 +569,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private val alarmAudioStatus get() = alarmPlaybackDeadline.status
     @Volatile private var alarmPlaybackForeground = false
     @Volatile private var alarmServiceStartId = 0
-    @Volatile private var alarmBroadcast = AlarmBroadcastSnapshot()
-    private var alarmPresentationRevision = 0L
+    private val alarmPresentation = AlarmPresentationStore()
+    private val alarmBroadcast get() = alarmPresentation.snapshot()
     private var alarmUsbRegistered = false
     private val alarmUsbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -673,7 +673,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     alarmMain.post {
                         if (origin == alarmLastDesired && ownsAlarmState(origin)) {
                             if (alarmAudioStatus != AlarmEffectStatus.FAILED || message != null)
-                                alarmBroadcast = alarmBroadcast.copy(delivery = message?.let { "Alarm audio needs attention." })
+                                alarmPresentation.update(origin.generation) {
+                                    it.copy(delivery = message?.let { "Alarm audio needs attention." })
+                                }
                             broadcastAlarmState()
                             requestAlarmReconcile(alarmLastDesired)
                         }
@@ -719,7 +721,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     retireMockSession()
                     if (alarmGeneration < 0) {
                         alarmGeneration = alarmGenerationSequence.incrementAndGet()
-                        alarmBroadcast = AlarmBroadcastSnapshot(generation = alarmGeneration)
+                        alarmPresentation.publish(AlarmBroadcastSnapshot(generation = alarmGeneration))
                         alarmEffects?.offer(AlarmDesiredState(alarmGeneration, 1, emptyList(), null, false))
                         broadcastAlarmState()
                     }
@@ -822,7 +824,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         if (alarmDestroyed) return
         alarmSettingsFence.expect(alarmGeneration, 0)
         alarmSettingsReady = false
-        alarmBroadcast = alarmBroadcast.copy(delivery = "Alarm settings unavailable; recording is unaffected.")
+        alarmPresentation.update(alarmGeneration) { it.copy(delivery = "Alarm settings unavailable; recording is unaffected.") }
         broadcastAlarmState()
         recordRuntimeDiagnostic(DiagnosticCategory.SERVICE, "ERROR", { "Alarm settings could not be loaded." })
     }
@@ -850,7 +852,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         alarmSolutionEvidence = AlarmSolutionEvidence()
         alarmLastDesired = AlarmDesiredState.EMPTY
         alarmPlaybackDeadline.select(null, SystemClock.elapsedRealtime())
-        alarmBroadcast = AlarmBroadcastSnapshot(generation = alarmGeneration)
+        alarmPresentation.publish(AlarmBroadcastSnapshot(generation = alarmGeneration))
         alarmController?.post(AlarmCommand.Begin(alarmGeneration, alarmSettingsSnapshot, SystemClock.elapsedRealtime(), revision, mode))
     }
     private fun raiseAlarm(key: AlarmCauseKey, detail: String) {
@@ -903,10 +905,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val receiverLost = desired.activeEpisodes.any { it.id.cause.category == AlarmCategory.CONNECTION_LOST }
         val homeEpisodes = desired.activeEpisodes.filterNot { receiverLost && it.id.cause.category == AlarmCategory.POSITION_LOST }
         val rows = homeEpisodes.take(32).map(AlarmRow::fromEpisode)
-        alarmBroadcast = AlarmBroadcastSnapshot(desired.generation,
+        alarmPresentation.publish(AlarmBroadcastSnapshot(desired.generation,
             homeEpisodes.map { it.id.cause.category.title }.distinct().joinToString("; ").takeIf { it.isNotBlank() },
             desired.terminalAlertPending && homeEpisodes.isNotEmpty(),
-            rows.filterNot { it.acknowledged }.map { it.token }, delivery, rows = rows, audibleEnabled = desired.audibleEnabled)
+            rows.filterNot { it.acknowledged }.map { it.token }, delivery, rows = rows,
+            audibleEnabled = desired.audibleEnabled))
         requestAlarmReconcile(desired)
         broadcastAlarmState()
         sessionDiagnostics?.record("recording-alarm-state", desired.activeEpisodes.map { it.id.cause.category.name }.distinct().joinToString(","))
@@ -942,7 +945,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 state.revision == alarmLastDesired.revision && state.generation == alarmLastDesired.generation) {
                 val safeLane = lane.takeIf { it in setOf("audio", "notification", "audio routing", "audio (timeout)",
                     "foreground", "foreground playback", "service exit") } ?: "delivery"
-                alarmBroadcast = alarmBroadcast.copy(delivery = "Alarm $safeLane delivery unavailable.")
+                alarmPresentation.update(state.generation) { it.copy(delivery = "Alarm $safeLane delivery unavailable.") }
                 broadcastAlarmState()
                 recordRuntimeDiagnostic(DiagnosticCategory.SERVICE, "ERROR", { "Alarm $safeLane delivery unavailable; recording remains independent." })
             }
@@ -987,19 +990,22 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         return audio && current() && ownsAlarmGeneration(desired.generation)
     }
     private fun acknowledgeAlarm(intent: Intent, startId: Int) {
-        if (intent.getLongExtra(AlarmActions.GENERATION, -1) == alarmGeneration) {
-            val desired = alarmController?.snapshot()
+        val generation = intent.getLongExtra(AlarmActions.GENERATION, -1)
+        if (generation >= 0 && generation == alarmGeneration) {
+            val desired = alarmController?.snapshot()?.takeIf { it.generation == generation }
             val token = intent.getStringExtra(AlarmActions.TOKEN)
             val episode = desired?.activeEpisodes.orEmpty().singleOrNull {
                 !it.acknowledged && AlarmActions.token(it.id) == token
             }
-            if (episode != null && alarmBroadcast.rows.any { it.token == token && !it.acknowledged }) {
-                alarmController?.post(AlarmCommand.Acknowledge(alarmGeneration, setOf(episode.id), SystemClock.elapsedRealtime()))
+            val presented = alarmBroadcast
+            if (episode != null && presented.generation == generation &&
+                presented.rows.any { it.token == token && !it.acknowledged }) {
+                alarmController?.post(AlarmCommand.Acknowledge(generation, setOf(episode.id), SystemClock.elapsedRealtime()))
             }
         } else {
             runCatching { alarmPublisher.cancelAcknowledged(intent) }
             if (!alarmOwnsRecording() && alarmGeneration < 0) {
-                alarmBroadcast = AlarmBroadcastSnapshot(generation = intent.getLongExtra(AlarmActions.GENERATION, -1))
+                alarmPresentation.retire(generation)
                 broadcastAlarmState()
             }
         }
@@ -1008,8 +1014,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun Intent.putAlarmState() {
         putAlarmSnapshot(alarmBroadcast)
     }
-    @Synchronized private fun broadcastAlarmState() {
-        alarmBroadcast = alarmBroadcast.copy(presentationRevision = ++alarmPresentationRevision)
+    private fun broadcastAlarmState() {
         alarmStateBroadcaster?.offer(alarmBroadcast)
     }
     private fun offerAlarmPosition(candidate: SolutionCandidate, receivedElapsedMillis: Long) {
@@ -3877,7 +3882,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         if (reason == RecordingStopReason.USER) {
             alarmController?.userStop(alarmGeneration)
             runCatching { alarmAudio.cancel(alarmGeneration) }
-            alarmBroadcast = AlarmBroadcastSnapshot(generation = alarmGeneration)
+            alarmPresentation.retire(alarmGeneration)
             alarmLastDesired = alarmLastDesired.copy(revision = alarmLastDesired.revision + 1,
                 visibleEpisodes = emptyList(), activeEpisodes = emptyList(), audio = null, terminalAlertPending = false)
             broadcastAlarmState()

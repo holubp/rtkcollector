@@ -12,6 +12,43 @@ data class AlarmBroadcastSnapshot(val generation: Long = -1, val message: String
     val terminalPending: Boolean = false, val tokens: List<String> = emptyList(), val delivery: String? = null,
     val presentationRevision: Long = 0, val rows: List<AlarmRow> = emptyList(), val audibleEnabled: Boolean = false)
 
+/** Snapshot revisions and confirmed Stop share a fence for both live and replay delivery. */
+internal class AlarmPresentationStore {
+    private data class State(val snapshot: AlarmBroadcastSnapshot = AlarmBroadcastSnapshot(), val retiredThrough: Long = -2)
+    private val current = AtomicReference(State())
+
+    fun snapshot(): AlarmBroadcastSnapshot = current.get().snapshot
+
+    fun publish(next: AlarmBroadcastSnapshot): AlarmBroadcastSnapshot? =
+        revise(next.generation, allowReplacement = true) { next }
+
+    fun update(generation: Long, transform: (AlarmBroadcastSnapshot) -> AlarmBroadcastSnapshot): AlarmBroadcastSnapshot? =
+        revise(generation, allowReplacement = false, transform = transform)
+
+    fun retire(generation: Long) {
+        current.updateAndGet {
+            if (generation <= it.retiredThrough) it else State(
+                if (generation < it.snapshot.generation) it.snapshot else
+                    AlarmBroadcastSnapshot(generation = generation, presentationRevision = it.snapshot.presentationRevision + 1),
+                retiredThrough = generation,
+            )
+        }
+    }
+
+    private fun revise(generation: Long, allowReplacement: Boolean,
+        transform: (AlarmBroadcastSnapshot) -> AlarmBroadcastSnapshot): AlarmBroadcastSnapshot? {
+        while (true) {
+            val old = current.get()
+            val previous = old.snapshot
+            if (generation <= old.retiredThrough || generation < previous.generation ||
+                !allowReplacement && generation != previous.generation
+            ) return null
+            val next = transform(previous).copy(generation = generation, presentationRevision = previous.presentationRevision + 1)
+            if (current.compareAndSet(old, old.copy(snapshot = next))) return next
+        }
+    }
+}
+
 private const val REVISION = "alarmPresentationRevision"
 private const val ROW_TOKENS = "alarmRowTokens"
 private const val ROW_FLAGS = "alarmRowFlags"

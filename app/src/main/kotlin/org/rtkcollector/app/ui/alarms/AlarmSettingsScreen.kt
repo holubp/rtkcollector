@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.rtkcollector.app.alarms.*
 
@@ -29,43 +30,60 @@ import org.rtkcollector.app.alarms.*
 @Composable
 fun AlarmSettingsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    val store = remember(context) { AlarmSettingsStore(context) }
-    val player = remember(context) { AlarmAudioPlayer.get(context) }
-    var settings by remember { mutableStateOf(store.read()) }
+    val player = remember(context) { runCatching { AlarmAudioPlayer.get(context) }.getOrNull() }
+    val scope = rememberCoroutineScope()
+    var refresh by remember(context) { mutableIntStateOf(0) }
+    val settingsRead by rememberAlarmSettings(context, refresh)
     var pickerCategory by remember { mutableStateOf(AlarmCategory.POSITION_LOST) }
+    var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var audioStatus by remember { mutableStateOf<String?>(null) }
     var routeStatus by remember { mutableStateOf<String?>(null) }
     var previewBlocked by remember { mutableStateOf(false) }
     var visualRestrictions by remember { mutableStateOf<String?>(null) }
-    fun save(next: AlarmSettingsSnapshot) {
-        runCatching { store.write(next); settings = next }.onFailure { error = "Alarm settings could not be saved." }
+    fun save(edit: (AlarmSettingsSnapshot) -> AlarmSettingsSnapshot) {
+        if (settingsRead?.isSuccess != true || saving) return
+        saving = true
+        scope.launch {
+            try {
+                val result = withContext(alarmSettingsUiQueries) {
+                    runCatching { AlarmSettingsStore(context).update(edit) }
+                }
+                error = if (result.isFailure) {
+                    refresh++
+                    "Alarm settings could not be saved."
+                } else null
+            } finally { saving = false }
+        }
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            result.data?.let { data ->
+            runCatching { result.data?.let { data ->
                 IntentCompat.getParcelableExtra(data, RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)?.let { uri ->
-                    if (isAlarmSoundUri(uri.toString())) save(AlarmSettingsUiModel(settings).sound(pickerCategory,
-                        AlarmSoundChoice.SystemNotification(uri.toString())))
+                    val category = pickerCategory
+                    if (isAlarmSoundUri(uri.toString())) save { AlarmSettingsUiModel(it).sound(category,
+                        AlarmSoundChoice.SystemNotification(uri.toString())) }
                     else error = "Unsupported sound. Previous selection retained."
                 }
-            }
+            } }.onFailure { error = "Android sound selection unavailable." }
         }
     }
-    DisposableEffect(store) {
-        val listener = store.observeChanges { settings = store.read() }
-        onDispose { listener.close(); player.stopPreview() }
+    DisposableEffect(player) {
+        onDispose { runCatching { player?.stopPreview() } }
     }
-    LaunchedEffect(settings.preferBluetoothAudio) {
-        player.setBluetoothPreference(settings.preferBluetoothAudio)
+    val preferredBluetooth = settingsRead?.getOrNull()?.preferBluetoothAudio
+    LaunchedEffect(player, preferredBluetooth) {
+        runCatching {
+            if (preferredBluetooth == null) player?.stopPreview() else player?.setBluetoothPreference(preferredBluetooth)
+        }.onFailure { error = "Sound preview unavailable." }
     }
     LaunchedEffect(context) {
         while (true) {
-            audioStatus = player.statusBrief; previewBlocked = player.isAlarmActive
-            routeStatus = player.routeBrief
+            audioStatus = player?.statusBrief; previewBlocked = player?.isAlarmActive != false
+            routeStatus = player?.routeBrief
             visualRestrictions = withContext(Dispatchers.IO) {
-                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 runCatching {
+                    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                     if (!manager.areNotificationsEnabled()) "Visual alarms are blocked by Android."
                     else AlarmCategory.entries.filter { manager.getNotificationChannel(AlarmNotificationPublisher.channelId(it))?.importance == NotificationManager.IMPORTANCE_NONE }
                         .takeIf { it.isNotEmpty() }?.joinToString(prefix = "Blocked in Android: ") { it.title }
@@ -87,26 +105,38 @@ fun AlarmSettingsScreen(onBack: () -> Unit) {
             }
             audioStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             routeStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            val result = settingsRead
+            val currentSettings = result?.getOrNull()
+            if (currentSettings == null) {
+                if (result == null) CircularProgressIndicator(Modifier.size(24.dp))
+                else {
+                    Text("Alarm settings unavailable.", color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = { refresh++ }) { Text("Retry") }
+                }
+                return@Column
+            }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Use Bluetooth audio for alarms", Modifier.weight(1f))
-                Switch(checked = settings.preferBluetoothAudio,
-                    onCheckedChange = { save(AlarmSettingsUiModel(settings).bluetooth(it)) })
+                Switch(checked = currentSettings.preferBluetoothAudio, enabled = !saving,
+                    onCheckedChange = { enabled -> save { AlarmSettingsUiModel(it).bluetooth(enabled) } })
             }
-            AlarmCategory.entries.forEach { category ->
-                val value = settings.categories.getValue(category)
+            AlarmCategory.entries.sortedByDescending { it.priority }.forEach { category ->
+                val value = currentSettings.categories.getValue(category)
                 Text(category.title, style = MaterialTheme.typography.titleMedium)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Visual notification", Modifier.weight(1f))
-                    Switch(checked = value.visual, onCheckedChange = { save(AlarmSettingsUiModel(settings).visual(category, it)) })
+                    Switch(checked = value.visual, enabled = !saving,
+                        onCheckedChange = { enabled -> save { AlarmSettingsUiModel(it).visual(category, enabled) } })
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Acoustic alarm", Modifier.weight(1f))
-                    Switch(checked = value.acoustic, onCheckedChange = { save(AlarmSettingsUiModel(settings).acoustic(category, it)) })
+                    Switch(checked = value.acoustic, enabled = !saving,
+                        onCheckedChange = { enabled -> save { AlarmSettingsUiModel(it).acoustic(category, enabled) } })
                 }
                 var expanded by remember(category) { mutableStateOf(false) }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) {
-                        OutlinedButton(onClick = { expanded = true }) {
+                        OutlinedButton(onClick = { expanded = true }, enabled = !saving) {
                             Text(when (val sound = value.sound) {
                                 is AlarmSoundChoice.BuiltIn -> sound.pattern.label
                                 is AlarmSoundChoice.SystemNotification -> "Android notification sound"
@@ -115,7 +145,7 @@ fun AlarmSettingsScreen(onBack: () -> Unit) {
                         DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
                             BuiltInAlarmSound.entries.forEach { sound ->
                                 DropdownMenuItem(text = { Text(sound.label) }, onClick = {
-                                    expanded = false; save(AlarmSettingsUiModel(settings).sound(category, AlarmSoundChoice.BuiltIn(sound)))
+                                    expanded = false; save { AlarmSettingsUiModel(it).sound(category, AlarmSoundChoice.BuiltIn(sound)) }
                                 })
                             }
                             DropdownMenuItem(text = { Text("Android notification sounds...") }, enabled = !previewBlocked, onClick = {
@@ -131,22 +161,24 @@ fun AlarmSettingsScreen(onBack: () -> Unit) {
                         }
                     }
                     IconButton(onClick = { runCatching {
-                        player.setBluetoothPreference(settings.preferBluetoothAudio)
-                        player.preview(value.sound)
-                    }.onFailure { error = "Sound preview unavailable." } }, enabled = !previewBlocked) {
+                        val latest = requireNotNull(settingsRead?.getOrNull())
+                        val audioPlayer = requireNotNull(player)
+                        audioPlayer.setBluetoothPreference(latest.preferBluetoothAudio)
+                        audioPlayer.preview(latest.categories.getValue(category).sound)
+                    }.onFailure { error = "Sound preview unavailable." } }, enabled = player != null && !previewBlocked) {
                         Icon(painterResource(android.R.drawable.ic_media_play), "Preview ${category.title} sound")
                     }
-                    IconButton(onClick = player::stopPreview) {
+                    IconButton(onClick = { runCatching { player?.stopPreview() } }, enabled = player != null) {
                         Icon(painterResource(android.R.drawable.ic_media_pause), "Stop preview")
                     }
                 }
                 if (category == AlarmCategory.POSITION_LOST) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Loss delay: ${settings.positionLossDelayMillis / 1_000} s", Modifier.weight(1f))
-                        TextButton(enabled = settings.positionLossDelayMillis > 1_000,
-                            onClick = { save(AlarmSettingsUiModel(settings).delaySeconds((settings.positionLossDelayMillis / 1_000).toInt() - 1)) }) { Text("-") }
-                        TextButton(enabled = settings.positionLossDelayMillis < 60_000,
-                            onClick = { save(AlarmSettingsUiModel(settings).delaySeconds((settings.positionLossDelayMillis / 1_000).toInt() + 1)) }) { Text("+") }
+                        Text("Loss delay: ${currentSettings.positionLossDelayMillis / 1_000} s", Modifier.weight(1f))
+                        TextButton(enabled = !saving && currentSettings.positionLossDelayMillis > 1_000,
+                            onClick = { save { AlarmSettingsUiModel(it).delaySeconds((it.positionLossDelayMillis / 1_000).toInt() - 1) } }) { Text("-") }
+                        TextButton(enabled = !saving && currentSettings.positionLossDelayMillis < 60_000,
+                            onClick = { save { AlarmSettingsUiModel(it).delaySeconds((it.positionLossDelayMillis / 1_000).toInt() + 1) } }) { Text("+") }
                     }
                 }
                 HorizontalDivider()

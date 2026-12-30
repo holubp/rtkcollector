@@ -1566,6 +1566,12 @@
           ]
         },
         {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/alarms/AlarmDefaults.kt",
+          "requirement_ids": [
+            "ANDROID-ALARM-002"
+          ]
+        },
+        {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/alarms/AlarmAudioPlayer.kt",
           "requirement_ids": [
             "ANDROID-ALARM-011",
@@ -1657,6 +1663,14 @@
           "requirement_ids": [
             "ANDROID-ALARM-011",
             "ANDROID-ALARM-002"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/alarms/AlarmSettingsFence.kt",
+          "requirement_ids": [
+            "ANDROID-ALARM-002",
+            "ANDROID-ALARM-004",
+            "ANDROID-ALARM-006"
           ]
         },
         {

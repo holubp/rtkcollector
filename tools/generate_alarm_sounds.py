@@ -1,5 +1,6 @@
-"""Generate the two deterministic bundled recording-alarm WAV patterns."""
+"""Generate deterministic bundled recording-alarm WAV patterns."""
 
+import argparse
 import math
 import struct
 import wave
@@ -11,7 +12,8 @@ def write_sounds(output: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
     rate = 22050
     tone_size = int(rate * .180)
-    for name, pulses, frequency in (("alarm_single_low", 1, 440), ("alarm_triple_high", 3, 880)):
+    for name, pulses, frequency in (("alarm_single_low", 1, 440), ("alarm_triple_high", 3, 880),
+                                    ("alarm_double_low", 2, 440), ("alarm_double_medium", 2, 660)):
         samples = []
         for pulse in range(pulses):
             if pulse:
@@ -26,4 +28,7 @@ def write_sounds(output: Path) -> None:
 
 
 if __name__ == "__main__":
-    write_sounds(Path(__file__).resolve().parents[1] / "app/src/main/res/raw")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path,
+                        default=Path(__file__).resolve().parents[1] / "app/src/main/res/raw")
+    write_sounds(parser.parse_args().output)

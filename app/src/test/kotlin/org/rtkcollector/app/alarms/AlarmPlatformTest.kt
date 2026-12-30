@@ -15,6 +15,12 @@ import org.robolectric.annotation.Config
 @Config(sdk = [26, 27, 33])
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class AlarmPlatformTest {
+    @Test fun legacyAlarmNotificationIdentifiersRemainStable() {
+        val categories = listOf(AlarmCategory.CONNECTION_LOST, AlarmCategory.POSITION_LOST, AlarmCategory.RECORDING_INTERRUPTED)
+        assertEquals(listOf(8200, 8201, 8202), categories.map { AlarmNotificationPublisher.notificationId(it) })
+        assertEquals(listOf("recording-alarm-connection_lost", "recording-alarm-position_lost",
+            "recording-alarm-recording_interrupted"), categories.map { AlarmNotificationPublisher.channelId(it) })
+    }
     @Test fun `Home reads alarm volume rather than notification or media volume`() {
         val context = RuntimeEnvironment.getApplication()
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
@@ -88,8 +94,14 @@ class AlarmPlatformTest {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val episode = AlarmEpisode(AlarmEpisodeId(200, RecordingAlarmEvidence.CONNECTION, 1), "lost", false)
         publisher.apply(AlarmDesiredState(200, 1, listOf(episode), null, false)) { true }
+        val id = AlarmNotificationPublisher.notificationId(AlarmCategory.CONNECTION_LOST)
+        val retired = Notification.Builder(context, AlarmNotificationPublisher.channelId(AlarmCategory.CONNECTION_LOST))
+            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setExtras(android.os.Bundle().apply { putLong(AlarmActions.GENERATION, 100) }).build()
+        manager.notify("alarm-100", id, retired)
+        manager.notify("unrelated", id, retired)
         publisher.apply(AlarmDesiredState(100, 2, emptyList(), null, false)) { true }
-        assertTrue(manager.activeNotifications.any { it.notification.extras.getLong(AlarmActions.GENERATION) == 200L })
+        assertEquals(setOf("alarm-200", "unrelated"), manager.activeNotifications.map { it.tag }.toSet())
     }
     @Test fun `built in sound URIs refer to distinct packaged assets`() {
         val context = RuntimeEnvironment.getApplication()

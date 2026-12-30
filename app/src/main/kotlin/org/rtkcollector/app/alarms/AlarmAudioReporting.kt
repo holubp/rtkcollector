@@ -1,10 +1,16 @@
 package org.rtkcollector.app.alarms
 
+/** Keep the effect lane's revocable admission check alive across the player handoff. */
+internal class AlarmAudioRequest(val desired: AlarmDesiredState, private val current: () -> Boolean) {
+    fun isCurrent(): Boolean = runCatching(current).getOrDefault(false)
+    fun admittedAudio(): AlarmAudioSelection? = desired.audio?.takeIf { isCurrent() }
+}
+
 /** Results remain bound to the operation that produced them, including preview work. */
 data class AlarmAudioReportOrigin(val desired: AlarmDesiredState, val selection: AlarmAudioSelection?) {
     fun accepts(now: AlarmDesiredState, wanted: AlarmAudioSelection?): Boolean =
         desired.generation == now.generation && desired.revision == now.revision &&
-            desired.audio == now.audio && selection == wanted
+            desired.settingsRevision == now.settingsRevision && desired.audio == now.audio && selection == wanted
 
     fun serviceIdentity(): Pair<Long, Long>? = (desired.generation to desired.revision)
         .takeIf { desired.generation >= 0 && (selection == null || desired.audio == selection) }

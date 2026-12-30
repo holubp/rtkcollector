@@ -10,8 +10,11 @@ The [16-task implementation plan](plans/2026-12-30-post-rc21-alarms.md)
 is in execution (1/16 tasks complete). See the [interactive visual reference](specs/references/post-rc21-alarms.html).
 Task 1's formal contract and draft capability inventory are owner-approved.
 Hosted structural checks are clean on the approved contract checkpoint.
-Build identity tests are being drafted. Full qualification and device
-validation remain pending.
+Build identity passed both JVM distribution suites and hosted Sideload APK
+and debug packaging checks. The review-cleared alarm defaults, migration and
+effect fences from `76d5ac9` are on the development branch for combined CI.
+Final Play bundle checks, combined qualification and device validation
+remain pending. No RC22 release or Play upload.
 
 ## RC21 field fixes
 

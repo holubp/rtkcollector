@@ -4,6 +4,7 @@ package org.rtkcollector.app.alarms
 class RecordingAlarmPolicy {
     private var generation = -1L
     private var settings = AlarmSettingsSnapshot.defaults()
+    private var settingsRevision = 0L
     private var stopped = true
     private var terminal = false
     private var now = 0L
@@ -19,7 +20,7 @@ class RecordingAlarmPolicy {
     fun accept(command: AlarmCommand): AlarmDesiredState {
         if (command is AlarmCommand.Begin) {
             if (command.generation <= generation) return desired
-            generation = command.generation; settings = command.settings
+            generation = command.generation; settings = command.settings; settingsRevision = command.settingsRevision
             now = command.nowElapsedMillis; stopped = false; terminal = false; lastValid = null
             causes.clear(); evidence.clear(); acknowledged.clear(); sequences.clear()
             return render()
@@ -50,7 +51,9 @@ class RecordingAlarmPolicy {
             }
             is AlarmCommand.Tick -> now = maxOf(now, command.nowElapsedMillis)
             is AlarmCommand.Acknowledge -> acknowledged.addAll(command.episodes.intersect(causes.values.map { it.id }.toSet()))
-            is AlarmCommand.SettingsChanged -> settings = command.settings
+            is AlarmCommand.SettingsChanged -> if (command.settingsRevision >= settingsRevision) {
+                settings = command.settings; settingsRevision = command.settingsRevision
+            }
             is AlarmCommand.DeliveryChanged -> Unit
             is AlarmCommand.Begin -> Unit
         }
@@ -83,7 +86,8 @@ class RecordingAlarmPolicy {
                     !(it.id.cause.category == AlarmCategory.CONNECTION_LOST && it.id in acknowledged)
             },
             audio?.let { AlarmAudioSelection(it.id, settings.categories.getValue(it.id.cause.category).sound) },
-            terminal && causes.values.any { it.id !in acknowledged }, activeEpisodes = operational)
+            terminal && causes.values.any { it.id !in acknowledged }, activeEpisodes = operational,
+            settingsRevision = settingsRevision)
         if (next != desired) desired = next.copy(revision = desired.revision + 1)
         return desired
     }

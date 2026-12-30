@@ -586,7 +586,7 @@ class MockGpsServiceTest {
         f.await("recovery frame consumed") { f.state.rawRecordingActive && stamp.stamp() > 0L }
         assertEquals("proof read must not be restamped", published, f.gps.published.size)
         f.send(straddlingRtcm.copyOfRange(4, straddlingRtcm.size))
-        f.await("RTCM straddling mock boundary extracted") { f.state.rtcmFrames == 1L }
+        f.await("RTCM straddling mock boundary extracted") { f.service.rtcmFrameCount() == 1L }
 
         // Establish a second soft stall on this same transport for a navigation boundary.
         sidecarRecoveryNav(f, straddlingNav, published)
@@ -1106,9 +1106,8 @@ class MockGpsServiceTest {
                 service, "solutionCandidates",
             ).values.singleOrNull()?.updatedAtMillis ?: 0L
         val worker get() = ReflectionHelpers.getField<RtklibWorker>(service, "rtklibWorker")
-        val dashboardIntents get() = shadowOf(service.application).broadcastIntents.filter {
-            it.action == RecordingForegroundService.ACTION_STATE
-        }
+        val dashboardIntents get() = shadowOf(service.application).broadcastIntents.toTypedArray()
+            .filterIsInstance<Intent>().filter { it.action == RecordingForegroundService.ACTION_STATE }
         private val expected = java.io.ByteArrayOutputStream()
         private lateinit var raw: java.io.File
 

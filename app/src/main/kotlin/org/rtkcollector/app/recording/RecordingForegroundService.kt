@@ -2715,7 +2715,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         if (offered?.accepted == true && usableObservation) {
             recorder.correctionIngress?.primeRover(generation) { owner, sample -> dispatchCorrectionRover(recorder, owner, sample) }
         }
-        if (frames.any { it.crcValid == true }) {
+        val validFrames = frames.count { it.crcValid == true }
+        if (validFrames > 0) {
+            recorder.countRtcmFrames(validFrames)
             state = state.withCorrectionRtcmFrames(frames, android.os.SystemClock.elapsedRealtime(), System.currentTimeMillis())
         }
         frames.forEach { frame ->
@@ -4532,7 +4534,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         activeSessionMetadata = null
         startedSetupState = null
         latestAcceptedSetupState = null
-        val finalReceiverRtcmFrames = receiverRtcmFrameCount()
+        val finalRtcmFrames = rtcmFrameCount()
         activeRecorder = null
         ntripHandover.set(CorrectionHandoverPresentation())
         activeEventSink = null
@@ -4576,7 +4578,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             },
             rawRecordingActive = false,
             correctionsActive = false,
-            rtcmFrames = finalReceiverRtcmFrames,
+            rtcmFrames = finalRtcmFrames,
             baseCasterUploadState = "Disabled",
             baseCasterUploadUrl = "n/a",
             baseCasterUploadBytes = 0,
@@ -5373,7 +5375,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 putExtra(EXTRA_STATE_LON_ERROR, state.positionLonError)
                 putExtra(EXTRA_STATE_DIFFERENTIAL_AGE, state.differentialAge)
                 putExtra(EXTRA_STATE_BASELINE, state.baseline)
-                putExtra(EXTRA_STATE_RTCM_FRAMES, receiverRtcmFrameCount())
+                putExtra(EXTRA_STATE_RTCM_FRAMES, rtcmFrameCount())
                 putExtra(EXTRA_STATE_ERROR, state.lastError)
                 putExtra(EXTRA_STATE_SOLUTION_SAVING_FAILED, state.solutionSavingFailed)
                 putExtra(EXTRA_STATE_SOLUTION_SAVING_GENERATION, state.solutionSavingGeneration)
@@ -6063,7 +6065,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         )
                         recordSatelliteMonitorRtcmMsm(frame)
                         val referenceStation = Rtcm3ReferenceStationParser.parse(frame)
-                        recorder.countReceiverRtcmFrame()
+                        recorder.countRtcmFrames(1)
                         if (referenceStation != null) state = state.withRtcmReferenceStation(referenceStation)
                     }
                 },
@@ -6210,7 +6212,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun Intent.optionalDoubleExtra(name: String): Double? =
         if (hasExtra(name)) getDoubleExtra(name, Double.NaN).takeUnless { it.isNaN() } else null
 
-    internal fun receiverRtcmFrameCount(): Long = activeRecorder?.receiverRtcmFrames ?: state.rtcmFrames
+    internal fun rtcmFrameCount(): Long = activeRecorder?.rtcmFrames ?: state.rtcmFrames
 
     internal class SessionRawRecorder(
         private val writers: RecordingSessionWriters,
@@ -6232,10 +6234,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
         }
         val admission = RoverAdmission()
-        // The dashboard state is copied by several producers. The extractor owns this count.
+        // Extraction and correction intake share this counter, not a copied dashboard value.
         private val receivedRtcm = java.util.concurrent.atomic.AtomicLong()
-        val receiverRtcmFrames: Long get() = receivedRtcm.get()
-        fun countReceiverRtcmFrame() { receivedRtcm.incrementAndGet() }
+        val rtcmFrames: Long get() = receivedRtcm.get()
+        fun countRtcmFrames(count: Int) { receivedRtcm.addAndGet(count.toLong()) }
         @Volatile var correctionIngress: IndexedCorrectionIngress? = null
             private set
         private var unflushedReceiverRxBytes: Long = 0

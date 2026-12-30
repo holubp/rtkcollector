@@ -28,6 +28,7 @@ import org.robolectric.util.ReflectionHelpers
 import org.rtkcollector.app.alarms.AlarmCommand
 import org.rtkcollector.app.alarms.AlarmEffect
 import org.rtkcollector.app.alarms.AlarmEffectsRuntime
+import org.rtkcollector.app.alarms.AlarmSettingsFence
 import org.rtkcollector.app.alarms.RecordingAlarmController
 import org.rtkcollector.app.alarms.RecordingAlarmEvidence
 import org.rtkcollector.app.profile.NtripCasterProfile
@@ -265,7 +266,7 @@ class Rc20RecordingMatrixTest {
                 assertFalse(sink.correctionSeen.get())
                 if (blockAlarmEffects) {
                     await(explain = { "Alarm settings did not finish loading" }) {
-                        ReflectionHelpers.getField<Boolean>(service, "alarmSettingsReady")
+                        ReflectionHelpers.getField<AlarmSettingsFence>(service, "alarmSettingsFence").validatedRevision > 0
                     }
                     val generation = ReflectionHelpers.getField<Long>(service, "alarmGeneration")
                     val alarms = ReflectionHelpers.getField<RecordingAlarmController>(service, "alarmController")
@@ -455,6 +456,7 @@ class Rc20RecordingMatrixTest {
                 if (blockAlarmEffects) {
                     assertEquals(1L, effectsReleased.count)
                     assertEquals(1, solved.get())
+                    assertEquals(1L, service.rtcmFrameCount())
                     assertArrayEquals(correction, sink.correctionBytes.toByteArray())
                     assertArrayEquals(remainingRx, sink.decodedRover.single())
                     effectsReleased.countDown()

@@ -357,6 +357,11 @@
       "reason": "Read-only rendering of the approved RC20 visual fixtures on GitHub Actions."
     },
     {
+      "pattern": "tools/capture_alarm_reference.py",
+      "category": "tooling",
+      "reason": "Hosted capture and geometry checks for the approved RC22 warning overlay reference."
+    },
+    {
       "pattern": "tools/compare_rc20_visual_anchors.py",
       "category": "tooling",
       "reason": "Hosted comparison of candidate Compose and approved reference row geometry."
@@ -1594,6 +1599,20 @@
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/alarms/AlarmCueQueue.kt",
           "requirement_ids": [
             "ANDROID-ALARM-004",
+            "ANDROID-ALARM-011"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/alarms/AlarmSpeechRenderer.kt",
+          "requirement_ids": [
+            "ANDROID-ALARM-005",
+            "ANDROID-ALARM-011"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/alarms/AndroidAlarmSpeech.kt",
+          "requirement_ids": [
+            "ANDROID-ALARM-005",
             "ANDROID-ALARM-011"
           ]
         },
@@ -4089,6 +4108,14 @@
         },
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/dashboard/DashboardWarnings.kt",
+          "requirement_ids": [
+            "UI-DASH-006",
+            "UI-DASH-007",
+            "UI-DASH-008"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/dashboard/DashboardWarningOverlay.kt",
           "requirement_ids": [
             "UI-DASH-006",
             "UI-DASH-007",

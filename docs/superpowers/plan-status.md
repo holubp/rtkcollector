@@ -19,11 +19,13 @@ review and hosted tests; they are integrated on the development branch.
 Transfer and recording-health producers, managed playback, alarm settings
 and the native warning overlay are integrated on the development branch.
 Independent review found recording-status, effect isolation, caster identity,
-settings revocation and cleanup issues; repairs reached `2135f127` and
-are undergoing review and hosted qualification. The earlier native Compose
-capture and browser reference were compared; the updated full-width panel,
-software fallback and fixed recall control still need exact-candidate evidence.
-No RC22 release or Play upload.
+settings revocation and cleanup issues. The integrated `a65fddfe` checkpoint
+also addresses the later findings on delayed previews, retired NTRIP warnings
+and warning scroll anchors. Exact-source independent review, hosted
+qualification and stable-key packaging are still pending. Earlier Compose
+captures and the browser reference were compared; the final paired comparison
+is a hosted gate, and hardware blur and Bluetooth routing are separate device
+checks. No RC22 release or Play upload at this checkpoint.
 
 ## RC21 field fixes
 

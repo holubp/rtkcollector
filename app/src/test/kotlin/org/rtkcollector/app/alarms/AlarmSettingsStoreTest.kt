@@ -24,18 +24,25 @@ class AlarmSettingsStoreTest {
         val terminalSeen = java.util.concurrent.atomic.AtomicBoolean(false)
         val pauseOnce = java.util.concurrent.atomic.AtomicBoolean(false)
         val playedBeforeReady = java.util.concurrent.atomic.AtomicBoolean(false)
-        val effects = AlarmEffectsRuntime(AlarmEffect { _, _ -> }, AlarmEffect { state, _ ->
-            if (state.settingsRevision == 0L && state.audio != null) playedBeforeReady.set(true)
-            if (state.generation == 10L && state.settingsRevision == 1L && state.audio == null) mutedDelivered.countDown()
-            if (state.generation == 10L && state.settingsRevision == 2L && state.audio != null) enabledDelivered.countDown()
-            if (state.generation == 11L && state.settingsRevision == 2L && state.audio != null) restartedDelivered.countDown()
+        val audioConstructed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val effects = AlarmEffectsRuntime(notificationFactory = { AlarmEffect { _, _ -> } }, audioFactory = {
+            audioConstructed.set(true)
+            AlarmEffect { state, _ ->
+                if (state.settingsRevision == 0L && state.audio != null) playedBeforeReady.set(true)
+                if (state.generation == 10L && state.settingsRevision == 2L && state.audio != null) enabledDelivered.countDown()
+                if (state.generation == 11L && state.settingsRevision == 2L && state.audio != null) restartedDelivered.countDown()
+            }
         })
         val host = object : AlarmForegroundHost {
             override fun ownsAlarmGeneration(generation: Long) = true
             override fun ownsAlarmState(state: AlarmDesiredState): Boolean = fence.allows(state).also {
                 if (!it && state.generation == 10L && state.settingsRevision == 0L) rejected.countDown()
             }
-            override fun applyAlarmForeground(state: AlarmDesiredState, current: () -> Boolean) = current()
+            override fun applyAlarmForeground(state: AlarmDesiredState, current: () -> Boolean): Boolean {
+                if (!current()) return false
+                if (state.generation == 10L && state.settingsRevision == 1L && state.audio == null) mutedDelivered.countDown()
+                return true
+            }
             override fun alarmDeliveryFailed(lane: String) {}
         }
         effects.attach(host)
@@ -63,6 +70,7 @@ class AlarmSettingsStoreTest {
             release.countDown()
             assertTrue(mutedDelivered.await(10, timeout))
             assertNull(controller.snapshot().audio)
+            assertFalse(audioConstructed.get())
             context.getSharedPreferences("rtkcollector-alarms", 0).edit().putInt("snapshot", 17).commit()
             try { AlarmSettingsStore(context).read(); fail("read failure must not produce enabled defaults") }
             catch (_: ClassCastException) {}

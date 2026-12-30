@@ -6,6 +6,27 @@ import org.rtkcollector.app.ui.alarms.AlarmSettingsUiModel
 import org.rtkcollector.core.session.SessionMode
 
 class AlarmSettingsUiModelTest {
+    @Test fun rateDelayBoundsAndPhraseReset() {
+        val defaults = AlarmSettingsSnapshot.defaults()
+        val category = AlarmCategory.UPLOAD_INTERRUPTED
+        val original = defaults.categories.getValue(category)
+        val updated = AlarmSettingsUiModel(defaults).update(category,
+            original.copy(warningText = "  ", recoveryText = " Custom recovery. ", delaySeconds = 120))
+        assertEquals(original.warningText, updated.categories.getValue(category).warningText)
+        assertEquals("Custom recovery.", updated.categories.getValue(category).recoveryText)
+        assertEquals(120, updated.categories.getValue(category).delaySeconds)
+        assertEquals(defaults.categories.getValue(AlarmCategory.POSITION_LOST),
+            updated.categories.getValue(AlarmCategory.POSITION_LOST))
+        val ui = AlarmSettingsUiModel(updated)
+        assertEquals(2f, ui.rateTenths(20).voiceRate)
+        assertEquals(0.5f, ui.rateTenths(5).voiceRate)
+        assertEquals(1, ui.stableRecovery(1).ntripRecoverySeconds)
+        assertThrows(IllegalArgumentException::class.java) { ui.rateTenths(21) }
+        assertThrows(IllegalArgumentException::class.java) { ui.stableRecovery(121) }
+        assertThrows(IllegalArgumentException::class.java) { ui.update(category, original.copy(warningText = "x".repeat(181))) }
+        assertThrows(IllegalArgumentException::class.java) { ui.update(category, original.copy(delaySeconds = 0)) }
+    }
+
     @Test fun titlesAndLegacyIdentifiersStayStable() {
         val ordered = AlarmCategory.entries.sortedByDescending { it.priority }
         assertEquals(listOf("Recording interrupted", "Receiver disconnected", "Position lost",

@@ -10,16 +10,18 @@ import java.util.concurrent.atomic.AtomicReference
 
 data class AlarmBroadcastSnapshot(val generation: Long = -1, val message: String? = null,
     val terminalPending: Boolean = false, val tokens: List<String> = emptyList(), val delivery: String? = null,
-    val presentationRevision: Long = 0, val rows: List<AlarmRow> = emptyList())
+    val presentationRevision: Long = 0, val rows: List<AlarmRow> = emptyList(), val audibleEnabled: Boolean = false)
 
 private const val REVISION = "alarmPresentationRevision"
 private const val ROW_TOKENS = "alarmRowTokens"
 private const val ROW_FLAGS = "alarmRowFlags"
+private const val AUDIBLE_ENABLED = "alarmAudibleEnabled"
 
 fun Intent.putAlarmSnapshot(snapshot: AlarmBroadcastSnapshot): Intent {
     val rows = snapshot.rows.take(32)
     return putExtra(AlarmActions.GENERATION, snapshot.generation)
         .putExtra(REVISION, snapshot.presentationRevision)
+        .putExtra(AUDIBLE_ENABLED, snapshot.audibleEnabled)
         .putExtra(RecordingForegroundService.EXTRA_STATE_ALARM_TERMINAL_PENDING, snapshot.terminalPending)
         .putExtra(RecordingForegroundService.EXTRA_STATE_ALARM_DELIVERY, snapshot.delivery)
         .putStringArrayListExtra(ROW_TOKENS, ArrayList(rows.map { it.token }))
@@ -41,7 +43,8 @@ fun Intent.readAlarmSnapshot(): AlarmBroadcastSnapshot {
         terminalPending = getBooleanExtra(RecordingForegroundService.EXTRA_STATE_ALARM_TERMINAL_PENDING, false),
         tokens = rows.filterNot { it.acknowledged }.map { it.token },
         delivery = getStringExtra(RecordingForegroundService.EXTRA_STATE_ALARM_DELIVERY),
-        presentationRevision = getLongExtra(REVISION, 0), rows = rows)
+        presentationRevision = getLongExtra(REVISION, 0), rows = rows,
+        audibleEnabled = getBooleanExtra(AUDIBLE_ENABLED, false))
 }
 
 /** One process-owned, conflated broadcast lane. Producers never call Binder or join it. */

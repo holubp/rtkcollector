@@ -906,7 +906,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         alarmBroadcast = AlarmBroadcastSnapshot(desired.generation,
             homeEpisodes.map { it.id.cause.category.title }.distinct().joinToString("; ").takeIf { it.isNotBlank() },
             desired.terminalAlertPending && homeEpisodes.isNotEmpty(),
-            rows.filterNot { it.acknowledged }.map { it.token }, delivery, rows = rows)
+            rows.filterNot { it.acknowledged }.map { it.token }, delivery, rows = rows, audibleEnabled = desired.audibleEnabled)
         requestAlarmReconcile(desired)
         broadcastAlarmState()
         sessionDiagnostics?.record("recording-alarm-state", desired.activeEpisodes.map { it.id.cause.category.name }.distinct().joinToString(","))

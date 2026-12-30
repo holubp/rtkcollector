@@ -60,6 +60,22 @@ class RecordingAlarmPolicyTest {
         assertTrue(enabled.cues.isEmpty())
     }
 
+    @Test fun speechOnlyDndUsesTheValidatedRunningMode() {
+        val defaults = AlarmSettingsSnapshot.defaults()
+        val speechOnly = defaults.copy(categories = defaults.categories.mapValues { it.value.copy(acoustic = false) })
+        val cases = listOf(SessionMode.ROVER, SessionMode.TEMPORARY_BASE_PREPARATION, SessionMode.FIXED_BASE)
+        for (mode in cases) {
+            val p = RecordingAlarmPolicy()
+            val begun = p.accept(AlarmCommand.Begin(1, speechOnly, 0, mode = mode))
+            val caution = alarmAudibilityWarning(true, begun.audibleEnabled,
+                AlarmAudioEnvironment(alarmVolume = 0, interruptionFilter = android.app.NotificationManager.INTERRUPTION_FILTER_PRIORITY))
+            assertEquals(mode == SessionMode.ROVER, caution?.contains("No audible alarm") == true)
+            val effective = p.accept(AlarmCommand.SettingsChanged(1, speechOnly.copy(disableTtsInBaseMode = false), 1, 1))
+            assertTrue(effective.audibleEnabled)
+            assertFalse(p.accept(AlarmCommand.UserStop(1, 2)).audibleEnabled)
+        }
+    }
+
     @Test fun `all operational causes remain available to Home with visual notifications disabled`() {
         val defaults = AlarmSettingsSnapshot.defaults()
         val policy = started(defaults.copy(categories = defaults.categories.mapValues { it.value.copy(visual = false) }))

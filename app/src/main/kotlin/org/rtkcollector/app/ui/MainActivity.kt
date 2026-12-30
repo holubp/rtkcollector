@@ -2233,7 +2233,7 @@ fun RtkCollectorApp(
             }
             when (screen) {
                 AppScreen.HOME -> Column(modifier = Modifier.fillMaxSize()) {
-                    val alarmAudioWarning = rememberAlarmAudibilityWarning(state.isRecording)
+                    val alarmAudioWarning = rememberAlarmAudibilityWarning(state.isRecording, alarmUiState.audibleEnabled)
                     val projectedState = when (pendingSetupSelection?.option ?: if (pendingMockIdentity != null)
                         ActiveSetupOptionKey.RECORDING_OUTPUT else null) {
                         ActiveSetupOptionKey.NTRIP_MOUNTPOINT -> state.copy(status = state.status.copy(

@@ -13,6 +13,7 @@ data class AlarmUiState(
     val delivery: String? = null,
     val presentationRevision: Long = 0,
     val rows: List<AlarmRow> = emptyList(),
+    val audibleEnabled: Boolean = false,
 ) {
     val hasContent: Boolean get() = message != null || terminalPending || delivery != null || tokens.isNotEmpty()
     val hasActions: Boolean get() = tokens.isNotEmpty() || terminalPending
@@ -21,7 +22,8 @@ data class AlarmUiState(
             next.generation == generation && next.presentationRevision >= presentationRevision) next else this
     companion object {
         fun fromIntent(intent: Intent): AlarmUiState = intent.readAlarmSnapshot().let {
-            AlarmUiState(it.generation, it.message, it.terminalPending, it.tokens, it.delivery, it.presentationRevision, it.rows)
+            AlarmUiState(it.generation, it.message, it.terminalPending, it.tokens, it.delivery,
+                it.presentationRevision, it.rows, it.audibleEnabled)
         }
     }
 }

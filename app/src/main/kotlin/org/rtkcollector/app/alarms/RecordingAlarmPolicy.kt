@@ -160,7 +160,8 @@ class RecordingAlarmPolicy {
             },
             audio?.let { AlarmAudioSelection(it.id, settings.categories.getValue(it.id.cause.category).sound) },
             terminal && causes.values.any { it.id !in acknowledged }, activeEpisodes = operational,
-            settingsRevision = settingsRevision)
+            settingsRevision = settingsRevision,
+            audibleEnabled = !stopped && settings.categories.values.any { it.acoustic || it.speech })
         if (next != desired) desired = next.copy(revision = desired.revision + 1)
         return desired
     }

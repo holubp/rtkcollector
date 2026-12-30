@@ -63,7 +63,7 @@ internal fun readAlarmAudioEnvironment(context: Context): AlarmAudioEnvironment 
 
 /** Home-only advisory, independent of service error/episode state and capture. */
 @Composable
-fun rememberAlarmAudibilityWarning(recording: Boolean): String? {
+fun rememberAlarmAudibilityWarning(recording: Boolean, audibleEnabled: Boolean): String? {
     val context = LocalContext.current
     val lifecycle = (context as? LifecycleOwner)?.lifecycle
     var visible by remember(lifecycle) { mutableStateOf(lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false) }
@@ -73,14 +73,12 @@ fun rememberAlarmAudibilityWarning(recording: Boolean): String? {
         lifecycle?.addObserver(observer)
         onDispose { lifecycle?.removeObserver(observer) }
     }
-    val settings by rememberAlarmSettings(context, visible)
-    val acoustic = settings?.getOrNull()?.categories?.values?.any { it.acoustic } == true
-    LaunchedEffect(recording, acoustic, visible, context) {
+    LaunchedEffect(recording, audibleEnabled, visible, context) {
         environment = AlarmAudioEnvironment()
-        if (recording && acoustic && visible) while (isActive) {
+        if (recording && audibleEnabled && visible) while (isActive) {
             environment = withContext(alarmEnvironmentQueries) { readAlarmAudioEnvironment(context) }
             delay(1_000)
         }
     }
-    return alarmAudibilityWarning(recording, acoustic, environment)
+    return alarmAudibilityWarning(recording, audibleEnabled, environment)
 }

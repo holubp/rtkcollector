@@ -6,6 +6,37 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class AlarmEffectsRuntimeTest {
+    @Test fun visualOnlyStateDoesNotConstructTheAudioPlatform() {
+        val visual = CountDownLatch(1)
+        val foreground = CountDownLatch(1)
+        val constructed = CountDownLatch(1)
+        val effects = AlarmEffectsRuntime(
+            notificationFactory = { AlarmEffect { _, _ -> visual.countDown() } },
+            audioFactory = { constructed.countDown(); AlarmEffect { _, _ -> } },
+        )
+        val host = object : AlarmForegroundHost {
+            override fun ownsAlarmGeneration(generation: Long) = generation == 1L
+            override fun applyAlarmForeground(state: AlarmDesiredState, current: () -> Boolean): Boolean {
+                if (state.cues.isEmpty()) foreground.countDown()
+                return current() && state.cues.isNotEmpty()
+            }
+            override fun alarmDeliveryFailed(lane: String) {}
+        }
+        val state = desired(1)
+        val audio = requireNotNull(state.audio)
+        val first = AlarmCue(AlarmCueId(audio.episodeId, CuePhase.FIRST_SOUND), 0,
+            material = AlarmCueMaterial.Pattern(audio.sound))
+        try {
+            effects.attach(host)
+            effects.offer(state.copy(audio = null, managedPlayback = true))
+            assertTrue(foreground.await(5, TimeUnit.SECONDS))
+            assertTrue(visual.await(5, TimeUnit.SECONDS))
+            assertEquals(1L, constructed.count)
+            effects.offer(state.copy(revision = state.revision + 1, audio = null, cues = listOf(first), managedPlayback = true))
+            assertTrue(constructed.await(5, TimeUnit.SECONDS))
+        } finally { effects.close() }
+    }
+
     @Test fun `a newer validated read lets an old ticket settle but never start playback`() {
         val accepted = java.util.concurrent.atomic.AtomicLong(1)
         val delivered = java.util.concurrent.LinkedBlockingQueue<ManagedAlarmSession>()

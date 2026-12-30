@@ -74,7 +74,15 @@ class AlarmEffectsRuntime internal constructor(notificationFactory: () -> AlarmE
     }, AlarmEffect { state, current ->
         val valid = { current() && admissible(state) }
         val owner = host.get()?.get()?.takeIf { valid() } ?: return@AlarmEffect
-        val effect = readyPlayer() ?: audio.value.getOrThrow()
+        fun promote() = if (valid()) runCatching { owner.applyAlarmForeground(state, valid) }
+            .onFailure { if (valid()) owner.alarmDeliveryFailed("foreground", state) }.getOrDefault(false) else false
+        val published = readyPlayer()
+        if (published == null && !audio.isInitialized() && state.audio == null && state.cues.isEmpty()) {
+            // Idle or visual-only updates have no native audio work to start or cancel.
+            promote()
+            return@AlarmEffect
+        }
+        val effect = published ?: audio.value.getOrThrow()
         if (!valid() || host.get()?.get() !== owner) return@AlarmEffect
         (effect as? AlarmAudioPlayer)?.let { player ->
             player.onStatus = { generation, revision, status, message ->
@@ -82,8 +90,7 @@ class AlarmEffectsRuntime internal constructor(notificationFactory: () -> AlarmE
             }
             player.setBluetoothPreference(owner.alarmPrefersBluetooth())
         }
-        val play = if (valid()) runCatching { owner.applyAlarmForeground(state, valid) }
-            .onFailure { if (valid()) owner.alarmDeliveryFailed("foreground", state) }.getOrDefault(false) else false
+        val play = promote()
         if (valid()) {
             if (state.managedPlayback && effect is ManagedAlarmEffect) {
                 val reference = WeakReference(owner)

@@ -25,6 +25,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
+import org.rtkcollector.app.alarms.AlarmCommand
+import org.rtkcollector.app.alarms.AlarmEffect
+import org.rtkcollector.app.alarms.AlarmEffectsRuntime
+import org.rtkcollector.app.alarms.RecordingAlarmController
+import org.rtkcollector.app.alarms.RecordingAlarmEvidence
 import org.rtkcollector.app.profile.NtripCasterProfile
 import org.rtkcollector.app.profile.ActiveNtripConfig
 import org.rtkcollector.app.profile.ActiveRecordingConfig
@@ -100,6 +105,11 @@ class Rc20RecordingMatrixTest {
     @Test fun m8tRtklibAndMockWithoutRaw() =
         verifyM8tPreset("ublox-m8t-raw-rtklib-mock", raw = false, solver = true, mock = true, format = RtklibFileFormat.POS_ONLY)
 
+    @Test fun rawAndSolutionOnlyNtripSessionsFinalizeWithBothAlarmLanesBlocked() {
+        for (raw in listOf(true, false)) verifyM8tPreset(M8tDefaults.RAW_RTKLIB_ID, raw = raw, solver = true,
+            mock = false, format = RtklibFileFormat.BOTH, blockAlarmEffects = true)
+    }
+
     @Test fun m8tSolutionOnlySafDoesNotOpenRawWhenMockIsDenied() =
         verifyM8tPreset("ublox-m8t-raw-rtklib-mock", raw = false, solver = true, mock = true,
             format = RtklibFileFormat.BOTH, saf = true, allowMock = false)
@@ -131,7 +141,8 @@ class Rc20RecordingMatrixTest {
     private fun verifyM8tPreset(id: String, raw: Boolean, solver: Boolean, mock: Boolean, format: RtklibFileFormat,
         saf: Boolean = false, allowMock: Boolean = true, failPos: Boolean = false, switchWhileMockBlocked: Boolean = false,
         blockPosClose: Boolean = false, blockExtractedRtcmOpen: Boolean = false,
-        blockCorrectionMirrorOpen: Boolean = false, blockCorrectionIndexOpen: Boolean = false) {
+        blockCorrectionMirrorOpen: Boolean = false, blockCorrectionIndexOpen: Boolean = false,
+        blockAlarmEffects: Boolean = false) {
         val correction = msm(System.currentTimeMillis())
         val excludedCorrection = msm(System.currentTimeMillis() - 45_000L)
         val nextCorrection = AtomicReference<ByteArray>()
@@ -170,6 +181,26 @@ class Rc20RecordingMatrixTest {
             val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
             val service = controller.get()
             val sessionId = UUID.randomUUID().toString()
+            val effectsEntered = CountDownLatch(2)
+            val effectsReleased = CountDownLatch(1)
+            val effectsExited = CountDownLatch(2)
+            val lateEffect = AtomicBoolean()
+            val previousEffects = if (blockAlarmEffects)
+                ReflectionHelpers.getField<AlarmEffectsRuntime?>(service, "alarmEffects") else null
+            fun blockedAlarmLane() = AlarmEffect { desired, current ->
+                if (desired.activeEpisodes.any { it.id.cause == RecordingAlarmEvidence.RTKLIB }) {
+                    effectsEntered.countDown()
+                    check(effectsReleased.await(20, TimeUnit.SECONDS)) { "Fixture did not release alarm effect" }
+                    if (current()) lateEffect.set(true)
+                    effectsExited.countDown()
+                }
+            }
+            val blockedEffects = if (blockAlarmEffects)
+                AlarmEffectsRuntime(blockedAlarmLane(), blockedAlarmLane()).also {
+                    previousEffects?.detach(service)
+                    it.attach(service)
+                    ReflectionHelpers.setField(service, "alarmEffects", it)
+                } else null
             try {
                 val solved = AtomicInteger()
                 val sink = M8tPresetSolver(solved)
@@ -232,6 +263,16 @@ class Rc20RecordingMatrixTest {
                 service.onStartCommand(Intent(RecordingForegroundService.ACTION_QUERY), 0, 2)
                 assertFalse(state().solutionSavingFailed)
                 assertFalse(sink.correctionSeen.get())
+                if (blockAlarmEffects) {
+                    await(explain = { "Alarm settings did not finish loading" }) {
+                        ReflectionHelpers.getField<Boolean>(service, "alarmSettingsReady")
+                    }
+                    val generation = ReflectionHelpers.getField<Long>(service, "alarmGeneration")
+                    val alarms = ReflectionHelpers.getField<RecordingAlarmController>(service, "alarmController")
+                    assertTrue(alarms.post(AlarmCommand.CauseRaised(generation, RecordingAlarmEvidence.RTKLIB,
+                        "Fixture blocked alarm effects", android.os.SystemClock.elapsedRealtime())))
+                    await(explain = { "Alarm effect lanes not entered: ${alarms.snapshot()}" }) { effectsEntered.count == 0L }
+                }
                 allowCorrections.countDown()
                 await { state().lifecycle == RecordingLifecycleState.RECORDING && (!solver || sink.correctionSeen.get()) }
                 // This epoch intentionally puts an ASCII dollar byte inside a valid receiver RTCM frame.
@@ -411,6 +452,15 @@ class Rc20RecordingMatrixTest {
                 assertTrue(transmitted.isNotEmpty()) // Native init and shutdown commands are still sent.
                 assertTrue(Rtcm3Extractor(validateCrc = true).accept(transmitted).isEmpty())
                 assertArrayEquals(transmitted, artifact("tx-to-receiver.raw"))
+                if (blockAlarmEffects) {
+                    assertEquals(1L, effectsReleased.count)
+                    assertEquals(1, solved.get())
+                    assertArrayEquals(correction, sink.correctionBytes.toByteArray())
+                    assertArrayEquals(remainingRx, sink.decodedRover.single())
+                    effectsReleased.countDown()
+                    assertTrue(effectsExited.await(5, TimeUnit.SECONDS))
+                    assertFalse("Confirmed Stop must revoke both blocked effects", lateEffect.get())
+                }
                 if (switchWhileMockBlocked) {
                     val root = directory.toPath()
                     val beforePacking = requireNotNull(verifyIndexedCorrection(root))
@@ -433,11 +483,13 @@ class Rc20RecordingMatrixTest {
                     } finally { scratch.toFile().deleteRecursively() }
                 }
             } finally {
+                effectsReleased.countDown()
                 io.release.countDown()
                 allowCorrections.countDown()
                 allowSwitchProof.countDown()
                 blocked?.release?.countDown()
                 controller.destroy()
+                blockedEffects?.close()
                 helpers.awaitStop(service)
                 RecordingSetupBridge.stop(sessionId)
                 RecordingAlarmServiceTest.startupIo = null

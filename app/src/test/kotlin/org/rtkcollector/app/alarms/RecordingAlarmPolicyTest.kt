@@ -42,15 +42,23 @@ class RecordingAlarmPolicyTest {
         valid(p, 4_500, 1)
         assertNotNull(p.accept(AlarmCommand.Tick(1, 5_000)).audio)
     }
-    @Test fun `connection masks position but reconnection without fix reveals it`() {
+    @Test fun `receiverRecoveryStartsFreshGrace`() {
         val p = started(); valid(p)
+        val recovery = ReceiverAlarmRecovery(10_000)
+        recovery.lost()
         p.accept(AlarmCommand.CauseRaised(1, connection, "Receiver disconnected", 1_000))
         val lost = p.accept(AlarmCommand.Tick(1, 6_000))
         assertEquals(listOf(AlarmCategory.CONNECTION_LOST), lost.visibleEpisodes.map { it.id.cause.category })
         assertEquals(AlarmCategory.CONNECTION_LOST, lost.audio?.episodeId?.cause?.category)
-        val resumed = p.accept(AlarmCommand.CauseRecovered(1, connection, 6_001))
-        assertEquals(AlarmCategory.POSITION_LOST, resumed.audio?.episodeId?.cause?.category)
-        assertTrue(valid(p, 6_002, 2).visibleEpisodes.isEmpty())
+        recovery.reopened(replayedCommands = true, now = 6_000)
+        assertFalse(recovery.receiverBytes(6_001))
+        assertFalse(recovery.receiverBytes(11_001))
+        assertTrue(recovery.receiverBytes(16_001))
+        val resumed = p.accept(AlarmCommand.CauseRecovered(1, connection, 16_001))
+        assertTrue(resumed.activeEpisodes.none { it.id.cause.category == AlarmCategory.POSITION_LOST })
+        assertNull(p.accept(AlarmCommand.Tick(1, 21_000)).audio)
+        assertEquals(AlarmCategory.POSITION_LOST, p.accept(AlarmCommand.Tick(1, 21_001)).audio?.episodeId?.cause?.category)
+        assertNull(valid(p, 21_002, 2).audio)
     }
     @Test fun `connection recovery clears its sound without acknowledgement`() {
         val p = started()
@@ -77,6 +85,18 @@ class RecordingAlarmPolicyTest {
         assertNull(p.accept(AlarmCommand.TerminalStop(1, storage, "late failure", 2)).audio)
         valid(p, 3, 3)
         assertTrue(p.accept(AlarmCommand.Tick(1, 10_000)).visibleEpisodes.isEmpty())
+    }
+    @Test fun `manual Stop late finalization never makes second audio`() {
+        val p = started()
+        val first = p.accept(AlarmCommand.CauseRaised(1, RecordingAlarmEvidence.SOLUTION_SAVING,
+            "Recording failed: no positions are being saved", 1))
+        assertNotNull(first.audio)
+        val stopped = p.accept(AlarmCommand.UserStop(1, 2))
+        assertNull(stopped.audio)
+        val closeFailure = p.accept(AlarmCommand.TerminalStop(1, RecordingAlarmEvidence.STORAGE, "close failed", 3))
+        assertNull(closeFailure.audio)
+        assertTrue(closeFailure.activeEpisodes.isEmpty())
+        assertNull(p.accept(AlarmCommand.Tick(1, 100_000)).audio)
     }
     @Test fun `fresh start resets arming and ignores old generation events`() {
         val p = started(); valid(p)

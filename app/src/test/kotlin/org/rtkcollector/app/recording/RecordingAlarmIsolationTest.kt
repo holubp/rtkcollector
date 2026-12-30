@@ -4,14 +4,106 @@ import org.rtkcollector.app.alarms.*
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.io.File
 import java.nio.file.Path
 import java.nio.file.Files
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.Executors
 
 class RecordingAlarmIsolationTest {
     @TempDir lateinit var directory: Path
+
+    @Test fun captureOutlivesConcurrentBlockedNotificationSpeechAndClipRelease() {
+        val effectsEntered = CountDownLatch(3)
+        val releaseEffects = CountDownLatch(1)
+        val speechEngineClosed = CountDownLatch(1)
+        val submittedPhrase = java.util.concurrent.atomic.AtomicBoolean()
+        val alarm = AlarmEffectDispatcher(
+            AlarmEffect { _, _ -> effectsEntered.countDown(); releaseEffects.await() },
+            AlarmEffect { _, _ -> },
+        )
+        val controller = RecordingAlarmController({ 0 }, { alarm.offer(it) }, alarm::invalidate)
+        val voice = SpeechEngineVoice(OfflineVoice("fixture:en", "en", "Fixture"), true)
+        val renderer = AlarmSpeechRenderer(object : AlarmSpeechEngine {
+            override fun voices(): List<SpeechEngineVoice> {
+                effectsEntered.countDown()
+                releaseEffects.await()
+                return listOf(voice)
+            }
+            override fun select(id: String, rate: Float) = voice
+            override fun synthesize(text: String, file: File, id: String, admission: SpeechAdmission,
+                complete: (String, Boolean) -> Unit): SpeechSubmission {
+                submittedPhrase.set(true)
+                return SpeechSubmission.REJECTED
+            }
+            override fun materialize(file: File) = false
+            override fun stop() = true
+            override fun close() { speechEngineClosed.countDown() }
+        }, { directory.resolve("speech").toFile() }, { Locale.ENGLISH })
+        val media = Executors.newSingleThreadExecutor()
+        val capture = Executors.newSingleThreadExecutor()
+        val clipOwner = AlarmClipOwner()
+        val actual = Files.createDirectory(directory.resolve("faulted"))
+        val expected = Files.createDirectory(directory.resolve("control"))
+        val writers = PathRecordingSessionWriters.open(actual)
+        val first = ByteArray(3_200) { it.toByte() }
+        val second = ByteArray(800) { (it * 3).toByte() }
+        val rtcm = byteArrayOf(0xd3.toByte(), 0, 0)
+        fun append(set: PathRecordingSessionWriters, data: ByteArray) {
+            set.appendReceiverRx(data)
+            set.appendCorrectionInput(rtcm)
+            set.appendTxToReceiver(rtcm)
+        }
+        try {
+            val baseline = PathRecordingSessionWriters.open(expected)
+            try {
+                append(baseline, first)
+                append(baseline, second)
+                assertTrue(closeRecordingSessionWriters(baseline, null).closeReport.issues.isEmpty())
+            } finally { baseline.closeAll() }
+            append(writers, first)
+            controller.post(AlarmCommand.Begin(1, AlarmSettingsSnapshot.defaults(), 0))
+            renderer.prepare(1, "Fixture alarm", null, 1f) {}
+            val releasing = media.submit {
+                clipOwner.install({
+                    object : AlarmClipPlayback {
+                        override fun play() = Unit
+                        override fun stop() { effectsEntered.countDown(); releaseEffects.await() }
+                        override fun poll(now: Long) = AlarmClipStatus(AlarmClipState.PLAYING)
+                    }
+                }, { true })
+                clipOwner.stop()
+            }
+            assertTrue(effectsEntered.await(10, TimeUnit.SECONDS))
+            val report = capture.submit<RecordingSessionFinalization> {
+                append(writers, second)
+                controller.userStop(1)
+                renderer.cancel(1)
+                renderer.close()
+                closeRecordingSessionWriters(writers, null)
+            }.get(10, TimeUnit.SECONDS)
+            assertTrue(report.closeReport.issues.isEmpty())
+            assertEquals(1L, releaseEffects.count)
+            for (artifact in listOf("receiver-rx.raw", "correction-input.raw", "tx-to-receiver.raw")) {
+                assertArrayEquals(Files.readAllBytes(expected.resolve(artifact)), Files.readAllBytes(actual.resolve(artifact)), artifact)
+            }
+            releaseEffects.countDown()
+            releasing.get(10, TimeUnit.SECONDS)
+            assertTrue(speechEngineClosed.await(10, TimeUnit.SECONDS))
+            assertFalse(submittedPhrase.get())
+        } finally {
+            releaseEffects.countDown()
+            renderer.close()
+            controller.close()
+            alarm.close()
+            media.shutdownNow()
+            capture.shutdownNow()
+            writers.closeAll()
+        }
+    }
+
     @Test fun `active capture interruption preserves the same raw writer and subsequent bytes`() {
         val active = java.util.concurrent.atomic.AtomicBoolean(true)
         val entered = CountDownLatch(1)

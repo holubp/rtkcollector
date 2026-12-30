@@ -22,6 +22,8 @@ class RecordingAlarmPolicy {
     private val positionKey = AlarmCauseKey(AlarmCategory.POSITION_LOST, "position", "stale")
     private var transfers = TransferDirection.entries.associateWith(::NtripAlarmTracker)
     private val transferPaused = mutableSetOf<AlarmCauseKey>()
+    private val cuePolicy = AlarmCuePolicy()
+    private var lastCueAttempt = 0L
 
     fun noteTransferGap(generation: Long, direction: TransferDirection) {
         if (generation == this.generation && !stopped && !terminal) transfers.getValue(direction).noteEvidenceGap()
@@ -39,23 +41,33 @@ class RecordingAlarmPolicy {
             causes.clear(); evidence.clear(); acknowledged.clear(); sequences.clear()
             transfers = TransferDirection.entries.associateWith(::NtripAlarmTracker)
             transferPaused.clear()
+            cuePolicy.clear()
+            lastCueAttempt = 0
             return render()
         }
         if (command.generation != generation || stopped) return desired
         when (command) {
-            is AlarmCommand.UserStop -> { stopped = true; terminal = false; causes.clear(); evidence.clear(); acknowledged.clear() }
+            is AlarmCommand.UserStop -> {
+                stopped = true; terminal = false; causes.clear(); evidence.clear(); acknowledged.clear()
+                cuePolicy.clear()
+            }
             is AlarmCommand.TerminalStop -> {
                 now = maxOf(now, command.nowElapsedMillis)
                 if (!terminal) {
-                    causes.clear(); evidence.clear(); acknowledged.clear(); terminal = true; raise(command.key, command.detail, true)
+                    causes.clear(); evidence.clear(); acknowledged.clear()
+                    cuePolicy.clear()
+                    terminal = true; raise(command.key, command.detail, true)
                 } else causes.keys.firstOrNull()?.let { raise(it, command.detail, true) }
             }
             is AlarmCommand.Position -> if (!terminal) {
                 val e = command.evidence
                 if (e.sequence > (sequences[e.sourceId] ?: -1L) && e.receivedElapsedMillis >= (lastValid ?: 0)) {
                     if (sequences.size < 16 || sequences.containsKey(e.sourceId)) sequences[e.sourceId] = e.sequence
-                    if (e.valid) { lastValid = e.receivedElapsedMillis; remove(positionKey) }
                     now = maxOf(now, e.receivedElapsedMillis)
+                    if (e.valid) {
+                        lastValid = e.receivedElapsedMillis
+                        remove(positionKey, announceRecovery = true)
+                    }
                 }
             }
             is AlarmCommand.CauseRaised -> if (!terminal) {
@@ -71,13 +83,16 @@ class RecordingAlarmPolicy {
             is AlarmCommand.CauseRecovered -> if (!terminal) {
                 now = maxOf(now, command.nowElapsedMillis)
                 val receiverWasLost = causes.containsKey(command.key) && command.key.category == AlarmCategory.CONNECTION_LOST
-                remove(command.key)
+                remove(command.key, announceRecovery = command.announceRecovery)
                 if (receiverWasLost && !receiverLost() && lastValid != null) {
                     positionGraceAfterRx = command.nowElapsedMillis
                 }
             }
             is AlarmCommand.Transfer -> if (!terminal) {
                 now = maxOf(now, command.evidence.elapsedMs)
+                if (command.evidence.kind == TransferEvidenceKind.ENABLE || command.evidence.kind == TransferEvidenceKind.RETIRE) {
+                    cuePolicy.retirement(command.direction)
+                }
                 val tracker = transfers.getValue(command.direction)
                 transferChanges(command.direction, tracker.accept(command.evidence, settings, command.continuityLost))
             }
@@ -90,9 +105,17 @@ class RecordingAlarmPolicy {
             is AlarmCommand.Acknowledge -> acknowledged.addAll(command.episodes.intersect(causes.values.map { it.id }.toSet()))
             is AlarmCommand.SettingsChanged -> if (command.settingsRevision >= settingsRevision) {
                 settings = command.settings.effective(mode); settingsRevision = command.settingsRevision
+                cuePolicy.settingsChanged(settings)
             }
             is AlarmCommand.DeliveryChanged -> Unit
-            is AlarmCommand.CueFinished -> Unit
+            is AlarmCommand.CueFinished -> {
+                val cue = command.cue
+                if (command.attempt > lastCueAttempt && desired.cues.any { it.id == cue }) {
+                    lastCueAttempt = command.attempt
+                    now = maxOf(now, command.nowElapsedMillis)
+                    cuePolicy.finished(cue, command.played, now, settings.categories.getValue(cue.episode.cause.category))
+                }
+            }
             is AlarmCommand.Begin -> Unit
         }
         if (!stopped && !terminal && !receiverLost() && lastValid?.let {
@@ -121,13 +144,16 @@ class RecordingAlarmPolicy {
                 }
                 TransferChangeKind.PAUSE -> {
                     transferPaused.add(key)
-                    causes[key]?.let { causes[key] = it.copy(waiting = true) }
+                    causes[key]?.let {
+                        cuePolicy.pause(it.id)
+                        causes[key] = it.copy(waiting = true)
+                    }
                 }
                 TransferChangeKind.WAIT_CLEARED -> causes[key]?.let { causes[key] = it.copy(waiting = false) }
                 TransferChangeKind.RESUME_REPEATS -> transferPaused.remove(key)
                 TransferChangeKind.RECOVER, TransferChangeKind.RETIRE -> {
                     transferPaused.remove(key)
-                    remove(key)
+                    remove(key, announceRecovery = change.kind == TransferChangeKind.RECOVER)
                 }
             }
         }
@@ -139,11 +165,18 @@ class RecordingAlarmPolicy {
         val episode = previous?.copy(detail = detail.take(240))
             ?: AlarmEpisode(AlarmEpisodeId(generation, key, ++episodeRevision), detail.take(240), fatal)
         causes[key] = episode
+        if (previous == null) cuePolicy.raise(episode.id, settings.categories.getValue(key.category), now)
         val first = evidence[episode.id]?.firstElapsedMillis ?: now
         evidence[episode.id] = AlarmEpisodeEvidence(first, now, detail.take(240))
     }
     fun evidence(id: AlarmEpisodeId): AlarmEpisodeEvidence? = evidence[id]
-    private fun remove(key: AlarmCauseKey) { causes.remove(key)?.let { acknowledged.remove(it.id); evidence.remove(it.id) } }
+    private fun remove(key: AlarmCauseKey, announceRecovery: Boolean = false) {
+        causes.remove(key)?.let {
+            val wasAcknowledged = acknowledged.remove(it.id)
+            evidence.remove(it.id)
+            cuePolicy.remove(it.id, settings.categories.getValue(key.category), now, wasAcknowledged, announceRecovery)
+        }
+    }
     private fun receiverLost(): Boolean = causes.keys.any { it.category == AlarmCategory.CONNECTION_LOST }
     private fun render(): AlarmDesiredState {
         val operational = causes.values.filterNot { it.terminal && it.id in acknowledged }
@@ -161,6 +194,7 @@ class RecordingAlarmPolicy {
             audio?.let { AlarmAudioSelection(it.id, settings.categories.getValue(it.id.cause.category).sound) },
             terminal && causes.values.any { it.id !in acknowledged }, activeEpisodes = operational,
             settingsRevision = settingsRevision,
+            cues = cuePolicy.cues(eligible, settings, transferPaused, terminal),
             audibleEnabled = !stopped && settings.categories.values.any { it.acoustic || it.speech })
         if (next != desired) desired = next.copy(revision = desired.revision + 1)
         return desired

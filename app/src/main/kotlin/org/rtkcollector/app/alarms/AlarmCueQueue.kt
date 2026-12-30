@@ -4,7 +4,15 @@ enum class CuePhase { FIRST_SOUND, WARNING, RECOVERY, REPEAT }
 
 data class AlarmCueId(val episode: AlarmEpisodeId, val phase: CuePhase)
 
-data class AlarmCue(val id: AlarmCueId, val dueAt: Long, val ready: Boolean = true)
+sealed interface AlarmCueMaterial {
+    data class Pattern(val sound: AlarmSoundChoice) : AlarmCueMaterial
+    data class Phrase(val text: String, val voiceId: String?, val rate: Float) : AlarmCueMaterial {
+        override fun toString() = "Offline alarm phrase"
+    }
+}
+
+data class AlarmCue(val id: AlarmCueId, val dueAt: Long, val ready: Boolean = true,
+    val material: AlarmCueMaterial? = null)
 
 /** Bounded audio-lane state. Cue identity, not the sound or speech content, owns a delivery. */
 class AlarmCueQueue {

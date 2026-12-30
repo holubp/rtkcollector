@@ -1603,6 +1603,13 @@
           ]
         },
         {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/alarms/AlarmCuePolicy.kt",
+          "requirement_ids": [
+            "ANDROID-ALARM-004",
+            "ANDROID-ALARM-011"
+          ]
+        },
+        {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/alarms/AlarmSpeechRenderer.kt",
           "requirement_ids": [
             "ANDROID-ALARM-005",

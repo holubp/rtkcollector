@@ -22,6 +22,12 @@ data class TransferIncident(val generation: Long, val direction: TransferDirecti
         }
     }
 }
+
+internal const val RETIRED_TRANSFER_LIMIT = 32
+
+internal fun List<TransferIncident>.rememberRetirements(added: List<TransferIncident>): List<TransferIncident> =
+    if (added.isEmpty()) this else (this + added).distinct().takeLast(RETIRED_TRANSFER_LIMIT)
+
 enum class TransferPhase { INITIAL, ESTABLISHED }
 enum class TransferEvidenceKind { ENABLE, RETRY, PAYLOAD, DISCONNECT, REJECTION, WAIT, ELIGIBLE, RETIRE }
 enum class TransferReason {

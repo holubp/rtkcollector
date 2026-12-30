@@ -13,8 +13,6 @@ data class AlarmBroadcastSnapshot(val generation: Long = -1, val message: String
     val presentationRevision: Long = 0, val rows: List<AlarmRow> = emptyList(), val audibleEnabled: Boolean = false,
     val retiredTransferIncidents: List<TransferIncident> = emptyList())
 
-private const val RETIRED_TRANSFER_LIMIT = 32
-
 /** Snapshot revisions and confirmed Stop share a fence for both live and replay delivery. */
 internal class AlarmPresentationStore {
     private data class State(val snapshot: AlarmBroadcastSnapshot = AlarmBroadcastSnapshot(), val retiredThrough: Long = -2)
@@ -28,13 +26,28 @@ internal class AlarmPresentationStore {
     fun update(generation: Long, transform: (AlarmBroadcastSnapshot) -> AlarmBroadcastSnapshot): AlarmBroadcastSnapshot? =
         revise(generation, allowReplacement = false, transform = transform)
 
-    fun retire(generation: Long) {
+    fun retire(generation: Long, policyRetirements: List<TransferIncident> = emptyList()) {
         current.updateAndGet {
             if (generation <= it.retiredThrough) it else State(
                 if (generation < it.snapshot.generation) it.snapshot else
-                    AlarmBroadcastSnapshot(generation = generation).after(it.snapshot),
+                    AlarmBroadcastSnapshot(generation = generation, retiredTransferIncidents = policyRetirements)
+                        .after(it.snapshot),
                 retiredThrough = generation,
             )
+        }
+    }
+
+    /** A final reduced batch may arrive after Stop. Admit only its retirement proofs. */
+    fun rememberStoppedRetirements(generation: Long, proofs: List<TransferIncident>): Boolean {
+        if (proofs.isEmpty()) return false
+        while (true) {
+            val old = current.get()
+            val previous = old.snapshot
+            if (previous.generation != generation || old.retiredThrough != generation) return false
+            val retired = previous.retiredTransferIncidents.rememberRetirements(proofs.filter { it.generation == generation })
+            if (retired == previous.retiredTransferIncidents) return false
+            val next = previous.copy(retiredTransferIncidents = retired, presentationRevision = previous.presentationRevision + 1)
+            if (current.compareAndSet(old, old.copy(snapshot = next))) return true
         }
     }
 
@@ -54,11 +67,11 @@ internal class AlarmPresentationStore {
     private fun AlarmBroadcastSnapshot.after(previous: AlarmBroadcastSnapshot): AlarmBroadcastSnapshot {
         val active = rows.mapNotNull { it.exactTransferIncident(generation) }.toSet()
         val retired = previous.rows.mapNotNull { it.exactTransferIncident(previous.generation) }.filterNot { it in active }
-        // A conflated receiver may see the clear without the active row. Replay
-        // recent exact retirement proofs, never an attempt watermark that would
-        // also mark unrelated errors as retired.
+        // Policy proofs include alarms cleared inside a batch; the row delta
+        // also covers a presentation fence such as confirmed Stop.
         return copy(presentationRevision = previous.presentationRevision + 1,
-            retiredTransferIncidents = (previous.retiredTransferIncidents + retired).distinct().takeLast(RETIRED_TRANSFER_LIMIT))
+            retiredTransferIncidents = previous.retiredTransferIncidents.rememberRetirements(
+                retired + retiredTransferIncidents.filter { it.generation == generation }))
     }
 }
 

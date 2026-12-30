@@ -24,6 +24,11 @@ import org.robolectric.annotation.Config
 import org.rtkcollector.app.alarms.*
 import org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry
 import org.rtkcollector.app.sessions.SessionWriterLease
+import org.rtkcollector.app.ui.dashboard.DashboardErrorSnapshot
+import org.rtkcollector.app.ui.dashboard.WarningAction
+import org.rtkcollector.app.ui.dashboard.alarmWarningRows
+import org.rtkcollector.app.ui.dashboard.dashboardStateFromRecordingIntent
+import org.rtkcollector.app.ui.dashboard.mergeTransferErrorWarning
 import org.rtkcollector.core.correction.CorrectionStatus
 import org.rtkcollector.core.correction.NtripConnectionState
 import org.rtkcollector.core.rtklib.RtklibBackend
@@ -37,6 +42,9 @@ import org.rtkcollector.core.session.SessionArtifactFile
 import org.rtkcollector.core.session.SessionFilePlan
 import org.rtkcollector.core.session.SessionMode
 import org.rtkcollector.core.session.SessionWriterCloseReport
+import org.rtkcollector.core.session.SessionWriterIssue
+import org.rtkcollector.core.session.SessionWriterIssueCategory
+import org.rtkcollector.core.session.SessionWriterIssueSeverity
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33, 35], shadows = [RecordingAlarmServiceTest.StartupUsbRequestShadow::class])
@@ -2964,5 +2972,101 @@ class RecordingAlarmServiceTest {
             assertTrue(controller.snapshot().visibleEpisodes.isEmpty())
             assertFalse(controller.post(AlarmCommand.CauseRaised(77, RecordingAlarmEvidence.CONNECTION, "late", 2)))
         } finally { owner.destroy() }
+    }
+
+    @Test fun `confirmed Stop dashboard retires exact NTRIP errors but still shows a writer close failure`() {
+        val cases = listOf(TransferDirection.DOWNLOAD to false, TransferDirection.UPLOAD to false,
+            TransferDirection.UPLOAD to true)
+        for ((caseIndex, case) in cases.withIndex()) {
+            val (direction, failClose) = case
+            val owner = Robolectric.buildService(RecordingForegroundService::class.java).create()
+            val service = owner.get()
+            val generation = 770L + caseIndex
+            val directory = java.nio.file.Files.createTempDirectory("retired-warning-stop")
+            val delegate = PathRecordingSessionWriters.open(directory, filePlan = SessionFilePlan.raw(indexedCorrections = false))
+            val reason = "HTTP 403 Forbidden: access not granted"
+            val closeFailure = "Receiver recording finalization failed."
+            val proof = TransferIncident(generation, direction, 23)
+            val payload = byteArrayOf(1, 2, 0xd3.toByte(), 4)
+            val writers = object : RecordingSessionWriters by delegate {
+                override fun closeNonEventStreams(): SessionWriterCloseReport {
+                    val closed = delegate.closeNonEventStreams()
+                    if (!failClose) return closed
+                    return SessionWriterCloseReport(closed.issues + SessionWriterIssue(
+                        "receiver-rx.raw", SessionWriterIssueCategory.RAW_RX, SessionWriterIssueSeverity.FATAL, closeFailure))
+                }
+            }
+            try {
+                delegate.appendReceiverRx(payload)
+                field("writers").set(service, writers)
+                field("alarmGeneration").setLong(service, generation)
+                field("state").set(service, RecordingServiceState(running = true, lifecycle = RecordingLifecycleState.RECORDING,
+                    lastError = reason, errorCategory = RecordingErrorCategory.NTRIP, errorSeverity = RecordingErrorSeverity.DEGRADED,
+                    errorTransferDirection = direction, errorTransferIncident = proof))
+                (field("running").get(service) as java.util.concurrent.atomic.AtomicBoolean).set(true)
+                val alarms = field("alarmController").get(service) as RecordingAlarmController
+                val presentation = field("alarmPresentation").get(service) as AlarmPresentationStore
+                val now = android.os.SystemClock.elapsedRealtime()
+                val defaults = AlarmSettingsSnapshot.defaults()
+                val quiet = defaults.copy(categories = defaults.categories.mapValues { (_, value) ->
+                    value.copy(acoustic = false, speech = false, speakOnRecovery = false)
+                })
+                assertTrue(alarms.post(AlarmCommand.Begin(generation, quiet, now, settingsRevision = 1)))
+                assertTrue(alarms.postTransfers(generation, direction, listOf(
+                    TransferEvidence(1, 1, now, TransferEvidenceKind.ENABLE),
+                    TransferEvidence(1, 1, now, TransferEvidenceKind.REJECTION, TransferReason.AUTHORIZATION, proof),
+                )))
+                val reducedBy = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                while (alarms.snapshot().activeEpisodes.isEmpty() && System.nanoTime() < reducedBy) Thread.sleep(5)
+                val raised = alarms.snapshot()
+                assertEquals(proof, raised.activeEpisodes.single().failureIncident)
+                if (direction == TransferDirection.DOWNLOAD) {
+                    (field("alarmSettingsFence").get(service) as AlarmSettingsFence).expect(generation, 1)
+                    service.handleAlarmDesired(raised, now)
+                    assertEquals(proof, presentation.snapshot().rows.single().failureIncident)
+                } else {
+                    // This variant stops before Main admits the active row.
+                    assertTrue(presentation.snapshot().rows.isEmpty())
+                }
+
+                service.onStartCommand(confirmedStopForTest(service), 0, 1)
+                awaitStop(service)
+                val expectedLifecycle = if (failClose) "FAILED" else "STOPPED"
+                fun stoppedIntent() = shadowOf(service.application).broadcastIntents.toTypedArray().filterIsInstance<Intent>()
+                    .lastOrNull { it.action == RecordingForegroundService.ACTION_STATE &&
+                        it.getLongExtra(AlarmActions.GENERATION, -1) == generation &&
+                        it.getStringExtra(RecordingForegroundService.EXTRA_STATE_LIFECYCLE) == expectedLifecycle }
+                val publishedBy = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                var latest = stoppedIntent()
+                while (latest == null && System.nanoTime() < publishedBy) {
+                    shadowOf(Looper.getMainLooper()).idle()
+                    Thread.sleep(5)
+                    latest = stoppedIntent()
+                }
+                val published = requireNotNull(latest)
+                val dashboard = dashboardStateFromRecordingIntent(published)
+                val alarm = published.readAlarmSnapshot()
+                assertFalse(dashboard.isRecording)
+                assertTrue(alarm.rows.isEmpty())
+                assertEquals(listOf(proof), alarm.retiredTransferIncidents)
+                val warnings = mergeTransferErrorWarning(alarmWarningRows(alarm.generation, alarm.rows, false),
+                    DashboardErrorSnapshot(dashboard.errorCategory, dashboard.errorSeverity, dashboard.lastError),
+                    true, dashboard.errorTransferIncident, alarm.retiredTransferIncidents)
+                if (failClose) {
+                    assertNull(dashboard.errorTransferIncident)
+                    assertEquals("STORAGE", dashboard.errorCategory)
+                    val warning = warnings.single()
+                    assertTrue(warning.pinned)
+                    assertEquals(closeFailure, warning.detail)
+                    assertTrue(WarningAction.Copy in warning.actions)
+                } else {
+                    assertEquals(reason, dashboard.lastError)
+                    assertEquals(proof, dashboard.errorTransferIncident)
+                    assertTrue(warnings.isEmpty())
+                }
+                assertEquals(RecordingStopReason.USER, (field("stopContext").get(service) as RecordingStopContext).initiator)
+                assertArrayEquals(payload, java.nio.file.Files.readAllBytes(directory.resolve("receiver-rx.raw")))
+            } finally { owner.destroy(); awaitStop(service); delegate.closeAll() }
+        }
     }
 }

@@ -2,11 +2,62 @@ package org.rtkcollector.app.alarms
 
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import org.rtkcollector.app.ui.dashboard.DashboardErrorSnapshot
+import org.rtkcollector.app.ui.dashboard.alarmWarningRows
+import org.rtkcollector.app.ui.dashboard.mergeTransferErrorWarning
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 class RecordingAlarmControllerTest {
+    @Test fun oneCollapsedBatchPublishesRetirementProofsForBothDirectionsWithoutRaisingRows() {
+        val begun = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val published = LinkedBlockingQueue<AlarmBroadcastSnapshot>()
+        val store = AlarmPresentationStore()
+        val generation = 7L
+        val proofs = TransferDirection.entries.map { TransferIncident(generation, it, 23) }
+        val controller = RecordingAlarmController({ 10L }, { desired ->
+            published.add(requireNotNull(store.publish(AlarmBroadcastSnapshot(desired.generation,
+                rows = desired.activeEpisodes.map(AlarmRow::fromEpisode),
+                retiredTransferIncidents = desired.retiredTransferIncidents))))
+            if (desired.revision == 1L) {
+                begun.countDown()
+                release.await(10, TimeUnit.SECONDS)
+            }
+        })
+        try {
+            assertTrue(controller.post(AlarmCommand.Begin(generation, AlarmSettingsSnapshot.defaults(), 0)))
+            assertTrue(begun.await(10, TimeUnit.SECONDS))
+            val initial = requireNotNull(published.poll(10, TimeUnit.SECONDS))
+            assertTrue(initial.rows.isEmpty())
+            assertTrue(initial.retiredTransferIncidents.isEmpty())
+            for (proof in proofs) {
+                assertTrue(controller.postTransfers(generation, proof.direction, listOf(
+                    TransferEvidence(1, 1, 1, TransferEvidenceKind.ENABLE),
+                    TransferEvidence(1, 1, 2, TransferEvidenceKind.REJECTION, TransferReason.AUTHORIZATION, proof),
+                    TransferEvidence(1, 1, 3, TransferEvidenceKind.RETIRE),
+                )))
+            }
+            release.countDown()
+            val clear = requireNotNull(published.poll(10, TimeUnit.SECONDS))
+            assertTrue(clear.rows.isEmpty())
+            assertEquals(proofs, clear.retiredTransferIncidents)
+            assertEquals(proofs, controller.snapshot().retiredTransferIncidents)
+            assertEquals(initial.presentationRevision + 1, clear.presentationRevision)
+            assertEquals(clear, store.snapshot())
+            val rows = alarmWarningRows(generation, clear.rows, false)
+            val error = DashboardErrorSnapshot("NTRIP", "DEGRADED", "Delayed HTTP 403")
+            for (proof in proofs) {
+                assertTrue(mergeTransferErrorWarning(rows, error, true, proof, clear.retiredTransferIncidents).isEmpty())
+                val unproved = mergeTransferErrorWarning(rows, error, true, proof.copy(physicalAttempt = 24),
+                    clear.retiredTransferIncidents).single()
+                assertEquals(error.message, unproved.detail)
+            }
+        } finally { release.countDown(); controller.close() }
+    }
+
     @Test fun ackTwoEpisodesOneTick() {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)

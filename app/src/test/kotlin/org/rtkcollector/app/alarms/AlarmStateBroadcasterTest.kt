@@ -6,6 +6,25 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class AlarmStateBroadcasterTest {
+    @Test fun latePolicyRetirementCanUpdateOnlyTheCurrentStoppedPresentation() {
+        val store = AlarmPresentationStore()
+        val proof = TransferIncident(10, TransferDirection.DOWNLOAD, 23)
+        val initial = requireNotNull(store.publish(AlarmBroadcastSnapshot(generation = 10)))
+        assertFalse(store.rememberStoppedRetirements(10, listOf(proof)))
+        assertEquals(initial, store.snapshot())
+        store.retire(10)
+        assertTrue(store.rememberStoppedRetirements(10, listOf(proof)))
+        val stopped = store.snapshot()
+        assertEquals(listOf(proof), stopped.retiredTransferIncidents)
+        assertTrue(stopped.rows.isEmpty())
+        assertFalse(stopped.audibleEnabled)
+        assertFalse(store.rememberStoppedRetirements(10, listOf(proof)))
+        assertNull(store.publish(AlarmBroadcastSnapshot(generation = 10, message = "Late raise")))
+        val next = requireNotNull(store.publish(AlarmBroadcastSnapshot(generation = 11)))
+        assertFalse(store.rememberStoppedRetirements(10, listOf(proof.copy(physicalAttempt = 24))))
+        assertEquals(next, store.snapshot())
+    }
+
     @Test fun delayedPublicationCannotReopenAStoppedSession() {
         val store = AlarmPresentationStore()
         val raise = AlarmBroadcastSnapshot(10, "lost", audibleEnabled = true)

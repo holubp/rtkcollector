@@ -13,6 +13,8 @@ fun dashboardStateFromRecordingIntent(intent: Intent): DashboardState {
     val lastError = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_ERROR)
     val errorCategory = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_ERROR_CATEGORY) ?: "NONE"
     val errorSeverity = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_ERROR_SEVERITY) ?: "NONE"
+    val errorTransferIncident = TransferIncident.fromWire(
+        intent.getLongArrayExtra(RecordingForegroundService.EXTRA_STATE_ERROR_TRANSFER_INCIDENT))
     val uploadLabel = dashboardUploadStatusLabel(
         uploadState = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_BASE_CASTER_UPLOAD_STATE),
         uploadUrl = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_BASE_CASTER_UPLOAD_URL),
@@ -196,8 +198,7 @@ fun dashboardStateFromRecordingIntent(intent: Intent): DashboardState {
             errorSeverity = errorSeverity,
         ).copy(
             receiverBusy = receiverBusy,
-            errorTransferIncident = TransferIncident.fromWire(
-                intent.getLongArrayExtra(RecordingForegroundService.EXTRA_STATE_ERROR_TRANSFER_INCIDENT)),
+            errorTransferIncident = errorTransferIncident,
             discoveryRoverSession = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_SETUP_SESSION_ID),
             discoveryRoverLat = finiteDoubleExtra(intent, RecordingForegroundService.EXTRA_STATE_DISCOVERY_ROVER_LAT),
             discoveryRoverLon = finiteDoubleExtra(intent, RecordingForegroundService.EXTRA_STATE_DISCOVERY_ROVER_LON),
@@ -232,7 +233,7 @@ fun dashboardStateFromRecordingIntent(intent: Intent): DashboardState {
             lastError = lastError,
             errorCategory = errorCategory,
             errorSeverity = errorSeverity,
-        ).copy(receiverBusy = receiverBusy)
+        ).copy(receiverBusy = receiverBusy, errorTransferIncident = errorTransferIncident)
     }
 }
 

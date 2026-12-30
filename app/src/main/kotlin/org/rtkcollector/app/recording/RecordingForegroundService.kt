@@ -909,8 +909,19 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         return controller.hasPendingTerminal(generation, now)
     }
     internal fun handleAlarmDesired(desired: AlarmDesiredState, now: Long = SystemClock.elapsedRealtime()) {
-        if (alarmDestroyed || !alarmSettingsFence.allows(desired) || desired.generation < 0 || desired.generation != alarmGeneration ||
-            alarmController?.isCurrent(desired) != true || desired == alarmLastDesired) return
+        if (alarmDestroyed || desired.generation < 0 || desired.generation != alarmGeneration) return
+        val controller = alarmController ?: return
+        if (!controller.isCurrent(desired)) {
+            // Stop fences all effects, but a batch that was still reducing can
+            // supply exact retirement proof for its retained dashboard error.
+            val reduced = controller.snapshot().takeIf { it.generation == desired.generation }
+            if (reduced != null &&
+                alarmPresentation.rememberStoppedRetirements(reduced.generation, reduced.retiredTransferIncidents)) {
+                broadcastAlarmState()
+            }
+            return
+        }
+        if (!alarmSettingsFence.allows(desired) || desired == alarmLastDesired) return
         val audio = desired.audio
         val selectionChanged = audio != alarmLastDesired.audio
         val mayStartTerminal = alarmController?.hasPendingTerminal(desired.generation, now) == true
@@ -934,7 +945,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             homeEpisodes.map { it.id.cause.category.title }.distinct().joinToString("; ").takeIf { it.isNotBlank() },
             desired.terminalAlertPending && homeEpisodes.isNotEmpty(),
             rows.filterNot { it.acknowledged }.map { it.token }, delivery, rows = rows,
-            audibleEnabled = desired.audibleEnabled))
+            audibleEnabled = desired.audibleEnabled, retiredTransferIncidents = desired.retiredTransferIncidents))
         requestAlarmReconcile(desired)
         broadcastAlarmState()
         sessionDiagnostics?.record("recording-alarm-state", desired.activeEpisodes.map { it.id.cause.category.name }.distinct().joinToString(","))
@@ -4031,7 +4042,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         if (reason == RecordingStopReason.USER) {
             alarmController?.userStop(alarmGeneration)
             runCatching { alarmEffects?.cancelAudio(alarmGeneration) }
-            alarmPresentation.retire(alarmGeneration)
+            val reduced = alarmController?.snapshot()?.takeIf { it.generation == alarmGeneration }
+            alarmPresentation.retire(alarmGeneration, reduced?.let {
+                it.retiredTransferIncidents + it.activeEpisodes.mapNotNull { episode -> episode.failureIncident }
+            }.orEmpty())
             alarmLastDesired = alarmLastDesired.copy(revision = alarmLastDesired.revision + 1,
                 visibleEpisodes = emptyList(), activeEpisodes = emptyList(), audio = null, terminalAlertPending = false,
                 cues = emptyList())
@@ -5254,7 +5268,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val satelliteMonitor = satelliteMonitorBroadcastPayload()
         val setup = publication.setup
         val mockStatus = publication.mock
-        val transferError = state.correlatedTransferError().takeIf { state.running && it?.generation == alarmGeneration }
+        val transferError = state.correlatedTransferError()?.takeIf { it.generation == alarmGeneration }
         val discoveryRover = if (state.running && activeSessionMetadata?.mode == SessionMode.ROVER &&
             setup?.sessionId == activeSetupSessionId && !usbRecoveryNeeded.get()) {
             val now = System.currentTimeMillis()

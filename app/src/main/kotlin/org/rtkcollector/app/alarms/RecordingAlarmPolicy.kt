@@ -23,6 +23,7 @@ class RecordingAlarmPolicy {
     private var transfers = TransferDirection.entries.associateWith(::NtripAlarmTracker)
     private val transferPaused = mutableSetOf<AlarmCauseKey>()
     private val transferRepeatHeld = mutableSetOf<AlarmCauseKey>()
+    private var retiredTransferIncidents = emptyList<TransferIncident>()
     private val cuePolicy = AlarmCuePolicy()
     private var lastCueAttempt = 0L
     private var managedPlayback = false
@@ -45,6 +46,7 @@ class RecordingAlarmPolicy {
             transfers = TransferDirection.entries.associateWith(::NtripAlarmTracker)
             transferPaused.clear()
             transferRepeatHeld.clear()
+            retiredTransferIncidents = emptyList()
             cuePolicy.clear()
             lastCueAttempt = 0
             return render()
@@ -52,12 +54,14 @@ class RecordingAlarmPolicy {
         if (command.generation != generation || stopped) return desired
         when (command) {
             is AlarmCommand.UserStop -> {
+                retireActiveTransfers()
                 stopped = true; terminal = false; causes.clear(); evidence.clear(); acknowledged.clear()
                 cuePolicy.clear()
             }
             is AlarmCommand.TerminalStop -> {
                 now = maxOf(now, command.nowElapsedMillis)
                 if (!terminal) {
+                    retireActiveTransfers()
                     causes.clear(); evidence.clear(); acknowledged.clear()
                     cuePolicy.clear()
                     terminal = true; raise(command.key, command.detail, true)
@@ -193,8 +197,19 @@ class RecordingAlarmPolicy {
         evidence[episode.id] = AlarmEpisodeEvidence(first, now, detail.take(240))
     }
     fun evidence(id: AlarmEpisodeId): AlarmEpisodeEvidence? = evidence[id]
+
+    private fun retireActiveTransfers() {
+        retiredTransferIncidents = retiredTransferIncidents.rememberRetirements(
+            causes.values.mapNotNull { it.failureIncident })
+    }
+
     private fun remove(key: AlarmCauseKey, announceRecovery: Boolean = false) {
         causes.remove(key)?.let {
+            // Record removal here: a batch may create and remove an episode
+            // without publishing an intermediate desired state.
+            it.failureIncident?.let { proof ->
+                retiredTransferIncidents = retiredTransferIncidents.rememberRetirements(listOf(proof))
+            }
             val wasAcknowledged = acknowledged.remove(it.id)
             evidence.remove(it.id)
             cuePolicy.remove(it.id, settings.categories.getValue(key.category), now, wasAcknowledged, announceRecovery)
@@ -219,7 +234,7 @@ class RecordingAlarmPolicy {
             settingsRevision = settingsRevision,
             cues = cuePolicy.cues(eligible, settings, transferPaused, transferRepeatHeld, terminal),
             audibleEnabled = !stopped && settings.categories.values.any { it.acoustic || it.speech },
-            managedPlayback = managedPlayback)
+            managedPlayback = managedPlayback, retiredTransferIncidents = retiredTransferIncidents)
         if (next != desired) desired = next.copy(revision = desired.revision + 1)
         return desired
     }

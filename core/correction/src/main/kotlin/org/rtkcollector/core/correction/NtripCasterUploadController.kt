@@ -52,8 +52,13 @@ data class NtripCasterUploadSnapshot(
     val safetyForced: Boolean,
 )
 
+// ELIGIBLE is route evidence, not evidence for any physical dial attempt.
+const val UPLOAD_ROUTE_ATTEMPT: Long = 0L
+
 enum class UploadProgressKind {
-    ELIGIBLE, DIALING, PAYLOAD_FLUSHED, WAITING, REJECTION, OUTAGE, RETIRED,
+    // NO_DATA_WATCHDOG is neither progress nor proof of a missing prerequisite.
+    // WAITING is emitted here only for an explicit safety stop.
+    ELIGIBLE, DIALING, PAYLOAD_FLUSHED, WAITING, NO_DATA_WATCHDOG, REJECTION, OUTAGE, RETIRED,
 }
 
 data class UploadProgress(
@@ -182,7 +187,7 @@ class NtripCasterUploadController(
             val queued = queue.offer(UploadChunk(bytes.copyOf(), messageType))
             if (queued && bytes.isNotEmpty() && !eligibilityRecorded) {
                 eligibilityRecorded = true
-                val receipt = UploadProgress(currentAttempt, UploadProgressKind.ELIGIBLE, monotonicNanos())
+                val receipt = UploadProgress(UPLOAD_ROUTE_ATTEMPT, UploadProgressKind.ELIGIBLE, monotonicNanos())
                 pendingEligibility = receipt
                 firstEligible.set(receipt)
             }
@@ -305,9 +310,8 @@ class NtripCasterUploadController(
                             val kind = when (failure.kind) {
                                 NtripCasterUploadFailureKind.AUTHENTICATION_FAILED,
                                 NtripCasterUploadFailureKind.AUTHORIZATION_FAILED,
-                                NtripCasterUploadFailureKind.TLS_FAILED,
-                                NtripCasterUploadFailureKind.UNSUPPORTED_RESPONSE -> UploadProgressKind.REJECTION
-                                NtripCasterUploadFailureKind.NO_RTCM_DATA,
+                                NtripCasterUploadFailureKind.TLS_FAILED -> UploadProgressKind.REJECTION
+                                NtripCasterUploadFailureKind.NO_RTCM_DATA -> UploadProgressKind.NO_DATA_WATCHDOG
                                 NtripCasterUploadFailureKind.SAFETY_STOP -> UploadProgressKind.WAITING
                                 NtripCasterUploadFailureKind.CANCELLED -> UploadProgressKind.RETIRED
                                 else -> UploadProgressKind.OUTAGE
@@ -583,6 +587,10 @@ class NtripCasterUploadController(
     }
 
     private fun publishProgress(progress: UploadProgress) {
+        // Stop revokes admission under the same lock. Already-admitted callbacks can race Stop;
+        // consumers must additionally fence their session/generation before applying evidence.
+        val admitted = synchronized(lifecycleLock) { running || progress.kind == UploadProgressKind.RETIRED }
+        if (!admitted) return
         try {
             progressObserver?.invoke(progress)
         } catch (_: Throwable) {

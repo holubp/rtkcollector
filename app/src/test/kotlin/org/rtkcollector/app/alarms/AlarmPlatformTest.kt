@@ -94,8 +94,14 @@ class AlarmPlatformTest {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val episode = AlarmEpisode(AlarmEpisodeId(200, RecordingAlarmEvidence.CONNECTION, 1), "lost", false)
         publisher.apply(AlarmDesiredState(200, 1, listOf(episode), null, false)) { true }
+        val id = AlarmNotificationPublisher.notificationId(AlarmCategory.CONNECTION_LOST)
+        val retired = Notification.Builder(context, AlarmNotificationPublisher.channelId(AlarmCategory.CONNECTION_LOST))
+            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setExtras(android.os.Bundle().apply { putLong(AlarmActions.GENERATION, 100) }).build()
+        manager.notify("alarm-100", id, retired)
+        manager.notify("unrelated", id, retired)
         publisher.apply(AlarmDesiredState(100, 2, emptyList(), null, false)) { true }
-        assertTrue(manager.activeNotifications.any { it.notification.extras.getLong(AlarmActions.GENERATION) == 200L })
+        assertEquals(setOf("alarm-200", "unrelated"), manager.activeNotifications.map { it.tag }.toSet())
     }
     @Test fun `built in sound URIs refer to distinct packaged assets`() {
         val context = RuntimeEnvironment.getApplication()

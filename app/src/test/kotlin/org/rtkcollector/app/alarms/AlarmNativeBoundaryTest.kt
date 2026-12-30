@@ -4,6 +4,28 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class AlarmNativeBoundaryTest {
+    @Test fun `settings revision revokes queued start and repeat even when the selection is unchanged`() {
+        val selected = AlarmAudioSelection(AlarmEpisodeId(4, RecordingAlarmEvidence.CONNECTION, 1),
+            AlarmSettingsSnapshot.defaultSound(AlarmCategory.CONNECTION_LOST))
+        val desired = AlarmDesiredState(4, 9, emptyList(), selected, false, settingsRevision = 1)
+        val fence = AlarmSettingsFence()
+        fence.expect(4, 1)
+        val request = AlarmAudioRequest(desired) { fence.allows(desired) }
+        val calls = mutableListOf<String>()
+        val queuedRepeat = { startCurrentAlarmPlayback(request::isCurrent, { calls.add("seek") }, { true },
+            {}, { calls.add("repeat") }) }
+
+        startCurrentAlarmPlayback(request::isCurrent, { calls.add("source") }, { true },
+            { calls.add("prepare"); fence.expect(4, 2) }, { calls.add("play") })
+        queuedRepeat()
+        assertEquals(listOf("source", "prepare"), calls)
+        assertNull(request.admittedAudio())
+
+        val updated = desired.copy(settingsRevision = 2)
+        val replacement = AlarmAudioRequest(updated) { fence.allows(updated) }
+        assertEquals(selected, replacement.admittedAudio())
+        assertFalse(request.isCurrent())
+    }
     @Test fun `source is initialized before routing preparation and first beep`() {
         val calls = mutableListOf<String>()
         startCurrentAlarmPlayback({ true }, { calls.add("source") }, { calls.add("route"); true },

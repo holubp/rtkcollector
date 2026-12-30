@@ -74,7 +74,11 @@ class RecordingAlarmControllerTest {
             assertFalse(controller.hasPendingTerminal(1, 30_001))
             release.countDown()
             await { controller.snapshot().terminalAlertPending }
-            assertNotNull(controller.snapshot().audio)
+            assertTrue(controller.hasPendingTerminal(1, 30_000))
+            assertFalse(controller.hasPendingTerminal(1, 30_001))
+            val episode = requireNotNull(controller.snapshot().audio).episodeId
+            assertTrue(controller.post(AlarmCommand.Acknowledge(1, setOf(episode), 2)))
+            await { !controller.hasPendingTerminal(1, 2) }
             controller.userStop(1)
             assertFalse(controller.hasPendingTerminal(1, 2))
         } finally { release.countDown(); controller.close() }

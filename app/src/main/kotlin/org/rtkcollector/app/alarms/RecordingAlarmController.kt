@@ -12,7 +12,7 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
     private val onInvalidate: (Long) -> Unit = {}, private val onTick: (Long) -> Unit = {}) : Closeable {
     private data class Entry(val command: AlarmCommand, val sequence: Long)
     private data class Mailbox(val generation: Long = -1, val commands: Map<String, Entry> = emptyMap(),
-        val sequence: Long = 0, val terminalPendingUntil: Long? = null)
+        val sequence: Long = 0, val terminalPendingUntil: Long? = null, val terminalReduced: Boolean = false)
     private val mailbox = AtomicReference(Mailbox())
     private val stopped = AtomicLong(-1)
     private val closed = AtomicBoolean(false)
@@ -31,8 +31,8 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
             result = policy.accept(if (stopped.get() == batch.generation)
                 AlarmCommand.UserStop(batch.generation, clock()) else AlarmCommand.Tick(batch.generation, clock()))
             if (result != latest) { latest = result; runCatching { onChange(result) } }
-            if (commands.any { it is AlarmCommand.TerminalStop }) mailbox.updateAndGet {
-                if (it.generation == batch.generation) it.copy(terminalPendingUntil = null) else it
+            if (!batch.terminalReduced && commands.any { it is AlarmCommand.TerminalStop }) mailbox.updateAndGet {
+                if (it.generation == batch.generation) it.copy(terminalReduced = true) else it
             }
             runCatching { onTick(clock()) }
         }
@@ -83,8 +83,10 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
     fun snapshot(): AlarmDesiredState = latest
     fun acceptsGeneration(generation: Long): Boolean = !closed.get() &&
         mailbox.get().generation == generation && stopped.get() != generation
+    // Keep the original deadline after policy reduction: settings and main dispatch may still be pending.
     fun hasPendingTerminal(generation: Long, now: Long): Boolean = mailbox.get().let {
         !closed.get() && it.generation == generation && stopped.get() != generation &&
+            (!it.terminalReduced || latest.terminalAlertPending) &&
             it.terminalPendingUntil?.let { deadline -> now < deadline } == true
     }
     fun isCurrent(state: AlarmDesiredState): Boolean = !closed.get() &&

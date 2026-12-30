@@ -22,15 +22,16 @@ class AlarmSettingsStore(context: Context) {
             val item = root.optJSONObject(category.name) ?: JSONObject()
             val default = defaults.categories.getValue(category)
             val split = category !in legacyCategories
-            val visual = if (legacy && split) inheritedVisual && item.boolean("visual", true) else item.boolean("visual", default.visual)
-            val acoustic = if (legacy && split) inheritedAcoustic && item.boolean("acoustic", true) else item.boolean("acoustic", default.acoustic)
+            val visual = item.boolean("visual", if (legacy && split) inheritedVisual else default.visual)
+            val acoustic = item.boolean("acoustic", if (legacy && split) inheritedAcoustic else default.acoustic)
+            val speechDefault = default.speech && (!legacy || acoustic && (!split || inheritedAcoustic))
             val sound = (item.opt("uri") as? String)?.takeIf(::isAlarmSoundUri)?.let(AlarmSoundChoice::SystemNotification)
                 ?: (item.opt("builtin") as? String)?.let { name ->
                     runCatching { AlarmSoundChoice.BuiltIn(BuiltInAlarmSound.valueOf(name)) }.getOrNull()
                 } ?: default.sound
             default.copy(visual = visual, acoustic = acoustic, sound = sound,
                 repeat = item.boolean("repeat", default.repeat),
-                speech = if (legacy) acoustic && item.boolean("speech", true) else item.boolean("speech", default.speech),
+                speech = item.boolean("speech", speechDefault),
                 speakOnRecovery = item.boolean("speakOnRecovery", default.speakOnRecovery),
                 warningText = item.phrase("warningText", default.warningText),
                 recoveryText = item.phrase("recoveryText", default.recoveryText),
@@ -55,6 +56,10 @@ class AlarmSettingsStore(context: Context) {
             if (existing.hasFutureVersion()) throw IllegalStateException("Alarm settings unavailable")
         }
         writeLocked(snapshot)
+    }
+
+    internal fun update(transform: (AlarmSettingsSnapshot) -> AlarmSettingsSnapshot) = synchronized(lock) {
+        write(transform(read()))
     }
 
     private fun writeLocked(snapshot: AlarmSettingsSnapshot) {

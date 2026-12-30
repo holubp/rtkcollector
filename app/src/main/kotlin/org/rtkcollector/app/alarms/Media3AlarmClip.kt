@@ -19,6 +19,7 @@ import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
 import androidx.media3.exoplayer.audio.ForwardingAudioOutputProvider
 import androidx.media3.exoplayer.upstream.BandwidthMeter
 import androidx.media3.datasource.TransferListener
+import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -59,6 +60,8 @@ internal class Media3AlarmClip(context: Context, handler: Handler, private val u
                 if (output is AudioTrackAudioOutput) track.set(output.audioTrack)
                 return object : AudioOutput by output {
                     override fun play() { if (alive.get() && current()) output.play() }
+                    override fun write(buffer: ByteBuffer, size: Int, presentationTimeUs: Long): Boolean =
+                        alive.get() && current() && output.write(buffer, size, presentationTimeUs)
                 }
             }
         }

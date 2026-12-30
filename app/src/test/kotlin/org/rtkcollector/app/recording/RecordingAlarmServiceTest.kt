@@ -2249,6 +2249,37 @@ class RecordingAlarmServiceTest {
             assertEquals("Alarm notification delivery unavailable.", (broadcast.get(service) as AlarmBroadcastSnapshot).delivery)
         } finally { owner.destroy() }
     }
+    @Test fun `fenced terminal audio exits at the decision deadline and late settings retain evidence only`() {
+        val service = Robolectric.buildService(RecordingForegroundService::class.java).get()
+        val terminalStates = java.util.concurrent.LinkedBlockingQueue<AlarmDesiredState>()
+        val controller = RecordingAlarmController({ 100L }, { if (it.terminalAlertPending) terminalStates.offer(it) })
+        val defaults = AlarmSettingsSnapshot.defaults()
+        val fence = field("alarmSettingsFence").get(service) as AlarmSettingsFence
+        val playback = field("alarmPlaybackDeadline").get(service) as AlarmPlaybackDeadline
+        field("alarmGeneration").setLong(service, 88)
+        field("alarmController").set(service, controller)
+        try {
+            fence.expect(88, 0)
+            assertTrue(controller.post(AlarmCommand.Begin(88, defaults, 100, 0)))
+            assertTrue(controller.post(AlarmCommand.TerminalStop(88, RecordingAlarmEvidence.STORAGE, "storage", 100)))
+            val provisional = requireNotNull(terminalStates.poll(10, TimeUnit.SECONDS))
+            assertNotNull(provisional.audio)
+            assertTrue(service.alarmKeepsAlive(30_099))
+            assertFalse(service.alarmKeepsAlive(30_100))
+            assertFalse(playback.allowed(requireNotNull(provisional.audio)))
+
+            fence.expect(88, 1)
+            assertTrue(controller.post(AlarmCommand.SettingsChanged(88, defaults, 30_101, 1)))
+            val loaded = requireNotNull(terminalStates.poll(10, TimeUnit.SECONDS))
+            service.handleAlarmDesired(loaded, 30_101)
+            assertFalse(service.alarmKeepsAlive(30_101))
+            assertFalse(playback.allowed(requireNotNull(loaded.audio)))
+            val broadcast = field("alarmBroadcast").get(service) as AlarmBroadcastSnapshot
+            assertTrue(broadcast.terminalPending)
+            assertTrue(broadcast.tokens.isNotEmpty())
+        } finally { controller.close() }
+    }
+
     @Test fun `rejected Start preserves the existing terminal alarm service`() {
         val owner = Robolectric.buildService(RecordingForegroundService::class.java)
         val service = owner.get()
@@ -2262,11 +2293,15 @@ class RecordingAlarmServiceTest {
             val controller = RecordingAlarmController(android.os.SystemClock::elapsedRealtime, {})
             field("alarmController").set(service, controller)
             val now = android.os.SystemClock.elapsedRealtime()
-            controller.post(AlarmCommand.Begin(88, AlarmSettingsSnapshot.defaults(), now))
+            controller.post(AlarmCommand.Begin(88, AlarmSettingsSnapshot.defaults(), now, 1))
             controller.post(AlarmCommand.TerminalStop(88, RecordingAlarmEvidence.STORAGE, "storage", now))
             val deadline = System.nanoTime() + 10_000_000_000L
             while (!controller.snapshot().terminalAlertPending && System.nanoTime() < deadline) Thread.sleep(5)
             assertTrue(controller.snapshot().terminalAlertPending)
+            val admitted = controller.snapshot()
+            (field("alarmSettingsFence").get(service) as AlarmSettingsFence).expect(88, 1)
+            (field("alarmPlaybackDeadline").get(service) as AlarmPlaybackDeadline).select(requireNotNull(admitted.audio), now)
+            field("alarmLastDesired").set(service, admitted)
             assertFalse("terminal fixture must be alive before the rejected Start", shadowOf(service).isStoppedBySelf)
             (field("running").get(service) as java.util.concurrent.atomic.AtomicBoolean).set(false)
             service.onStartCommand(Intent(service, RecordingForegroundService::class.java)

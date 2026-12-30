@@ -6,6 +6,37 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class AlarmEffectsRuntimeTest {
+    @Test fun `explicit notification retirement survives detach and a fenced next generation`() {
+        val blocked = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val retired = CountDownLatch(1)
+        val notifications = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+        notifications.addAll(listOf(1L, 2L))
+        val effects = AlarmEffectsRuntime(AlarmEffect { state, _ ->
+            if (state.generation == 1L) { blocked.countDown(); release.await() }
+        }, AlarmEffect { _, _ -> }, retireNotifications = { through ->
+            notifications.removeAll { it <= through }
+            retired.countDown()
+        })
+        fun host(generation: Long, ready: Boolean) = object : AlarmForegroundHost {
+            override fun ownsAlarmGeneration(generation: Long) = generation == thisGeneration
+            private val thisGeneration = generation
+            override fun ownsAlarmState(state: AlarmDesiredState) = ownsAlarmGeneration(state.generation) && ready
+            override fun applyAlarmForeground(state: AlarmDesiredState, current: () -> Boolean) = false
+            override fun alarmDeliveryFailed(lane: String) {}
+        }
+        val old = host(1, true)
+        val next = host(2, false)
+        try {
+            effects.attach(old); effects.offer(desired(1))
+            assertTrue(blocked.await(10, TimeUnit.SECONDS))
+            effects.invalidate(1); effects.detach(old)
+            effects.attach(next); assertTrue(effects.offer(desired(2)))
+            release.countDown()
+            assertTrue(retired.await(10, TimeUnit.SECONDS))
+            assertEquals(setOf(2L), notifications)
+        } finally { release.countDown(); effects.close() }
+    }
     @Test fun `late failed effect cannot report failure against recovered revision`() {
         val entered = CountDownLatch(1); val release = CountDownLatch(1); val recovered = CountDownLatch(1)
         val failures = java.util.concurrent.atomic.AtomicInteger()

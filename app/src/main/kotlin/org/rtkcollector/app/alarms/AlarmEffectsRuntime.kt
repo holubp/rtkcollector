@@ -19,11 +19,12 @@ interface AlarmForegroundHost {
 }
 
 /** Process-owned lanes: blocked platform calls cannot accumulate threads on service recreation. */
-class AlarmEffectsRuntime(notification: AlarmEffect, audio: AlarmEffect) : Closeable {
+class AlarmEffectsRuntime(notification: AlarmEffect, audio: AlarmEffect,
+    retireNotifications: (Long) -> Unit = {}) : Closeable {
     private val host = AtomicReference<WeakReference<AlarmForegroundHost>?>(null)
     private fun admissible(state: AlarmDesiredState): Boolean = host.get()?.get()?.ownsAlarmState(state) == true
     private val dispatcher = AlarmEffectDispatcher(AlarmEffect { state, current ->
-        val valid = { current() && admissible(state) }
+        val valid = { current() && (state.isCancelOnly || admissible(state)) }
         if (valid()) notification.apply(state, valid)
     }, AlarmEffect { state, current ->
         val valid = { current() && admissible(state) }
@@ -33,7 +34,7 @@ class AlarmEffectsRuntime(notification: AlarmEffect, audio: AlarmEffect) : Close
         if (valid()) audio.apply(if (play) state else state.copy(audio = null), valid)
     }, onScopedFailure = { lane, state ->
         host.get()?.get()?.takeIf { it.ownsAlarmGeneration(state.generation) }?.alarmDeliveryFailed(lane, state)
-    })
+    }, retireNotifications = retireNotifications)
     fun attach(owner: AlarmForegroundHost) { host.set(WeakReference(owner)) }
     fun detach(owner: AlarmForegroundHost) { host.updateAndGet { if (it?.get() === owner) null else it } }
     fun offer(desired: AlarmDesiredState) = dispatcher.offer(desired)
@@ -57,7 +58,11 @@ class AlarmEffectsRuntime(notification: AlarmEffect, audio: AlarmEffect) : Close
             val app = context.applicationContext
             instance?.takeIf { it.first === app }?.let { return it.second }
             instance?.second?.close()
-            return AlarmEffectsRuntime(AlarmNotificationPublisher(app), AlarmAudioPlayer.get(app))
+            val publisher = AlarmNotificationPublisher(app)
+            return AlarmEffectsRuntime(publisher, AlarmAudioPlayer.get(app)) { through ->
+                runCatching { publisher.cancelRetiredThrough(through) }
+                    .onFailure { android.util.Log.w("AlarmEffectsRuntime", "Retired alarm notification cleanup failed.") }
+            }
                 .also { instance = app to it }
         }
     }

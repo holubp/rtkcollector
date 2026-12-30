@@ -24,10 +24,13 @@ class AlarmNotificationPublisher(context: Context) : AlarmEffect {
     private val newestGeneration = synchronized(generations) { generations.getOrPut(this.context) { AtomicLong(-1) } }
     private val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     override fun apply(state: AlarmDesiredState, isCurrent: () -> Boolean) {
+        if (!isCurrent()) return
+        if (state.isCancelOnly) {
+            cancelRetiredThrough(state.generation)
+            return
+        }
         if (!isCurrent() || state.generation < newestGeneration.updateAndGet { maxOf(it, state.generation) }) return
-        manager.activeNotifications.filter { it.id in AlarmCategory.entries.map(::notificationId) &&
-            it.notification.extras.getLong(AlarmActions.GENERATION, Long.MAX_VALUE) < state.generation }
-            .forEach { manager.cancel(it.tag, it.id) }
+        cancelRetiredThrough(state.generation - 1)
         AlarmCategory.entries.forEach { category ->
             if (!isCurrent() || state.generation < newestGeneration.get()) return
             manager.createNotificationChannel(NotificationChannel(channelId(category), category.title, NotificationManager.IMPORTANCE_HIGH).apply {
@@ -78,6 +81,14 @@ class AlarmNotificationPublisher(context: Context) : AlarmEffect {
                         manager.cancel("alarm-${state.generation}", notificationId(category))
                 }
             }
+        }
+    }
+    internal fun cancelRetiredThrough(generation: Long) {
+        if (generation < 0) return
+        val alarmIds = AlarmCategory.entries.map(::notificationId)
+        manager.activeNotifications.forEach {
+            val owner = it.notification.extras.getLong(AlarmActions.GENERATION, -1)
+            if (owner in 0..generation && it.tag == "alarm-$owner" && it.id in alarmIds) manager.cancel(it.tag, it.id)
         }
     }
     fun cancelAcknowledged(intent: Intent) {

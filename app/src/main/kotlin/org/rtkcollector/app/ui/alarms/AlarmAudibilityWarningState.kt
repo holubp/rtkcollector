@@ -9,14 +9,45 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import org.rtkcollector.app.alarms.AlarmSettingsStore
+import org.rtkcollector.app.alarms.AlarmSettingsSnapshot
 import org.rtkcollector.app.alarms.AlarmAudioEnvironment
 import org.rtkcollector.app.alarms.alarmAudibilityWarning
 
 private val alarmEnvironmentQueries = Dispatchers.IO.limitedParallelism(1)
+internal val alarmSettingsUiQueries = Dispatchers.IO.limitedParallelism(1)
+
+/** Callbacks only signal a refresh; platform access is isolated and only the active composition receives results. */
+@Composable
+internal fun rememberAlarmSettings(context: Context, refreshKey: Any?): State<Result<AlarmSettingsSnapshot>?> =
+    produceState<Result<AlarmSettingsSnapshot>?>(null, context, refreshKey) {
+        val changes = Channel<Unit>(Channel.CONFLATED)
+        var subscription: java.io.Closeable? = null
+        try {
+            value = null
+            val storeResult = withContext(alarmSettingsUiQueries) {
+                runCatching {
+                    AlarmSettingsStore(context).also { subscription = it.observeChanges { changes.trySend(Unit) } }
+                }
+            }
+            val store = storeResult.getOrElse {
+                value = Result.failure(it)
+                return@produceState
+            }
+            changes.trySend(Unit)
+            while (changes.receiveCatching().isSuccess) {
+                value = withContext(alarmSettingsUiQueries) { runCatching { store.read() } }
+            }
+        } finally {
+            changes.close()
+            withContext(NonCancellable + alarmSettingsUiQueries) { runCatching { subscription?.close() } }
+        }
+    }
 
 /** Each failed platform read stays unknown without discarding the other evidence. */
 internal fun readAlarmAudioEnvironment(context: Context): AlarmAudioEnvironment {
@@ -34,18 +65,16 @@ internal fun readAlarmAudioEnvironment(context: Context): AlarmAudioEnvironment 
 @Composable
 fun rememberAlarmAudibilityWarning(recording: Boolean): String? {
     val context = LocalContext.current
-    val store = remember(context) { AlarmSettingsStore(context) }
-    var settings by remember(store) { mutableStateOf(store.read()) }
     val lifecycle = (context as? LifecycleOwner)?.lifecycle
     var visible by remember(lifecycle) { mutableStateOf(lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false) }
     var environment by remember { mutableStateOf(AlarmAudioEnvironment()) }
-    DisposableEffect(store, lifecycle) {
-        val subscription = store.observeChanges { settings = store.read() }
+    DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, _ -> visible = lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false }
         lifecycle?.addObserver(observer)
-        onDispose { subscription.close(); lifecycle?.removeObserver(observer) }
+        onDispose { lifecycle?.removeObserver(observer) }
     }
-    val acoustic = settings.categories.values.any { it.acoustic }
+    val settings by rememberAlarmSettings(context, visible)
+    val acoustic = settings?.getOrNull()?.categories?.values?.any { it.acoustic } == true
     LaunchedEffect(recording, acoustic, visible, context) {
         environment = AlarmAudioEnvironment()
         if (recording && acoustic && visible) while (isActive) {

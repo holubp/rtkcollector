@@ -93,10 +93,23 @@ class AlarmSettingsStoreTest {
                 assertFalse(row.visual); assertFalse(row.acoustic); assertFalse(row.speech)
             }
         }
-        prefs.edit().clear().putString("snapshot", """{"version":"bad","RECORDING_INTERRUPTED":{"acoustic":true},"DOWNLOAD_INTERRUPTED":{"acoustic":false,"speech":false}}""").commit()
-        val preserved = AlarmSettingsStore(context).read().categories.getValue(AlarmCategory.DOWNLOAD_INTERRUPTED)
-        assertFalse(preserved.acoustic)
-        assertFalse(preserved.speech)
+        prefs.edit().clear().putString("snapshot", """
+            {"version":"bad","RECORDING_INTERRUPTED":{"visual":false,"acoustic":false},
+             "DOWNLOAD_INTERRUPTED":{"visual":true,"acoustic":true,"speech":false},
+             "CONNECTION_LOST":{"acoustic":false,"speech":true},
+             "UPLOAD_INTERRUPTED":{"visual":"invalid","acoustic":false,"speech":true}}
+        """.trimIndent()).commit()
+        val restored = AlarmSettingsStore(context).read()
+        val download = restored.categories.getValue(AlarmCategory.DOWNLOAD_INTERRUPTED)
+        assertTrue(download.visual)
+        assertTrue(download.acoustic)
+        assertFalse(download.speech)
+        val upload = restored.categories.getValue(AlarmCategory.UPLOAD_INTERRUPTED)
+        assertFalse(upload.visual)
+        assertFalse(upload.acoustic)
+        assertTrue(upload.speech)
+        assertTrue(restored.categories.getValue(AlarmCategory.CONNECTION_LOST).speech)
+        assertEquals(restored, AlarmSettingsStore(context).read())
         for (marker in listOf("2", "\"2\"")) {
             val future = """{"version":$marker,"private":"do not overwrite"}"""
             prefs.edit().clear().putString("snapshot", future).commit()

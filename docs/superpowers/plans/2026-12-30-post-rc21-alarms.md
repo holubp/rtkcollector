@@ -130,6 +130,13 @@ decision. Unexecuted evidence stays Needs review.
 - [ ] Version the private `rtkcollector-alarms` snapshot. Perform a serialized one-time legacy upgrade off capture threads, validate each field independently, preserve sound URI restrictions and private text, never expand backup/session schemas. Reject invalid rate values and recover malformed fields without erasing others. Carry state through startup; do not emit provisional enabled outputs before the service's existing settings-ready gate.
 - [ ] GREEN: `feat: migrate eight independent alarm preferences`; verify old and new fixtures in both distributions.
 
+Gauss safety follow-up, based on `920c358`: guarded Home/Alarms preference access, bounded
+terminal decision, generation-scoped notification retirement, live audio revision fencing, and
+fieldwise malformed-marker recovery. Regression sources added; hosted execution and independent
+review are pending. Next: run both distribution suites and assurance on the integrated SHA,
+retain their reports, and review the service, notification and playback boundaries against
+ANDROID-ALARM-002 and 004-007. No evidence receipts or approvals carried forward.
+
 ### Task 4: Directional NTRIP state machine
 
 **Files:** create A:`NtripAlarmTracker.kt`, AT:`NtripAlarmTrackerTest.kt`. No sockets, clocks or Android services in this class.

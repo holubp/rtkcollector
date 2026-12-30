@@ -57,6 +57,8 @@ data class AlarmAudioSelection(val episodeId: AlarmEpisodeId, val sound: AlarmSo
 data class AlarmDesiredState(val generation: Long, val revision: Long, val visibleEpisodes: List<AlarmEpisode>,
     val audio: AlarmAudioSelection?, val terminalAlertPending: Boolean,
     val activeEpisodes: List<AlarmEpisode> = visibleEpisodes, val settingsRevision: Long = 0) {
+    internal val isCancelOnly: Boolean
+        get() = visibleEpisodes.isEmpty() && activeEpisodes.isEmpty() && audio == null && !terminalAlertPending
     companion object { val EMPTY = AlarmDesiredState(-1, 0, emptyList(), null, false) }
 }
 enum class AlarmEffectStatus { IDLE, PENDING, ACTIVE, BLOCKED, FAILED }

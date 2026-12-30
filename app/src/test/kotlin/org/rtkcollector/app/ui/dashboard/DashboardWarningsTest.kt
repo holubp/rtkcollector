@@ -8,7 +8,11 @@ import org.junit.jupiter.api.Test
 class DashboardWarningsTest {
     @Test
     fun hideIsNotAck() {
-        val warning = warning(occurrence = 1, ackToken = "ack-1")
+        val warning = warning(
+            occurrence = 1,
+            ackToken = "ack-1",
+            actions = listOf(WarningAction.Ack, WarningAction.Hide),
+        )
         val model = DashboardWarnings()
         model.update(listOf(warning))
 
@@ -19,6 +23,7 @@ class DashboardWarningsTest {
         assertEquals(1, model.hiddenCount)
         model.restoreHidden()
         assertEquals("ack-1", model.visible.single().ackToken)
+        assertEquals(warning.actions, model.visible.single().actions)
     }
 
     @Test
@@ -114,6 +119,60 @@ class DashboardWarningsTest {
         assertEquals(52, warningCapPx(usableHeight = 320, availableHeight = 200, rowHeight = 52, percent = 10))
         assertEquals(40, warningCapPx(usableHeight = 800, availableHeight = 40, rowHeight = 52, percent = 20))
         assertEquals(0, warningCapPx(usableHeight = 800, availableHeight = 0, rowHeight = 52, percent = 20))
+        assertEquals(80, warningCapPx(usableHeight = 800, availableHeight = 600, rowHeight = 52, percent = 12))
+        assertEquals(400, warningCapPx(usableHeight = 800, availableHeight = 600, rowHeight = 52, percent = 90))
+        assertEquals(0, warningCapPx(usableHeight = -10, availableHeight = -1, rowHeight = 52, percent = 20))
+    }
+
+    @Test
+    fun simultaneousInsertAndRemovalPreservesExistingOrder() {
+        val a = warning(occurrence = 20, title = "A")
+        val b = warning(occurrence = 21, title = "B")
+        val c = warning(occurrence = 22, title = "C")
+        val d = warning(occurrence = 23, title = "D")
+        val e = warning(occurrence = 24, title = "E")
+        val model = DashboardWarnings()
+        model.update(listOf(a, b, c))
+
+        model.update(listOf(c, d, b, e))
+
+        assertEquals(listOf(b, c, d, e), model.visible)
+        assertEquals(4, model.activeCount)
+    }
+
+    @Test
+    fun removedKeysDoNotRetainHiddenOrPinnedPresentationState() {
+        val hidden = warning(occurrence = 30)
+        val pinned = warning(occurrence = 31, detail = "Details", pinned = true)
+        val model = DashboardWarnings()
+        model.update(listOf(hidden, pinned))
+        model.hide(hidden.key)
+        model.hide(pinned.key)
+
+        model.update(emptyList())
+        assertEquals(0, model.activeCount)
+        assertEquals(0, model.hiddenCount)
+        model.update(listOf(hidden, pinned))
+
+        assertEquals(listOf(hidden, pinned), model.visible)
+        assertTrue(model.visible.last().detailsExpanded)
+        assertEquals(2, model.activeCount)
+        assertEquals(0, model.hiddenCount)
+    }
+
+    @Test
+    fun pinnedOccurrenceBecomesVisibleWhenItWasPreviouslyHidden() {
+        val warning = warning(occurrence = 40, title = "Receiver failure")
+        val model = DashboardWarnings()
+        model.update(listOf(warning))
+        model.hide(warning.key)
+
+        val pinned = warning.copy(pinned = true, detail = "Capture has stopped.")
+        model.update(listOf(pinned))
+
+        assertEquals(listOf(pinned.copy(detailsExpanded = false)), model.visible)
+        assertEquals(1, model.activeCount)
+        assertEquals(0, model.hiddenCount)
     }
 
     private fun warning(
@@ -122,13 +181,14 @@ class DashboardWarningsTest {
         detail: String? = null,
         ackToken: String? = null,
         pinned: Boolean = false,
+        actions: List<WarningAction> = emptyList(),
     ) = DashboardWarning(
         key = WarningKey(owner = 1L, source = "test", occurrence = occurrence),
         title = title,
         detail = detail,
         ackToken = ackToken,
         pinned = pinned,
-        actions = emptyList(),
+        actions = actions,
         detailsExpanded = detail != null,
     )
 }

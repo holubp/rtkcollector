@@ -16,6 +16,38 @@ position evidence clears position loss. Deliberate Stop fences late callbacks
 before finalization. Alarm delivery, permission/provider failure or focus denial
 must never stop/restart capture. Terminal audio lifetime cannot retain raw writers.
 
+NTRIP alarms are separate for upload and download, and for initial failure and
+interruption after flow. Receiver reconnect and input processing continue while
+an alarm is active, while warnings are dismissed, or while Stop confirmation is
+open. Speech uses an installed offline voice and private temporary audio; it
+does not run on the receiver, recorder or solver worker.
+
+### Device Validation
+
+Record the exact APK release and source revision from **App information**, the
+phone and OS, the expected result and the observed result. Keep private captures
+out of CI. Check the following on an installed candidate:
+
+- Upgrade from the previous signed release. Confirm App information and alarms
+  retain expected existing settings.
+- Test visual notifications with the screen locked and an eligible paired watch.
+  Exercise DND and zero alarm volume, including preview and Home advisories.
+- Use an installed offline voice with mobile data disabled. Check one warning
+  and recovery phrase; then select an unavailable voice and check bounded failure
+  without degrading tone or recording.
+- Prefer Bluetooth, confirm the opening and final pulses, disconnect the output
+  during an alarm, and check speaker fallback and the next Bluetooth connection.
+- While recording, interrupt USB, download and upload separately and together.
+  Confirm continued recording where the relevant input is still available,
+  per-incident Ack, qualified recovery and a new alert on a new interruption.
+- Open Stop confirmation during an interruption and cancel. Check recovery still
+  works. Then confirm Stop and check there is no late tone or recovery phrase.
+- Try both temporary and fixed base suppression. Check that rover settings carry
+  over untouched.
+- Check the warning panel in portrait, landscape and with large text. Confirm
+  pinned actions, no click-through, separate warning scroll, fixed Start/Stop
+  controls, and legible blur or older-device fallback.
+
 Routine recording notifications use a bounded latest-snapshot delivery worker,
 separate from USB capture. Stop invalidates pending reconnect/TX ownership before
 dispatching teardown; normal receiver replacement and baud transitions exclude

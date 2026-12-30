@@ -1132,21 +1132,37 @@ temporary staging or orphan entries. Treat a plaintext-password backup as secret
 
 ## Recording Alarms
 
-Open **Menu -> Alarms** before going out. Each category has separate visual and
-acoustic switches and its own sound selection:
+Open **Menu -> Alarms** before going out. Expand one category or use **Expand
+all** and **Collapse all**. Each category has separate notification, sound and
+spoken-message controls. All three are enabled by default; change the sound,
+whether it repeats, or either spoken phrase to suit your use.
 
-- **Receiver connection lost:** high-pitched repeating three beeps, then a pause.
-  Covers USB disconnection and a receiver that stops sending bytes.
-- **Position lost:** lower-pitched repeating single beep, then a pause. Quiet
-  until a valid position has been acquired in this recording. The default loss
-  delay is five seconds, adjustable from one to sixty seconds. A change from
-  RTK fixed to float or standalone is not position loss.
-- **Recording interrupted:** the urgent triple-beep pattern, with a notification
-  identifying the affected component or unexpected recording stop. Corrections
-  or caster-upload problems do not necessarily mean raw receiver recording stopped.
+| Alarm | Default sound | What it means |
+| --- | --- | --- |
+| Recording interrupted | High triple, repeating | Recording unexpectedly failed or was interrupted. In solution-only mode this includes permanently losing the last way to save positions. |
+| Receiver disconnected | High triple, repeating | The USB receiver disconnected or stopped sending data. |
+| Position lost | Low single, repeating | No fresh usable position since an earlier fix. RTK float and standalone positions are still positions. |
+| RTKLIB processing failed | Medium double, once | The enabled live RTKLIB worker failed; this does not by itself mean raw recording stopped. |
+| NTRIP download failed to start | Low double, once | No usable corrections have arrived yet, or the caster rejected the connection. |
+| NTRIP download interrupted | Low double, once | A previously working correction download stopped receiving data. |
+| NTRIP upload failed to start | Low double, once | An eligible configured upload has not started sending data, or the caster rejected the connection. |
+| NTRIP upload interrupted | Low double, once | A previously working caster upload stopped sending data. |
 
-Both output types start enabled. Built-in sounds are defaults; choose another
-pattern or **Android notification sounds...** and use the play button to preview.
+Position loss waits **5 seconds** by default (adjustable from 1 to 60). NTRIP
+uses separate initial and interruption delays (**30** and **15 seconds** by
+default) and requires **10 seconds** of stable flow by default before announcing
+recovery. Definitive authentication or TLS rejection can alert immediately.
+Download and upload are independent. Being out of mobile coverage does not mean
+raw receiver recording has stopped.
+
+Choose a bundled pattern or an Android notification sound and use Preview.
+The installed **offline voice** and speech rate apply to all categories. Rate
+defaults to **1.0**, adjustable from 0.5 to 2.0. If an installed voice disappears,
+you can select another; speech is unavailable if no compatible offline voice
+works. The app does not download voices or send phrases for online synthesis.
+Both **temporary** and **fixed base** mute automatic speech by default. You can
+change that separately from muting base alarm sounds, which are on by default.
+These settings do not mute rover alarms, notifications or Home warnings.
 **Use Bluetooth audio for alarms** is initially off. Turn it on to prefer a
 connected Bluetooth audio output for alarms and previews. If it disconnects or
 cannot carry the alarm, the app requests the phone speaker instead. It returns
@@ -1162,13 +1178,20 @@ The visual switch controls Android notifications. Home still shows current
 operational conditions and acknowledgement controls when those notifications
 are disabled.
 
-**Recovery automatically stops the relevant sound and removes its warning.** No
-acknowledgement is needed. Reconnected USB without a fresh position can leave
-the position alarm active. Only the highest-priority eligible sound plays.
+**Recovery automatically stops the relevant sound and removes its warning.**
+Recovery speech, when enabled and applicable, is spoken once. When several
+problems occur together, alarm sounds and phrases play in sequence rather than
+over one another. Each new ready warning gets its opening sound before its
+phrase; only the highest-priority eligible repeating sound repeats.
 
-Use **Acknowledge** to silence an unresolved episode early, without stopping
-recording. For receiver loss this also dismisses the Android notification;
-Home still shows the interruption. After replaying receiver commands the app
+Use **Ack** on Home (or **Acknowledge** on the Android notification) to silence
+that incident while it remains unresolved. It doesn't stop recording or silence
+any other incident. **X** only hides a warning or collapses a critical warning's
+details. The bell recalls hidden warnings. You can scroll the warning panel
+separately without moving the monitoring cards. Change **Warning area height**
+in Advanced settings (**20%** by default, 10-50% in five-point steps).
+
+After replaying receiver commands the app
 looks for fresh receiver navigation messages or sustained data across the
 10-second stall interval, so a one-off version reply does not rearm the alarm.
 Physically unplugging a reopened receiver is a new interruption.
@@ -1212,6 +1235,10 @@ Do not disconnect storage while the app is still finalising the session.
 ## App Logs
 
 Open **Menu -> Developer tools -> Advanced settings**.
+**App information** shows the installed release, version code, packaging time
+in UTC, short source revision and distribution. Copy those fields when reporting
+an issue; the copy does not include credentials, settings or local file paths.
+
 Minimal logging is always on: each new session keeps essential lifecycle and
 stop evidence in its session ZIP, without enabling troubleshooting first.
 

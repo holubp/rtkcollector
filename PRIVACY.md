@@ -6,6 +6,12 @@ them according to your settings. Sounds use bundled tones or Android's sound
 provider; RtkCollector does not record microphone audio for alarms or upload
 alarm settings automatically.
 
+Optional alarm speech uses the Android text-to-speech engine with an installed
+offline voice only. Custom phrases are kept in private app settings, separate
+from session files and settings exports. Temporary speech audio is kept in
+private app cache for playback and removed when no longer needed. There is no
+online synthesis fallback.
+
 Effective date: 2026-12-26
 
 RtkCollector is an Android GNSS receiver companion for byte-exact receiver

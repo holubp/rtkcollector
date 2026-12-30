@@ -59,7 +59,7 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
                     is AlarmCommand.Acknowledge -> "ack:${command.episodes.firstOrNull()?.cause?.category}"
                     else -> command.javaClass.simpleName
                 }
-                if (old.commands.size >= 128 && key !in old.commands) old else {
+                if (old.commands.size >= 128 && key !in old.commands && command !is AlarmCommand.SettingsChanged) old else {
                     accepted = true
                     val entry = Entry(command, old.sequence + 1)
                     val next = old.commands + (key to entry)
@@ -81,6 +81,8 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
         if (ready.availablePermits() == 0) ready.release()
     }
     fun snapshot(): AlarmDesiredState = latest
+    fun acceptsGeneration(generation: Long): Boolean = !closed.get() &&
+        mailbox.get().generation == generation && stopped.get() != generation
     fun hasPendingTerminal(generation: Long, now: Long): Boolean = mailbox.get().let {
         !closed.get() && it.generation == generation && stopped.get() != generation &&
             it.terminalPendingUntil?.let { deadline -> now < deadline } == true

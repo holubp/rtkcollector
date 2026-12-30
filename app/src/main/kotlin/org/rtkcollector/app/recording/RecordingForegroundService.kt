@@ -539,7 +539,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private var alarmStateBroadcaster: AlarmStateBroadcaster? = null
     private var alarmController: RecordingAlarmController? = null
     @Volatile private var alarmGeneration = -1L
-    @Volatile private var alarmSettingsReady = false
+    private val alarmSettingsFence = AlarmSettingsFence()
+    @Volatile private var alarmSettingsRevision = 0L
     @Volatile private var alarmSettingsSnapshot = AlarmSettingsSnapshot.defaults()
     @Volatile private var alarmDestroyed = false
     private val alarmSettingsPending = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -774,9 +775,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         if (!alarmDestroyed) {
                             alarmSettingsSnapshot = next
                             alarmAudio.setBluetoothPreference(next.preferBluetoothAudio)
-                            alarmSettingsReady = true
-                            alarmController?.post(AlarmCommand.SettingsChanged(alarmGeneration, next, SystemClock.elapsedRealtime()))
-                            alarmController?.snapshot()?.let(::handleAlarmDesired)
+                            val revision = ++alarmSettingsRevision
+                            val generation = alarmGeneration
+                            alarmSettingsFence.expect(generation, revision)
+                            if (generation >= 0) postAlarmSettings(generation, revision, next)
                         }
                     }
                 } while (alarmSettingsDirty.get() && !alarmDestroyed)
@@ -795,9 +797,19 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         } }.onFailure { alarmSettingsPending.set(false) }
     }
 
+    private fun postAlarmSettings(generation: Long, revision: Long, settings: AlarmSettingsSnapshot) {
+        if (alarmDestroyed || generation != alarmGeneration || revision != alarmSettingsRevision) return
+        val controller = alarmController ?: return
+        if (!controller.post(AlarmCommand.SettingsChanged(generation, settings, SystemClock.elapsedRealtime(), revision)) &&
+            controller.acceptsGeneration(generation)) {
+            alarmMain.postDelayed({ postAlarmSettings(generation, revision, settings) }, 250)
+        }
+    }
+
     private fun beginAlarms() {
         alarmController?.userStop(alarmGeneration)
         alarmGeneration = alarmGenerationSequence.incrementAndGet()
+        alarmSettingsFence.expect(alarmGeneration, alarmSettingsRevision)
         alarmReceiverLost.set(false); alarmProtocolLost.set(false); alarmPositionSequence.set(0)
         receiverAlarmRecovery.reset()
         alarmRtklibEpoch = AlarmRtklibEpochTracker(); alarmUploadBytes = 0
@@ -805,7 +817,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         alarmLastDesired = AlarmDesiredState.EMPTY
         alarmPlaybackDeadline.select(null, SystemClock.elapsedRealtime())
         alarmBroadcast = AlarmBroadcastSnapshot(generation = alarmGeneration)
-        alarmController?.post(AlarmCommand.Begin(alarmGeneration, alarmSettingsSnapshot, SystemClock.elapsedRealtime()))
+        alarmController?.post(AlarmCommand.Begin(alarmGeneration, alarmSettingsSnapshot, SystemClock.elapsedRealtime(), alarmSettingsRevision))
     }
     private fun raiseAlarm(key: AlarmCauseKey, detail: String) {
         alarmController?.post(AlarmCommand.CauseRaised(alarmGeneration, key, detail, SystemClock.elapsedRealtime()))
@@ -826,7 +838,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             (desired.audio != alarmLastDesired.audio || alarmPlaybackDeadline.allowed(desired.audio))
     }
     private fun handleAlarmDesired(desired: AlarmDesiredState) {
-        if (alarmDestroyed || !alarmSettingsReady || desired.generation < 0 || desired.generation != alarmGeneration ||
+        if (alarmDestroyed || !alarmSettingsFence.allows(desired) || desired.generation < 0 || desired.generation != alarmGeneration ||
             alarmController?.isCurrent(desired) != true || desired == alarmLastDesired) return
         if (desired.audio != alarmLastDesired.audio) {
             alarmPlaybackDeadline.select(desired.audio, SystemClock.elapsedRealtime())
@@ -847,11 +859,15 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         sessionDiagnostics?.record("recording-alarm-state", desired.activeEpisodes.map { it.id.cause.category.name }.distinct().joinToString(","))
     }
     private fun requestAlarmReconcile(desired: AlarmDesiredState) {
-        if (desired.generation != alarmGeneration || alarmDestroyed) return
+        if (desired.generation != alarmGeneration || alarmDestroyed || !alarmSettingsFence.allows(desired) ||
+            alarmController?.isCurrent(desired) != true) return
         alarmEffects?.offer(if (desired.audio != null && !alarmPlaybackDeadline.allowed(desired.audio))
             desired.copy(audio = null) else desired)
     }
     override fun ownsAlarmGeneration(generation: Long) = !alarmDestroyed && generation == alarmGeneration
+    override fun ownsAlarmState(state: AlarmDesiredState): Boolean = ownsAlarmGeneration(state.generation) &&
+        (alarmSettingsFence.allows(state) || state.audio == null && state.visibleEpisodes.isEmpty() &&
+            state.activeEpisodes.isEmpty() && !state.terminalAlertPending)
     override fun alarmStartId() = alarmServiceStartId
     private fun requestAlarmExit() { alarmEffects?.requestExit(this, alarmGeneration) }
     override fun finishAlarmService(generation: Long, startId: Int) {

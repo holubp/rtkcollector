@@ -7,6 +7,26 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 class RecordingAlarmControllerTest {
+    @Test fun `settings update has one reserved conflated mailbox slot`() {
+        val entered = CountDownLatch(1); val release = CountDownLatch(1)
+        val controller = RecordingAlarmController({ 0L }, { state ->
+            if (state.revision == 1L) { entered.countDown(); release.await(10, TimeUnit.SECONDS) }
+        })
+        try {
+            assertTrue(controller.post(AlarmCommand.Begin(1, AlarmSettingsSnapshot.defaults(), 0)))
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            repeat(128) { index ->
+                assertTrue(controller.post(AlarmCommand.CauseRecovered(1,
+                    AlarmCauseKey(AlarmCategory.CONNECTION_LOST, "source", index.toString()), 1)))
+            }
+            assertTrue(controller.post(AlarmCommand.SettingsChanged(1, AlarmSettingsSnapshot.defaults(), 2, 1)))
+            assertTrue(controller.post(AlarmCommand.SettingsChanged(1, AlarmSettingsSnapshot.defaults(), 3, 2)))
+            assertFalse(controller.post(AlarmCommand.CauseRecovered(1,
+                AlarmCauseKey(AlarmCategory.CONNECTION_LOST, "overflow", "x"), 4)))
+            release.countDown()
+            await { controller.snapshot().settingsRevision == 2L }
+        } finally { release.countDown(); controller.close() }
+    }
     @Test fun `a detach while navigation is queued survives an immediate read error and old acknowledgement`() {
         val muted = CountDownLatch(1)
         val release = CountDownLatch(1)

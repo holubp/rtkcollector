@@ -6,6 +6,15 @@ import org.rtkcollector.app.ui.alarms.AlarmSettingsUiModel
 import org.rtkcollector.core.session.SessionMode
 
 class AlarmSettingsUiModelTest {
+    @Test fun titlesAndLegacyIdentifiersStayStable() {
+        val ordered = AlarmCategory.entries.sortedByDescending { it.priority }
+        assertEquals(listOf("Recording interrupted", "Receiver disconnected", "Position lost",
+            "RTKLIB processing failed", "NTRIP download failed to start", "NTRIP download interrupted",
+            "NTRIP upload failed to start", "NTRIP upload interrupted"), ordered.map { it.title })
+        assertEquals(listOf("CONNECTION_LOST", "POSITION_LOST", "RECORDING_INTERRUPTED"),
+            AlarmCategory.entries.take(3).map { it.name })
+        assertEquals(listOf(0, 1, 2), AlarmCategory.entries.take(3).map { it.ordinal })
+    }
     @Test fun numericDefaultsAndRateBounds() {
         val defaults = AlarmSettingsSnapshot.defaults()
         assertEquals(1f, defaults.voiceRate)

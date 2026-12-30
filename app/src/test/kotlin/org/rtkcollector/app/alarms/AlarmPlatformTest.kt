@@ -15,6 +15,12 @@ import org.robolectric.annotation.Config
 @Config(sdk = [26, 27, 33])
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class AlarmPlatformTest {
+    @Test fun legacyAlarmNotificationIdentifiersRemainStable() {
+        val categories = listOf(AlarmCategory.CONNECTION_LOST, AlarmCategory.POSITION_LOST, AlarmCategory.RECORDING_INTERRUPTED)
+        assertEquals(listOf(8200, 8201, 8202), categories.map { AlarmNotificationPublisher.notificationId(it) })
+        assertEquals(listOf("recording-alarm-connection_lost", "recording-alarm-position_lost",
+            "recording-alarm-recording_interrupted"), categories.map { AlarmNotificationPublisher.channelId(it) })
+    }
     @Test fun `Home reads alarm volume rather than notification or media volume`() {
         val context = RuntimeEnvironment.getApplication()
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager

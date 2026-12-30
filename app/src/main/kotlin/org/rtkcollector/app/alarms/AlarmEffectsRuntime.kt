@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 interface AlarmForegroundHost {
     fun ownsAlarmGeneration(generation: Long): Boolean
+    fun ownsAlarmState(state: AlarmDesiredState): Boolean = ownsAlarmGeneration(state.generation)
     fun applyAlarmForeground(state: AlarmDesiredState, current: () -> Boolean): Boolean
     fun alarmDeliveryFailed(lane: String)
     fun alarmDeliveryFailed(lane: String, state: AlarmDesiredState) { alarmDeliveryFailed(lane) }
@@ -20,11 +21,16 @@ interface AlarmForegroundHost {
 /** Process-owned lanes: blocked platform calls cannot accumulate threads on service recreation. */
 class AlarmEffectsRuntime(notification: AlarmEffect, audio: AlarmEffect) : Closeable {
     private val host = AtomicReference<WeakReference<AlarmForegroundHost>?>(null)
-    private val dispatcher = AlarmEffectDispatcher(notification, AlarmEffect { state, current ->
-        val owner = host.get()?.get()?.takeIf { it.ownsAlarmGeneration(state.generation) }
-        val play = if (owner != null && current()) runCatching { owner.applyAlarmForeground(state, current) }
-            .onFailure { if (current()) owner.alarmDeliveryFailed("foreground", state) }.getOrDefault(false) else false
-        if (current()) audio.apply(if (play) state else state.copy(audio = null), current)
+    private fun admissible(state: AlarmDesiredState): Boolean = host.get()?.get()?.ownsAlarmState(state) == true
+    private val dispatcher = AlarmEffectDispatcher(AlarmEffect { state, current ->
+        val valid = { current() && admissible(state) }
+        if (valid()) notification.apply(state, valid)
+    }, AlarmEffect { state, current ->
+        val valid = { current() && admissible(state) }
+        val owner = host.get()?.get()?.takeIf { valid() }
+        val play = if (owner != null && valid()) runCatching { owner.applyAlarmForeground(state, valid) }
+            .onFailure { if (valid()) owner.alarmDeliveryFailed("foreground", state) }.getOrDefault(false) else false
+        if (valid()) audio.apply(if (play) state else state.copy(audio = null), valid)
     }, onScopedFailure = { lane, state ->
         host.get()?.get()?.takeIf { it.ownsAlarmGeneration(state.generation) }?.alarmDeliveryFailed(lane, state)
     })

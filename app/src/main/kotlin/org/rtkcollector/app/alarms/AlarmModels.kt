@@ -3,7 +3,7 @@ package org.rtkcollector.app.alarms
 import org.rtkcollector.core.session.SessionMode
 
 enum class AlarmCategory(val title: String, val priority: Int) {
-    CONNECTION_LOST("Receiver connection lost", 2),
+    CONNECTION_LOST("Receiver disconnected", 2),
     POSITION_LOST("Position lost", 1),
     RECORDING_INTERRUPTED("Recording interrupted", 3),
     RTKLIB_FAILED("RTKLIB processing failed", 0),
@@ -56,7 +56,7 @@ data class AlarmEpisodeEvidence(val firstElapsedMillis: Long, val lastElapsedMil
 data class AlarmAudioSelection(val episodeId: AlarmEpisodeId, val sound: AlarmSoundChoice)
 data class AlarmDesiredState(val generation: Long, val revision: Long, val visibleEpisodes: List<AlarmEpisode>,
     val audio: AlarmAudioSelection?, val terminalAlertPending: Boolean,
-    val activeEpisodes: List<AlarmEpisode> = visibleEpisodes) {
+    val activeEpisodes: List<AlarmEpisode> = visibleEpisodes, val settingsRevision: Long = 0) {
     companion object { val EMPTY = AlarmDesiredState(-1, 0, emptyList(), null, false) }
 }
 enum class AlarmEffectStatus { IDLE, PENDING, ACTIVE, BLOCKED, FAILED }
@@ -64,14 +64,16 @@ data class AlarmDeliveryStatus(val desiredRevision: Long, val visual: AlarmEffec
 
 sealed interface AlarmCommand {
     val generation: Long
-    data class Begin(override val generation: Long, val settings: AlarmSettingsSnapshot, val nowElapsedMillis: Long) : AlarmCommand
+    data class Begin(override val generation: Long, val settings: AlarmSettingsSnapshot, val nowElapsedMillis: Long,
+        val settingsRevision: Long = 0) : AlarmCommand
     data class Position(override val generation: Long, val evidence: AlarmPositionEvidence) : AlarmCommand
     data class CauseRaised(override val generation: Long, val key: AlarmCauseKey, val detail: String,
         val nowElapsedMillis: Long, val newEpisode: Boolean = false) : AlarmCommand
     data class CauseRecovered(override val generation: Long, val key: AlarmCauseKey, val nowElapsedMillis: Long) : AlarmCommand
     data class Tick(override val generation: Long, val nowElapsedMillis: Long) : AlarmCommand
     data class Acknowledge(override val generation: Long, val episodes: Set<AlarmEpisodeId>, val nowElapsedMillis: Long) : AlarmCommand
-    data class SettingsChanged(override val generation: Long, val settings: AlarmSettingsSnapshot, val nowElapsedMillis: Long) : AlarmCommand
+    data class SettingsChanged(override val generation: Long, val settings: AlarmSettingsSnapshot, val nowElapsedMillis: Long,
+        val settingsRevision: Long = 0) : AlarmCommand
     data class UserStop(override val generation: Long, val nowElapsedMillis: Long) : AlarmCommand
     data class TerminalStop(override val generation: Long, val key: AlarmCauseKey, val detail: String, val nowElapsedMillis: Long) : AlarmCommand
     data class DeliveryChanged(override val generation: Long, val status: AlarmDeliveryStatus, val nowElapsedMillis: Long) : AlarmCommand

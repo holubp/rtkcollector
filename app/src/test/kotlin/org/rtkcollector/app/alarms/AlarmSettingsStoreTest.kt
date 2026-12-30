@@ -10,6 +10,113 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26, 27, 33])
 class AlarmSettingsStoreTest {
+    @Test fun legacyMuteWhileStoreLoads() {
+        val context = RuntimeEnvironment.getApplication()
+        context.getSharedPreferences("rtkcollector-alarms", 0).edit().clear().putString("snapshot",
+            """{"RECORDING_INTERRUPTED":{"visual":false,"acoustic":false}}""").commit()
+        val fence = AlarmSettingsFence()
+        val paused = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val rejected = java.util.concurrent.CountDownLatch(2)
+        val mutedDelivered = java.util.concurrent.CountDownLatch(1)
+        val enabledDelivered = java.util.concurrent.CountDownLatch(1)
+        val restartedDelivered = java.util.concurrent.CountDownLatch(1)
+        val terminalSeen = java.util.concurrent.atomic.AtomicBoolean(false)
+        val pauseOnce = java.util.concurrent.atomic.AtomicBoolean(false)
+        val playedBeforeReady = java.util.concurrent.atomic.AtomicBoolean(false)
+        val effects = AlarmEffectsRuntime(AlarmEffect { _, _ -> }, AlarmEffect { state, _ ->
+            if (state.settingsRevision == 0L && state.audio != null) playedBeforeReady.set(true)
+            if (state.generation == 10L && state.settingsRevision == 1L && state.audio == null) mutedDelivered.countDown()
+            if (state.generation == 10L && state.settingsRevision == 2L && state.audio != null) enabledDelivered.countDown()
+            if (state.generation == 11L && state.settingsRevision == 2L && state.audio != null) restartedDelivered.countDown()
+        })
+        val host = object : AlarmForegroundHost {
+            override fun ownsAlarmGeneration(generation: Long) = true
+            override fun ownsAlarmState(state: AlarmDesiredState): Boolean = fence.allows(state).also {
+                if (!it && state.generation == 10L && state.settingsRevision == 0L) rejected.countDown()
+            }
+            override fun applyAlarmForeground(state: AlarmDesiredState, current: () -> Boolean) = current()
+            override fun alarmDeliveryFailed(lane: String) {}
+        }
+        effects.attach(host)
+        val controller = RecordingAlarmController({ 0L }, { state ->
+            if (state.generation == 10L && state.terminalAlertPending && state.settingsRevision == 0L) terminalSeen.set(true)
+            if (fence.allows(state)) effects.offer(state)
+        }, { effects.invalidate(it) }, {
+            if (terminalSeen.get() && pauseOnce.compareAndSet(false, true)) { paused.countDown(); release.await() }
+        })
+        val timeout = java.util.concurrent.TimeUnit.SECONDS
+        try {
+            fence.expect(10, 0)
+            assertTrue(controller.post(AlarmCommand.Begin(10, AlarmSettingsSnapshot.defaults(), 0, 0)))
+            assertTrue(controller.post(AlarmCommand.TerminalStop(10, RecordingAlarmEvidence.SERVICE, "stopped", 0)))
+            assertTrue(paused.await(10, timeout))
+            val staleTerminal = controller.snapshot()
+            assertNotNull(staleTerminal.audio)
+            val muted = AlarmSettingsStore(context).read()
+            fence.expect(10, 1)
+            assertTrue(controller.post(AlarmCommand.SettingsChanged(10, muted, 1, 1)))
+            assertFalse(fence.allows(staleTerminal))
+            effects.offer(staleTerminal)
+            assertTrue(rejected.await(10, timeout))
+            assertFalse(playedBeforeReady.get())
+            release.countDown()
+            assertTrue(mutedDelivered.await(10, timeout))
+            assertNull(controller.snapshot().audio)
+            context.getSharedPreferences("rtkcollector-alarms", 0).edit().putInt("snapshot", 17).commit()
+            try { AlarmSettingsStore(context).read(); fail("read failure must not produce enabled defaults") }
+            catch (_: ClassCastException) {}
+            assertTrue(fence.allows(controller.snapshot()))
+            assertNull(controller.snapshot().audio)
+            fence.expect(10, 2)
+            assertTrue(controller.post(AlarmCommand.SettingsChanged(10, AlarmSettingsSnapshot.defaults(), 2, 2)))
+            assertTrue(enabledDelivered.await(10, timeout))
+            val previous = controller.snapshot()
+            controller.userStop(10)
+            fence.expect(11, 2)
+            assertFalse(fence.allows(previous))
+            assertTrue(controller.post(AlarmCommand.Begin(11, AlarmSettingsSnapshot.defaults(), 3, 2)))
+            assertTrue(controller.post(AlarmCommand.TerminalStop(11, RecordingAlarmEvidence.SERVICE, "stopped", 3)))
+            assertTrue(restartedDelivered.await(10, timeout))
+            assertFalse(playedBeforeReady.get())
+        } finally { release.countDown(); controller.close(); effects.close() }
+    }
+    @Test fun malformedVersionMigratesMutesAndFutureVersionIsNotOverwritten() {
+        val context = RuntimeEnvironment.getApplication()
+        val prefs = context.getSharedPreferences("rtkcollector-alarms", 0)
+        for (marker in listOf("\"bad\"", "null", "0", "1.5")) {
+            prefs.edit().clear().putString("snapshot", """{"version":$marker,"RECORDING_INTERRUPTED":{"visual":false,"acoustic":false}}""").commit()
+            val settings = AlarmSettingsStore(context).read()
+            for (category in listOf(AlarmCategory.RTKLIB_FAILED, AlarmCategory.DOWNLOAD_START_FAILED,
+                AlarmCategory.DOWNLOAD_INTERRUPTED, AlarmCategory.UPLOAD_START_FAILED, AlarmCategory.UPLOAD_INTERRUPTED)) {
+                val row = settings.categories.getValue(category)
+                assertFalse(row.visual); assertFalse(row.acoustic); assertFalse(row.speech)
+            }
+        }
+        prefs.edit().clear().putString("snapshot", """{"version":"bad","RECORDING_INTERRUPTED":{"acoustic":true},"DOWNLOAD_INTERRUPTED":{"acoustic":false,"speech":false}}""").commit()
+        val preserved = AlarmSettingsStore(context).read().categories.getValue(AlarmCategory.DOWNLOAD_INTERRUPTED)
+        assertFalse(preserved.acoustic)
+        assertFalse(preserved.speech)
+        for (marker in listOf("2", "\"2\"")) {
+            val future = """{"version":$marker,"private":"do not overwrite"}"""
+            prefs.edit().clear().putString("snapshot", future).commit()
+            try { AlarmSettingsStore(context).read(); fail("future version must not be interpreted") } catch (_: IllegalStateException) {}
+            try { AlarmSettingsStore(context).write(AlarmSettingsSnapshot.defaults()); fail("future version must not be overwritten") } catch (_: IllegalStateException) {}
+            assertEquals(future, prefs.getString("snapshot", null))
+        }
+    }
+
+    @Test fun missingPreferenceIsDifferentFromUnreadablePreference() {
+        val context = RuntimeEnvironment.getApplication()
+        val prefs = context.getSharedPreferences("rtkcollector-alarms", 0)
+        prefs.edit().clear().commit()
+        assertEquals(AlarmSettingsSnapshot.defaults(), AlarmSettingsStore(context).read())
+        prefs.edit().putInt("snapshot", 17).commit()
+        try { AlarmSettingsStore(context).read(); fail("wrong preference type must fail closed") } catch (_: ClassCastException) {}
+        prefs.edit().putString("snapshot", "{").commit()
+        try { AlarmSettingsStore(context).read(); fail("invalid JSON must fail closed") } catch (_: IllegalStateException) {}
+        assertEquals("{", prefs.getString("snapshot", null))
+    }
     @Test fun newPreferencesRoundTripAndInvalidFieldsAreIsolated() {
         val context = RuntimeEnvironment.getApplication()
         val prefs = context.getSharedPreferences("rtkcollector-alarms", 0)

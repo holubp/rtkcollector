@@ -8,11 +8,12 @@ import java.io.Closeable
 class AlarmSettingsStore(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences("rtkcollector-alarms", Context.MODE_PRIVATE)
     fun read(): AlarmSettingsSnapshot = synchronized(lock) {
-        val raw = runCatching { preferences.getString("snapshot", null) }.getOrNull()
-            ?: return@synchronized AlarmSettingsSnapshot.defaults()
-        val root = runCatching { JSONObject(raw) }.getOrNull()
-            ?: return@synchronized AlarmSettingsSnapshot.defaults()
-        val legacy = !root.has("version")
+        if (!preferences.contains("snapshot")) return@synchronized AlarmSettingsSnapshot.defaults()
+        val raw = preferences.getString("snapshot", null) ?: throw IllegalStateException("Alarm settings unavailable")
+        val root = try { JSONObject(raw) } catch (_: Exception) { throw IllegalStateException("Alarm settings unavailable") }
+        val version = (root.opt("version") as? Number)?.toDouble()
+        if (root.hasFutureVersion()) throw IllegalStateException("Alarm settings unavailable")
+        val legacy = version != 1.0
         val defaults = AlarmSettingsSnapshot.defaults()
         val legacyInterruption = root.optJSONObject(AlarmCategory.RECORDING_INTERRUPTED.name) ?: JSONObject()
         val inheritedVisual = legacyInterruption.boolean("visual", true)
@@ -21,15 +22,15 @@ class AlarmSettingsStore(context: Context) {
             val item = root.optJSONObject(category.name) ?: JSONObject()
             val default = defaults.categories.getValue(category)
             val split = category !in legacyCategories
-            val visual = if (legacy && split) inheritedVisual else item.boolean("visual", default.visual)
-            val acoustic = if (legacy && split) inheritedAcoustic else item.boolean("acoustic", default.acoustic)
+            val visual = if (legacy && split) inheritedVisual && item.boolean("visual", true) else item.boolean("visual", default.visual)
+            val acoustic = if (legacy && split) inheritedAcoustic && item.boolean("acoustic", true) else item.boolean("acoustic", default.acoustic)
             val sound = (item.opt("uri") as? String)?.takeIf(::isAlarmSoundUri)?.let(AlarmSoundChoice::SystemNotification)
                 ?: (item.opt("builtin") as? String)?.let { name ->
                     runCatching { AlarmSoundChoice.BuiltIn(BuiltInAlarmSound.valueOf(name)) }.getOrNull()
                 } ?: default.sound
             default.copy(visual = visual, acoustic = acoustic, sound = sound,
                 repeat = item.boolean("repeat", default.repeat),
-                speech = if (legacy) acoustic else item.boolean("speech", default.speech),
+                speech = if (legacy) acoustic && item.boolean("speech", true) else item.boolean("speech", default.speech),
                 speakOnRecovery = item.boolean("speakOnRecovery", default.speakOnRecovery),
                 warningText = item.phrase("warningText", default.warningText),
                 recoveryText = item.phrase("recoveryText", default.recoveryText),
@@ -47,7 +48,14 @@ class AlarmSettingsStore(context: Context) {
         result
     }
 
-    fun write(snapshot: AlarmSettingsSnapshot) = synchronized(lock) { writeLocked(snapshot) }
+    fun write(snapshot: AlarmSettingsSnapshot) = synchronized(lock) {
+        if (preferences.contains("snapshot")) {
+            val raw = preferences.getString("snapshot", null) ?: throw IllegalStateException("Alarm settings unavailable")
+            val existing = try { JSONObject(raw) } catch (_: Exception) { throw IllegalStateException("Alarm settings unavailable") }
+            if (existing.hasFutureVersion()) throw IllegalStateException("Alarm settings unavailable")
+        }
+        writeLocked(snapshot)
+    }
 
     private fun writeLocked(snapshot: AlarmSettingsSnapshot) {
         val root = JSONObject().put("delay", snapshot.positionLossDelayMillis)
@@ -85,6 +93,14 @@ class AlarmSettingsStore(context: Context) {
 }
 
 private fun JSONObject.boolean(key: String, default: Boolean): Boolean = (opt(key) as? Boolean) ?: default
+private fun JSONObject.hasFutureVersion(): Boolean {
+    val value = when (val marker = opt("version")) {
+        is Number -> marker.toDouble()
+        is String -> marker.toDoubleOrNull()
+        else -> null
+    }
+    return value != null && value.isFinite() && value > 1 && value % 1.0 == 0.0
+}
 private fun JSONObject.integer(key: String, range: IntRange): Int? {
     val number = opt(key) as? Number ?: return null
     val value = number.toDouble()

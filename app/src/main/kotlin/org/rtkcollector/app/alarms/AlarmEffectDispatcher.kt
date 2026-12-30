@@ -14,7 +14,12 @@ class AlarmEffectDispatcher(notification: AlarmEffect, audio: AlarmEffect,
     private val onScopedFailure: (String, AlarmDesiredState) -> Unit = { _, _ -> },
     private val retireNotifications: (Long) -> Unit = {}) : Closeable {
     private val closed = AtomicBoolean(false)
-    private val latest = AtomicReference(AlarmDesiredState.EMPTY)
+    private data class Admission(val latest: AlarmDesiredState, val retiredThrough: Long) {
+        fun allows(state: AlarmDesiredState) = state.generation > retiredThrough || state.isCancelOnly
+    }
+
+    // Retire and replace the desired state atomically; draining cleanup never reopens admission.
+    private val admission = AtomicReference(Admission(AlarmDesiredState.EMPTY, -1))
     private val pendingRetirement = AtomicLong(-1)
     private inner class Lane(private val label: String, private val effect: AlarmEffect) {
         private val pending = AtomicBoolean(false)
@@ -30,7 +35,7 @@ class AlarmEffectDispatcher(notification: AlarmEffect, audio: AlarmEffect,
                             .onFailure { runCatching { onFailure("notification cleanup") } }
                     }
                     if (!pending.getAndSet(false)) continue
-                    val next = latest.get()
+                    val next = admission.get().latest
                     val finalVisual = closed.get() && notificationLane
                     if (current(next, finalVisual)) runCatching { effect.apply(next) { current(next, finalVisual) } }
                         .onFailure { if (current(next, finalVisual)) runCatching { onFailure(label); onScopedFailure(label, next) } }
@@ -45,28 +50,34 @@ class AlarmEffectDispatcher(notification: AlarmEffect, audio: AlarmEffect,
     private val visual = Lane("notification", notification)
     private val acoustic = Lane("audio", audio)
     private fun current(state: AlarmDesiredState, finalVisual: Boolean = false) =
-        (!closed.get() || finalVisual) && latest.get() == state
+        (!closed.get() || finalVisual) && admission.get().let { it.latest == state && it.allows(state) }
     fun offer(desired: AlarmDesiredState): Boolean {
         if (closed.get()) return false
         while (true) {
-            val old = latest.get()
-            if (desired.generation < old.generation || desired.generation == old.generation && desired.revision < old.revision) return false
-            if (latest.compareAndSet(old, desired)) break
+            val old = admission.get()
+            val latest = old.latest
+            if (!old.allows(desired) || desired.generation < latest.generation ||
+                desired.generation == latest.generation && desired.revision < latest.revision) return false
+            if (admission.compareAndSet(old, old.copy(latest = desired))) break
         }
         visual.offer(); acoustic.offer()
         return true
     }
     fun invalidate(generation: Long) {
         if (generation < 0 || closed.get()) return
-        val clear = latest.updateAndGet { if (it.generation == generation)
-            it.copy(revision = it.revision + 1, visibleEpisodes = emptyList(), activeEpisodes = emptyList(),
-                audio = null, terminalAlertPending = false) else it }
+        val updated = admission.updateAndGet { old ->
+            val latest = old.latest
+            val clear = if (latest.generation == generation)
+                latest.copy(revision = latest.revision + 1, visibleEpisodes = emptyList(), activeEpisodes = emptyList(),
+                    audio = null, terminalAlertPending = false) else latest
+            old.copy(latest = clear, retiredThrough = maxOf(old.retiredThrough, generation))
+        }
         // A fenced or conflated next desired state cannot subsume Android cancellation.
         if (pendingRetirement.getAndUpdate { maxOf(it, generation) } < 0) visual.wake()
-        if (clear.generation == generation) { visual.offer(); acoustic.offer() }
+        if (updated.latest.generation == generation) { visual.offer(); acoustic.offer() }
     }
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        visual.stop(drain = latest.get().generation >= 0); acoustic.stop()
+        visual.stop(drain = admission.get().latest.generation >= 0); acoustic.stop()
     }
 }

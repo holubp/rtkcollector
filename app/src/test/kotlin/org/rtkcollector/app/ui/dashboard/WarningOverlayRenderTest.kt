@@ -117,6 +117,33 @@ class WarningOverlayRenderTest {
         compose.runOnIdle { assertEquals(1, underlyingClicks) }
     }
 
+    @Test fun showLatestDoesNotConsumeWarningsArrivingDuringItsAnimation() {
+        fun warning(index: Int) = DashboardWarning(WarningKey(1, "jump", index.toLong()), "Warning $index",
+            actions = listOf(WarningAction.Hide))
+        val rows = mutableStateOf((1..10).map(::warning))
+        val fixture = ComposeRenderFixture(compose) { compose.activity.findViewById(android.R.id.content) }
+        fixture.capture("warning-jump", 360, 240, dark = false, fontScale = 1f) {
+            DashboardWarningOverlay(rows.value, rows.value.size, 0, {}, 170, { _, _ -> })
+        }
+        compose.onNodeWithTag("warning-list").performScrollToIndex(2)
+        compose.runOnIdle { rows.value = rows.value + warning(11) }
+        val latest = compose.onNodeWithContentDescription("1 new warnings. Show latest")
+        latest.assertIsDisplayed()
+        compose.mainClock.autoAdvance = false
+        try {
+            latest.performClick()
+            compose.mainClock.advanceTimeByFrame()
+            compose.runOnIdle { rows.value = rows.value + (12..30).map(::warning) }
+            compose.mainClock.advanceTimeByFrame()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.onNodeWithText("Warning 11").assertIsDisplayed()
+        compose.onNodeWithContentDescription("19 new warnings. Show latest").performClick()
+        compose.onNodeWithText("Warning 30").assertIsDisplayed()
+        compose.onNodeWithContentDescription("19 new warnings. Show latest").assertDoesNotExist()
+    }
+
     @Test fun homeControlsRemainFixedWhenWarningAppears() {
         val warning = mutableStateOf<String?>(null)
         val state = DashboardState.planned(workflow = "Rover", mountpoint = "Base", initProfile = "Receiver", storage = "Private")

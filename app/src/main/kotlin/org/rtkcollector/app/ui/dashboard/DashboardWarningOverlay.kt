@@ -154,9 +154,10 @@ fun DashboardWarningOverlay(
     val fallbackTint = surface.copy(alpha = 0.97f)
     val activate: () -> Unit = {
         if (unread > 0) {
+            val covered = unreadKeys
             scope.launch {
                 if (rows.isNotEmpty()) listState.animateScrollToItem(rows.lastIndex + headerCount)
-                unreadKeys = emptySet()
+                unreadKeys = unreadKeys - covered
             }
         } else {
             if (hiddenCount > 0) beforeRecall = keys.toSet()

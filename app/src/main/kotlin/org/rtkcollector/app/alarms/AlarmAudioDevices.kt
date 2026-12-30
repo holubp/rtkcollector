@@ -12,9 +12,16 @@ internal class AlarmAudioDevices(private val manager: AudioManager, handler: Han
     private var revision = 0L
     private var closed = false
     private var outputs = emptyList<AudioDeviceInfo>()
+    private var incarnations = emptyMap<Int, Long>()
     private val callback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) { refreshSafely() }
-        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) { refreshSafely() }
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+            if (closed) return
+            // The refreshed list may already include a reconnected device with the same ID.
+            val removed = removedDevices.map { it.id }.toSet()
+            replace(outputs.filterNot { it.id in removed })
+            refreshSafely()
+        }
     }
     init { refresh(); manager.registerAudioDeviceCallback(callback, handler) }
     val version: Long get() = revision
@@ -30,16 +37,26 @@ internal class AlarmAudioDevices(private val manager: AudioManager, handler: Han
         }, if (it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) 1 else 0)
     }
     fun find(id: Int): AudioDeviceInfo? = outputs.firstOrNull { it.id == id }
+    fun incarnation(id: Int): Long? = incarnations[id]
+    fun recheckAvailability() { refreshSafely() }
     private fun refreshSafely() {
         if (closed) return
         runCatching { refresh() }.onFailure {
-            outputs = runCatching { outputs.filter { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } }.getOrDefault(emptyList())
-            revision++
+            replace(outputs.filter { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER })
         }
     }
-    private fun refresh() {
-        val next = query()
-        if (next.map { it.id to it.type } != outputs.map { it.id to it.type }) { outputs = next; revision++ }
+    private fun refresh() = replace(query())
+
+    private fun replace(next: List<AudioDeviceInfo>) {
+        val previousTypes = outputs.associate { it.id to it.type }
+        val nextTypes = next.associate { it.id to it.type }
+        if (nextTypes != previousTypes) {
+            revision++
+            incarnations = nextTypes.mapValues { (id, type) ->
+                if (previousTypes[id] == type) incarnations[id] ?: revision else revision
+            }
+        }
+        outputs = next
     }
     override fun close() { closed = true; manager.unregisterAudioDeviceCallback(callback) }
 }

@@ -2,8 +2,65 @@ package org.rtkcollector.app.alarms
 
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import java.io.File
 
 class AlarmNativeBoundaryTest {
+    @Test fun disconnectBeforeFirstFrame() {
+        val gate = AlarmFrameGate<Any>(preferBluetooth = true)
+        val track = Any()
+        val frames = mutableListOf<Int>()
+        var current = true
+        gate.request(track, 2)
+        assertFalse(gate.canWrite(track, { current }) { 1 })
+        gate.clear()
+        assertFalse(gate.canWrite(track, { current }) { 2 })
+        gate.request(track, 1)
+        assertFalse(gate.canWrite(track, { current }) { 2 })
+        fun submit(frame: Int, actual: Int) {
+            if (gate.canWrite(track, { current }) { actual }) frames.add(frame)
+        }
+        submit(1, 1)
+        submit(2, 1)
+        gate.request(track, 2) // Bluetooth returns during the same pattern.
+        submit(3, 1) // Hold the final frame on a still-pending route.
+        assertEquals(listOf(1, 2), frames)
+        submit(3, 2)
+        assertEquals(listOf(1, 2, 3), frames)
+        assertFalse(gate.canWrite(track, { current }) { current = false; 2 })
+    }
+
+    @Test fun `normal routing never consults or changes native preferred route`() {
+        val gate = AlarmFrameGate<Any>(preferBluetooth = false)
+        assertTrue(gate.canWrite(Any(), { true }) { error("must not query route") })
+    }
+
+    @Test fun `retired native output cannot pass an actual route check`() {
+        val gate = AlarmFrameGate<Any>(preferBluetooth = true)
+        val retired = Any()
+        val replacement = Any()
+        gate.request(retired, 2)
+        assertFalse(gate.canWrite(retired, { true }) {
+            gate.request(replacement, 2)
+            2
+        })
+        assertTrue(gate.canWrite(replacement, { true }) { 2 })
+    }
+
+    @Test fun `private speech paths admit only bounded regular files directly in the private directory`() {
+        val root = java.nio.file.Files.createTempDirectory("alarm-speech-test").toFile()
+        try {
+            val speech = File(root, "speech").apply { mkdir() }
+            val clip = File(speech, "clip.wav").apply { writeBytes(byteArrayOf(1)) }
+            val outside = File(root, "other.wav").apply { writeBytes(byteArrayOf(1)) }
+            val link = File(speech, "link.wav")
+            java.nio.file.Files.createSymbolicLink(link.toPath(), outside.toPath())
+            assertEquals(clip.canonicalFile, validatedAlarmSpeechFile(speech, clip))
+            assertNull(validatedAlarmSpeechFile(speech, outside))
+            assertNull(validatedAlarmSpeechFile(speech, link))
+            java.io.RandomAccessFile(clip, "rw").use { it.setLength(4L * 1024 * 1024 + 1) }
+            assertNull(validatedAlarmSpeechFile(speech, clip))
+        } finally { root.deleteRecursively() }
+    }
     @Test fun `settings revision revokes queued start and repeat even when the selection is unchanged`() {
         val selected = AlarmAudioSelection(AlarmEpisodeId(4, RecordingAlarmEvidence.CONNECTION, 1),
             AlarmSettingsSnapshot.defaultSound(AlarmCategory.CONNECTION_LOST))

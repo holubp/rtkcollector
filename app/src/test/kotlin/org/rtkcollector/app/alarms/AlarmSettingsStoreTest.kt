@@ -10,6 +10,64 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26, 27, 33])
 class AlarmSettingsStoreTest {
+    @Test fun legacyMutedUpgradeTwice() {
+        val context = RuntimeEnvironment.getApplication()
+        context.getSharedPreferences("rtkcollector-alarms", 0).edit().clear().putString("snapshot", """
+            {"delay":9000,"preferBluetoothAudio":true,
+             "RECORDING_INTERRUPTED":{"visual":false,"acoustic":false,"builtin":"SINGLE_LOW"},
+             "CONNECTION_LOST":{"visual":true,"acoustic":false,"uri":"content://settings/system/notification_sound"},
+             "POSITION_LOST":{"visual":false,"acoustic":true,"builtin":"TRIPLE_HIGH"}}
+        """.trimIndent()).commit()
+        val firstRead = AlarmSettingsStore(context).read()
+        val secondRead = AlarmSettingsStore(context).read()
+        assertEquals(firstRead, secondRead)
+        assertEquals(9_000L, secondRead.positionLossDelayMillis)
+        assertTrue(secondRead.preferBluetoothAudio)
+        val interruption = secondRead.categories.getValue(AlarmCategory.RECORDING_INTERRUPTED)
+        assertFalse(interruption.visual)
+        assertFalse(interruption.acoustic)
+        assertFalse(interruption.speech)
+        assertEquals(AlarmSoundChoice.BuiltIn(BuiltInAlarmSound.SINGLE_LOW), interruption.sound)
+        val connection = secondRead.categories.getValue(AlarmCategory.CONNECTION_LOST)
+        assertTrue(connection.visual)
+        assertFalse(connection.acoustic)
+        assertFalse(connection.speech)
+        assertEquals(AlarmSoundChoice.SystemNotification("content://settings/system/notification_sound"), connection.sound)
+        val position = secondRead.categories.getValue(AlarmCategory.POSITION_LOST)
+        assertFalse(position.visual)
+        assertTrue(position.acoustic)
+        assertTrue(position.speech)
+        assertEquals(AlarmSoundChoice.BuiltIn(BuiltInAlarmSound.TRIPLE_HIGH), position.sound)
+        for (category in listOf(AlarmCategory.RTKLIB_FAILED, AlarmCategory.DOWNLOAD_START_FAILED,
+            AlarmCategory.DOWNLOAD_INTERRUPTED, AlarmCategory.UPLOAD_START_FAILED, AlarmCategory.UPLOAD_INTERRUPTED)) {
+            val row = secondRead.categories.getValue(category)
+            assertFalse(row.visual)
+            assertFalse(row.acoustic)
+            assertFalse(row.speech)
+            assertFalse(row.repeat)
+            assertEquals(if (category == AlarmCategory.RTKLIB_FAILED) "DOUBLE_MEDIUM" else "DOUBLE_LOW",
+                (row.sound as AlarmSoundChoice.BuiltIn).pattern.name)
+        }
+    }
+
+    @Test fun malformedFieldsDoNotEraseOtherPreferences() {
+        val context = RuntimeEnvironment.getApplication()
+        context.getSharedPreferences("rtkcollector-alarms", 0).edit().clear().putString("snapshot", """
+            {"delay":"not a number","preferBluetoothAudio":true,
+             "RECORDING_INTERRUPTED":{"visual":false,"acoustic":false,"uri":"https://invalid.example/sound"},
+             "POSITION_LOST":{"visual":false,"acoustic":true,"builtin":"TRIPLE_HIGH"}}
+        """.trimIndent()).commit()
+        val actual = AlarmSettingsStore(context).read()
+        assertEquals(5_000L, actual.positionLossDelayMillis)
+        assertTrue(actual.preferBluetoothAudio)
+        assertFalse(actual.categories.getValue(AlarmCategory.RECORDING_INTERRUPTED).visual)
+        assertFalse(actual.categories.getValue(AlarmCategory.RECORDING_INTERRUPTED).acoustic)
+        assertEquals(AlarmSoundChoice.BuiltIn(BuiltInAlarmSound.TRIPLE_HIGH),
+            actual.categories.getValue(AlarmCategory.RECORDING_INTERRUPTED).sound)
+        assertFalse(actual.categories.getValue(AlarmCategory.POSITION_LOST).visual)
+        assertEquals(AlarmSoundChoice.BuiltIn(BuiltInAlarmSound.TRIPLE_HIGH),
+            actual.categories.getValue(AlarmCategory.POSITION_LOST).sound)
+    }
     @Test fun `stop timing persists without changing logging and corrupt values default safely`() {
         val context = RuntimeEnvironment.getApplication()
         val prefs = context.getSharedPreferences("rtkcollector-stop-confirmation", 0)

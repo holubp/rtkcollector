@@ -1642,6 +1642,12 @@
           ]
         },
         {
+          "pattern": "core/correction/src/main/kotlin/org/rtkcollector/core/correction/CorrectionContracts.kt",
+          "requirement_ids": [
+            "ANDROID-ALARM-010"
+          ]
+        },
+        {
           "pattern": "core/correction/src/main/kotlin/org/rtkcollector/core/correction/NtripCasterUploadController.kt",
           "requirement_ids": [
             "ANDROID-ALARM-010"
@@ -4376,6 +4382,7 @@
             "UI-DASH-002",
             "UI-DASH-003",
             "UI-DASH-004",
+            "UI-DASH-006",
             "UI-SETUP-003",
             "UI-SETUP-005",
             "UI-SETUP-006",
@@ -4387,6 +4394,7 @@
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/dashboard/DashboardServiceMapper.kt",
           "requirement_ids": [
             "UI-DASH-004",
+            "UI-DASH-006",
             "UI-DASH-007",
             "UI-SWITCH-001"
           ]
@@ -4826,7 +4834,7 @@
     }
   ],
   "approval": {
-    "inventory_digest": "sha256:dc943f8dc132513878d133e45bf6928bc4a9d5e532a7b64a5a15373a49b77ffc",
+    "inventory_digest": "sha256:56a716bd56d14706c34a585015cdf2c1e912ff2672699e515298f97db6aebb98",
     "state": "approved",
     "approved_by": "human:holubp",
     "approved_at": "2026-12-30T09:50:09Z",

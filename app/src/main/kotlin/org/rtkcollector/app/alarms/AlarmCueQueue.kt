@@ -69,6 +69,15 @@ class AlarmCueQueue {
         return next
     }
 
+    internal fun nextManagedReady(nowMs: Long, preparedSpeech: AlarmCue?, preparingSpeech: Boolean,
+        owns: (AlarmCue) -> Boolean): AlarmCue? = nextReady(nowMs) {
+        owns(it) && when (it.material) {
+            is AlarmCueMaterial.Phrase -> it == preparedSpeech
+            is AlarmCueMaterial.Pattern -> it.id.phase != CuePhase.REPEAT || !preparingSpeech
+            null -> false
+        }
+    }
+
     @Synchronized
     internal fun nextPhrase(nowMs: Long, eligible: (AlarmCue) -> Boolean): AlarmCue? =
         pending.values.asSequence().filter { it.material is AlarmCueMaterial.Phrase && it.ready &&

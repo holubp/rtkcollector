@@ -30,10 +30,36 @@ internal enum class SpeechFailure { INVALID_REQUEST, TIMEOUT, ENGINE, INVALID_AU
 internal class SpeechDeadline private constructor(private val expiresAtNanos: Long, private val nanos: () -> Long) {
     fun remainingNanos(): Long = (expiresAtNanos - nanos()).coerceAtLeast(0)
     fun isExpired(): Boolean = remainingNanos() == 0L
+    fun after(millis: Long): SpeechDeadline = SpeechDeadline(nanos() + TimeUnit.MILLISECONDS.toNanos(millis), nanos)
 
     companion object {
         fun start(nanos: () -> Long = System::nanoTime): SpeechDeadline =
             SpeechDeadline(nanos() + TimeUnit.MILLISECONDS.toNanos(AlarmSpeechRenderer.READY_MS), nanos)
+    }
+}
+
+/** Managed speech can be ready during a finite opening/other clip without starting its playback deadline. */
+internal class QueuedAlarmSpeech(
+    val synthesisDeadline: SpeechDeadline,
+    val readyUntil: SpeechDeadline = synthesisDeadline,
+) : AutoCloseable {
+    private val receipt = AlarmSpeechReceipt(readyUntil)
+
+    fun deliver(result: SpeechResult) = receipt.deliver(result)
+    fun poll(): SpeechResult? {
+        receipt.poll()?.let { return it }
+        if (!synthesisDeadline.isExpired()) return null
+        // A timely result can be queued even when the playback worker did not poll by the cutoff.
+        return receipt.poll() ?: SpeechResult.Failed(SpeechFailure.TIMEOUT)
+    }
+
+    override fun close() = receipt.close()
+
+    companion object {
+        // Includes a full finite clip and a handoff, but still caps a WAV's time behind other cues.
+        private const val QUEUE_LEASE_MS = 60_000L
+        fun managed(deadline: SpeechDeadline = SpeechDeadline.start()) =
+            QueuedAlarmSpeech(deadline, deadline.after(QUEUE_LEASE_MS))
     }
 }
 
@@ -48,8 +74,15 @@ internal sealed interface SpeechResult {
     data class Failed(val reason: SpeechFailure) : SpeechResult
 }
 
-internal class PrivateSpeechClip internal constructor(val file: File, private val revoked: AtomicBoolean) : AutoCloseable {
+internal class PrivateSpeechClip internal constructor(val file: File, lease: SpeechDeadline) : AutoCloseable {
+    private val revoked = AtomicBoolean()
+    private val until = AtomicReference(lease)
     fun isRevoked(): Boolean = revoked.get()
+    fun isExpired(): Boolean = until.get().isExpired()
+    fun beginPlayback(): SpeechDeadline = until.updateAndGet { queued ->
+        val playback = queued.after(AlarmSpeechRenderer.READY_MS)
+        if (playback.remainingNanos() < queued.remainingNanos()) playback else queued
+    }
     override fun close() { revoked.set(true) }
 }
 
@@ -106,9 +139,9 @@ internal class AlarmSpeechRenderer(
     private val likelyScript: (Locale) -> String = { it.script },
     private val discard: (File) -> Unit = ::discardSpeechFile,
 ) : AutoCloseable {
-    private class Slot(val file: File) {
+    private class Slot(val clip: PrivateSpeechClip) {
+        val file get() = clip.file
         val discarded = CountDownLatch(1)
-        val revoked = AtomicBoolean()
         var discardScheduled = false
     }
 
@@ -121,7 +154,7 @@ internal class AlarmSpeechRenderer(
 
     private class Request(
         val attempt: Long, val text: String, val voiceId: String?, val rate: Float,
-        deadline: SpeechDeadline, val current: () -> Boolean, val revoked: () -> Boolean,
+        deadline: SpeechDeadline, val readyUntil: SpeechDeadline, val current: () -> Boolean, val revoked: () -> Boolean,
         val done: (SpeechResult) -> Unit,
     ) : Work(deadline, { done(SpeechResult.Failed(SpeechFailure.TIMEOUT)) })
 
@@ -173,16 +206,17 @@ internal class AlarmSpeechRenderer(
     fun prepare(
         attempt: Long, text: String, voiceId: String?, rate: Float, deadline: SpeechDeadline,
         current: () -> Boolean, done: (SpeechResult) -> Unit,
-    ): SpeechDeadline = prepare(attempt, text, voiceId, rate, deadline, current, { false }, done)
+    ): SpeechDeadline = prepare(attempt, text, voiceId, rate, deadline, current, { false }, done = done)
 
     /** [revoked] is a memory-only fence: no platform calls or service locks on the deadline lane. */
     fun prepare(
         attempt: Long, text: String, voiceId: String?, rate: Float, deadline: SpeechDeadline,
-        current: () -> Boolean, revoked: () -> Boolean, done: (SpeechResult) -> Unit,
+        current: () -> Boolean, revoked: () -> Boolean, readyUntil: SpeechDeadline = deadline,
+        done: (SpeechResult) -> Unit,
     ): SpeechDeadline =
         synchronized(lock) {
             if (!closed) {
-                val request = Request(attempt, text, voiceId, rate, deadline, current, revoked, done)
+                val request = Request(attempt, text, voiceId, rate, deadline, readyUntil, current, revoked, done)
                 if (deadline.isExpired()) {
                     endLocked(request)
                     publishLocked(request, request.timeout)
@@ -267,15 +301,15 @@ internal class AlarmSpeechRenderer(
 
     private fun reapReadyLocked() {
         ready.toList().forEach { (request, slot) ->
-            if (request.deadline.isExpired()) retireReadyLocked(request)
-            else if (slot.revoked.get() || request.revoked()) retireDeliveryLocked(request)
+            if (slot.clip.isExpired()) retireReadyLocked(request)
+            else if (slot.clip.isRevoked() || request.revoked()) retireDeliveryLocked(request)
         }
     }
 
     private fun discardLocked(slot: Slot) {
         if (slot.discardScheduled) return
         slot.discardScheduled = true
-        slot.revoked.set(true)
+        slot.clip.close()
         latestDisposal = slot
         cleanup.execute {
             try {
@@ -426,7 +460,7 @@ internal class AlarmSpeechRenderer(
                 val output = slot?.file ?: run {
                     if (synchronized(lock) { ownedSlots >= MAX_SLOTS })
                         return@runCatching SpeechResult.Failed(SpeechFailure.ENGINE)
-                    val created = Slot(createFile())
+                    val created = Slot(PrivateSpeechClip(createFile(), request.readyUntil))
                     slot = created
                     synchronized(lock) {
                         ownedSlots++
@@ -456,8 +490,7 @@ internal class AlarmSpeechRenderer(
                 return@runCatching when {
                     completed.get() != true -> SpeechResult.Failed(SpeechFailure.ENGINE)
                     !engine.materialize(output) || !validSpeechFile(output) -> SpeechResult.Failed(SpeechFailure.INVALID_AUDIO)
-                    else -> SpeechResult.Ready(PrivateSpeechClip(output, checkNotNull(slot).revoked),
-                        actual.voice, missing, request.deadline)
+                    else -> SpeechResult.Ready(checkNotNull(slot).clip, actual.voice, missing, request.readyUntil)
                 }
             }
             SpeechResult.Unavailable(missing)
@@ -465,7 +498,8 @@ internal class AlarmSpeechRenderer(
 
         val dispose = synchronized(lock) {
             val readySlot = slot.takeIf { result is SpeechResult.Ready }
-            val delivered = liveLocked(request) && endLocked(request, keepTimer = readySlot != null) && run {
+            val delivered = liveLocked(request) &&
+                endLocked(request, keepTimer = readySlot != null && request.readyUntil === request.deadline) && run {
                 if (readySlot != null) ready[request] = readySlot
                 publishLocked(request) { request.done(result) }.also { watchReadyLocked() }
             }

@@ -38,9 +38,10 @@ class AlarmSpeechRendererTest {
         val unblockPlayer = CountDownLatch(1)
         val playerFinished = CountDownLatch(1)
         val observed = AtomicReference<SpeechResult?>(null)
-        val deadline = SpeechDeadline.start { 0L }
-        val receipt = AlarmSpeechReceipt(deadline)
-        renderer.prepare(1, "old generation", null, 1f, deadline, { true }, { stopFence.retired(10) }) {
+        val nanos = AtomicLong()
+        val receipt = QueuedAlarmSpeech.managed(SpeechDeadline.start(nanos::get))
+        renderer.prepare(1, "old generation", null, 1f, receipt.synthesisDeadline, { true },
+            { stopFence.retired(10) }, readyUntil = receipt.readyUntil) {
             receipt.deliver(it)
             playerBlocked.countDown()
             try {
@@ -55,6 +56,7 @@ class AlarmSpeechRendererTest {
                 { stopFence.retired(11) }) { results.add(it) }
             val next = calls.next().also { it.good() }
             val ready = results.next() as SpeechResult.Ready
+            nanos.set(MILLISECONDS.toNanos(4_000))
             stopFence.stop(10)
             assertEquals(old.file, disposed.next())
             assertEquals(1L, playerFinished.count)
@@ -65,6 +67,88 @@ class AlarmSpeechRendererTest {
             assertTrue((observed.get() as SpeechResult.Ready).clip.isRevoked())
             ready.clip.close()
         } finally { unblockPlayer.countDown() }
+    }
+
+    @Test fun fourSecondCustomOpeningPlaysBeforeExactlyOneReadyWarning() = withRenderer { renderer ->
+        val nanos = AtomicLong()
+        val policy = RecordingAlarmPolicy()
+        val queue = AlarmCueQueue()
+        val cause = RecordingAlarmEvidence.CONNECTION
+        val other = AlarmCauseKey(AlarmCategory.DOWNLOAD_INTERRUPTED, "NTRIP DOWNLOAD", "1")
+        val defaults = AlarmSettingsSnapshot.defaults()
+        val custom = AlarmSoundChoice.SystemNotification("content://media/internal/audio/media/9")
+        assertTrue(isAlarmSoundUri(custom.uri))
+        val settings = defaults.copy(categories = defaults.categories + mapOf(
+            cause.category to defaults.categories.getValue(cause.category).copy(sound = custom, repeat = false),
+            other.category to defaults.categories.getValue(other.category).copy(acoustic = true, speech = false, repeat = false),
+        ))
+        policy.accept(AlarmCommand.Begin(1, settings, 0, 1, managedPlayback = true))
+        queue.reconcile(policy.accept(AlarmCommand.CauseRaised(1, cause, "receiver", 0)))
+
+        val opening = requireNotNull(queue.nextManagedReady(0, null, preparingSpeech = true) { true })
+        assertEquals(AlarmCueMaterial.Pattern(custom), opening.material)
+        val openingAttempt = requireNotNull(queue.claim(opening.id))
+        queue.reconcile(policy.accept(AlarmCommand.CauseRaised(1, other, "network", 1)))
+        val warning = requireNotNull(queue.nextPhrase(0) { true })
+        val phrase = warning.material as AlarmCueMaterial.Phrase
+        val receipt = QueuedAlarmSpeech.managed(SpeechDeadline.start(nanos::get))
+        val readyDelivered = CountDownLatch(1)
+        renderer.prepare(1, phrase.text, phrase.voiceId, phrase.rate, receipt.synthesisDeadline,
+            { true }, { false }, readyUntil = receipt.readyUntil) {
+            receipt.deliver(it)
+            readyDelivered.countDown()
+        }
+        val call = calls.next().also { it.good() }
+        assertTrue(readyDelivered.await(2, SECONDS))
+        assertEquals(phrase.text, call.text)
+
+        // The custom clip is still in flight after the synthesis cutoff. Nothing can overtake it.
+        val clipEnd = 4_000L
+        nanos.set(MILLISECONDS.toNanos(clipEnd))
+        assertTrue(receipt.synthesisDeadline.isExpired())
+        assertNull(queue.nextManagedReady(clipEnd - 1, warning, preparingSpeech = true) { true })
+        assertTrue(queue.complete(opening.id, openingAttempt, played = true))
+        queue.reconcile(policy.accept(AlarmCommand.CueFinished(1, opening.id, openingAttempt, true, clipEnd, opening.dueAt)))
+        val ready = receipt.poll() as SpeechResult.Ready
+        assertEquals(warning, queue.nextManagedReady(clipEnd, warning, preparingSpeech = true) { true })
+        val speechAttempt = requireNotNull(queue.claim(warning.id))
+        val playbackDeadline = ready.clip.beginPlayback()
+        assertEquals(MILLISECONDS.toNanos(AlarmSpeechRenderer.READY_MS), playbackDeadline.remainingNanos())
+        val speechEnd = clipEnd + AlarmSpeechRenderer.READY_MS
+        RandomAccessFile(ready.clip.file, "r").use { openSource ->
+            assertEquals(0x52494646, openSource.readInt())
+            // A stalled native owner does not stop independent reclamation on the new cutoff.
+            nanos.set(MILLISECONDS.toNanos(speechEnd))
+            assertEquals(call.file, disposed.next())
+            assertFalse(call.file.exists())
+            assertEquals(0x52494646, openSource.run { seek(0); readInt() })
+        }
+        assertTrue(queue.complete(warning.id, speechAttempt, played = true))
+        queue.reconcile(policy.accept(AlarmCommand.CueFinished(1, warning.id, speechAttempt, true, speechEnd, warning.dueAt)))
+        val otherSound = requireNotNull(queue.nextManagedReady(speechEnd, null, preparingSpeech = false) { true })
+        assertEquals(other, otherSound.id.episode.cause)
+        assertEquals(CuePhase.FIRST_SOUND, otherSound.id.phase)
+        assertTrue(queue.complete(otherSound.id, requireNotNull(queue.claim(otherSound.id)), played = true))
+        assertNull(queue.next(speechEnd))
+        assertNull(queue.nextPhrase(speechEnd) { true })
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun queuedWarningLeaseUnlinksEvenWithoutAPlaybackHandoff() = withRenderer { renderer ->
+        val nanos = AtomicLong()
+        val receipt = QueuedAlarmSpeech.managed(SpeechDeadline.start(nanos::get))
+        val readyDelivered = CountDownLatch(1)
+        renderer.prepare(1, "Queued warning", null, 1f, receipt.synthesisDeadline, { true }, { false },
+            readyUntil = receipt.readyUntil) {
+            receipt.deliver(it)
+            readyDelivered.countDown()
+        }
+        val call = calls.next().also { it.good() }
+        assertTrue(readyDelivered.await(2, SECONDS))
+        nanos.set(receipt.readyUntil.remainingNanos())
+        assertEquals(call.file, disposed.next())
+        assertFalse(call.file.exists())
+        assertEquals(SpeechResult.Failed(SpeechFailure.TIMEOUT), receipt.poll())
     }
 
     @Test fun delayedStopDoesNotRevokeSuccessorOrPostStopPreview() {

@@ -2250,7 +2250,48 @@ class RecordingAlarmServiceTest {
             assertEquals("Alarm notification delivery unavailable.", presentation.snapshot().delivery)
         } finally { owner.destroy() }
     }
+    @Test fun `managed terminal speech releases the shell and leaves terminal evidence`() {
+        val service = Robolectric.buildService(RecordingForegroundService::class.java).get()
+        val terminalStates = java.util.concurrent.LinkedBlockingQueue<AlarmDesiredState>()
+        val controller = RecordingAlarmController(android.os.SystemClock::elapsedRealtime,
+            { if (it.terminalAlertPending) terminalStates.offer(it) })
+        val defaults = AlarmSettingsSnapshot.defaults()
+        val settings = defaults.copy(categories = defaults.categories.mapValues {
+            it.value.copy(acoustic = false, speech = true)
+        })
+        val now = android.os.SystemClock.elapsedRealtime()
+        field("alarmGeneration").setLong(service, 91)
+        field("alarmController").set(service, controller)
+        (field("alarmSettingsFence").get(service) as AlarmSettingsFence).expect(91, 1)
+        try {
+            controller.post(AlarmCommand.Begin(91, settings, now, 1, managedPlayback = true))
+            controller.post(AlarmCommand.TerminalStop(91, RecordingAlarmEvidence.STORAGE, "storage", now))
+            val terminal = requireNotNull(terminalStates.poll(10, TimeUnit.SECONDS))
+            assertNull(terminal.audio)
+            val cue = terminal.cues.single()
+            assertEquals(CuePhase.WARNING, cue.id.phase)
+            service.handleAlarmDesired(terminal, now)
+            assertTrue(service.alarmKeepsAlive(now))
+            field("alarmPlaybackForeground").setBoolean(service, true)
+            val ticket = AlarmCueAttempt(cue.id, cue.dueAt, 1)
+            assertTrue(service.beginAlarmCue(ticket))
+            service.endAlarmCue(ticket, played = true, repeatOnFailure = true)
+            val finished = requireNotNull(terminalStates.poll(10, TimeUnit.SECONDS))
+            service.handleAlarmDesired(finished, now + 1)
+            assertFalse(service.ownsAlarmAttempt(ticket))
+            assertFalse(service.alarmKeepsAlive(now + 1))
+            assertTrue(finished.terminalAlertPending)
+            assertTrue(finished.cues.isEmpty())
+            assertTrue(finished.visibleEpisodes.isNotEmpty())
+        } finally { controller.close() }
+    }
+
     @Test fun `fenced terminal audio exits at the decision deadline and late settings retain evidence only`() {
+        verifyFencedTerminalDeadline(managed = false)
+        verifyFencedTerminalDeadline(managed = true)
+    }
+
+    private fun verifyFencedTerminalDeadline(managed: Boolean) {
         val service = Robolectric.buildService(RecordingForegroundService::class.java).get()
         val terminalStates = java.util.concurrent.LinkedBlockingQueue<AlarmDesiredState>()
         val controller = RecordingAlarmController({ 100L }, { if (it.terminalAlertPending) terminalStates.offer(it) })
@@ -2261,20 +2302,23 @@ class RecordingAlarmServiceTest {
         field("alarmController").set(service, controller)
         try {
             fence.expect(88, 0)
-            assertTrue(controller.post(AlarmCommand.Begin(88, defaults, 100, 0)))
+            assertTrue(controller.post(AlarmCommand.Begin(88, defaults, 100, 0, managedPlayback = managed)))
             assertTrue(controller.post(AlarmCommand.TerminalStop(88, RecordingAlarmEvidence.STORAGE, "storage", 100)))
             val provisional = requireNotNull(terminalStates.poll(10, TimeUnit.SECONDS))
-            assertNotNull(provisional.audio)
+            if (managed) assertTrue(provisional.cues.isNotEmpty()) else assertNotNull(provisional.audio)
             assertTrue(service.alarmKeepsAlive(30_099))
             assertFalse(service.alarmKeepsAlive(30_100))
-            assertFalse(playback.allowed(requireNotNull(provisional.audio)))
+            if (!managed) assertFalse(playback.allowed(requireNotNull(provisional.audio)))
 
             fence.expect(88, 1)
             assertTrue(controller.post(AlarmCommand.SettingsChanged(88, defaults, 30_101, 1)))
             val loaded = requireNotNull(terminalStates.poll(10, TimeUnit.SECONDS))
             service.handleAlarmDesired(loaded, 30_101)
             assertFalse(service.alarmKeepsAlive(30_101))
-            assertFalse(playback.allowed(requireNotNull(loaded.audio)))
+            if (managed) {
+                assertNull(loaded.audio)
+                assertFalse((field("managedAlarmDeadline").get(service) as ManagedAlarmDeadline).allowed(88, 30_101))
+            } else assertFalse(playback.allowed(requireNotNull(loaded.audio)))
             val broadcast = (field("alarmPresentation").get(service) as org.rtkcollector.app.alarms.AlarmPresentationStore).snapshot()
             assertTrue(broadcast.terminalPending)
             assertTrue(broadcast.tokens.isNotEmpty())

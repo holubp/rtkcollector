@@ -15,10 +15,25 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicLong
 
 /** Application-scoped playback owner shared by recording and short UI previews. */
-class AlarmAudioPlayer private constructor(private val context: Context) : AlarmEffect {
+class AlarmAudioPlayer private constructor(private val context: Context) : ManagedAlarmEffect {
     private class RoutingPreference(val enabled: Boolean)
+    private class Preview(val cue: AlarmCue, val readyBy: Long, val speechDeadline: SpeechDeadline?)
+    private class Preparation(val cue: AlarmCue, val preview: Preview?, val request: Long,
+        val receipt: AlarmSpeechReceipt) {
+        var result: SpeechResult? = null
+    }
+    private class CueFlight(val cue: AlarmCue, val ticket: AlarmCueAttempt?, val session: ManagedAlarmSession?,
+        val preview: Preview?, var speech: SpeechResult.Ready?, var readyBy: Long?) {
+        @Volatile var live = true
+        var nativeAttempt: Long? = null
+        var fallback = false
+        var interrupted = false
+        var completion: Boolean? = null
+        var repeatOnFailure = true
+    }
+    private data class FocusOwner(val generation: Long, val terminal: Boolean)
     private val real = AtomicReference(AlarmAudioRequest(AlarmDesiredState.EMPTY) { false })
-    private val preview = AtomicReference<AlarmPreviewRequest?>(null)
+    private val preview = AtomicReference<Preview?>(null)
     private val canceledGeneration = AtomicLong(-1)
     private val suppressed = AtomicReference<AlarmAudioSelection?>(null)
     private val scheduled = AtomicBoolean(false)
@@ -27,6 +42,12 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
     private val handler = Handler(worker.looper)
     private val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val policy = AlarmAudioPolicy()
+    private val cueQueue = AlarmCueQueue()
+    private val speech by lazy { androidAlarmSpeechRenderer(context) }
+    private var preparation: Preparation? = null
+    private var cueFlight: CueFlight? = null
+    private var focusOwner: Any? = null
+    private var managedLoop = false
     private val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
     @Volatile var onStatus: ((Long, Long, AlarmEffectStatus, String?) -> Unit)? = null
     @Volatile var statusBrief: String? = null
@@ -35,7 +56,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
         private set
     @Volatile var lastProgressElapsedMillis: Long = SystemClock.elapsedRealtime()
         private set
-    val isAlarmActive: Boolean get() = admittedAudio(real.get()) != null
+    val isAlarmActive: Boolean get() = real.get().let { admittedAudio(it) != null || hasLiveCues(it) }
     @Volatile private var focus = AlarmFocusState.WAITING
     @Volatile private var selected: AlarmAudioSelection? = null
     private var request: AudioFocusRequest? = null
@@ -48,29 +69,325 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
     private var routing = bluetoothPreference.get()
     private var nextCycle = 0L
     private var fallback = false
-    private var previewFallbackReadyBy: Long? = null
     private var lastReport: List<Any?>? = null
 
     override fun apply(state: AlarmDesiredState, isCurrent: () -> Boolean) {
         if (!isCurrent() || state.generation <= canceledGeneration.get()) return
-        real.set(AlarmAudioRequest(state, isCurrent))
+        real.set(AlarmAudioRequest(state, current = isCurrent))
         if (state.audio != null) preview.set(null)
         startTicks()
     }
+
+    override fun applyManaged(state: AlarmDesiredState, session: ManagedAlarmSession) {
+        if (state.generation <= canceledGeneration.get()) return
+        real.set(AlarmAudioRequest(state, session) { false })
+        if (state.cues.isNotEmpty()) preview.set(null)
+        startTicks()
+    }
+
     fun cancel(generation: Long) {
         canceledGeneration.updateAndGet { maxOf(it, generation) }
         real.updateAndGet {
-            if (it.desired.generation != generation) it else AlarmAudioRequest(it.desired.copy(audio = null)) { false }
+            if (it.desired.generation != generation) it else
+                AlarmAudioRequest(it.desired.copy(audio = null, cues = emptyList())) { false }
         }
         preview.set(null); startTicks()
     }
     fun suppress(selection: AlarmAudioSelection) { suppressed.set(selection); startTicks() }
-    fun preview(category: AlarmCategory, sound: AlarmSoundChoice) {
-        if (isAlarmActive) return
+    fun preview(category: AlarmCategory, sound: AlarmSoundChoice): Boolean =
+        enqueuePreview(category, AlarmCueMaterial.Pattern(sound))
+    fun previewPhrase(text: String, voiceId: String?, rate: Float): Boolean =
+        enqueuePreview(AlarmCategory.POSITION_LOST, AlarmCueMaterial.Phrase(text, voiceId, rate))
+
+    private fun enqueuePreview(category: AlarmCategory, material: AlarmCueMaterial): Boolean {
+        if (isAlarmActive) return false
         val now = SystemClock.elapsedRealtime()
-        preview.set(AlarmPreviewRequest.create(category, sound, now, System.nanoTime()))
+        val id = AlarmEpisodeId(-1, AlarmCauseKey(category, "preview", "preview"), System.nanoTime())
+        val item = Preview(AlarmCue(AlarmCueId(id, CuePhase.FIRST_SOUND), now, material = material),
+            now + ALARM_PREVIEW_READY_MILLIS, if (material is AlarmCueMaterial.Phrase) SpeechDeadline.start() else null)
+        preview.set(item)
+        if (isAlarmActive) { preview.compareAndSet(item, null); return false }
         startTicks()
+        return true
     }
+
+    private fun ownsPreview(item: Preview) = preview.get() === item && !isAlarmActive
+
+    private fun ownsCue(cue: AlarmCue, item: Preview?, exactMaterial: Boolean = false): Boolean {
+        if (item != null) return ownsPreview(item)
+        val request = real.get()
+        return request.desired.generation > canceledGeneration.get() &&
+            request.desired.cues.any { it.id == cue.id && it.dueAt == cue.dueAt &&
+                (!exactMaterial || it.material == cue.material) } && request.managed?.owns(cue) == true
+    }
+
+    private fun ownsFlight(flight: CueFlight): Boolean = flight.live && ownsFlightIdentity(flight)
+
+    private fun ownsFlightIdentity(flight: CueFlight): Boolean {
+        flight.preview?.let { return ownsPreview(it) }
+        val request = real.get()
+        return request.desired.generation > canceledGeneration.get() &&
+            request.desired.cues.any { it.id == flight.cue.id && it.dueAt == flight.cue.dueAt } &&
+            flight.ticket?.let { flight.session?.owns(it) == true } == true
+    }
+
+    private fun updateManaged(request: AlarmAudioRequest): Boolean {
+        cueQueue.reconcile(request.desired)
+        val now = SystemClock.elapsedRealtime()
+        val realWork = hasLiveCues(request)
+        if (realWork) preview.set(null)
+        val item = preview.get()?.takeIf(::ownsPreview)
+        val desiredFocus = if (realWork) FocusOwner(request.desired.generation, request.desired.terminalAlertPending) else item
+        val preference = bluetoothPreference.get()
+        val scopeChanged = desiredFocus != focusOwner
+        val routeChanged = preference !== routing
+        if (scopeChanged || routeChanged) {
+            if (scopeChanged) {
+                abandonFocus()
+                focus = AlarmFocusState.WAITING
+                focusOwner = desiredFocus
+            }
+            if (routeChanged) {
+                routing = preference
+                routes.reset()
+                if (!preference.enabled) { val old = devices; devices = null; old?.close() }
+            }
+            cueFlight?.takeIf { it.live && it.nativeAttempt != null }?.let {
+                stopClip()
+                it.interrupted = true
+            }
+        }
+
+        cueFlight?.let { flight ->
+            if (flight.completion != null) {
+                if (ownsFlightIdentity(flight)) settleManaged(flight, flight.completion, flight.repeatOnFailure)
+                else if (!stillListed(flight)) settleManaged(flight, null, false)
+            } else if (!ownsFlight(flight)) {
+                // A settings handoff can temporarily fence the same cue. Stop native work now;
+                // if the cue survives, finish the interrupted attempt rather than replaying it.
+                if (flight.nativeAttempt != null && stillListed(flight)) {
+                    if (!flight.interrupted) stopClip()
+                    flight.interrupted = true
+                    flight.speech?.clip?.close()
+                    flight.speech = null
+                } else finishManaged(flight, null)
+            }
+        }
+
+        updateSpeechPreparation(now, item, realWork)
+        if (cueFlight == null) {
+            val speechReady = preparation?.takeIf { it.result != null }
+            val candidate = if (realWork) cueQueue.nextReady(now) {
+                ownsCue(it, null) && when (it.material) {
+                    is AlarmCueMaterial.Phrase -> it == speechReady?.cue
+                    is AlarmCueMaterial.Pattern -> it.id.phase != CuePhase.REPEAT || preparation == null
+                    null -> false
+                }
+            } else item?.cue?.takeIf { it.material !is AlarmCueMaterial.Phrase || speechReady?.preview === item }
+            if (candidate != null) {
+                val session = request.managed.takeIf { realWork }
+                val ticket = if (realWork) cueQueue.claim(candidate.id)?.let { AlarmCueAttempt(candidate.id, candidate.dueAt, it) } else null
+                if (!realWork || ticket != null && session?.begin(ticket) == true) {
+                    val speechResult = if (candidate.material is AlarmCueMaterial.Phrase) {
+                        speechReady?.result.also { dropPreparation(dispose = false) }
+                    } else null
+                    val flight = CueFlight(candidate, ticket, session, item,
+                        speechResult as? SpeechResult.Ready,
+                        item?.let { if (speechResult == null) it.readyBy else now + ALARM_PREVIEW_READY_MILLIS })
+                    cueFlight = flight
+                    if (candidate.material is AlarmCueMaterial.Phrase && speechResult !is SpeechResult.Ready) {
+                        statusBrief = "Offline alarm speech unavailable."
+                        finishManaged(flight, false)
+                    }
+                } else ticket?.let { cueQueue.abandon(it.cue, it.attempt) }
+            }
+        }
+        cueFlight?.takeIf(::ownsFlight)?.let { flight ->
+            if (flight.interrupted) finishManaged(flight, false)
+            else playManaged(flight, preference, now)
+        }
+        if (focusOwner != null && (pendingManaged() || preview.get() != null)) return true
+        abandonFocus()
+        focusOwner = null
+        policy.decideOwner(null, now, AlarmFocusState.WAITING)
+        return false
+    }
+
+    private fun pendingManaged(): Boolean = hasLiveCues(real.get())
+
+    private fun updateSpeechPreparation(now: Long, item: Preview?, realWork: Boolean) {
+        val candidate = if (realWork) cueQueue.nextPhrase(now) { ownsCue(it, null) }
+            else item?.cue?.takeIf { cueFlight == null && it.material is AlarmCueMaterial.Phrase }
+        preparation?.let {
+            if (!ownsCue(it.cue, it.preview, exactMaterial = true) ||
+                it.cue.id.phase == CuePhase.RECOVERY && candidate?.id?.phase == CuePhase.WARNING) dropPreparation()
+        }
+        if (preparation == null) {
+            val phrase = candidate?.material as? AlarmCueMaterial.Phrase
+            if (candidate != null && phrase != null) {
+                val receipt = AlarmSpeechReceipt(item?.speechDeadline ?: SpeechDeadline.start())
+                val pending = Preparation(candidate, item, ++attempt, receipt)
+                preparation = pending
+                runCatching {
+                    speech.prepare(pending.request, phrase.text, phrase.voiceId, phrase.rate, receipt.deadline,
+                        { ownsCue(candidate, item, exactMaterial = true) }, receipt::deliver)
+                }.onFailure { receipt.deliver(SpeechResult.Failed(SpeechFailure.ENGINE)) }
+            }
+        }
+        preparation?.let { pending ->
+            if (pending.result == null) {
+                val result = pending.receipt.poll()
+                pending.result = if (result is SpeechResult.Ready &&
+                    (result.deadline.isExpired() || !ownsCue(pending.cue, pending.preview, exactMaterial = true))) {
+                    result.clip.close()
+                    SpeechResult.Failed(SpeechFailure.TIMEOUT)
+                } else result
+                if (pending.result is SpeechResult.Failed) runCatching { speech.cancel(pending.request) }
+            }
+        }
+    }
+
+    private fun dropPreparation(dispose: Boolean = true) {
+        val pending = preparation ?: return
+        preparation = null
+        pending.receipt.close()
+        if (dispose) (pending.result as? SpeechResult.Ready)?.clip?.close()
+        runCatching { speech.cancel(pending.request) }
+    }
+
+    private fun playManaged(flight: CueFlight, preference: RoutingPreference, now: Long) {
+        fun current() = ownsFlight(flight) && focus == AlarmFocusState.AVAILABLE &&
+            bluetoothPreference.get() === preference
+        fun progress(status: AlarmEffectStatus) { flight.ticket?.let { flight.session?.progress(it, status) } }
+        val group = focusOwner ?: return
+        if (request == null) {
+            val token = Any().also { focusToken = it }
+            request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(attributes).setAcceptsDelayedFocusGain(true)
+                .setOnAudioFocusChangeListener({ change ->
+                    if (focusToken === token) {
+                        focus = when (change) {
+                            AudioManager.AUDIOFOCUS_GAIN -> AlarmFocusState.AVAILABLE
+                            AudioManager.AUDIOFOCUS_LOSS -> AlarmFocusState.PERMANENTLY_LOST
+                            else -> AlarmFocusState.WAITING
+                        }
+                        startTicks()
+                    }
+                }, Handler(Looper.getMainLooper())).build()
+        }
+        val decision = policy.decideOwner(group, now, focus)
+        if (decision.unavailable) {
+            statusBrief = "Alarm audio focus unavailable."
+            failManaged(flight)
+            finishManaged(flight, false)
+            return
+        }
+        if (flight.nativeAttempt == null && flight.readyBy?.let { now >= it } == true) {
+            statusBrief = "Alarm preview was not ready in time."
+            finishManaged(flight, false)
+            return
+        }
+        if (decision.requestFocus && ownsFlight(flight) && request?.let(manager::requestAudioFocus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+            focus = AlarmFocusState.AVAILABLE
+        if (focus != AlarmFocusState.AVAILABLE) {
+            progress(AlarmEffectStatus.PENDING)
+            if (flight.nativeAttempt != null) finishManaged(flight, false)
+            return
+        }
+        if (!current()) return
+        val sound = (flight.cue.material as? AlarmCueMaterial.Pattern)?.sound
+        val fallbackPattern = if (sound is AlarmSoundChoice.SystemNotification)
+            (AlarmSettingsSnapshot.defaultSound(flight.cue.id.episode.cause.category) as AlarmSoundChoice.BuiltIn).pattern else null
+        val fallbackWarning = "Selected sound unavailable; using built-in alarm."
+        if (!clips.hasClip) {
+            if (flight.nativeAttempt != null) { finishManaged(flight, false); return }
+            val custom = (sound as? AlarmSoundChoice.SystemNotification)?.uri?.takeIf(::isAlarmSoundUri)
+            if (fallbackPattern != null && custom == null) flight.fallback = true
+            val pattern = (sound as? AlarmSoundChoice.BuiltIn)?.pattern ?: fallbackPattern.takeIf { flight.fallback }
+            val uri = when {
+                flight.speech != null -> Uri.fromFile(checkNotNull(flight.speech).clip.file)
+                pattern != null -> builtinUri(context, pattern)
+                custom != null -> Uri.parse(custom)
+                else -> { finishManaged(flight, false); return }
+            }
+            val clip = ClipRequest(uri, preference.enabled, pattern != null, ++attempt, flight.readyBy)
+            flight.nativeAttempt = clip.attempt
+            clips.install({
+                val audioDevices = if (preference.enabled)
+                    devices ?: AlarmAudioDevices(manager, handler).also { devices = it } else null
+                Media3AlarmClip(context, handler, clip, audioDevices, routes, ::current)
+            }, ::current, attempt = clip.attempt)
+        }
+        val result = clips.poll(SystemClock.elapsedRealtime()) ?: return
+        if (!current() || result.attempt != flight.nativeAttempt) return
+        routeBrief = result.route
+        statusBrief = result.warning ?: fallbackWarning.takeIf { flight.fallback }
+            ?: "Saved alarm voice unavailable; using a local voice.".takeIf { flight.speech?.savedVoiceMissing == true }
+        when (result.state) {
+            AlarmClipState.ENDED -> {
+                progress(AlarmEffectStatus.ACTIVE)
+                finishManaged(flight, true)
+            }
+            AlarmClipState.FAILED -> if (fallbackPattern != null && !flight.fallback && alarmMayFallback(result.failure)) {
+                flight.fallback = true
+                flight.nativeAttempt = null
+                if (flight.preview != null) flight.readyBy = SystemClock.elapsedRealtime() + ALARM_PREVIEW_READY_MILLIS
+                statusBrief = fallbackWarning
+            } else finishManaged(flight, false, repeatOnFailure = result.nextOnSpeaker)
+            AlarmClipState.PREPARING -> progress(AlarmEffectStatus.PENDING)
+            AlarmClipState.PLAYING -> progress(AlarmEffectStatus.ACTIVE)
+        }
+    }
+
+    private fun finishManaged(flight: CueFlight, result: Boolean?, repeatOnFailure: Boolean = true) {
+        val played = result.takeIf { ownsFlight(flight) }
+        flight.live = false
+        val released = runCatching { clips.stop() }.isSuccess
+        flight.speech?.clip?.close()
+        flight.speech = null
+        if (released && played != null && flight.ticket != null && !ownsFlightIdentity(flight) && stillListed(flight)) {
+            // Release can overlap a settings fence. Keep the outcome, not the player or file.
+            flight.completion = played
+            flight.repeatOnFailure = repeatOnFailure
+            return
+        }
+        if (!released) {
+            statusBrief = "Alarm audio release could not be confirmed."
+            failManaged(flight)
+        }
+        settleManaged(flight, played?.let { it && released }, repeatOnFailure && released)
+    }
+
+    private fun failManaged(flight: CueFlight) {
+        flight.ticket?.let { flight.session?.fail(it) }
+    }
+
+    private fun stillListed(flight: CueFlight): Boolean {
+        flight.preview?.let { return preview.get() === it }
+        val desired = real.get().desired
+        return desired.generation > canceledGeneration.get() &&
+            desired.cues.any { it.id == flight.cue.id && it.dueAt == flight.cue.dueAt }
+    }
+
+    private fun settleManaged(flight: CueFlight, played: Boolean?, repeatOnFailure: Boolean) {
+        cueFlight = null
+        flight.ticket?.let {
+            if (played == null) cueQueue.abandon(it.cue, it.attempt)
+            else cueQueue.complete(it.cue, it.attempt, played)
+            flight.session?.end(it, played, repeatOnFailure)
+        }
+        flight.preview?.let { preview.compareAndSet(it, null) }
+    }
+
+    private fun resetManaged() {
+        dropPreparation()
+        cueFlight?.let { finishManaged(it, null) }
+        abandonFocus()
+        focusOwner = null
+        focus = AlarmFocusState.WAITING
+        policy.decideOwner(null, SystemClock.elapsedRealtime(), focus)
+    }
+    internal fun offlineVoices(deliver: (List<OfflineVoice>) -> Unit) = speech.voices(deliver)
     fun stopPreview() { preview.set(null); startTicks() }
     fun setBluetoothPreference(enabled: Boolean) {
         val previous = bluetoothPreference.getAndUpdate { if (it.enabled == enabled) it else RoutingPreference(enabled) }
@@ -80,8 +397,11 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
     private fun admittedAudio(request: AlarmAudioRequest): AlarmAudioSelection? =
         request.takeIf { it.desired.generation > canceledGeneration.get() }
             ?.admittedAudio()?.takeIf { it != suppressed.get() }
-    private fun wanted(request: AlarmAudioRequest = real.get()): AlarmAudioSelection? =
-        admittedAudio(request) ?: preview.get()?.selection
+    private fun wanted(request: AlarmAudioRequest = real.get()): AlarmAudioSelection? = admittedAudio(request)
+
+    private fun hasLiveCues(request: AlarmAudioRequest): Boolean =
+        request.desired.managedPlayback && request.desired.generation > canceledGeneration.get() &&
+            request.managed?.let { session -> request.desired.cues.any(session::owns) } == true
     private fun playbackIsCurrent(origin: AlarmAudioReportOrigin): Boolean {
         val request = real.get()
         val next = origin.selection ?: return origin.accepts(request.desired, wanted(request))
@@ -97,6 +417,37 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
         val beforeReal = real.get()
         val beforePreview = preview.get()
         val beforeRouting = bluetoothPreference.get()
+        val useManaged = beforeReal.desired.managedPlayback || beforePreview != null && wanted(beforeReal) == null
+        if (useManaged || managedLoop) {
+            val again = try {
+                if (useManaged) {
+                    if (!managedLoop) {
+                        cleanupFailedAlarmPlayback(::abandonFocus, ::stopClip)
+                        selected = null
+                        managedLoop = true
+                    }
+                    updateManaged(beforeReal)
+                } else {
+                    resetManaged()
+                    managedLoop = false
+                    wanted() != null
+                }
+            } catch (_: Exception) {
+                statusBrief = "Alarm audio unavailable."
+                cueFlight?.takeIf(::ownsFlightIdentity)?.let(::failManaged)
+                beforePreview?.let { preview.compareAndSet(it, null) }
+                runCatching { resetManaged() }
+                false
+            }
+            if (again) {
+                runCatching { check(handler.postDelayed(::tick, 100)) }.onSuccess { return }
+                cueFlight?.takeIf(::ownsFlightIdentity)?.let(::failManaged)
+                runCatching { resetManaged() }
+            }
+            scheduled.set(false)
+            if (real.get() !== beforeReal || preview.get() !== beforePreview || bluetoothPreference.get() !== beforeRouting) startTicks()
+            return
+        }
         val origin = AlarmAudioReportOrigin(beforeReal.desired, wanted(beforeReal))
         try { updatePlayback(origin) } catch (_: Exception) {
             if (playbackIsCurrent(origin)) {
@@ -137,7 +488,6 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
         if (next != selected) {
             cleanupFailedAlarmPlayback(::abandonFocus, ::stopClip)
             selected = next; fallback = false; focus = AlarmFocusState.WAITING; nextCycle = 0
-            previewFallbackReadyBy = null
             if (next != null) {
                 val identity = next
                 val token = Any().also { focusToken = it }
@@ -167,13 +517,6 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
             }
         }
         if (next == null) { report(origin, AlarmEffectStatus.IDLE, null); return }
-        val activePreview = preview.get()?.takeIf { it.selection == next }
-        val readyBy = activePreview?.let { previewFallbackReadyBy ?: it.readyBy }
-        if (!clips.hasClip && readyBy != null && now >= readyBy) {
-            focus = AlarmFocusState.PERMANENTLY_LOST
-            report(origin, AlarmEffectStatus.FAILED, "Alarm sound was not ready in time.")
-            return
-        }
         val decision = policy.decide(next, now, focus)
         if (decision.unavailable) {
             focus = AlarmFocusState.PERMANENTLY_LOST
@@ -189,12 +532,12 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
             report(origin, AlarmEffectStatus.PENDING, "Waiting for Android audio focus.")
             return
         }
-        updateClip(origin, next, now, preference, activePreview, readyBy)
+        updateClip(origin, next, now, preference)
     }
 
     /** Legacy repeat caller. A Media3 clip cannot start the next pattern, even on route changes. */
     private fun updateClip(origin: AlarmAudioReportOrigin, next: AlarmAudioSelection, now: Long,
-        preference: RoutingPreference, activePreview: AlarmPreviewRequest?, readyBy: Long?) {
+        preference: RoutingPreference) {
         val settingsRevision = origin.desired.settingsRevision.takeIf { next == origin.desired.audio }
         fun current() = focus == AlarmFocusState.AVAILABLE &&
             bluetoothPreference.get() === preference && playbackIsCurrent(origin)
@@ -212,7 +555,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
             if (defaultPattern != null && customUri == null) fallback = true
             val pattern = (sound as? AlarmSoundChoice.BuiltIn)?.pattern ?: defaultPattern.takeIf { fallback }
             val uri = if (pattern != null) builtinUri(context, pattern) else Uri.parse(checkNotNull(customUri))
-            val clip = ClipRequest(uri, preference.enabled, pattern != null, ++attempt, readyBy)
+            val clip = ClipRequest(uri, preference.enabled, pattern != null, ++attempt)
             clips.install({
                 val audioDevices = if (preference.enabled)
                     devices ?: AlarmAudioDevices(manager, handler).also { devices = it } else null
@@ -226,21 +569,16 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
         when (state.state) {
             AlarmClipState.ENDED -> {
                 report(origin, AlarmEffectStatus.ACTIVE, state.warning ?: fallbackWarning.takeIf { fallback })
-                if (activePreview != null) {
-                    preview.compareAndSet(activePreview, null)
-                } else {
-                    // Bundled patterns already include the inter-pattern silence.
-                    nextCycle = SystemClock.elapsedRealtime() +
-                        if (!fallback && next.sound is AlarmSoundChoice.SystemNotification) 1_600 else 0
-                }
+                // Bundled patterns already include the inter-pattern silence.
+                nextCycle = SystemClock.elapsedRealtime() +
+                    if (!fallback && next.sound is AlarmSoundChoice.SystemNotification) 1_600 else 0
             }
             AlarmClipState.FAILED -> {
-                if (state.failure == AlarmClipFailure.SOURCE && !fallback && defaultPattern != null) {
+                if (alarmMayFallback(state.failure) && !fallback && defaultPattern != null) {
                     fallback = true
                     nextCycle = 0
-                    if (activePreview != null) previewFallbackReadyBy = SystemClock.elapsedRealtime() + ALARM_PREVIEW_READY_MILLIS
                     report(origin, AlarmEffectStatus.PENDING, fallbackWarning)
-                } else if (state.nextOnSpeaker && activePreview == null) {
+                } else if (state.nextOnSpeaker) {
                     nextCycle = 0
                     // FAILED would suppress this selection in the legacy service. The attempt
                     // itself already ended with a typed failure; the next pattern is new work.

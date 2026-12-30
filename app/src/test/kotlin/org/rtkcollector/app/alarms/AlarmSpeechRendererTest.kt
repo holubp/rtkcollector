@@ -14,6 +14,20 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class AlarmSpeechRendererTest {
+    @Test fun absentDeliveryTimesOutAndLateReceiptDisposesPrivateClip() {
+        var nanos = 0L
+        val deadline = SpeechDeadline.start { nanos }
+        val receipt = AlarmSpeechReceipt(deadline)
+        assertNull(receipt.poll())
+        nanos = java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(AlarmSpeechRenderer.READY_MS)
+        assertEquals(SpeechResult.Failed(SpeechFailure.TIMEOUT), receipt.poll())
+        val folder = java.nio.file.Files.createTempDirectory("speech-receipt").toFile()
+        try {
+            val file = java.io.File(folder, "speech.wav").apply { writeBytes(byteArrayOf(1)) }
+            receipt.deliver(SpeechResult.Ready(PrivateSpeechClip(file), OfflineVoice("local", "en", "test"), false, deadline))
+            assertFalse(file.exists())
+        } finally { receipt.close(); folder.deleteRecursively() }
+    }
     @get:Rule val folder = TemporaryFolder()
     private val local = voice("local", "en-US", true)
     private val engine = FakeEngine(listOf(local))

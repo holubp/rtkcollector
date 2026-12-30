@@ -14,6 +14,10 @@ sealed interface AlarmCueMaterial {
 data class AlarmCue(val id: AlarmCueId, val dueAt: Long, val ready: Boolean = true,
     val material: AlarmCueMaterial? = null)
 
+data class AlarmCueAttempt(val cue: AlarmCueId, val dueAt: Long, val attempt: Long) {
+    val generation get() = cue.episode.generation
+}
+
 /** Bounded audio-lane state. Cue identity, not the sound or speech content, owns a delivery. */
 class AlarmCueQueue {
     private data class Delivery(val dueAt: Long, val played: Boolean)
@@ -44,20 +48,31 @@ class AlarmCueQueue {
             .take(MAX_CUES)
             .associateBy { it.id }
         finished.keys.retainAll { it in pending || it.episode in active }
-        if (flight?.cue?.id?.let { pending[it]?.ready != true } == true) flight = null
+        flight?.cue?.let { activeCue ->
+            if (pending[activeCue.id]?.let { it.ready && it.dueAt == activeCue.dueAt } != true) flight = null
+        }
         offered = null
     }
 
     @Synchronized
-    fun next(nowMs: Long): AlarmCueId? {
+    fun next(nowMs: Long): AlarmCueId? = nextReady(nowMs) { true }?.id
+
+    @Synchronized
+    internal fun nextReady(nowMs: Long, deliverable: (AlarmCue) -> Boolean): AlarmCue? {
         if (flight != null) return null
-        offered = pending.values.asSequence().filter { candidate ->
-            candidate.ready && candidate.dueAt <= nowMs && !consumed(candidate) &&
+        val next = pending.values.asSequence().filter { candidate ->
+            candidate.ready && candidate.dueAt <= nowMs && !consumed(candidate) && deliverable(candidate) &&
                 (candidate.id.phase != CuePhase.WARNING ||
                     pending[AlarmCueId(candidate.id.episode, CuePhase.FIRST_SOUND)]?.let(::consumed) != false)
-        }.minWithOrNull(CUE_ORDER)?.id
-        return offered
+        }.minWithOrNull(CUE_ORDER)
+        offered = next?.id
+        return next
     }
+
+    @Synchronized
+    internal fun nextPhrase(nowMs: Long, eligible: (AlarmCue) -> Boolean): AlarmCue? =
+        pending.values.asSequence().filter { it.material is AlarmCueMaterial.Phrase && it.ready &&
+            it.dueAt <= nowMs && !consumed(it) && it.id != flight?.cue?.id && eligible(it) }.minWithOrNull(CUE_ORDER)
 
     @Synchronized
     fun claim(id: AlarmCueId): Long? {
@@ -74,6 +89,11 @@ class AlarmCueQueue {
         flight = null
         finished[id] = Delivery(running.cue.dueAt, played)
         return true
+    }
+
+    @Synchronized
+    internal fun abandon(id: AlarmCueId, attempt: Long) {
+        if (owns(id, attempt)) flight = null
     }
 
     @Synchronized

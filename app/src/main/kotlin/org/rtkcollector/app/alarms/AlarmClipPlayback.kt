@@ -6,7 +6,7 @@ internal data class ClipRequest(val uri: Uri, val preferBluetooth: Boolean, val 
     val readyBy: Long? = null)
 
 enum class AlarmClipState { PREPARING, PLAYING, ENDED, FAILED }
-enum class AlarmClipFailure { SOURCE, OUTPUT, READINESS, INCOMPLETE, RELEASE }
+enum class AlarmClipFailure { SOURCE, OUTPUT, SOURCE_TIMEOUT, ROUTE_TIMEOUT, INCOMPLETE, RELEASE }
 data class AlarmClipStatus(val state: AlarmClipState, val route: String? = null,
     val warning: String? = null, val failure: AlarmClipFailure? = null, val attempt: Long? = null,
     val nextOnSpeaker: Boolean = false)

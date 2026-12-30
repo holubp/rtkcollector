@@ -4,6 +4,11 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class AlarmForegroundPolicyTest {
+    @Test fun managedSpeechCanOwnOnlyTheTerminalAudioShell() {
+        assertEquals(AlarmServiceMode.RECORDING, AlarmForegroundPolicy.managedMode(true, true, true))
+        assertEquals(AlarmServiceMode.ALERT_ONLY, AlarmForegroundPolicy.managedMode(false, true, true))
+        assertEquals(AlarmServiceMode.IDLE, AlarmForegroundPolicy.managedMode(false, true, false))
+    }
     @Test fun `capture and playback types do not consume the data sync time budget`() {
         assertEquals(16, AlarmForegroundPolicy.types(true, false))
         assertEquals(2, AlarmForegroundPolicy.types(false, true))

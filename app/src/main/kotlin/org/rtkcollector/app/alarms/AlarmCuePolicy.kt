@@ -51,7 +51,7 @@ internal class AlarmCuePolicy {
         }
     }
 
-    fun finished(cue: AlarmCueId, played: Boolean, at: Long, settings: AlarmCategorySettings) {
+    fun finished(cue: AlarmCueId, played: Boolean, at: Long, settings: AlarmCategorySettings, repeatOnFailure: Boolean) {
         if (cue.phase == CuePhase.RECOVERY) {
             recoveries.remove(cue.episode)
             return
@@ -62,8 +62,8 @@ internal class AlarmCuePolicy {
                 item.opening = false
                 // Bundled patterns already contain their pause. Explicitly schedule
                 // only the gap after a system sound and keep repeated tickets distinct.
-                item.repeatAt = maxOf(at, item.repeatAt ?: at) +
-                    if (settings.sound is AlarmSoundChoice.SystemNotification) 1_600 else 1
+                item.repeatAt = if (!played && !repeatOnFailure) null else maxOf(at, item.repeatAt ?: at) +
+                    if (!played || settings.sound is AlarmSoundChoice.SystemNotification) 1_600 else 1
             }
             CuePhase.WARNING -> { item.warning = false; item.warningWasSpoken = played }
             CuePhase.RECOVERY -> Unit

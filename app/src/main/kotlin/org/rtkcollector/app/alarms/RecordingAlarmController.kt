@@ -72,11 +72,14 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
                     is AlarmCommand.CauseRaised -> "cause:${command.key}:${command.newEpisode}"
                     is AlarmCommand.CauseRecovered -> "recovery:${command.key}"
                     is AlarmCommand.Acknowledge -> "ack"
+                    is AlarmCommand.CueFinished -> "cue:${command.attempt}"
                     else -> command.javaClass.simpleName
                 }
                 val control = command is AlarmCommand.SettingsChanged || command is AlarmCommand.Acknowledge ||
-                    command is AlarmCommand.TerminalStop
-                if (old.commands.size >= 128 && key !in old.commands && !control) old else {
+                    command is AlarmCommand.TerminalStop || command is AlarmCommand.CueFinished
+                if (old.commands.size >= 128 && key !in old.commands && !control ||
+                    command is AlarmCommand.CueFinished && key !in old.commands &&
+                    old.commands.keys.count { it.startsWith("cue:") } >= 128) old else {
                     accepted = true
                     val reduced = if (command is AlarmCommand.Acknowledge) {
                         val previous = old.commands[key]?.command as? AlarmCommand.Acknowledge

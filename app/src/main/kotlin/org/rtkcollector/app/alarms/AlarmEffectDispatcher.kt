@@ -69,7 +69,7 @@ class AlarmEffectDispatcher(notification: AlarmEffect, audio: AlarmEffect,
             val latest = old.latest
             val clear = if (latest.generation == generation)
                 latest.copy(revision = latest.revision + 1, visibleEpisodes = emptyList(), activeEpisodes = emptyList(),
-                    audio = null, terminalAlertPending = false) else latest
+                    audio = null, terminalAlertPending = false, cues = emptyList()) else latest
             old.copy(latest = clear, retiredThrough = maxOf(old.retiredThrough, generation))
         }
         // A fenced or conflated next desired state cannot subsume Android cancellation.

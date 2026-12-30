@@ -24,6 +24,7 @@ class RecordingAlarmPolicy {
     private val transferPaused = mutableSetOf<AlarmCauseKey>()
     private val cuePolicy = AlarmCuePolicy()
     private var lastCueAttempt = 0L
+    private var managedPlayback = false
 
     fun noteTransferGap(generation: Long, direction: TransferDirection) {
         if (generation == this.generation && !stopped && !terminal) transfers.getValue(direction).noteEvidenceGap()
@@ -33,6 +34,7 @@ class RecordingAlarmPolicy {
         if (command is AlarmCommand.Begin) {
             if (command.generation <= generation) return desired
             generation = command.generation
+            managedPlayback = command.managedPlayback
             mode = command.mode
             settings = command.settings.effective(mode)
             settingsRevision = command.settingsRevision
@@ -115,10 +117,13 @@ class RecordingAlarmPolicy {
             is AlarmCommand.DeliveryChanged -> Unit
             is AlarmCommand.CueFinished -> {
                 val cue = command.cue
-                if (command.attempt > lastCueAttempt && desired.cues.any { it.id == cue }) {
+                if (command.attempt > lastCueAttempt && desired.cues.any {
+                        it.id == cue && (command.dueAt == null || it.dueAt == command.dueAt)
+                    }) {
                     lastCueAttempt = command.attempt
                     now = maxOf(now, command.nowElapsedMillis)
-                    cuePolicy.finished(cue, command.played, now, settings.categories.getValue(cue.episode.cause.category))
+                    cuePolicy.finished(cue, command.played, now, settings.categories.getValue(cue.episode.cause.category),
+                        command.repeatOnFailure)
                 }
             }
             is AlarmCommand.Begin -> Unit
@@ -188,7 +193,7 @@ class RecordingAlarmPolicy {
             .map { it.copy(acknowledged = it.id in acknowledged) }
             .sortedByDescending { it.id.cause.category.priority }
         val eligible = if (receiverLost()) operational.filterNot { it.id.cause.category == AlarmCategory.POSITION_LOST } else operational
-        val audio = eligible.firstOrNull {
+        val audio = eligible.takeUnless { managedPlayback }?.firstOrNull {
             it.id !in acknowledged && it.id.cause !in transferPaused && settings.categories.getValue(it.id.cause.category).acoustic
         }
         val next = AlarmDesiredState(generation, desired.revision,
@@ -200,7 +205,8 @@ class RecordingAlarmPolicy {
             terminal && causes.values.any { it.id !in acknowledged }, activeEpisodes = operational,
             settingsRevision = settingsRevision,
             cues = cuePolicy.cues(eligible, settings, transferPaused, terminal),
-            audibleEnabled = !stopped && settings.categories.values.any { it.acoustic || it.speech })
+            audibleEnabled = !stopped && settings.categories.values.any { it.acoustic || it.speech },
+            managedPlayback = managedPlayback)
         if (next != desired) desired = next.copy(revision = desired.revision + 1)
         return desired
     }

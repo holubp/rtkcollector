@@ -121,6 +121,34 @@ class AlarmPlaybackProgressTest {
         val bluetooth = AlarmTailRoute(2, 20)
         tail.begin(bluetooth) { 1 }
         assertEquals(bluetooth, tail.failedRoute(null, 20))
+        assertEquals(bluetooth, tail.failedRoute(null, 20, drained = true))
+    }
+
+    @Test fun completedDrainDoesNotUseLaterDeviceAvailabilityAsFailureEvidence() {
+        val route = AlarmTailRoute(2, 20)
+        val tail = AlarmClipTail()
+        tail.begin(route) { 2 }
+        assertEquals(route, tail.failedRoute(1, 21))
+        assertNull(tail.failedRoute(1, 21, drained = true))
+    }
+
+    @Test fun staleOutputFailureCannotBlacklistTheReconnectedDeviceWithTheSameId() {
+        val policy = AlarmRoutingPolicy()
+        val outputs = listOf(AlarmRouteDevice(1, AlarmRouteKind.SPEAKER), AlarmRouteDevice(2, AlarmRouteKind.BLUETOOTH))
+        assertEquals(2, policy.decide(true, outputs, 2, 0, 1).deviceId)
+        assertEquals(AlarmOutputRecovery.RESUME_CURSOR, recoverAlarmOutput(policy, outputs, 2, 100,
+            AlarmPlaybackAttempt(2, false, 1), submitted = true, canRetainCursor = true, currentIncarnation = 2))
+        assertEquals(2, policy.decide(true, outputs, 2, 101, 2).deviceId)
+        assertEquals(AlarmOutputRecovery.RESUME_CURSOR, recoverAlarmOutput(policy, outputs, 2, 102,
+            AlarmPlaybackAttempt(2, false, 2), submitted = true, canRetainCursor = true, currentIncarnation = 2))
+        assertEquals(1, policy.decide(true, outputs, 1, 103, 2).deviceId)
+    }
+
+    @Test fun onlySourceReadinessTimeoutAllowsCategoryFallback() {
+        assertEquals(AlarmClipFailure.SOURCE_TIMEOUT, alarmReadinessFailure(outputCreated = false))
+        assertEquals(AlarmClipFailure.ROUTE_TIMEOUT, alarmReadinessFailure(outputCreated = true))
+        assertTrue(alarmMayFallback(alarmReadinessFailure(outputCreated = false)))
+        assertFalse(alarmMayFallback(alarmReadinessFailure(outputCreated = true)))
     }
 
     @Test fun `post PCM Bluetooth write failure requests speaker without restarting the current cursor`() {

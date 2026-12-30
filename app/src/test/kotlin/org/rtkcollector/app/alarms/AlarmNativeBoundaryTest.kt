@@ -51,10 +51,13 @@ class AlarmNativeBoundaryTest {
         try {
             val speech = File(root, "speech").apply { mkdir() }
             val clip = File(speech, "clip.wav").apply { writeBytes(byteArrayOf(1)) }
+            val slot = File(speech, "clip-managed").apply { mkdir() }
+            val phrase = File(slot, "speech.wav").apply { writeBytes(byteArrayOf(1)) }
             val outside = File(root, "other.wav").apply { writeBytes(byteArrayOf(1)) }
             val link = File(speech, "link.wav")
             java.nio.file.Files.createSymbolicLink(link.toPath(), outside.toPath())
             assertEquals(clip.canonicalFile, validatedAlarmSpeechFile(speech, clip))
+            assertEquals(phrase.canonicalFile, validatedAlarmSpeechFile(speech, phrase))
             assertNull(validatedAlarmSpeechFile(speech, outside))
             assertNull(validatedAlarmSpeechFile(speech, link))
             java.io.RandomAccessFile(clip, "rw").use { it.setLength(4L * 1024 * 1024 + 1) }

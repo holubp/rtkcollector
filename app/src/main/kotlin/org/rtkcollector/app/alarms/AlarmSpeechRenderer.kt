@@ -24,13 +24,13 @@ internal data class SpeechEngineVoice(val voice: OfflineVoice, val installedOffl
 internal enum class SpeechFailure { INVALID_REQUEST, TIMEOUT, ENGINE, INVALID_AUDIO, UNSUPPORTED_PLATFORM }
 
 /** Readiness cutoff on the monotonic nano clock, independent of renderer callbacks. */
-internal class SpeechDeadline private constructor(private val expiresAtNanos: Long) {
-    fun remainingNanos(): Long = (expiresAtNanos - System.nanoTime()).coerceAtLeast(0)
+internal class SpeechDeadline private constructor(private val expiresAtNanos: Long, private val nanos: () -> Long) {
+    fun remainingNanos(): Long = (expiresAtNanos - nanos()).coerceAtLeast(0)
     fun isExpired(): Boolean = remainingNanos() == 0L
 
     companion object {
-        fun start(): SpeechDeadline =
-            SpeechDeadline(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(AlarmSpeechRenderer.READY_MS))
+        fun start(nanos: () -> Long = System::nanoTime): SpeechDeadline =
+            SpeechDeadline(nanos() + TimeUnit.MILLISECONDS.toNanos(AlarmSpeechRenderer.READY_MS), nanos)
     }
 }
 
@@ -103,7 +103,7 @@ internal class AlarmSpeechRenderer(
 
     private class Request(
         val attempt: Long, val text: String, val voiceId: String?, val rate: Float,
-        deadline: SpeechDeadline, val done: (SpeechResult) -> Unit,
+        deadline: SpeechDeadline, val current: () -> Boolean, val done: (SpeechResult) -> Unit,
     ) : Work(deadline, { done(SpeechResult.Failed(SpeechFailure.TIMEOUT)) })
 
     private class Inventory(val deliver: (List<OfflineVoice>) -> Unit) : Work(SpeechDeadline.start(), { deliver(emptyList()) })
@@ -143,10 +143,15 @@ internal class AlarmSpeechRenderer(
     fun prepare(
         attempt: Long, text: String, voiceId: String?, rate: Float, deadline: SpeechDeadline,
         done: (SpeechResult) -> Unit,
+    ): SpeechDeadline = prepare(attempt, text, voiceId, rate, deadline, { true }, done)
+
+    fun prepare(
+        attempt: Long, text: String, voiceId: String?, rate: Float, deadline: SpeechDeadline,
+        current: () -> Boolean, done: (SpeechResult) -> Unit,
     ): SpeechDeadline =
         synchronized(lock) {
             if (!closed) {
-                val request = Request(attempt, text, voiceId, rate, deadline, done)
+                val request = Request(attempt, text, voiceId, rate, deadline, current, done)
                 if (deadline.isExpired()) {
                     endLocked(request)
                     publishLocked(request, request.timeout)
@@ -292,7 +297,9 @@ internal class AlarmSpeechRenderer(
 
     private fun withinDeadline(work: Work): Boolean = !work.deadline.isExpired()
 
-    private fun live(work: Work): Boolean = synchronized(lock) { !work.ended && withinDeadline(work) }
+    private fun live(work: Work): Boolean = synchronized(lock) {
+        !work.ended && withinDeadline(work) && ((work as? Request)?.current?.invoke() != false)
+    }
 
     private fun localVoices(): List<OfflineVoice> =
         if (engineFailed || !engine.supportsBoundedSynthesis) emptyList()
@@ -305,7 +312,7 @@ internal class AlarmSpeechRenderer(
         val admission = object : SpeechAdmission {
             override fun isLive() = live(request)
             override fun trySubmit() = synchronized(lock) {
-                if (submitted || request.ended || !withinDeadline(request)) false
+                if (submitted || request.ended || !withinDeadline(request) || !request.current()) false
                 else {
                     submitted = true
                     true

@@ -262,6 +262,8 @@ import org.rtkcollector.app.ui.console.DeviceConsoleScreen
 import org.rtkcollector.app.ui.common.ProfileSingleLineTextField
 import org.rtkcollector.app.ui.diagnostics.AppDiagnosticsScreen
 import org.rtkcollector.app.ui.alarms.AlarmSettingsScreen
+import org.rtkcollector.app.ui.alarms.AlarmPreview
+import org.rtkcollector.app.alarms.AlarmAudioPlayer
 import org.rtkcollector.app.ui.alarms.AlarmUiState
 import org.rtkcollector.app.ui.alarms.rememberAlarmAudibilityWarning
 import org.rtkcollector.app.alarms.AlarmActions
@@ -3582,7 +3584,20 @@ fun RtkCollectorApp(
                     },
                     onBack = { screen = sessionBrowserEntryPoint.returnScreen() },
                 )
-                AppScreen.ALARMS -> AlarmSettingsScreen(onBack = { screen = AppScreen.SETTINGS })
+                AppScreen.ALARMS -> {
+                    val player = remember(context) { lazy { AlarmAudioPlayer.get(context) } }
+                    DisposableEffect(player) {
+                        onDispose { if (player.isInitialized()) player.value.stopPreview() }
+                    }
+                    AlarmSettingsScreen(onBack = { screen = AppScreen.SETTINGS }, onPreview = { request ->
+                        val started = when (request) {
+                            is AlarmPreview.Sound -> player.value.preview(request.category, request.sound)
+                            is AlarmPreview.Phrase -> player.value.previewPhrase(request.text, request.voiceId, request.rate)
+                        }
+                        if (!started) Toast.makeText(context, "Preview unavailable while an alarm is playing.",
+                            Toast.LENGTH_SHORT).show()
+                    })
+                }
                 AppScreen.APP_DIAGNOSTICS -> {
                     @Suppress("UNUSED_VARIABLE")
                     val currentDiagnosticsRevision = diagnosticsRevision

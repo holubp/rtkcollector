@@ -5,12 +5,14 @@ data class AlarmAudioDecision(val play: Boolean = false, val requestFocus: Boole
 
 /** A delayed focus callback is not authority to restart an expired episode. */
 class AlarmAudioPolicy {
-    private var selection: AlarmAudioSelection? = null
+    private var selection: Any? = null
     private var waitingSince: Long? = null
     private var nextRetry = 0L
     private var retryMillis = 1_000L
     private var expired = false
-    fun decide(next: AlarmAudioSelection?, now: Long, focus: AlarmFocusState): AlarmAudioDecision {
+    fun decide(next: AlarmAudioSelection?, now: Long, focus: AlarmFocusState): AlarmAudioDecision = decideOwner(next, now, focus)
+
+    internal fun decideOwner(next: Any?, now: Long, focus: AlarmFocusState): AlarmAudioDecision {
         if (next != selection) {
             selection = next; waitingSince = null; nextRetry = now; retryMillis = 1_000; expired = false
         }

@@ -232,6 +232,26 @@ assertTrue(tracker.tick(30_001L, defaults).isEmpty())
 - [ ] Replace the legacy sound-only lifetime decision in `alarmKeepsAlive`, `handleAlarmDesired`, foreground policy and reports. Retain the 30,000 ms pending focus ceiling across retries; no endless rearming on cue changes. A terminal one-shot or speech-only alert gives up the audio shell when done, while visual evidence remains. Stop fences all effects before writer waits. No old command can stop a new recording.
 - [ ] GREEN: `feat: serialize audible alarms without delaying recording or Stop`. Check blocked synthesis, focus denial, stale completion and terminal exit traces.
 
+Task 11 managed playback checkpoint (base `615566c`, isolated `rc22-managed-alarm-playback`):
+the service's real Begin selects managed cues; the process audio Looper owns one finite clip and one
+offline preparation receipt. Service-owned cue/attempt deadlines and notification retirement remain
+independent. Preview handoff: `AlarmAudioPlayer.preview(category, sound)` and
+`previewPhrase(text, voiceId, rate)`; Task 12 UI dispatch belongs to the controller. Preserve the
+convergence branch's scoped `AlarmPresentationStore` confirmed Stop fence when integrating service hunks.
+Added ordered trace, failure/Stop/terminal, deferred speech disposal, and route incarnation/drain/readiness
+regressions. Sources only: no local execution, no hosted run, no receipt or approval advanced. Next run
+both hosted distributions and assurance on the integrated SHA; review recorder isolation and perform
+physical speaker/Bluetooth and offline/unsupported TTS qualification before claiming completion.
+
+- A: `AlarmAudioPlayer.kt`, `AlarmAudioPolicy.kt`, `AlarmAudioReporting.kt`, `AlarmClipPlayback.kt`,
+  `AlarmCuePolicy.kt`, `AlarmCueQueue.kt`, `AlarmEffectDispatcher.kt`, `AlarmEffectsRuntime.kt`,
+  `AlarmForegroundPolicy.kt`, `AlarmModels.kt`, `AlarmPlaybackDeadline.kt`, `AlarmPlaybackProgress.kt`,
+  `AlarmSpeechRenderer.kt`, `Media3AlarmClip.kt`, `RecordingAlarmController.kt`, `RecordingAlarmPolicy.kt`.
+- R: `RecordingForegroundService.kt`. No UI paths changed.
+- AT: `AlarmCueQueueTest.kt`, `AlarmEffectsRuntimeTest.kt`, `AlarmForegroundPolicyTest.kt`,
+  `AlarmNativeBoundaryTest.kt`, `AlarmPlaybackDeadlineTest.kt`, `AlarmPlaybackProgressTest.kt`,
+  `AlarmSpeechRendererTest.kt`. RT: `RecordingAlarmServiceTest.kt`.
+
 ### Task 12: Alarms screen and audibility
 
 **Files:** modify U:`alarms/AlarmSettingsScreen.kt`, `alarms/AlarmSettingsUiModel.kt`, `alarms/AlarmAudibilityWarningState.kt`, `MainActivity.kt`, A:`AlarmDndWarning.kt`, `AlarmAudioPlayer.kt`; create U:`alarms/AlarmCategoryEditor.kt`, UT:`alarms/AlarmSettingsRenderTest.kt`; extend AT:`AlarmSettingsUiModelTest.kt`, `AlarmDndWarningTest.kt`.

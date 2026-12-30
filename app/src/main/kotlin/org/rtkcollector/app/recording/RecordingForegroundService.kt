@@ -570,8 +570,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private val solverAlarmWorkerSequence = java.util.concurrent.atomic.AtomicLong()
     @Volatile private var alarmLastDesired = AlarmDesiredState.EMPTY
     private val alarmPlaybackDeadline = AlarmPlaybackDeadline()
+    private val managedAlarmDeadline = ManagedAlarmDeadline()
     private val alarmAudioStatus get() = alarmPlaybackDeadline.status
     @Volatile private var alarmPlaybackForeground = false
+    @Volatile private var alarmPlaybackMode: AlarmServiceMode? = null
     @Volatile private var alarmServiceStartId = 0
     private val alarmPresentation = AlarmPresentationStore()
     private val alarmBroadcast get() = alarmPresentation.snapshot()
@@ -762,6 +764,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        if (!alarmOwnsRecording()) alarmController?.snapshot()?.let { alarmEffects?.retainTerminalOnExit(this, it) }
         alarmDestroyed = true
         routineNotificationDelivery?.retire(notificationEpoch)
         stopRecording(sendShutdown = false, reason = RecordingStopReason.SERVICE_DESTROYED)
@@ -857,7 +860,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         alarmLastDesired = AlarmDesiredState.EMPTY
         alarmPlaybackDeadline.select(null, SystemClock.elapsedRealtime())
         alarmPresentation.publish(AlarmBroadcastSnapshot(generation = alarmGeneration))
-        alarmController?.post(AlarmCommand.Begin(alarmGeneration, alarmSettingsSnapshot, SystemClock.elapsedRealtime(), revision, mode))
+        alarmController?.post(AlarmCommand.Begin(alarmGeneration, alarmSettingsSnapshot, SystemClock.elapsedRealtime(),
+            revision, mode, managedPlayback = true))
     }
     private fun raiseAlarm(key: AlarmCauseKey, detail: String) {
         alarmController?.post(AlarmCommand.CauseRaised(alarmGeneration, key, detail, SystemClock.elapsedRealtime()))
@@ -884,6 +888,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         if (!ownsAlarmGeneration(generation) || !controller.acceptsGeneration(generation)) return false
         val desired = controller.snapshot()
         val admitted = alarmLastDesired
+        if (desired.managedPlayback && desired.terminalAlertPending && alarmSettingsFence.allows(desired)) {
+            if (desired.cues.isEmpty()) return false
+            if (admitted.generation == generation && admitted.terminalAlertPending && alarmSettingsFence.allows(admitted))
+                return managedAlarmDeadline.allowed(generation, now)
+        }
         if (desired.terminalAlertPending && alarmSettingsFence.allows(desired)) {
             if (desired == admitted || desired.audio != null && desired.audio == admitted.audio &&
                 alarmSettingsFence.allows(admitted)) {
@@ -897,13 +906,18 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             alarmController?.isCurrent(desired) != true || desired == alarmLastDesired) return
         val audio = desired.audio
         val selectionChanged = audio != alarmLastDesired.audio
-        val decisionExpired = selectionChanged && desired.terminalAlertPending && audio != null &&
-            alarmController?.hasPendingTerminal(desired.generation, now) != true
+        val mayStartTerminal = alarmController?.hasPendingTerminal(desired.generation, now) == true
+        if (desired.managedPlayback) managedAlarmDeadline.reconcile(desired, now, mayStartTerminal)
+        val decisionExpired = desired.terminalAlertPending && if (desired.managedPlayback)
+            desired.cues.isNotEmpty() && !managedAlarmDeadline.allowed(desired.generation, now)
+        else selectionChanged && audio != null && !mayStartTerminal
         if (selectionChanged) {
             alarmPlaybackDeadline.select(audio.takeUnless { decisionExpired }, now)
         }
-        val delivery = if (decisionExpired) "Terminal alarm audio was not ready before the deadline." else alarmBroadcast.delivery.takeUnless {
-            desired.audio != alarmLastDesired.audio || desired.visibleEpisodes.isEmpty() && desired.audio == null
+        val delivery = if (decisionExpired) "Terminal alarm audio was not ready before the deadline."
+        else alarmBroadcast.delivery.takeUnless {
+            if (desired.managedPlayback) desired.activeEpisodes.isEmpty() && desired.cues.isEmpty()
+            else desired.audio != alarmLastDesired.audio || desired.visibleEpisodes.isEmpty() && desired.audio == null
         }
         alarmLastDesired = desired
         val receiverLost = desired.activeEpisodes.any { it.id.cause.category == AlarmCategory.CONNECTION_LOST }
@@ -917,6 +931,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         requestAlarmReconcile(desired)
         broadcastAlarmState()
         sessionDiagnostics?.record("recording-alarm-state", desired.activeEpisodes.map { it.id.cause.category.name }.distinct().joinToString(","))
+        if (desired.managedPlayback && !alarmOwnsRecording() && !alarmKeepsAlive(now)) requestAlarmExit()
     }
     private fun requestAlarmReconcile(desired: AlarmDesiredState) {
         if (desired.generation != alarmGeneration || alarmDestroyed || !alarmSettingsFence.allows(desired) ||
@@ -926,7 +941,58 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
     override fun ownsAlarmGeneration(generation: Long) = !alarmDestroyed && generation == alarmGeneration
     override fun ownsAlarmState(state: AlarmDesiredState): Boolean = ownsAlarmGeneration(state.generation) &&
-        (alarmSettingsFence.allows(state) || state.isCancelOnly)
+        (state.isCancelOnly || alarmSettingsFence.allows(state) &&
+            (!state.managedPlayback || alarmController?.isCurrent(state) == true))
+
+    private fun currentAlarmCue(id: AlarmCueId, dueAt: Long, material: AlarmCueMaterial? = null): Boolean {
+        val controller = alarmController ?: return false
+        val desired = controller.snapshot()
+        return desired.managedPlayback && id.episode.generation == desired.generation && ownsAlarmState(desired) &&
+            desired.cues.any { it.id == id && it.dueAt == dueAt && it.ready && (material == null || it.material == material) }
+    }
+
+    override fun ownsAlarmCue(cue: AlarmCue): Boolean = currentAlarmCue(cue.id, cue.dueAt, cue.material) &&
+        managedAlarmDeadline.allowed(cue.id.episode.generation, SystemClock.elapsedRealtime())
+
+    override fun beginAlarmCue(ticket: AlarmCueAttempt): Boolean = alarmPlaybackForeground &&
+        currentAlarmCue(ticket.cue, ticket.dueAt) &&
+        managedAlarmDeadline.begin(ticket, SystemClock.elapsedRealtime())
+
+    override fun ownsAlarmAttempt(ticket: AlarmCueAttempt): Boolean = currentAlarmCue(ticket.cue, ticket.dueAt) &&
+        managedAlarmDeadline.owns(ticket, SystemClock.elapsedRealtime())
+
+    override fun alarmCueProgress(ticket: AlarmCueAttempt, status: AlarmEffectStatus) {
+        if (ownsAlarmAttempt(ticket)) managedAlarmDeadline.progress(ticket, status, SystemClock.elapsedRealtime())
+    }
+
+    override fun endAlarmCue(ticket: AlarmCueAttempt, played: Boolean?, repeatOnFailure: Boolean) {
+        val current = played != null && ownsAlarmAttempt(ticket)
+        managedAlarmDeadline.release(ticket)
+        if (!current || played == null) return
+        if (!played) {
+            val settingsRevision = alarmSettingsRevision
+            alarmMain.post {
+                if (ownsAlarmGeneration(ticket.generation) && alarmSettingsReady && alarmSettingsRevision == settingsRevision &&
+                    alarmController?.acceptsGeneration(ticket.generation) == true) {
+                    if (alarmPresentation.update(ticket.generation) {
+                            it.copy(delivery = "Alarm audio needs attention.")
+                        } != null) broadcastAlarmState()
+                }
+            }
+        }
+        alarmController?.post(AlarmCommand.CueFinished(ticket.generation, ticket.cue, ticket.attempt, played,
+            SystemClock.elapsedRealtime(), ticket.dueAt, repeatOnFailure))
+    }
+
+    override fun managedAlarmFailed(ticket: AlarmCueAttempt) {
+        if (!ownsAlarmAttempt(ticket) || !managedAlarmDeadline.fail(ticket)) return
+        val desired = alarmController?.snapshot() ?: return
+        if (desired.generation == ticket.generation) {
+            alarmDeliveryFailed("audio", desired)
+            requestAlarmReconcile(desired)
+        }
+        if (!alarmOwnsRecording() && !alarmKeepsAlive()) requestAlarmExit()
+    }
     override fun alarmStartId() = alarmServiceStartId
     private fun requestAlarmExit() {
         val generation = alarmGeneration
@@ -956,6 +1022,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
     }
     private fun checkAlarmPlaybackDeadline(now: Long) {
+        if (managedAlarmDeadline.expire(alarmGeneration, now)) {
+            alarmController?.snapshot()?.let {
+                alarmDeliveryFailed("audio (timeout)", it)
+                requestAlarmReconcile(it)
+            }
+        }
         alarmPlaybackDeadline.expire(now, runCatching { alarmAudio.lastProgressElapsedMillis }.getOrNull())?.let { expired ->
             runCatching { alarmAudio.suppress(expired) }
             alarmController?.snapshot()?.let(::requestAlarmReconcile)
@@ -966,22 +1038,28 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     override fun applyAlarmForeground(desired: AlarmDesiredState, current: () -> Boolean): Boolean {
         if (!ownsAlarmGeneration(desired.generation) || !current()) return false
         val ownsRecording = alarmOwnsRecording()
-        val audio = desired.audio?.let(alarmPlaybackDeadline::allowed) == true
-        val mode = AlarmForegroundPolicy.mode(ownsRecording, desired.terminalAlertPending, alarmAudioStatus,
-            desired.audio != null, audio)
+        val audio = if (desired.managedPlayback) desired.cues.isNotEmpty() &&
+            managedAlarmDeadline.allowed(desired.generation, SystemClock.elapsedRealtime())
+        else desired.audio?.let(alarmPlaybackDeadline::allowed) == true
+        val mode = if (desired.managedPlayback) AlarmForegroundPolicy.managedMode(ownsRecording, desired.terminalAlertPending, audio)
+        else AlarmForegroundPolicy.mode(ownsRecording, desired.terminalAlertPending, alarmAudioStatus, desired.audio != null, audio)
         if (mode == AlarmServiceMode.IDLE) {
             requestAlarmExit(); return false
         }
-        if (audio || alarmPlaybackForeground) {
+        if (audio != alarmPlaybackForeground || audio && mode != alarmPlaybackMode) {
             val text = if (ownsRecording) recordingNotificationText(state) else "Recording stopped. Alarm active."
             val mask = AlarmForegroundPolicy.types(ownsRecording, audio)
             val promoted = runCatching {
+                if (!current()) return false
                 publishRecordingNotification(text, if (!ownsRecording && desired.terminalAlertPending) desired.generation else null)
+                if (!current()) return false
                 if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION_ID, notification(text), mask)
                 else startForeground(NOTIFICATION_ID, notification(text))
                 alarmPlaybackForeground = audio
+                alarmPlaybackMode = mode
             }.isSuccess
             if (!promoted) {
+                if (desired.managedPlayback && current()) managedAlarmDeadline.fail(desired.generation)
                 desired.audio?.let {
                     alarmPlaybackDeadline.report(it, AlarmEffectStatus.FAILED, SystemClock.elapsedRealtime())
                     alarmAudio.suppress(it)
@@ -3901,7 +3979,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             runCatching { alarmAudio.cancel(alarmGeneration) }
             alarmPresentation.retire(alarmGeneration)
             alarmLastDesired = alarmLastDesired.copy(revision = alarmLastDesired.revision + 1,
-                visibleEpisodes = emptyList(), activeEpisodes = emptyList(), audio = null, terminalAlertPending = false)
+                visibleEpisodes = emptyList(), activeEpisodes = emptyList(), audio = null, terminalAlertPending = false,
+                cues = emptyList())
             broadcastAlarmState()
         } else if (!alarmDestroyed && (running.get() || writers != null)) {
             alarmController?.post(AlarmCommand.TerminalStop(alarmGeneration,

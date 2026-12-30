@@ -1,9 +1,36 @@
 package org.rtkcollector.app.alarms
 
+import java.util.concurrent.atomic.AtomicReference
+
 /** Keep the effect lane's revocable admission check alive across the player handoff. */
-internal class AlarmAudioRequest(val desired: AlarmDesiredState, private val current: () -> Boolean) {
+internal class AlarmAudioRequest(val desired: AlarmDesiredState, val managed: ManagedAlarmSession? = null,
+    private val current: () -> Boolean) {
     fun isCurrent(): Boolean = runCatching(current).getOrDefault(false)
     fun admittedAudio(): AlarmAudioSelection? = desired.audio?.takeIf { isCurrent() }
+}
+
+/** One nonblocking delivery slot; the audio owner times out even if no callback can enter it. */
+internal class AlarmSpeechReceipt(val deadline: SpeechDeadline) : AutoCloseable {
+    private val slot = AtomicReference<Any?>(null)
+
+    fun deliver(result: SpeechResult) {
+        if (!slot.compareAndSet(null, result)) (result as? SpeechResult.Ready)?.clip?.close()
+    }
+
+    fun poll(): SpeechResult? {
+        if (deadline.isExpired()) {
+            close()
+            return SpeechResult.Failed(SpeechFailure.TIMEOUT)
+        }
+        val result = slot.get() as? SpeechResult ?: return null
+        return result.takeIf { slot.compareAndSet(it, CLOSED) }
+    }
+
+    override fun close() {
+        (slot.getAndSet(CLOSED) as? SpeechResult.Ready)?.clip?.close()
+    }
+
+    private companion object { val CLOSED = Any() }
 }
 
 /** Results remain bound to the operation that produced them, including preview work. */

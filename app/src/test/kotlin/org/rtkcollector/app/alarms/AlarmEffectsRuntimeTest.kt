@@ -6,6 +6,63 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class AlarmEffectsRuntimeTest {
+    @Test fun managedEmptyStateNeverDispatchesTheLegacyEffect() {
+        val received = java.util.concurrent.LinkedBlockingQueue<AlarmDesiredState>()
+        val legacy = java.util.concurrent.atomic.AtomicInteger()
+        val audio = object : ManagedAlarmEffect {
+            override fun apply(state: AlarmDesiredState, isCurrent: () -> Boolean) { legacy.incrementAndGet() }
+            override fun applyManaged(state: AlarmDesiredState, session: ManagedAlarmSession) { received.offer(state) }
+        }
+        val host = object : AlarmForegroundHost {
+            override fun ownsAlarmGeneration(generation: Long) = generation == 1L
+            override fun applyAlarmForeground(state: AlarmDesiredState, current: () -> Boolean) =
+                current() && state.cues.isNotEmpty()
+            override fun alarmDeliveryFailed(lane: String) {}
+        }
+        val state = desired(1)
+        val selection = requireNotNull(state.audio)
+        val opening = AlarmCue(AlarmCueId(selection.episodeId, CuePhase.FIRST_SOUND), 0,
+            material = AlarmCueMaterial.Pattern(selection.sound))
+        val effects = AlarmEffectsRuntime(AlarmEffect { _, _ -> }, audio)
+        try {
+            effects.attach(host)
+            effects.offer(state.copy(audio = null, cues = listOf(opening), managedPlayback = true))
+            assertEquals(listOf(opening), received.poll(10, TimeUnit.SECONDS)?.cues)
+            effects.offer(state.copy(revision = 2, audio = null, managedPlayback = true))
+            assertTrue(requireNotNull(received.poll(10, TimeUnit.SECONDS)).cues.isEmpty())
+            assertEquals(0, legacy.get())
+        } finally { effects.close() }
+    }
+
+    @Test fun authorizedTerminalVisualCanOutliveManagedAudioShell() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val retained = CountDownLatch(1)
+        val effects = AlarmEffectsRuntime(AlarmEffect { state, current ->
+            if (state.terminalAlertPending) {
+                entered.countDown()
+                release.await(10, TimeUnit.SECONDS)
+                if (current()) retained.countDown()
+            }
+        }, AlarmEffect { _, _ -> })
+        val host = object : AlarmForegroundHost {
+            override fun ownsAlarmGeneration(generation: Long) = generation == 1L
+            override fun applyAlarmForeground(state: AlarmDesiredState, current: () -> Boolean) = false
+            override fun alarmDeliveryFailed(lane: String) {}
+        }
+        val initial = desired(1)
+        val terminal = initial.copy(activeEpisodes = initial.activeEpisodes.map { it.copy(terminal = true) },
+            visibleEpisodes = initial.visibleEpisodes.map { it.copy(terminal = true) },
+            audio = null, terminalAlertPending = true, managedPlayback = true)
+        try {
+            effects.attach(host); effects.offer(terminal)
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            effects.retainTerminalOnExit(host, terminal)
+            effects.detach(host)
+            release.countDown()
+            assertTrue(retained.await(10, TimeUnit.SECONDS))
+        } finally { release.countDown(); effects.close() }
+    }
     @Test fun `explicit notification retirement survives detach and a fenced next generation`() {
         val blocked = CountDownLatch(1)
         val release = CountDownLatch(1)

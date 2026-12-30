@@ -66,7 +66,7 @@ data class AlarmAudioSelection(val episodeId: AlarmEpisodeId, val sound: AlarmSo
 data class AlarmDesiredState(val generation: Long, val revision: Long, val visibleEpisodes: List<AlarmEpisode>,
     val audio: AlarmAudioSelection?, val terminalAlertPending: Boolean,
     val activeEpisodes: List<AlarmEpisode> = visibleEpisodes, val settingsRevision: Long = 0,
-    val cues: List<AlarmCue> = emptyList(), val audibleEnabled: Boolean = false) {
+    val cues: List<AlarmCue> = emptyList(), val audibleEnabled: Boolean = false, val managedPlayback: Boolean = false) {
     internal val isCancelOnly: Boolean
         get() = visibleEpisodes.isEmpty() && activeEpisodes.isEmpty() && audio == null && cues.isEmpty() && !terminalAlertPending
     companion object { val EMPTY = AlarmDesiredState(-1, 0, emptyList(), null, false) }
@@ -77,7 +77,8 @@ data class AlarmDeliveryStatus(val desiredRevision: Long, val visual: AlarmEffec
 sealed interface AlarmCommand {
     val generation: Long
     data class Begin(override val generation: Long, val settings: AlarmSettingsSnapshot, val nowElapsedMillis: Long,
-        val settingsRevision: Long = 0, val mode: SessionMode = SessionMode.ROVER) : AlarmCommand
+        val settingsRevision: Long = 0, val mode: SessionMode = SessionMode.ROVER,
+        val managedPlayback: Boolean = false) : AlarmCommand
     data class Position(override val generation: Long, val evidence: AlarmPositionEvidence) : AlarmCommand
     data class Transfer(override val generation: Long, val direction: TransferDirection,
         val evidence: TransferEvidence, val continuityLost: Boolean = false) : AlarmCommand
@@ -93,5 +94,6 @@ sealed interface AlarmCommand {
     data class TerminalStop(override val generation: Long, val key: AlarmCauseKey, val detail: String, val nowElapsedMillis: Long) : AlarmCommand
     data class DeliveryChanged(override val generation: Long, val status: AlarmDeliveryStatus, val nowElapsedMillis: Long) : AlarmCommand
     data class CueFinished(override val generation: Long, val cue: AlarmCueId, val attempt: Long,
-        val played: Boolean, val nowElapsedMillis: Long) : AlarmCommand
+        val played: Boolean, val nowElapsedMillis: Long, val dueAt: Long? = null,
+        val repeatOnFailure: Boolean = true) : AlarmCommand
 }

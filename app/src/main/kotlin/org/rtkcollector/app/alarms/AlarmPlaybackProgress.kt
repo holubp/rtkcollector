@@ -5,11 +5,13 @@ import java.util.concurrent.atomic.AtomicReference
 
 enum class AlarmPlaybackAction { CONTINUE, RETRY_SPEAKER, ENDED, FAILED }
 
-data class AlarmPlaybackAttempt(val deviceId: Int?, val speaker: Boolean)
+data class AlarmPlaybackAttempt(val deviceId: Int?, val speaker: Boolean, val incarnation: Long? = null)
 class AlarmPlaybackAttempts {
     private var active = AlarmPlaybackAttempt(null, false)
-    fun prepare(route: AlarmRouteDecision) { active = AlarmPlaybackAttempt(route.deviceId, route.fallback) }
-    fun request(route: AlarmRouteDecision) { if (!route.failed) prepare(route) }
+    fun prepare(route: AlarmRouteDecision, incarnation: Long? = null) {
+        active = AlarmPlaybackAttempt(route.deviceId, route.fallback, incarnation)
+    }
+    fun request(route: AlarmRouteDecision, incarnation: Long? = null) { if (!route.failed) prepare(route, incarnation) }
     fun confirm(route: AlarmRouteDecision, playing: Boolean) { if (playing && route.confirmed) prepare(route) }
     fun failure(): AlarmPlaybackAttempt = active
 }
@@ -18,11 +20,13 @@ internal enum class AlarmOutputRecovery { RESUME_CURSOR, RESTART_UNHEARD, INCOMP
 
 /** Rejection belongs to the failing write, not to whichever device is preferred at poll time. */
 internal fun recoverAlarmOutput(routes: AlarmRoutingPolicy, outputs: List<AlarmRouteDevice>, version: Long, now: Long,
-    failed: AlarmPlaybackAttempt, submitted: Boolean, canRetainCursor: Boolean): AlarmOutputRecovery {
+    failed: AlarmPlaybackAttempt, submitted: Boolean, canRetainCursor: Boolean,
+    currentIncarnation: Long? = null): AlarmOutputRecovery {
     val device = failed.deviceId ?: return AlarmOutputRecovery.FAIL
     routes.decide(true, outputs, null, now, version, playing = false)
-    routes.reject(device, if (failed.speaker) AlarmRouteKind.SPEAKER else AlarmRouteKind.BLUETOOTH)
-    if (failed.speaker || routes.decide(true, outputs, null, now, version, playing = false).failed)
+    val sameConnection = failed.incarnation == null || failed.incarnation == currentIncarnation
+    if (sameConnection) routes.reject(device, if (failed.speaker) AlarmRouteKind.SPEAKER else AlarmRouteKind.BLUETOOTH)
+    if (sameConnection && failed.speaker || routes.decide(true, outputs, null, now, version, playing = false).failed)
         return AlarmOutputRecovery.FAIL
     return when {
         canRetainCursor -> AlarmOutputRecovery.RESUME_CURSOR
@@ -49,11 +53,16 @@ internal class AlarmClipTail {
         return true
     }
 
-    fun failedRoute(actualDeviceId: Int?, incarnation: Long?): AlarmTailRoute? = drain?.let {
-        it.route.takeIf { route -> !it.confirmedAtStop || route.incarnation != incarnation ||
-            actualDeviceId != null && actualDeviceId != route.deviceId }
+    fun failedRoute(actualDeviceId: Int?, incarnation: Long?, drained: Boolean = false): AlarmTailRoute? = drain?.let {
+        it.route.takeIf { route -> !it.confirmedAtStop || !drained && (route.incarnation != incarnation ||
+            actualDeviceId != null && actualDeviceId != route.deviceId) }
     }
 }
+
+internal fun alarmReadinessFailure(outputCreated: Boolean): AlarmClipFailure =
+    if (outputCreated) AlarmClipFailure.ROUTE_TIMEOUT else AlarmClipFailure.SOURCE_TIMEOUT
+internal fun alarmMayFallback(failure: AlarmClipFailure?): Boolean =
+    failure == AlarmClipFailure.SOURCE || failure == AlarmClipFailure.SOURCE_TIMEOUT
 
 /** A preference is not permission to send PCM. Hold the same buffer until its track actually routes. */
 internal class AlarmFrameGate<T : Any>(private val preferBluetooth: Boolean) {

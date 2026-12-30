@@ -50,8 +50,12 @@ internal fun validatedAlarmSpeechFile(directory: File, file: File): File? = runC
     val root = directory.canonicalFile
     val canonical = file.canonicalFile
     val parent = directory.absoluteFile.parentFile?.canonicalFile
+    val slot = file.absoluteFile.parentFile
+    val ownedSlot = slot?.takeIf { it.name.startsWith("clip-") && it.parentFile?.canonicalFile == root &&
+        it.canonicalFile == File(root, it.name) && file.name == "speech.wav" }
     canonical.takeIf { parent != null && root == File(parent, directory.name) &&
-        file.absoluteFile.parentFile?.canonicalFile == root && it == File(root, file.name) &&
+        (slot?.canonicalFile == root && it == File(root, file.name) ||
+            ownedSlot != null && it == File(ownedSlot.canonicalFile, file.name)) &&
         it.isFile && it.length() in 1L..(4L * 1024 * 1024) }
 }.getOrNull()
 
@@ -232,17 +236,17 @@ internal class Media3AlarmClip(context: Context, handler: Handler, private val r
         val ended = player.playbackState == Player.STATE_ENDED
         val firstPcm = firstPcmAt.get().takeIf { it >= 0 }
         val queuedTail = tail.drain
-        if (ended && queuedTail != null) devices?.recheckAvailability()
         val failedTail = queuedTail?.let {
-            tail.failedRoute(actualDevice(track.get()), devices?.incarnation(it.route.deviceId))
+            tail.failedRoute(if (ended) null else actualDevice(track.get()), devices?.incarnation(it.route.deviceId),
+                drained = ended)
         }
         if (failedTail != null || stopFailed.get()) {
             val route = failedTail ?: queuedTail?.route
-            return recoverOutput(now, route?.let { AlarmPlaybackAttempt(it.deviceId, it.speaker) }
+            return recoverOutput(now, route?.let { AlarmPlaybackAttempt(it.deviceId, it.speaker, it.incarnation) }
                 ?: attempts.failure(), submitted = firstPcm != null, retainCursor = false)
         }
         writeFailure.get()?.let { fault ->
-            return recoverOutput(now, AlarmPlaybackAttempt(fault.route.deviceId, fault.route.speaker),
+            return recoverOutput(now, AlarmPlaybackAttempt(fault.route.deviceId, fault.route.speaker, fault.route.incarnation),
                 submitted = firstPcmAt.get() >= 0, retainCursor = fault.canRetainCursor && fault.track != null &&
                     track.get() === fault.track &&
                     runCatching { fault.track.state == AudioTrack.STATE_INITIALIZED }.getOrDefault(false))
@@ -263,7 +267,7 @@ internal class Media3AlarmClip(context: Context, handler: Handler, private val r
         }
         if (error != null) return recoverOutput(now, attempts.failure(), firstPcm != null, retainCursor = false)
         if (firstPcm == null && request.readyBy?.let { now >= it } == true)
-            return finish(AlarmClipState.FAILED, AlarmClipFailure.READINESS)
+            return finish(AlarmClipState.FAILED, alarmReadinessFailure(track.get() != null))
 
         val decision = applyRoute(now)
         if (decision.failed) return finish(AlarmClipState.FAILED,
@@ -276,7 +280,7 @@ internal class Media3AlarmClip(context: Context, handler: Handler, private val r
                 return recoverOutput(now, attempted, firstPcmAt.get() >= 0, retainCursor = true)
             AlarmPlaybackAction.FAILED -> return finish(AlarmClipState.FAILED,
                 if (firstPcm != null) AlarmClipFailure.INCOMPLETE
-                else if (track.get() == null) AlarmClipFailure.SOURCE else AlarmClipFailure.OUTPUT)
+                else alarmReadinessFailure(track.get() != null))
             AlarmPlaybackAction.ENDED -> return finish(AlarmClipState.ENDED)
             AlarmPlaybackAction.CONTINUE -> Unit
         }
@@ -287,8 +291,10 @@ internal class Media3AlarmClip(context: Context, handler: Handler, private val r
         retainCursor: Boolean): AlarmClipStatus {
         gate.clear()
         val audioDevices = devices?.takeIf { request.preferBluetooth }
+        audioDevices?.recheckAvailability()
         val recovery = if (audioDevices == null) AlarmOutputRecovery.FAIL else
-            recoverAlarmOutput(routes, audioDevices.devices, audioDevices.version, now, failed, submitted, retainCursor)
+            recoverAlarmOutput(routes, audioDevices.devices, audioDevices.version, now, failed, submitted, retainCursor,
+                failed.deviceId?.let(audioDevices::incarnation))
         when (recovery) {
             AlarmOutputRecovery.RESUME_CURSOR -> {
                 val heldFault = writeFailure.get()
@@ -341,7 +347,8 @@ internal class Media3AlarmClip(context: Context, handler: Handler, private val r
             null -> route?.warning
             AlarmClipFailure.INCOMPLETE -> if (nextOnSpeaker) "Alarm sound was incomplete; switching to phone speaker."
                 else "Alarm sound was incomplete."
-            AlarmClipFailure.READINESS -> "Alarm sound was not ready in time."
+            AlarmClipFailure.SOURCE_TIMEOUT -> "Alarm sound was not ready in time."
+            AlarmClipFailure.ROUTE_TIMEOUT -> "Alarm audio output was not ready in time."
             else -> route?.takeIf { it.failed }?.warning ?: "Alarm sound could not be played."
         }
         return AlarmClipStatus(state, route?.label?.takeIf { request.preferBluetooth }, warning,
@@ -388,7 +395,7 @@ internal class Media3AlarmClip(context: Context, handler: Handler, private val r
             }
             if (output == null) {
                 gate.clear()
-                attempts.prepare(decision)
+                attempts.prepare(decision, incarnation)
                 return decision
             }
             val route = incarnation?.let { AlarmTailRoute(requested, it, decision.fallback) }
@@ -400,7 +407,7 @@ internal class Media3AlarmClip(context: Context, handler: Handler, private val r
             if (device != null && route != null && runCatching { output.setPreferredDevice(device) }.getOrDefault(false)) {
                 appliedTrack = output
                 appliedRoute = route
-                attempts.request(decision)
+                attempts.request(decision, route.incarnation)
                 gate.request(output, requested, route.incarnation, route.speaker)
                 return decision
             }

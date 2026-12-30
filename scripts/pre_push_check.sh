@@ -37,6 +37,7 @@ import unittest
 required = {
     "test_check_android_test_compilation.py", "test_sign_sideload_apk.py",
     "test_generate_alarm_sounds.py", "test_alarm_manifest.py",
+    "test_verify_build_identity.py",
     "test_spec_assurance.py", "test_spec_check.py", "test_spec_review_handoff.py",
     "test_spec_semantic_ledger.py", "test_spec_supporting_coverage.py",
     "test_spec_supporting_security.py",

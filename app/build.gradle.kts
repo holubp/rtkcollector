@@ -1,5 +1,6 @@
 import java.util.Properties
 import java.util.zip.ZipFile
+import java.time.Instant
 import org.gradle.api.GradleException
 
 plugins {
@@ -58,7 +59,7 @@ android {
         applicationId = "org.rtkcollector.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 21
+        versionCode = 22
         versionName = "1.0"
 
         ndk {
@@ -110,6 +111,38 @@ android {
             dimension = "distribution"
         }
     }
+}
+
+val buildIdentityDir = layout.buildDirectory.dir("generated/rtk-build-identity")
+val identityLabel = providers.environmentVariable("RTK_BUILD_LABEL").orElse("")
+val identitySha = providers.environmentVariable("RTK_BUILD_SHA").orElse("")
+val identityUtc = providers.environmentVariable("RTK_BUILD_UTC").orElse("")
+val generateBuildIdentity = tasks.register("generateBuildIdentity") {
+    inputs.property("label", identityLabel)
+    inputs.property("sha", identitySha)
+    inputs.property("utc", identityUtc)
+    outputs.dir(buildIdentityDir)
+    doLast {
+        val directory = buildIdentityDir.get().asFile
+        directory.mkdirs()
+        val output = directory.resolve("rtk-build.json")
+        val label = identityLabel.get()
+        val sha = identitySha.get()
+        val utc = identityUtc.get()
+        if (listOf(label, sha, utc).all { it.isEmpty() }) {
+            output.delete()
+        } else {
+            require(label.matches(Regex("(?:development|1\\.0(?:-RC[1-9][0-9]*)?)")))
+            require(sha.matches(Regex("[0-9a-f]{40}")))
+            require(utc.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")))
+            require(Instant.parse(utc).toString() == utc)
+            output.writeText("""{"label":"$label","revision":"$sha","utc":"$utc"}""")
+        }
+    }
+}
+android.sourceSets.getByName("main").assets.srcDir(buildIdentityDir)
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+    dependsOn(generateBuildIdentity)
 }
 
 kotlin {

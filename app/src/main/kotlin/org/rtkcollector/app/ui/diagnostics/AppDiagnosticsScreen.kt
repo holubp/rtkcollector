@@ -41,6 +41,9 @@ import org.rtkcollector.app.diagnostics.DiagnosticLevel
 import org.rtkcollector.app.diagnostics.DiagnosticsRetention
 import org.rtkcollector.app.ui.common.TidyColors
 import androidx.compose.ui.platform.LocalContext
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import org.rtkcollector.app.ui.common.ProfileSingleLineTextField
 import org.rtkcollector.app.settings.StopConfirmationSettings
 import org.rtkcollector.app.recording.StopConfirmationTiming
@@ -63,6 +66,7 @@ fun AppDiagnosticsScreen(
 ) {
     var confirmDelete by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val buildInfo = remember(context) { AppBuildInfo.read(context) }
     val stopSettings = remember(context) { StopConfirmationSettings(context) }
     var savedTiming by remember { mutableStateOf(stopSettings.timing) }
     var delayText by remember { mutableStateOf(savedTiming.delaySeconds.toString()) }
@@ -90,6 +94,13 @@ fun AppDiagnosticsScreen(
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            DiagnosticsCard("App information") {
+                Text(buildInfo.copyText())
+                OutlinedButton(onClick = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("App information", buildInfo.copyText()))
+                }) { Text("Copy") }
+            }
             DiagnosticsCard("RTKLIB") {
                 LogChoice("RTKLIB output format", rtklibFileFormat.label, RtklibFileFormat.entries.map { it.label }) { index ->
                     onRtklibFileFormatChange(RtklibFileFormat.entries[index])

@@ -74,6 +74,20 @@ class BuildIdentityVerificationTest(unittest.TestCase):
                 self.write_archive([(asset, self.encoded(IDENTITY))])
                 self.assertIsNone(verify_archive(self.archive, kind, IDENTITY))
 
+    def test_packaged_development_identity(self):
+        identity = {**IDENTITY, "label": "development"}
+        self.write_archive([("assets/rtk-build.json", self.encoded(identity))])
+        self.assertIsNone(verify_archive(self.archive, "apk", identity))
+
+    def test_reject_duplicate_fields_and_invalid_expected_identity(self):
+        self.write_archive([("assets/rtk-build.json", self.encoded(IDENTITY))])
+        with self.assertRaises(ValueError):
+            verify_archive(self.archive, "apk", {**IDENTITY, "revision": "bad"})
+        duplicate = '{"label":"1.0-RC20","label":"1.0-RC19","revision":"' + SHA + '","utc":"' + UTC + '"}'
+        self.write_archive([("assets/rtk-build.json", duplicate)])
+        with self.assertRaises(ValueError):
+            verify_archive(self.archive, "apk", IDENTITY)
+
     def test_mismatch_in_any_field_is_rejected(self):
         changes = {"label": "1.0-RC19", "revision": "a" * 40,
                    "utc": "2026-12-30T12:34:57Z"}

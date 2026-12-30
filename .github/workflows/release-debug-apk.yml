@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: development for a dev branch, v1.0-RC17..21 for a tag, or v1.0 for main
+        description: development for a dev branch, v1.0-RC17..22 for a tag, or v1.0 for main
         required: true
         type: string
       expected_sha:
@@ -50,7 +50,7 @@ jobs:
             v1.0)
               echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
               echo "variant=release" >> "$GITHUB_OUTPUT" ;;
-            v1.0-RC17|v1.0-RC18|v1.0-RC19|v1.0-RC20|v1.0-RC21)
+            v1.0-RC17|v1.0-RC18|v1.0-RC19|v1.0-RC20|v1.0-RC21|v1.0-RC22)
               echo "ref=refs/tags/$RELEASE_TAG" >> "$GITHUB_OUTPUT"
               echo "variant=release" >> "$GITHUB_OUTPUT" ;;
             *) echo "Unsupported release tag" >&2; exit 1 ;;
@@ -126,8 +126,17 @@ jobs:
       - name: Build and verify 1.0 release candidate
         shell: bash
         run: |
+          case "$RELEASE_TAG" in
+            development) RTK_BUILD_LABEL=development ;;
+            v1.0|v1.0-RC17|v1.0-RC18|v1.0-RC19|v1.0-RC20|v1.0-RC21|v1.0-RC22) RTK_BUILD_LABEL="${RELEASE_TAG#v}" ;;
+            *) exit 1 ;;
+          esac
+          export RTK_BUILD_LABEL RTK_BUILD_SHA="$(git rev-parse HEAD)" RTK_BUILD_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          test "$RTK_BUILD_SHA" = "${{ needs.select.outputs.sha }}"
+          python3 tools/verify_build_identity.py create --label "$RTK_BUILD_LABEL" --sha "$RTK_BUILD_SHA" --utc "$RTK_BUILD_UTC" --output "$RUNNER_TEMP/identity.json"
           sh gradlew :app:assembleSideloadRelease --no-parallel
           APK=app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk
+          python3 tools/verify_build_identity.py verify --expected "$RUNNER_TEMP/identity.json" --archive "$APK" --kind apk --label "$RTK_BUILD_LABEL" --sha "$RTK_BUILD_SHA"
           ANALYZER="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
           test "$("$ANALYZER" manifest application-id "$APK")" = org.rtkcollector.app
           case "$RELEASE_TAG" in
@@ -139,6 +148,7 @@ jobs:
             v1.0-RC19) EXPECTED_VERSION_CODE=20 ;;
             v1.0-RC20) EXPECTED_VERSION_CODE=20 ;;
             v1.0-RC21) EXPECTED_VERSION_CODE=21 ;;
+            v1.0-RC22) EXPECTED_VERSION_CODE=22 ;;
             v1.0) EXPECTED_VERSION_CODE=20 ;;
             *) exit 1 ;;
           esac
@@ -157,13 +167,14 @@ jobs:
           mkdir -p handoff
           INPUT=app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk
           cp "$INPUT" handoff/source.apk
+          cp "$RUNNER_TEMP/identity.json" handoff/identity.json
           UPSTREAM=third_party/rtklib-ex/upstream
           REV="$(python3 -c 'import json; print(json.load(open("third_party/rtklib-ex/snapshot.json"))["resolvedCommit"])')"
           test "$(git -C "$UPSTREAM" rev-parse HEAD)" = "$REV"
           git -C "$UPSTREAM" archive --format=tar.gz --prefix=upstream/ "$REV" src license.txt > handoff/rtklib-ex-source.tar.gz
           git -C "$UPSTREAM" show "$REV:license.txt" > handoff/rtklib-ex-license.txt
           cd handoff
-          sha256sum source.apk rtklib-ex-source.tar.gz rtklib-ex-license.txt > SHA256SUMS
+          sha256sum source.apk identity.json rtklib-ex-source.tar.gz rtklib-ex-license.txt > SHA256SUMS
           echo "digest=$(sha256sum SHA256SUMS | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
@@ -189,6 +200,8 @@ jobs:
           sparse-checkout: |
             tools/sign_sideload_apk.py
             tools/test_sign_sideload_apk.py
+            tools/verify_build_identity.py
+            tools/test_verify_build_identity.py
             .github/workflows/release-debug-apk.yml
             .github/workflows/android.yml
           sparse-checkout-cone-mode: false
@@ -196,6 +209,9 @@ jobs:
 
       - name: Test signing tooling
         run: python3 -m unittest discover -s .release-tooling/tools -p test_sign_sideload_apk.py -v
+
+      - name: Test identity verification tooling
+        run: python3 -m unittest discover -s .release-tooling/tools -p test_verify_build_identity.py -v
 
       - name: Install signing tools
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0" >/dev/null'
@@ -227,6 +243,12 @@ jobs:
           [[ "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
           printf '%s  handoff/SHA256SUMS\n' "$DIGEST" | sha256sum --check
           (cd handoff && sha256sum --check SHA256SUMS)
+          case "$RELEASE_TAG" in
+            development) LABEL=development ;;
+            v1.0|v1.0-RC17|v1.0-RC18|v1.0-RC19|v1.0-RC20|v1.0-RC21|v1.0-RC22) LABEL="${RELEASE_TAG#v}" ;;
+            *) exit 1 ;;
+          esac
+          python3 .release-tooling/tools/verify_build_identity.py verify --expected handoff/identity.json --archive handoff/source.apk --kind apk --label "$LABEL" --sha "$SOURCE_SHA"
           mkdir -p release-assets
           cp handoff/rtklib-ex-source.tar.gz handoff/rtklib-ex-license.txt release-assets/
           (cd release-assets && sha256sum rtklib-ex-source.tar.gz rtklib-ex-license.txt > rtklib-ex.sha256)
@@ -249,6 +271,17 @@ jobs:
           printf 'Source commit: %s\nSigning tooling commit: %s\n' \
             "$SOURCE_SHA" "$(git -C .release-tooling rev-parse HEAD)" \
             >> "release-assets/$ASSET.signing.txt"
+
+      - name: Verify signed build identity
+        shell: bash
+        run: |
+          case "$RELEASE_TAG" in
+            development) LABEL=development ;;
+            v1.0|v1.0-RC17|v1.0-RC18|v1.0-RC19|v1.0-RC20|v1.0-RC21|v1.0-RC22) LABEL="${RELEASE_TAG#v}" ;;
+            *) exit 1 ;;
+          esac
+          ASSET="rtkcollector-${RELEASE_TAG}-sideload-${{ needs.select.outputs.variant }}.apk"
+          python3 .release-tooling/tools/verify_build_identity.py verify --expected handoff/identity.json --archive "release-assets/$ASSET" --kind apk --label "$LABEL" --sha "$SOURCE_SHA"
 
       - name: Stage checksum
         shell: bash

@@ -1147,6 +1147,11 @@
       "reason": "Sideload APK signing and verification tool."
     },
     {
+      "pattern": "tools/verify_build_identity.py",
+      "category": "tooling",
+      "reason": "Checks the packaged build identity before handoff and after signing."
+    },
+    {
       "pattern": "app/src/main/assets/**",
       "category": "asset",
       "reason": "Application-distributed assets."
@@ -4419,6 +4424,12 @@
       ],
       "implementation_mappings": [
         {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/diagnostics/AppBuildInfo.kt",
+          "requirement_ids": [
+            "ANDROID-DIAGNOSTICS-006"
+          ]
+        },
+        {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/diagnostics/AppDiagnosticsScreen.kt",
           "requirement_ids": [
             "ANDROID-DIAGNOSTICS-006"
@@ -4532,10 +4543,27 @@
         {
           "pattern": ".github/workflows/release-debug-apk.yml",
           "requirement_ids": [
+            "ANDROID-DIAGNOSTICS-006",
             "RELEASE-SIGN-001"
           ],
           "coverage_kind": "process",
           "reason": "Signing execution, certificate verification and operator key/release procedure."
+        },
+        {
+          "pattern": "tools/verify_build_identity.py",
+          "requirement_ids": [
+            "ANDROID-DIAGNOSTICS-006"
+          ],
+          "coverage_kind": "process",
+          "reason": "Checks embedded candidate identity against the packaging inputs."
+        },
+        {
+          "pattern": ".github/workflows/android.yml",
+          "requirement_ids": [
+            "ANDROID-DIAGNOSTICS-006"
+          ],
+          "coverage_kind": "process",
+          "reason": "Qualifies embedded identity in both distribution formats before release."
         },
         {
           "pattern": "tools/sign_sideload_apk.py",

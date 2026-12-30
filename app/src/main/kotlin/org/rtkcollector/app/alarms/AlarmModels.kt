@@ -1,22 +1,36 @@
 package org.rtkcollector.app.alarms
 
+import org.rtkcollector.core.session.SessionMode
+
 enum class AlarmCategory(val title: String, val priority: Int) {
     CONNECTION_LOST("Receiver connection lost", 2),
     POSITION_LOST("Position lost", 1),
     RECORDING_INTERRUPTED("Recording interrupted", 3),
+    RTKLIB_FAILED("RTKLIB processing failed", 0),
+    DOWNLOAD_START_FAILED("NTRIP download failed to start", 0),
+    DOWNLOAD_INTERRUPTED("NTRIP download interrupted", 0),
+    UPLOAD_START_FAILED("NTRIP upload failed to start", 0),
+    UPLOAD_INTERRUPTED("NTRIP upload interrupted", 0),
 }
 enum class BuiltInAlarmSound(val label: String) { SINGLE_LOW("Low single beep"), TRIPLE_HIGH("High triple beep") }
 sealed interface AlarmSoundChoice {
     data class BuiltIn(val pattern: BuiltInAlarmSound) : AlarmSoundChoice
     data class SystemNotification(val uri: String) : AlarmSoundChoice
 }
-data class AlarmCategorySettings(val visual: Boolean, val acoustic: Boolean, val sound: AlarmSoundChoice)
+data class AlarmCategorySettings(val visual: Boolean, val acoustic: Boolean, val sound: AlarmSoundChoice,
+    val repeat: Boolean = false, val speech: Boolean = false, val speakOnRecovery: Boolean = false,
+    val warningText: String = "", val recoveryText: String = "", val delaySeconds: Int? = null)
 data class AlarmSettingsSnapshot(val categories: Map<AlarmCategory, AlarmCategorySettings>, val positionLossDelayMillis: Long = 5_000,
-    val preferBluetoothAudio: Boolean = false) {
+    val preferBluetoothAudio: Boolean = false, val voiceRate: Float = 1f,
+    val ntripRecoverySeconds: Int = 0, val disableTtsInBaseMode: Boolean = false,
+    val disableBeepingInBaseMode: Boolean = false) {
     init {
         require(positionLossDelayMillis in 1_000..60_000)
         require(categories.keys.containsAll(AlarmCategory.entries))
     }
+    // Placeholder until the settings projection is implemented.
+    @Suppress("UNUSED_PARAMETER")
+    fun effective(mode: SessionMode): AlarmSettingsSnapshot = this
     companion object {
         fun defaultSound(category: AlarmCategory) = AlarmSoundChoice.BuiltIn(
             if (category == AlarmCategory.POSITION_LOST) BuiltInAlarmSound.SINGLE_LOW else BuiltInAlarmSound.TRIPLE_HIGH)

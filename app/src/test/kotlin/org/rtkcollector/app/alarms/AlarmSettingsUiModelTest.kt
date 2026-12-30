@@ -6,6 +6,44 @@ import org.rtkcollector.app.ui.alarms.AlarmSettingsUiModel
 import org.rtkcollector.core.session.SessionMode
 
 class AlarmSettingsUiModelTest {
+    @Test fun numericDefaultsAndRateBounds() {
+        val defaults = AlarmSettingsSnapshot.defaults()
+        assertEquals(1f, defaults.voiceRate)
+        assertEquals(10, defaults.ntripRecoverySeconds)
+        assertEquals(listOf(30, 15, 30, 15), listOf(
+            AlarmCategory.DOWNLOAD_START_FAILED, AlarmCategory.DOWNLOAD_INTERRUPTED,
+            AlarmCategory.UPLOAD_START_FAILED, AlarmCategory.UPLOAD_INTERRUPTED
+        ).map { defaults.categories.getValue(it).delaySeconds })
+        assertTrue(defaults.disableTtsInBaseMode)
+        assertFalse(defaults.disableBeepingInBaseMode)
+        assertEquals(0.5f, defaults.copy(voiceRate = 0.5f).voiceRate)
+        assertEquals(2.0f, defaults.copy(voiceRate = 2.0f).voiceRate)
+        for (invalid in listOf(0.4f, 2.1f, Float.NaN, Float.POSITIVE_INFINITY)) {
+            assertThrows(IllegalArgumentException::class.java) { defaults.copy(voiceRate = invalid) }
+        }
+    }
+
+    @Test fun baseSwitchesAreIndependentAndPreserveSavedChoices() {
+        val original = AlarmSettingsSnapshot.defaults()
+        val position = original.categories.getValue(AlarmCategory.POSITION_LOST)
+        val saved = original.copy(disableTtsInBaseMode = false, disableBeepingInBaseMode = true,
+            categories = original.categories + (AlarmCategory.POSITION_LOST to position.copy(
+                sound = AlarmSoundChoice.SystemNotification("content://settings/system/notification_sound"))))
+        for (mode in listOf(SessionMode.TEMPORARY_BASE_PREPARATION, SessionMode.FIXED_BASE)) {
+            val base = saved.effective(mode)
+            for (category in AlarmCategory.entries) {
+                val before = saved.categories.getValue(category)
+                val after = base.categories.getValue(category)
+                assertEquals(before.visual, after.visual)
+                assertFalse(after.acoustic)
+                assertEquals(before.speech, after.speech)
+                assertEquals(before.speakOnRecovery, after.speakOnRecovery)
+                assertEquals(before.sound, after.sound)
+            }
+        }
+        assertEquals(saved, saved.effective(SessionMode.ROVER))
+        assertTrue(saved.categories.getValue(AlarmCategory.POSITION_LOST).acoustic)
+    }
     @Test fun factoryMatrix() {
         val snapshot = AlarmSettingsSnapshot.defaults()
         val expected = listOf(

@@ -10,6 +10,28 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26, 27, 33])
 class AlarmSettingsStoreTest {
+    @Test fun malformedNewFieldsPreserveIndependentChoices() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = AlarmSettingsStore(context)
+        val base = AlarmSettingsSnapshot.defaults()
+        val position = base.categories.getValue(AlarmCategory.POSITION_LOST).copy(
+            visual = false, warningText = "Private warning", speech = false)
+        store.write(base.copy(preferBluetoothAudio = true, voiceRate = 1.5f,
+            categories = base.categories + (AlarmCategory.POSITION_LOST to position)))
+        val prefs = context.getSharedPreferences("rtkcollector-alarms", 0)
+        val root = org.json.JSONObject(prefs.getString("snapshot", "{}")!!)
+        // The serialized field names here are the proposed Task 3 store contract.
+        root.put("ntripRecoverySeconds", -1)
+        root.getJSONObject("POSITION_LOST").put("delaySeconds", "invalid")
+        prefs.edit().putString("snapshot", root.toString()).commit()
+        val restored = AlarmSettingsStore(context).read()
+        assertEquals(10, restored.ntripRecoverySeconds)
+        assertTrue(restored.preferBluetoothAudio)
+        assertEquals(1.5f, restored.voiceRate, 0.0001f)
+        assertFalse(restored.categories.getValue(AlarmCategory.POSITION_LOST).visual)
+        assertFalse(restored.categories.getValue(AlarmCategory.POSITION_LOST).speech)
+        assertEquals("Private warning", restored.categories.getValue(AlarmCategory.POSITION_LOST).warningText)
+    }
     @Test fun legacyMutedUpgradeTwice() {
         val context = RuntimeEnvironment.getApplication()
         context.getSharedPreferences("rtkcollector-alarms", 0).edit().clear().putString("snapshot", """

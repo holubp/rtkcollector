@@ -58,11 +58,13 @@ class AlarmNotificationPublisher(context: Context) : AlarmEffect {
                     AlarmCategory.POSITION_LOST -> "No fresh valid position. Receiver data may still be recording."
                     AlarmCategory.RECORDING_INTERRUPTED -> if (episodes.any { it.terminal }) "$components: recording stopped unexpectedly. Open app for details."
                         else "$components interrupted. Receiver recording continues."
+                    else -> "Alarm condition active. Open app for details."
                 }
                 val icon = when (category) {
                     AlarmCategory.CONNECTION_LOST -> android.R.drawable.ic_menu_close_clear_cancel
                     AlarmCategory.POSITION_LOST -> android.R.drawable.ic_menu_mylocation
                     AlarmCategory.RECORDING_INTERRUPTED -> android.R.drawable.stat_notify_error
+                    else -> android.R.drawable.stat_notify_error
                 }
                 val notification = Notification.Builder(context, channelId(category)).setSmallIcon(icon)
                     .setContentTitle(category.title).setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))

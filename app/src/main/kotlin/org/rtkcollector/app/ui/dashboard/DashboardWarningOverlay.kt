@@ -76,6 +76,8 @@ class WarningRecallControlState {
     var activate: () -> Unit = {}
 }
 
+private fun WarningKey.overlayItemKey() = "$owner:${source.length}:$source:$occurrence"
+
 /** Independently scrolling warning surface; row keys remain stable across updates. */
 @Composable
 fun DashboardWarningOverlay(
@@ -108,10 +110,9 @@ fun DashboardWarningOverlay(
             keys.indexOfLast { it !in visibleBefore }.takeIf { it >= 0 }
         }
         val layout = listState.layoutInfo
-        val lastVisible = layout.visibleItemsInfo.lastOrNull()
-        val following = previousKeys.isEmpty() || lastVisible != null &&
-            lastVisible.index == layout.totalItemsCount - 1 &&
-            lastVisible.offset + lastVisible.size <= layout.viewportEndOffset
+        val previousTail = previousKeys.lastOrNull()?.overlayItemKey()
+        val tail = layout.visibleItemsInfo.firstOrNull { it.key == previousTail }
+        val following = previousTail == null || tail != null && tail.offset + tail.size <= layout.viewportEndOffset
         val added = keys.count { it !in previousKeys }
         if (recalledIndex != null) {
             // An explicit bell press may move the viewport; background arrivals still preserve it.
@@ -189,7 +190,7 @@ fun DashboardWarningOverlay(
                     })
                     LazyColumn(state = listState, modifier = Modifier.testTag("warning-list")) {
                         if (extraContent != null) item(key = "legacy-content") { extraContent() }
-                        items(rows, key = { "${it.key.owner}:${it.key.source.length}:${it.key.source}:${it.key.occurrence}" }) { row ->
+                        items(rows, key = { it.key.overlayItemKey() }) { row ->
                             WarningOverlayRow(row, onAction, onExpand)
                         }
                     }

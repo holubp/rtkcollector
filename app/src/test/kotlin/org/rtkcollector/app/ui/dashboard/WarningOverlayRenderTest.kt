@@ -146,8 +146,11 @@ class WarningOverlayRenderTest {
                 onDevice = {}, onInitProfiles = {}, onUpload = {}, onStorage = {}, onSessions = {})
         }
         val primary = compose.onNodeWithTag("home-primary-action").fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithText("History 10").assertIsDisplayed()
         compose.onNodeWithTag("warning-list").performScrollToIndex(2)
+        val historyTop = compose.onNodeWithText("History 3").fetchSemanticsNode().boundsInRoot.top
         compose.runOnIdle { rows.value = rows.value + warning(11) }
+        assertEquals(historyTop, compose.onNodeWithText("History 3").fetchSemanticsNode().boundsInRoot.top, 1f)
         compose.onNodeWithContentDescription("1 new warnings. Show latest").assertIsDisplayed()
         compose.runOnIdle { rows.value = emptyList() }
         compose.onNodeWithTag("warning-recall").assertDoesNotExist()

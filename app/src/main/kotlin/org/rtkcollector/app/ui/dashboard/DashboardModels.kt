@@ -39,6 +39,7 @@ data class DashboardState(
     val uploadTransport: NtripTransportMode? = null,
     val receiverBusy: Boolean = isRecording,
     val solutionSavingFailed: Boolean = false,
+    val solutionSavingGeneration: Long = -1,
     val failedSolutionFiles: List<String> = emptyList(),
     val solutionOnlyStorage: Boolean = false,
     val discoveryRoverSession: String? = null,

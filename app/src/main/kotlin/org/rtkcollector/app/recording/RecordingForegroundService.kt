@@ -5129,6 +5129,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             val newlyShownFailure = assessment.recordingFailed && !state.solutionSavingFailed
             state = state.copy(
                 solutionSavingFailed = assessment.recordingFailed,
+                solutionSavingGeneration = alarmGeneration.takeIf { assessment.recordingFailed } ?: -1,
                 failedSolutionFiles = failedFiles,
             )
             if (newlyShownFailure) sessionDiagnostics?.record("solution-saving-failed", NO_POSITIONS_SAVING_MESSAGE,
@@ -5325,6 +5326,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 putExtra(EXTRA_STATE_RTCM_FRAMES, state.rtcmFrames)
                 putExtra(EXTRA_STATE_ERROR, state.lastError)
                 putExtra(EXTRA_STATE_SOLUTION_SAVING_FAILED, state.solutionSavingFailed)
+                putExtra(EXTRA_STATE_SOLUTION_SAVING_GENERATION, state.solutionSavingGeneration)
                 putExtra(EXTRA_STATE_FAILED_SOLUTION_FILES, state.failedSolutionFiles.toTypedArray())
                 putExtra(EXTRA_STATE_LIFECYCLE, state.lifecycle.name)
                 putExtra(EXTRA_STATE_ERROR_CATEGORY, state.errorCategory.name)
@@ -6556,6 +6558,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         const val EXTRA_STATE_RTCM_FRAMES = "rtcmFrames"
         const val EXTRA_STATE_ERROR = "lastError"
         const val EXTRA_STATE_SOLUTION_SAVING_FAILED = "solutionSavingFailed"
+        const val EXTRA_STATE_SOLUTION_SAVING_GENERATION = "solutionSavingGeneration"
         const val EXTRA_STATE_FAILED_SOLUTION_FILES = "failedSolutionFiles"
         const val EXTRA_STATE_LIFECYCLE = "lifecycle"
         const val EXTRA_STATE_ERROR_CATEGORY = "errorCategory"

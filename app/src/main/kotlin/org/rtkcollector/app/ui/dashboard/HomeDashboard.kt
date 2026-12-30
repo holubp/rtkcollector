@@ -232,9 +232,6 @@ fun HomeDashboard(
         usbCompatibilityWarning?.takeUnless { it == displayedError?.message }?.let {
             add(DashboardWarning(WarningKey(0, "usb", 1), it, actions = listOf(WarningAction.Hide)))
         }
-        state.solutionSavingWarning()?.let {
-            add(DashboardWarning(WarningKey(0, "saving", 1), it, pinned = true, actions = listOf(WarningAction.Hide)))
-        }
         if (state.solutionOnlyStorage) add(DashboardWarning(WarningKey(0, "solution-only", 1),
             org.rtkcollector.app.sessions.NO_RAW_REPLAY_LABEL, pinned = true, actions = listOf(WarningAction.Hide)))
         recordingReliabilityWarning?.takeIf { it.isNotBlank() }?.let {
@@ -257,7 +254,8 @@ fun HomeDashboard(
                     add(WarningAction.Hide)
                 }))
         }
-        addAll(externalWarnings)
+        addAll(mergeSolutionSavingWarning(externalWarnings, state.solutionSavingGeneration,
+            state.solutionSavingFailed, state.failedSolutionFiles))
     }
     val visibleWarnings = remember(warningsRevision, warningInput) {
         warnings.update(warningInput)
@@ -842,12 +840,6 @@ private fun RailDashboard(
             )
         }
     }
-}
-
-private fun DashboardState.solutionSavingWarning(): String? = when {
-    solutionSavingFailed -> org.rtkcollector.app.recording.NO_POSITIONS_SAVING_MESSAGE
-    failedSolutionFiles.isNotEmpty() -> "Not saving: " + failedSolutionFiles.joinToString()
-    else -> null
 }
 
 @Composable

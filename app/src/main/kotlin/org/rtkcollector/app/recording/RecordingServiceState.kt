@@ -129,6 +129,7 @@ data class RecordingServiceState(
     val rtklibOutputNmeaLines: Long = 0,
     val rtklibOutputPosLines: Long = 0,
     val solutionSavingFailed: Boolean = false,
+    val solutionSavingGeneration: Long = -1,
     val failedSolutionFiles: List<String> = emptyList(),
     val ggaFixQuality: Int? = null,
     val bestnavPositionType: String? = null,

@@ -202,6 +202,7 @@ fun dashboardStateFromRecordingIntent(intent: Intent): DashboardState {
                 .takeIf { it >= 0L },
             solutionOnlyStorage = solutionOnly,
             solutionSavingFailed = intent.getBooleanExtra(RecordingForegroundService.EXTRA_STATE_SOLUTION_SAVING_FAILED, false),
+            solutionSavingGeneration = intent.getLongExtra(RecordingForegroundService.EXTRA_STATE_SOLUTION_SAVING_GENERATION, -1),
             failedSolutionFiles = intent.getStringArrayExtra(RecordingForegroundService.EXTRA_STATE_FAILED_SOLUTION_FILES)
                 .orEmpty().toList(),
             correctionTransport = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_NTRIP_TRANSPORT_MODE)

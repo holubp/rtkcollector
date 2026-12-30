@@ -52,11 +52,17 @@ class AlarmPresentationTest {
         val episode = AlarmEpisode(AlarmEpisodeId(7, AlarmCauseKey(AlarmCategory.DOWNLOAD_INTERRUPTED,
             "private component", "private code"), 4), "private supplied phrase", false)
         val row = AlarmRow.fromEpisode(episode)
-        val snapshot = AlarmBroadcastSnapshot(generation = 7, presentationRevision = 3, rows = listOf(row))
+        val saving = AlarmRow.fromEpisode(AlarmEpisode(
+            AlarmEpisodeId(7, RecordingAlarmEvidence.SOLUTION_SAVING, 5), "private file path", false))
+        val unrelated = AlarmRow.fromEpisode(AlarmEpisode(
+            AlarmEpisodeId(7, RecordingAlarmEvidence.PROTOCOL, 6), "private receiver bytes", false))
+        val rows = listOf(row, saving, unrelated)
+        val snapshot = AlarmBroadcastSnapshot(generation = 7, presentationRevision = 3, rows = rows)
         val live = AlarmUiState.fromIntent(Intent().putAlarmSnapshot(snapshot))
         val replay = AlarmUiState.fromIntent(Intent().putAlarmSnapshot(snapshot))
         assertEquals(live, replay)
-        assertEquals(listOf(row), live.rows)
+        assertEquals(rows, live.rows)
+        assertEquals(listOf(saving), live.rows.filter { it.solutionSaving })
         assertEquals(3L, live.presentationRevision)
         assertFalse(row.toString().contains("private"))
     }

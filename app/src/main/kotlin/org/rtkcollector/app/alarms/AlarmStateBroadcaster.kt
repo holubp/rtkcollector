@@ -63,7 +63,7 @@ fun Intent.putAlarmSnapshot(snapshot: AlarmBroadcastSnapshot): Intent {
         .putExtra(RecordingForegroundService.EXTRA_STATE_ALARM_DELIVERY, snapshot.delivery)
         .putStringArrayListExtra(ROW_TOKENS, ArrayList(rows.map { it.token }))
         .putExtra(ROW_FLAGS, rows.map { (if (it.acknowledged) 1 else 0) or
-            (if (it.waiting) 2 else 0) or (if (it.terminal) 4 else 0) }.toIntArray())
+            (if (it.waiting) 2 else 0) or (if (it.terminal) 4 else 0) or (if (it.solutionSaving) 8 else 0) }.toIntArray())
 }
 
 fun Intent.readAlarmSnapshot(): AlarmBroadcastSnapshot {
@@ -73,7 +73,8 @@ fun Intent.readAlarmSnapshot(): AlarmBroadcastSnapshot {
         val parts = token.split('|')
         val category = parts.firstOrNull()?.let { name -> AlarmCategory.entries.firstOrNull { it.name == name } }
         if (parts.size != 2 || category == null || parts[1].toLongOrNull()?.let { it > 0 } != true || index >= flags.size) null
-        else AlarmRow(token, category, category.title, flags[index] and 1 != 0, flags[index] and 2 != 0, flags[index] and 4 != 0)
+        else AlarmRow(token, category, category.title, flags[index] and 1 != 0, flags[index] and 2 != 0, flags[index] and 4 != 0,
+            solutionSaving = category == AlarmCategory.RECORDING_INTERRUPTED && flags[index] and 12 == 8)
     }
     return AlarmBroadcastSnapshot(generation = getLongExtra(AlarmActions.GENERATION, -1),
         message = rows.map { it.detail }.distinct().joinToString("; ").ifBlank { null },

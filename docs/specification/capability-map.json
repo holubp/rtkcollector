@@ -4543,27 +4543,10 @@
         {
           "pattern": ".github/workflows/release-debug-apk.yml",
           "requirement_ids": [
-            "ANDROID-DIAGNOSTICS-006",
             "RELEASE-SIGN-001"
           ],
           "coverage_kind": "process",
           "reason": "Signing execution, certificate verification and operator key/release procedure."
-        },
-        {
-          "pattern": "tools/verify_build_identity.py",
-          "requirement_ids": [
-            "ANDROID-DIAGNOSTICS-006"
-          ],
-          "coverage_kind": "process",
-          "reason": "Checks embedded candidate identity against the packaging inputs."
-        },
-        {
-          "pattern": ".github/workflows/android.yml",
-          "requirement_ids": [
-            "ANDROID-DIAGNOSTICS-006"
-          ],
-          "coverage_kind": "process",
-          "reason": "Qualifies embedded identity in both distribution formats before release."
         },
         {
           "pattern": "tools/sign_sideload_apk.py",

@@ -96,7 +96,10 @@ class SideloadSigningTest(unittest.TestCase):
             ("v1.0-RC21", "refs/tags/v1.0-RC21", None),
             ("v1.0-RC21", "refs/heads/codex/rc21", None),
             ("v1.0-RC21", "refs/heads/dev/demo", None),
-            ("v1.0-RC22", "refs/heads/main", None),
+            ("v1.0-RC22", "refs/heads/main", "release"),
+            ("v1.0-RC22", "refs/tags/v1.0-RC22", None),
+            ("v1.0-RC22", "refs/heads/codex/rc22", None),
+            ("v1.0-RC23", "refs/heads/main", None),
             ("v1.0-RC16", "refs/heads/dev/demo", None),
             ("v1.0", "refs/heads/main", "release"),
             ("v1.0", "refs/heads/other", None),
@@ -141,14 +144,14 @@ class SideloadSigningTest(unittest.TestCase):
         self.assertLess(signing.index("sha256sum --check"), signing.index("secrets."))
         self.assertIn("needs.package.outputs.digest", signing)
         self.assertIn("FETCH_HEAD^{commit}", signing)
-        self.assertIn("sha256sum source.apk rtklib-ex-source.tar.gz rtklib-ex-license.txt", workflow)
+        self.assertIn("sha256sum source.apk identity.json rtklib-ex-source.tar.gz rtklib-ex-license.txt", workflow)
         self.assertIn("sha256sum --check SHA256SUMS", signing)
         self.assertIn("manifest debuggable", workflow)
         self.assertIn("manifest version-code", workflow)
         version_check = workflow.split("ANALYZER=", 1)[1].split('test "$("$ANALYZER" manifest version-code', 1)[0]
         for release, code in (
             ("v1.0-RC17", 18), ("v1.0-RC18", 19), ("v1.0-RC19", 20),
-            ("v1.0-RC20", 20), ("v1.0-RC21", 21), ("v1.0", 20),
+            ("v1.0-RC20", 20), ("v1.0-RC21", 21), ("v1.0-RC22", 22), ("v1.0", 20),
         ):
             self.assertIn(f"{release}) EXPECTED_VERSION_CODE={code} ;;", version_check)
         self.assertIn("librtkcollector_rtklib.so", workflow)

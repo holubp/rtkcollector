@@ -15,6 +15,18 @@ import org.robolectric.annotation.Config
 @Config(sdk = [26, 27, 33])
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class AlarmPlatformTest {
+    @Test fun androidVoiceMetadataRejectsNetworkMissingAndUnknownInstallation() {
+        fun voice(network: Boolean, features: Set<String>?) = android.speech.tts.Voice(
+            "voice", java.util.Locale.US, 300, 300, network, features,
+        )
+        assertTrue(isInstalledOfflineAlarmVoice(voice(false, emptySet())))
+        assertFalse(isInstalledOfflineAlarmVoice(voice(true, emptySet())))
+        assertFalse(isInstalledOfflineAlarmVoice(voice(false, setOf(
+            android.speech.tts.TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED,
+        ))))
+        assertFalse(isInstalledOfflineAlarmVoice(voice(false, null)))
+    }
+
     @Test fun legacyAlarmNotificationIdentifiersRemainStable() {
         val categories = listOf(AlarmCategory.CONNECTION_LOST, AlarmCategory.POSITION_LOST, AlarmCategory.RECORDING_INTERRUPTED)
         assertEquals(listOf(8200, 8201, 8202), categories.map { AlarmNotificationPublisher.notificationId(it) })

@@ -1,0 +1,250 @@
+package org.rtkcollector.app.alarms
+
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit.SECONDS
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class AlarmSpeechRendererTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val local = voice("local", "en-US", true)
+    private val engine = FakeEngine(listOf(local))
+    private val calls = LinkedBlockingQueue<Call>()
+    private val results = LinkedBlockingQueue<SpeechResult>()
+
+    @Test fun networkAndUninstalledVoicesExcluded() = withRenderer { renderer ->
+        engine.catalog = listOf(local, voice("network", "en", false), voice("missing", "en", false),
+            voice("different-language", "fr-FR", true))
+        val lists = LinkedBlockingQueue<List<OfflineVoice>>()
+        renderer.voices { lists.add(it) }
+        assertEquals(listOf(local.voice, voice("different-language", "fr-FR", true).voice), lists.next())
+    }
+
+    @Test fun removedVoiceUsesOnlyCompatibleOfflineDefault() = withRenderer { renderer ->
+        engine.catalog = listOf(voice("other-script", "en-Shaw", true), voice("network", "en-US", false), local)
+        renderer.prepare(1, "Receiver disconnected", "gone", 0.5f) { results.add(it) }
+        val call = calls.next()
+        assertEquals(local.voice.id, engine.selected)
+        assertEquals(0.5f, engine.rate, 0f)
+        assertFalse(call.file.name.contains("Receiver"))
+        assertFalse(call.id.contains("Receiver"))
+        call.good()
+        val clip = results.next() as SpeechResult.Ready
+        assertEquals(local.voice, clip.voice)
+        assertTrue(clip.savedVoiceMissing)
+        assertTrue(clip.clip.file.isFile)
+        clip.clip.close()
+        clip.clip.close()
+        assertFalse(call.file.exists())
+    }
+
+    @Test fun neverPassesTextWhenActiveVoiceDoesNotMatchTheOfflineSelection() = withRenderer { renderer ->
+        engine.verified = voice("local", "en-US", false)
+        renderer.prepare(2, "private phrase", null, 1f) { results.add(it) }
+        assertEquals(SpeechResult.Unavailable(false), results.next())
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun neverFallsBackToAnIncompatibleOrNetworkVoice() = withRenderer { renderer ->
+        engine.catalog = listOf(voice("other-script", "en-Shaw", true), voice("network", "en-US", false))
+        renderer.prepare(1, "private phrase", "removed", 1f) { results.add(it) }
+        assertEquals(SpeechResult.Unavailable(true), results.next())
+        assertNull(engine.selected)
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun onlyLatestPendingRequestStartsAfterActiveSynthesis() = withRenderer { renderer ->
+        renderer.prepare(1, "active", null, 1f) { results.add(it) }
+        val first = calls.next()
+        val replaced = CountDownLatch(1)
+        renderer.prepare(2, "obsolete", null, 1f) { replaced.countDown() }
+        renderer.prepare(3, "latest", null, 1f) { results.add(it) }
+        assertTrue(calls.isEmpty())
+        first.good()
+        (results.next() as SpeechResult.Ready).clip.close()
+        val last = calls.next()
+        assertEquals("latest", last.text)
+        last.good()
+        (results.next() as SpeechResult.Ready).clip.close()
+        assertEquals(1L, replaced.count)
+    }
+
+    @Test fun blockedInitDoesNotBlockCallerDeadlineOrClose() = withRenderer { renderer ->
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        engine.catalogGate = { entered.countDown(); release.await() }
+        try {
+            renderer.prepare(1, "private phrase", null, 1f) { results.add(it) }
+            assertTrue(entered.await(2, SECONDS))
+            val replaced = CountDownLatch(1)
+            renderer.prepare(2, "superseded", null, 1f) { replaced.countDown() }
+            renderer.prepare(3, "pending", null, 1f) { results.add(it) }
+            assertEquals(SpeechResult.Failed(SpeechFailure.TIMEOUT), results.next())
+            assertEquals(SpeechResult.Failed(SpeechFailure.TIMEOUT), results.next())
+            renderer.close()
+            assertTrue(calls.isEmpty())
+            assertEquals(1L, replaced.count)
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test fun lateFileAfterCancelDisposedAndCallbackFromOldAttemptIgnored() = withRenderer { renderer ->
+        renderer.prepare(10, "first", null, 1f) { results.add(it) }
+        val old = calls.next()
+        renderer.cancel(10)
+        renderer.prepare(11, "second", null, 1f) { results.add(it) }
+        val next = calls.next()
+        assertFalse(old.file.exists())
+        assertNotEquals(old.id, next.id)
+        // A late signal from the old attempt arrives while the new attempt is active.
+        old.complete(old.id, true)
+        next.complete(old.id, true)
+        next.good()
+        val ready = results.next() as SpeechResult.Ready
+        assertEquals(next.file, ready.clip.file)
+        next.complete(next.id, true) // duplicate completion must not dispose an owned clip
+        assertTrue(next.file.exists())
+        ready.clip.close()
+        assertTrue(results.isEmpty())
+    }
+
+    @Test fun deadlineDisposesFileEvenWhileSynthesisCallIsBlocked() = withRenderer { renderer ->
+        val release = CountDownLatch(1)
+        engine.synthesisGate = { release.await() }
+        try {
+            renderer.prepare(5, "blocked", null, 1f) { results.add(it) }
+            val call = calls.next()
+            assertTrue(call.file.exists())
+            assertEquals(SpeechResult.Failed(SpeechFailure.TIMEOUT), results.next())
+            assertFalse(call.file.exists())
+            renderer.close()
+            call.complete(call.id, true)
+            assertTrue(results.isEmpty())
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test fun closeFencesActiveAndPendingWhileEngineCallIsBlocked() = withRenderer { renderer ->
+        val release = CountDownLatch(1)
+        engine.synthesisGate = { release.await() }
+        try {
+            renderer.prepare(1, "active", null, 1f) { results.add(it) }
+            val active = calls.next()
+            renderer.prepare(2, "pending", null, 1f) { results.add(it) }
+            renderer.close()
+            assertEquals(1L, engine.closed.count)
+            active.complete(active.id, true)
+            release.countDown()
+            assertTrue(engine.closed.await(2, SECONDS))
+            assertFalse(active.file.exists())
+            assertTrue(results.isEmpty())
+            assertTrue(calls.isEmpty())
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test fun invalidOversizedAndRejectedFilesNeverBecomeClips() = withRenderer { renderer ->
+        renderer.prepare(1, "malformed", null, 1f) { results.add(it) }
+        val malformed = calls.next()
+        malformed.file.writeText("not audio")
+        malformed.complete(malformed.id, true)
+        assertEquals(SpeechResult.Failed(SpeechFailure.INVALID_AUDIO), results.next())
+        assertFalse(malformed.file.exists())
+
+        renderer.prepare(2, "too big", null, 1f) { results.add(it) }
+        val huge = calls.next()
+        RandomAccessFile(huge.file, "rw").use { it.setLength(4L * 1024 * 1024 + 1) }
+        huge.complete(huge.id, true)
+        assertEquals(SpeechResult.Failed(SpeechFailure.INVALID_AUDIO), results.next())
+        assertFalse(huge.file.exists())
+
+        engine.accept = false
+        renderer.prepare(3, "rejected", null, 1f) { results.add(it) }
+        val rejected = calls.next()
+        assertEquals(SpeechResult.Failed(SpeechFailure.ENGINE), results.next())
+        assertFalse(rejected.file.exists())
+    }
+
+    @Test fun invalidRateAndTextAreRejectedBeforeEngineAdmission() = withRenderer { renderer ->
+        listOf("private" to Float.NaN, "private" to 0.55f, " " to 1f, "x".repeat(181) to 1f)
+            .forEachIndexed { index, (text, rate) ->
+                renderer.prepare(index.toLong(), text, null, rate) { results.add(it) }
+                assertEquals(SpeechResult.Failed(SpeechFailure.INVALID_REQUEST), results.next())
+                assertTrue(calls.isEmpty())
+            }
+    }
+
+    @Test fun designDefaultPhrasesReachLocalSynthesisAtSlowestRate() = withRenderer { renderer ->
+        listOf(
+            "Recording interrupted. Check the recorder.", "Recording has resumed.",
+            "GPS receiver disconnected.", "GPS receiver reconnected.",
+            "Position lost.", "Position acquired again.",
+            "RTKLIB processing interrupted.", "RTKLIB processing resumed.",
+            "Cannot connect to the NTRIP caster.", "NTRIP corrections are now being received.",
+            "NTRIP corrections lost.", "NTRIP corrections restored.",
+            "Cannot start NTRIP upload.", "NTRIP upload started successfully.",
+            "NTRIP upload interrupted.", "NTRIP upload resumed.",
+        ).forEachIndexed { index, phrase ->
+            renderer.prepare(index.toLong(), phrase, null, 0.5f) { results.add(it) }
+            val call = calls.next()
+            assertEquals(phrase, call.text)
+            assertEquals(0.5f, engine.rate, 0f)
+            call.good()
+            (results.next() as SpeechResult.Ready).clip.close()
+        }
+    }
+
+    private fun withRenderer(block: (AlarmSpeechRenderer) -> Unit) {
+        AlarmSpeechRenderer(engine, { folder.root }, { Locale.US }, { it.script.ifEmpty { "Latn" } }).use(block)
+    }
+
+    private fun <T> LinkedBlockingQueue<T>.next(): T = requireNotNull(poll(6, SECONDS))
+
+    private fun voice(id: String, locale: String, installedOffline: Boolean) =
+        SpeechEngineVoice(OfflineVoice(id, locale, id), installedOffline)
+
+    private class Call(val text: String, val id: String, val file: File, val complete: (String, Boolean) -> Unit) {
+        fun good() {
+            file.writeBytes(ByteBuffer.allocate(46).order(ByteOrder.LITTLE_ENDIAN).apply {
+                put("RIFF".toByteArray()); putInt(38); put("WAVEfmt ".toByteArray()); putInt(16)
+                putShort(1); putShort(1); putInt(16000); putInt(32000); putShort(2); putShort(16)
+                put("data".toByteArray()); putInt(2); putShort(1)
+            }.array())
+            complete(id, true)
+        }
+    }
+
+    private inner class FakeEngine(@Volatile var catalog: List<SpeechEngineVoice>) : AlarmSpeechEngine {
+        val closed = CountDownLatch(1)
+        @Volatile var catalogGate = {}
+        @Volatile var synthesisGate = {}
+        @Volatile var selected: String? = null
+        @Volatile var rate = 0f
+        @Volatile var verified: SpeechEngineVoice? = null
+        @Volatile var accept = true
+        override fun voices(): List<SpeechEngineVoice> { catalogGate(); return catalog }
+        override fun select(id: String, rate: Float): SpeechEngineVoice? {
+            selected = id
+            this.rate = rate
+            return verified ?: catalog.firstOrNull { it.voice.id == id }
+        }
+        override fun synthesize(text: String, file: File, id: String, complete: (String, Boolean) -> Unit): Boolean {
+            calls.add(Call(text, id, file, complete))
+            synthesisGate()
+            return accept
+        }
+        override fun stop() = true
+        override fun close() = closed.countDown()
+    }
+}

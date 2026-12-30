@@ -6,6 +6,25 @@ import xml.etree.ElementTree as ET
 
 
 class AlarmManifestTest(unittest.TestCase):
+    def test_tts_is_a_service_visibility_query_only(self):
+        manifest = Path(__file__).resolve().parents[1] / "app/src/main/AndroidManifest.xml"
+        root = ET.parse(manifest).getroot()
+        name = "{http://schemas.android.com/apk/res/android}name"
+        self.assertEqual(["android.intent.action.TTS_SERVICE"],
+                         [a.get(name) for a in root.findall("queries/intent/action")])
+        self.assertEqual({
+            "android.permission.FOREGROUND_SERVICE",
+            "android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE",
+            "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+            "android.permission.INTERNET",
+            "android.permission.ACCESS_COARSE_LOCATION",
+            "android.permission.ACCESS_FINE_LOCATION",
+            "android.permission.CHANGE_NETWORK_STATE",
+            "android.permission.ACCESS_NETWORK_STATE",
+            "android.permission.POST_NOTIFICATIONS",
+            "android.permission.WAKE_LOCK",
+        }, {p.get(name) for p in root if p.tag.startswith("uses-permission")})
+
     def test_external_gnss_provider_is_selectable_without_enabling_debugging(self):
         src = Path(__file__).resolve().parents[1] / "app/src"
         name = "{http://schemas.android.com/apk/res/android}name"

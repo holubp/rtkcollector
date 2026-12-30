@@ -35,62 +35,14 @@
     },
     {
       "requirement_id": "ANDROID-ALARM-009",
-      "requirement_digest": "sha256:b8a9bfa41e4788672739dc0284ff997883856c8680cdee9fa0e0fa10eccb3e78",
+      "requirement_digest": "sha256:d63cf2e41a73d66ae5cfc470226fd7e41d64ae79242cf2f91006dc4d7164dfaa",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-10-30T18:06:55Z",
-      "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
-    },
-    {
-      "requirement_id": "ANDROID-ALARM-008",
-      "requirement_digest": "sha256:294f8d4c1b791146197b87e1003b889ae7c930fa8971e1366779aea8c2bcb1ff",
-      "state": "approved",
-      "approved_by": "human:holubp",
-      "approved_at": "2026-10-30T18:06:55Z",
-      "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
-    },
-    {
-      "requirement_id": "ANDROID-ALARM-001",
-      "requirement_digest": "sha256:c72d3d5d49c8320ed7e13df19d594d7438c49d7395e7f71879517bc83603ba98",
-      "state": "approved",
-      "approved_by": "human:holubp",
-      "approved_at": "2026-10-30T18:06:55Z",
-      "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
-    },
-    {
-      "requirement_id": "ANDROID-ALARM-002",
-      "requirement_digest": "sha256:fae89de68bec2ff6bdaa71cf30fe53d4dd4c1e787cdc24d5846c9fd798f8001f",
-      "state": "approved",
-      "approved_by": "human:holubp",
-      "approved_at": "2026-10-30T18:06:55Z",
-      "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
-    },
-    {
-      "requirement_id": "ANDROID-ALARM-003",
-      "requirement_digest": "sha256:c5af775d0cd6bd4b8942c96e7efe172675999b54d5a9a7877c2e9b8d8739cca6",
-      "state": "approved",
-      "approved_by": "human:holubp",
-      "approved_at": "2026-10-30T18:06:55Z",
-      "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
-    },
-    {
-      "requirement_id": "ANDROID-ALARM-004",
-      "requirement_digest": "sha256:74f08834d16b9ec43f4b99b774545b95ca1d66a479a15523b1819f9bfa90fd15",
-      "state": "approved",
-      "approved_by": "human:holubp",
-      "approved_at": "2026-10-30T18:06:55Z",
-      "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
-    },
-    {
-      "requirement_id": "ANDROID-ALARM-005",
-      "requirement_digest": "sha256:d43b422b4605c027b365738869b17fd6432b2973d5c56a78d6762271e460d9f4",
-      "state": "approved",
-      "approved_by": "human:holubp",
-      "approved_at": "2026-12-27T19:58:59Z",
-      "decision_ref": "2026-12-27-rc20-contracts",
+      "approved_at": "2026-12-30T09:50:09Z",
+      "decision_ref": "2026-12-30-post-rc21-alarm-contracts",
       "previous_approval": {
-        "requirement_id": "ANDROID-ALARM-005",
-        "requirement_digest": "sha256:1115818e78f93d03b88995805ac716a42833023206f38a04c20248e1da14d3dd",
+        "requirement_id": "ANDROID-ALARM-009",
+        "requirement_digest": "sha256:b8a9bfa41e4788672739dc0284ff997883856c8680cdee9fa0e0fa10eccb3e78",
         "state": "approved",
         "approved_by": "human:holubp",
         "approved_at": "2026-10-30T18:06:55Z",
@@ -98,20 +50,164 @@
       }
     },
     {
-      "requirement_id": "ANDROID-ALARM-006",
-      "requirement_digest": "sha256:cdd51f85803a777b3d8c0b88b6568c409a9f074b2aad4c11bd434db8b335d784",
+      "requirement_id": "ANDROID-ALARM-008",
+      "requirement_digest": "sha256:4dbc32795d665653ff5e53a3755c91110855fd732cb6d642b35729aed78f0cae",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-10-30T18:06:55Z",
-      "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
+      "approved_at": "2026-12-30T09:50:09Z",
+      "decision_ref": "2026-12-30-post-rc21-alarm-contracts",
+      "previous_approval": {
+        "requirement_id": "ANDROID-ALARM-008",
+        "requirement_digest": "sha256:294f8d4c1b791146197b87e1003b889ae7c930fa8971e1366779aea8c2bcb1ff",
+        "state": "approved",
+        "approved_by": "human:holubp",
+        "approved_at": "2026-10-30T18:06:55Z",
+        "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
+      }
+    },
+    {
+      "requirement_id": "ANDROID-ALARM-001",
+      "requirement_digest": "sha256:8edfae3093582ffedced184f99d94b34a905570fcb05973761b1252c1a5a80e9",
+      "state": "approved",
+      "approved_by": "human:holubp",
+      "approved_at": "2026-12-30T09:50:09Z",
+      "decision_ref": "2026-12-30-post-rc21-alarm-contracts",
+      "previous_approval": {
+        "requirement_id": "ANDROID-ALARM-001",
+        "requirement_digest": "sha256:c72d3d5d49c8320ed7e13df19d594d7438c49d7395e7f71879517bc83603ba98",
+        "state": "approved",
+        "approved_by": "human:holubp",
+        "approved_at": "2026-10-30T18:06:55Z",
+        "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
+      }
+    },
+    {
+      "requirement_id": "ANDROID-ALARM-002",
+      "requirement_digest": "sha256:2e1525f7e9d046d1e8d7e7a495c4d845f7a65d9c41a519e133d2b60ff9abbc10",
+      "state": "approved",
+      "approved_by": "human:holubp",
+      "approved_at": "2026-12-30T09:50:09Z",
+      "decision_ref": "2026-12-30-post-rc21-alarm-contracts",
+      "previous_approval": {
+        "requirement_id": "ANDROID-ALARM-002",
+        "requirement_digest": "sha256:fae89de68bec2ff6bdaa71cf30fe53d4dd4c1e787cdc24d5846c9fd798f8001f",
+        "state": "approved",
+        "approved_by": "human:holubp",
+        "approved_at": "2026-10-30T18:06:55Z",
+        "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
+      }
+    },
+    {
+      "requirement_id": "ANDROID-ALARM-003",
+      "requirement_digest": "sha256:c62b2e96a5541e68209085409799c92734dda159dc64c6b0ed975c6ef16e4b84",
+      "state": "approved",
+      "approved_by": "human:holubp",
+      "approved_at": "2026-12-30T09:50:09Z",
+      "decision_ref": "2026-12-30-post-rc21-alarm-contracts",
+      "previous_approval": {
+        "requirement_id": "ANDROID-ALARM-003",
+        "requirement_digest": "sha256:c5af775d0cd6bd4b8942c96e7efe172675999b54d5a9a7877c2e9b8d8739cca6",
+        "state": "approved",
+        "approved_by": "human:holubp",
+        "approved_at": "2026-10-30T18:06:55Z",
+        "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
+      }
+    },
+    {
+      "requirement_id": "ANDROID-ALARM-004",
+      "requirement_digest": "sha256:656dc86fd7f66adcb65e05177aa267e77262707010ea64803fd8f2ab447db481",
+      "state": "approved",
+      "approved_by": "human:holubp",
+      "approved_at": "2026-12-30T09:50:09Z",
+      "decision_ref": "2026-12-30-post-rc21-alarm-contracts",
+      "previous_approval": {
+        "requirement_id": "ANDROID-ALARM-004",
+        "requirement_digest": "sha256:74f08834d16b9ec43f4b99b774545b95ca1d66a479a15523b1819f9bfa90fd15",
+        "state": "approved",
+        "approved_by": "human:holubp",
+        "approved_at": "2026-10-30T18:06:55Z",
+        "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
+      }
+    },
+    {
+      "requirement_id": "ANDROID-ALARM-005",
+      "requirement_digest": "sha256:4fb20d61a0e1a73ec8b733bd769494a0127c663f995fdaa5100d77272fb055d9",
+      "state": "approved",
+      "approved_by": "human:holubp",
+      "approved_at": "2026-12-30T09:50:09Z",
+      "decision_ref": "2026-12-30-post-rc21-alarm-contracts",
+      "previous_approval": {
+        "requirement_id": "ANDROID-ALARM-005",
+        "requirement_digest": "sha256:d43b422b4605c027b365738869b17fd6432b2973d5c56a78d6762271e460d9f4",
+        "state": "approved",
+        "approved_by": "human:holubp",
+        "approved_at": "2026-12-27T19:58:59Z",
+        "decision_ref": "2026-12-27-rc20-contracts",
+        "previous_approval": {
+          "requirement_id": "ANDROID-ALARM-005",
+          "requirement_digest": "sha256:1115818e78f93d03b88995805ac716a42833023206f38a04c20248e1da14d3dd",
+          "state": "approved",
+          "approved_by": "human:holubp",
+          "approved_at": "2026-10-30T18:06:55Z",
+          "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
+        }
+      }
+    },
+    {
+      "requirement_id": "ANDROID-ALARM-006",
+      "requirement_digest": "sha256:77d99a4587fd218c2b3c08b9c23013953ef10c66908bdef5857ed7c22a084d52",
+      "state": "approved",
+      "approved_by": "human:holubp",
+      "approved_at": "2026-12-30T09:50:09Z",
+      "decision_ref": "2026-12-30-post-rc21-alarm-contracts",
+      "previous_approval": {
+        "requirement_id": "ANDROID-ALARM-006",
+        "requirement_digest": "sha256:cdd51f85803a777b3d8c0b88b6568c409a9f074b2aad4c11bd434db8b335d784",
+        "state": "approved",
+        "approved_by": "human:holubp",
+        "approved_at": "2026-10-30T18:06:55Z",
+        "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
+      }
     },
     {
       "requirement_id": "ANDROID-ALARM-007",
-      "requirement_digest": "sha256:7bffa837551d27d2c2ed2fae15593d51e0ff453193293d2c128753752a044b4d",
+      "requirement_digest": "sha256:30c5b65d06855b8d395004d6d5c8f9b115197c774e3342b2b0cba4337531b0db",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-10-30T18:06:55Z",
-      "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
+      "approved_at": "2026-12-30T09:50:09Z",
+      "decision_ref": "2026-12-30-post-rc21-alarm-contracts",
+      "previous_approval": {
+        "requirement_id": "ANDROID-ALARM-007",
+        "requirement_digest": "sha256:7bffa837551d27d2c2ed2fae15593d51e0ff453193293d2c128753752a044b4d",
+        "state": "approved",
+        "approved_by": "human:holubp",
+        "approved_at": "2026-10-30T18:06:55Z",
+        "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
+      }
+    },
+    {
+      "requirement_id": "ANDROID-ALARM-010",
+      "requirement_digest": "sha256:12ce2826825008ddcaa415ad79e172a1d8cd6d55406008afcec7446f1d237445",
+      "state": "approved",
+      "approved_by": "human:holubp",
+      "approved_at": "2026-12-30T09:50:09Z",
+      "decision_ref": "2026-12-30-post-rc21-alarm-contracts"
+    },
+    {
+      "requirement_id": "ANDROID-ALARM-011",
+      "requirement_digest": "sha256:9cda66201db2f753855f648c82aed721c011c21992681dc654abeb2d38261943",
+      "state": "approved",
+      "approved_by": "human:holubp",
+      "approved_at": "2026-12-30T09:50:09Z",
+      "decision_ref": "2026-12-30-post-rc21-alarm-contracts"
+    },
+    {
+      "requirement_id": "ANDROID-DIAGNOSTICS-006",
+      "requirement_digest": "sha256:8c74e13fbf38f6c3f652971cede00cce797f7aeaf0b013fcbc72627dbd93e56a",
+      "state": "approved",
+      "approved_by": "human:holubp",
+      "approved_at": "2026-12-30T09:50:09Z",
+      "decision_ref": "2026-12-30-post-rc21-alarm-contracts"
     },
     {
       "requirement_id": "ANDROID-SERVICE-001",
@@ -1107,18 +1203,26 @@
     },
     {
       "requirement_id": "UI-DASH-006",
-      "requirement_digest": "sha256:a82c427fbfac116a5b1a847f16ca87ea7d8c9ae753321a871efbee8292976dd0",
+      "requirement_digest": "sha256:57c49510808ae236b160a5618183171449cf41da09d3de571c68c504b4bf8fe8",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-10-30T18:06:55Z",
-      "decision_ref": "2026-10-30-rc10-specification-baseline-approval",
+      "approved_at": "2026-12-30T09:50:09Z",
+      "decision_ref": "2026-12-30-post-rc21-alarm-contracts",
       "previous_approval": {
         "requirement_id": "UI-DASH-006",
-        "requirement_digest": "sha256:2ba1594cc716dd0dc6092901c952652ee47678325324f6d9c3731c28a51c3018",
+        "requirement_digest": "sha256:a82c427fbfac116a5b1a847f16ca87ea7d8c9ae753321a871efbee8292976dd0",
         "state": "approved",
         "approved_by": "human:holubp",
-        "approved_at": "2026-09-23T14:02:05Z",
-        "decision_ref": "2026-09-23-specification-assurance-approval"
+        "approved_at": "2026-10-30T18:06:55Z",
+        "decision_ref": "2026-10-30-rc10-specification-baseline-approval",
+        "previous_approval": {
+          "requirement_id": "UI-DASH-006",
+          "requirement_digest": "sha256:2ba1594cc716dd0dc6092901c952652ee47678325324f6d9c3731c28a51c3018",
+          "state": "approved",
+          "approved_by": "human:holubp",
+          "approved_at": "2026-09-23T14:02:05Z",
+          "decision_ref": "2026-09-23-specification-assurance-approval"
+        }
       }
     },
     {
@@ -1427,11 +1531,27 @@
     },
     {
       "requirement_id": "UI-DASH-007",
-      "requirement_digest": "sha256:86d6af5b5716428c16a0066169feee6256ece72b031c19160b809d87b33b75fc",
+      "requirement_digest": "sha256:7409d7a67348790144211fea67a4276cff312fc6eea0a2c2d41bacb8e2ed07fe",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-10-30T18:06:55Z",
-      "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
+      "approved_at": "2026-12-30T09:50:09Z",
+      "decision_ref": "2026-12-30-post-rc21-alarm-contracts",
+      "previous_approval": {
+        "requirement_id": "UI-DASH-007",
+        "requirement_digest": "sha256:86d6af5b5716428c16a0066169feee6256ece72b031c19160b809d87b33b75fc",
+        "state": "approved",
+        "approved_by": "human:holubp",
+        "approved_at": "2026-10-30T18:06:55Z",
+        "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
+      }
+    },
+    {
+      "requirement_id": "UI-DASH-008",
+      "requirement_digest": "sha256:b51212ced08e428417ffed8e442494cf94dcfd93712632fff3fa222b97fd5103",
+      "state": "approved",
+      "approved_by": "human:holubp",
+      "approved_at": "2026-12-30T09:50:09Z",
+      "decision_ref": "2026-12-30-post-rc21-alarm-contracts"
     },
     {
       "requirement_id": "WF-ROVER-001",

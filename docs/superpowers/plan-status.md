@@ -8,8 +8,9 @@ Last reviewed: 2026-12-30
 at `d0883b1`, including beep-first playback and both base modes.
 The [16-task implementation plan](plans/2026-12-30-post-rc21-alarms.md)
 is ready for review (0/16 executed). See the [interactive visual reference](specs/references/post-rc21-alarms.html).
-Task 1's formal contract is drafted; the exact digests in the plan are pending
-owner approval. No application implementation or validation has started.
+Task 1's formal contract and draft capability inventory are owner-approved.
+The RC22 GitHub release goal is active. Hosted assurance reconciliation is
+pending; no application implementation or feature validation has started.
 
 ## RC21 field fixes
 

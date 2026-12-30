@@ -4650,6 +4650,13 @@
     }
   ],
   "approval": {
+    "inventory_digest": "sha256:2e40403139f4953f38e321127f8149d4cda184ad3b137c3687819f05795b63c6",
+    "state": "approved",
+    "approved_by": "human:holubp",
+    "approved_at": "2026-12-30T09:50:09Z",
+    "decision_ref": "2026-12-30-post-rc21-alarm-contracts"
+  },
+  "rc21_approval": {
     "inventory_digest": "sha256:d1ea08e4c38e9e06bb4aafe09ffb1289b29b69691474b04a36dea9e7a3fe637e",
     "state": "approved",
     "approved_by": "human:holubp",

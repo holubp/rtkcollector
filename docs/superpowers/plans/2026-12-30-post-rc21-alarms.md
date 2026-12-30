@@ -74,9 +74,12 @@ gh run download <matching-run-id> -n android-test-reports -D <unique-report-dire
 - [ ] Commit by path as `docs: define post-RC21 alarm and build evidence contracts`. Use the hosted assurance output and `specification-review-context` artifact to identify stale/missing bindings. No manufactured receipts or automatic approval carry-forward.
 - [ ] Present the exact changed requirement and capability inventory digests in one batch to `human:holubp`. Record only authorized decisions, keep missing evidence Needs review, and confirm the hosted checker recognizes the bindings. Stop before product work without approval. Rebind a changed final inventory only with applicable authorization.
 
-#### Task 1 checkpoint: contract approval pending
+#### Task 1 checkpoint: contract approved
 
-Decision requested: `2026-12-30-post-rc21-alarm-contracts` from `human:holubp`.
+Decision: `2026-12-30-post-rc21-alarm-contracts`, approved by `human:holubp`
+against draft `e6d64c9`. The same response authorized the GitHub RC22 release
+goal, superseding the initial publication limit once all promotion, review
+and signing gates are satisfied. It did not authorize a Play upload.
 These are the changed normative digests and the draft capability inventory.
 Computed with the repository's parser and canonical digest routines; this
 is identity extraction, not checker qualification. Implementation paths

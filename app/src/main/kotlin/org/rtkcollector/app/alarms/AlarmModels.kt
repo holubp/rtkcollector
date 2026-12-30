@@ -78,6 +78,10 @@ data class AlarmDesiredState(val generation: Long, val revision: Long, val visib
     val retiredTransferIncidents: List<TransferIncident> = emptyList()) {
     internal val isCancelOnly: Boolean
         get() = visibleEpisodes.isEmpty() && activeEpisodes.isEmpty() && audio == null && cues.isEmpty() && !terminalAlertPending
+
+    internal fun transferIncidentsEndedByStop(): List<TransferIncident> =
+        retiredTransferIncidents + activeEpisodes.mapNotNull { it.failureIncident }
+
     companion object { val EMPTY = AlarmDesiredState(-1, 0, emptyList(), null, false) }
 }
 enum class AlarmEffectStatus { IDLE, PENDING, ACTIVE, BLOCKED, FAILED }

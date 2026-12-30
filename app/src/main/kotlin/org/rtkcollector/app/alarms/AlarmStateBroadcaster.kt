@@ -26,28 +26,27 @@ internal class AlarmPresentationStore {
     fun update(generation: Long, transform: (AlarmBroadcastSnapshot) -> AlarmBroadcastSnapshot): AlarmBroadcastSnapshot? =
         revise(generation, allowReplacement = false, transform = transform)
 
-    fun retire(generation: Long, policyRetirements: List<TransferIncident> = emptyList()) {
+    fun retire(generation: Long) {
         current.updateAndGet {
             if (generation <= it.retiredThrough) it else State(
                 if (generation < it.snapshot.generation) it.snapshot else
-                    AlarmBroadcastSnapshot(generation = generation, retiredTransferIncidents = policyRetirements)
-                        .after(it.snapshot),
+                    AlarmBroadcastSnapshot(generation = generation).after(it.snapshot),
                 retiredThrough = generation,
             )
         }
     }
 
     /** A final reduced batch may arrive after Stop. Admit only its retirement proofs. */
-    fun rememberStoppedRetirements(generation: Long, proofs: List<TransferIncident>): Boolean {
-        if (proofs.isEmpty()) return false
+    fun rememberStoppedRetirements(generation: Long, proofs: List<TransferIncident>): AlarmBroadcastSnapshot? {
+        if (proofs.isEmpty()) return null
         while (true) {
             val old = current.get()
             val previous = old.snapshot
-            if (previous.generation != generation || old.retiredThrough != generation) return false
+            if (previous.generation != generation || old.retiredThrough != generation) return null
             val retired = previous.retiredTransferIncidents.rememberRetirements(proofs.filter { it.generation == generation })
-            if (retired == previous.retiredTransferIncidents) return false
+            if (retired == previous.retiredTransferIncidents) return null
             val next = previous.copy(retiredTransferIncidents = retired, presentationRevision = previous.presentationRevision + 1)
-            if (current.compareAndSet(old, old.copy(snapshot = next))) return true
+            if (current.compareAndSet(old, old.copy(snapshot = next))) return next
         }
     }
 

@@ -24,6 +24,7 @@ import org.robolectric.annotation.Config
 import org.rtkcollector.app.alarms.*
 import org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry
 import org.rtkcollector.app.sessions.SessionWriterLease
+import org.rtkcollector.app.ui.alarms.AlarmUiState
 import org.rtkcollector.app.ui.dashboard.DashboardErrorSnapshot
 import org.rtkcollector.app.ui.dashboard.WarningAction
 import org.rtkcollector.app.ui.dashboard.alarmWarningRows
@@ -3067,6 +3068,110 @@ class RecordingAlarmServiceTest {
                 assertEquals(RecordingStopReason.USER, (field("stopContext").get(service) as RecordingStopContext).initiator)
                 assertArrayEquals(payload, java.nio.file.Files.readAllBytes(directory.resolve("receiver-rx.raw")))
             } finally { owner.destroy(); awaitStop(service); delegate.closeAll() }
+        }
+    }
+
+    @Test fun `a collapsed exact retirement is broadcast after confirmed Stop destroys the service`() {
+        val owner = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = owner.get()
+        ReflectionHelpers.callInstanceMethod<Unit>(service, "beginAlarms",
+            ClassParameter.from(SessionMode::class.java, SessionMode.ROVER))
+        val generation = field("alarmGeneration").getLong(service)
+        val proof = TransferIncident(generation, TransferDirection.DOWNLOAD, 23)
+        val reason = "HTTP 403 Forbidden: access not granted"
+        val alarms = field("alarmController").get(service) as RecordingAlarmController
+        val parked = CountDownLatch(1)
+        val interruptedByDestroy = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val reduced = java.util.concurrent.atomic.AtomicReference<AlarmDesiredState>()
+        var destroyed = false
+
+        fun awaitBroadcast(action: String, matches: (Intent) -> Boolean): Intent {
+            val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            do {
+                val intent = shadowOf(service.application).broadcastIntents.toTypedArray().filterIsInstance<Intent>()
+                    .lastOrNull { it.action == action && it.getLongExtra(AlarmActions.GENERATION, -1) == generation && matches(it) }
+                if (intent != null) return intent
+                Thread.sleep(5)
+            } while (System.nanoTime() < until)
+            error("No matching $action for generation $generation")
+        }
+
+        alarms.beforeDesiredPublication = { desired ->
+            if (proof in desired.retiredTransferIncidents) {
+                reduced.set(desired)
+                parked.countDown()
+                val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+                while (release.count != 0L && System.nanoTime() < until) {
+                    try {
+                        release.await((until - System.nanoTime()).coerceAtLeast(0), TimeUnit.NANOSECONDS)
+                    } catch (_: InterruptedException) {
+                        interruptedByDestroy.countDown()
+                    }
+                }
+            }
+        }
+        try {
+            field("state").set(service, RecordingServiceState(running = true, lifecycle = RecordingLifecycleState.RECORDING,
+                lastError = reason, errorCategory = RecordingErrorCategory.NTRIP, errorSeverity = RecordingErrorSeverity.DEGRADED,
+                errorTransferDirection = proof.direction, errorTransferIncident = proof))
+            (field("running").get(service) as java.util.concurrent.atomic.AtomicBoolean).set(true)
+            val now = android.os.SystemClock.elapsedRealtime()
+            assertTrue(alarms.postTransfers(generation, proof.direction, listOf(
+                TransferEvidence(1, 1, now, TransferEvidenceKind.ENABLE),
+                TransferEvidence(1, 1, now, TransferEvidenceKind.REJECTION, TransferReason.AUTHORIZATION, proof),
+                TransferEvidence(1, 1, now, TransferEvidenceKind.RETIRE),
+            )))
+            assertTrue("retirement was not reduced", parked.await(5, TimeUnit.SECONDS))
+            assertTrue(requireNotNull(reduced.get()).activeEpisodes.isEmpty())
+            assertEquals(listOf(proof), requireNotNull(reduced.get()).retiredTransferIncidents)
+            val previous = alarms.snapshot()
+            assertTrue(previous.retiredTransferIncidents.isEmpty())
+
+            service.onStartCommand(confirmedStopForTest(service), 0, 1)
+            awaitStop(service)
+            val stopped = awaitBroadcast(RecordingForegroundService.ACTION_STATE) {
+                it.getStringExtra(RecordingForegroundService.EXTRA_STATE_LIFECYCLE) == "STOPPED"
+            }
+            val dashboard = dashboardStateFromRecordingIntent(stopped)
+            val stoppedUi = AlarmUiState.fromIntent(stopped)
+            val error = DashboardErrorSnapshot(dashboard.errorCategory, dashboard.errorSeverity, dashboard.lastError)
+            assertFalse(dashboard.isRecording)
+            assertEquals(reason, dashboard.lastError)
+            assertEquals(proof, dashboard.errorTransferIncident)
+            assertTrue(stoppedUi.retiredTransferIncidents.isEmpty())
+            assertEquals(reason, mergeTransferErrorWarning(emptyList(), error, true, proof).single().detail)
+
+            owner.destroy()
+            destroyed = true
+            assertTrue(field("alarmDestroyed").getBoolean(service))
+            assertTrue("service teardown did not interrupt the still-parked reducer",
+                interruptedByDestroy.await(5, TimeUnit.SECONDS))
+            assertEquals(previous, alarms.snapshot())
+            release.countDown()
+
+            // Do not drain Main here: the live service callback is destroyed.
+            val late = awaitBroadcast(RecordingForegroundService.ACTION_ALARM_STATE) {
+                it.readAlarmSnapshot().retiredTransferIncidents.contains(proof)
+            }
+            val retired = stoppedUi.accept(AlarmUiState.fromIntent(late))
+            assertTrue(retired.presentationRevision > stoppedUi.presentationRevision)
+            assertEquals(listOf(proof), retired.retiredTransferIncidents)
+            assertTrue(retired.rows.isEmpty())
+            assertFalse(retired.audibleEnabled)
+            assertFalse(retired.terminalPending)
+            val rows = alarmWarningRows(retired.generation, retired.rows, retired.terminalPending)
+            assertTrue(mergeTransferErrorWarning(rows, error, true, dashboard.errorTransferIncident,
+                retired.retiredTransferIncidents).isEmpty())
+            for (unrelated in listOf(null, proof.copy(physicalAttempt = 24), proof.copy(direction = TransferDirection.UPLOAD))) {
+                val warning = mergeTransferErrorWarning(rows, error, true, unrelated, retired.retiredTransferIncidents).single()
+                assertEquals(reason, warning.detail)
+                assertTrue(WarningAction.Copy in warning.actions)
+            }
+        } finally {
+            release.countDown()
+            if (!destroyed) owner.destroy()
+            awaitStop(service)
         }
     }
 }

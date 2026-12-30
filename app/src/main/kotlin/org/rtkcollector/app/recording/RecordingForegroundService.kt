@@ -666,13 +666,18 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             ContextCompat.registerReceiver(this, usbPermissionReceiver, usbConsentFilter(), ContextCompat.RECEIVER_NOT_EXPORTED)
             usbPermissionRegistered = true
         }.onFailure { recordRuntimeDiagnostic(DiagnosticCategory.USB, "ERROR", { "USB recovery event registration failed; reconnect permission may require reopening the app." }) }
+        val broadcaster = runCatching { AlarmStateBroadcaster.get(this) }.getOrNull()
+        alarmStateBroadcaster = broadcaster
+        val presentation = alarmPresentation
         alarmController = RecordingAlarmController(SystemClock::elapsedRealtime,
             { desired -> alarmMain.post { handleAlarmDesired(desired) } },
             { generation ->
                 alarmEffects?.invalidate(generation)
                 alarmEffects?.cancelAudio(generation)
-            }, onTick = ::checkAlarmPlaybackDeadline)
-        alarmStateBroadcaster = runCatching { AlarmStateBroadcaster.get(this) }.getOrNull()
+            }, onTick = ::checkAlarmPlaybackDeadline,
+            onStoppedTransferRetirements = { generation, proofs ->
+                presentation.rememberStoppedRetirements(generation, proofs)?.let { broadcaster?.offer(it) }
+            })
         // Attaching the host only publishes ownership. The process runtime acquires and
         // configures each Android effect on its own lane, not here or during Stop.
         alarmEffects = runCatching { AlarmEffectsRuntime.get(this).also { it.attach(this) } }
@@ -911,16 +916,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     internal fun handleAlarmDesired(desired: AlarmDesiredState, now: Long = SystemClock.elapsedRealtime()) {
         if (alarmDestroyed || desired.generation < 0 || desired.generation != alarmGeneration) return
         val controller = alarmController ?: return
-        if (!controller.isCurrent(desired)) {
-            // Stop fences all effects, but a batch that was still reducing can
-            // supply exact retirement proof for its retained dashboard error.
-            val reduced = controller.snapshot().takeIf { it.generation == desired.generation }
-            if (reduced != null &&
-                alarmPresentation.rememberStoppedRetirements(reduced.generation, reduced.retiredTransferIncidents)) {
-                broadcastAlarmState()
-            }
-            return
-        }
+        if (!controller.isCurrent(desired)) return
         if (!alarmSettingsFence.allows(desired) || desired == alarmLastDesired) return
         val audio = desired.audio
         val selectionChanged = audio != alarmLastDesired.audio
@@ -4040,12 +4036,15 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         sessionCancellation.cancel()
         if (startupOwner.isBusy) canceledStartup?.let { startupStage(it, "canceled") }
         if (reason == RecordingStopReason.USER) {
-            alarmController?.userStop(alarmGeneration)
-            runCatching { alarmEffects?.cancelAudio(alarmGeneration) }
-            val reduced = alarmController?.snapshot()?.takeIf { it.generation == alarmGeneration }
-            alarmPresentation.retire(alarmGeneration, reduced?.let {
-                it.retiredTransferIncidents + it.activeEpisodes.mapNotNull { episode -> episode.failureIncident }
-            }.orEmpty())
+            val generation = alarmGeneration
+            alarmController?.userStop(generation)
+            runCatching { alarmEffects?.cancelAudio(generation) }
+            // Fence first. If the owner handed off before the fence, its latest
+            // snapshot is already readable; a later handoff can use the fence.
+            alarmPresentation.retire(generation)
+            alarmController?.snapshot()?.takeIf { it.generation == generation }?.let {
+                alarmPresentation.rememberStoppedRetirements(generation, it.transferIncidentsEndedByStop())
+            }
             alarmLastDesired = alarmLastDesired.copy(revision = alarmLastDesired.revision + 1,
                 visibleEpisodes = emptyList(), activeEpisodes = emptyList(), audio = null, terminalAlertPending = false,
                 cues = emptyList())

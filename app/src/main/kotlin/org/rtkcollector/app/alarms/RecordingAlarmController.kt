@@ -9,7 +9,8 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** Bounded advisory mailbox. Capture producers never call effects or wait for this owner. */
 class RecordingAlarmController(private val clock: () -> Long, private val onChange: (AlarmDesiredState) -> Unit,
-    private val onInvalidate: (Long) -> Unit = {}, private val onTick: (Long) -> Unit = {}) : Closeable {
+    private val onInvalidate: (Long) -> Unit = {}, private val onTick: (Long) -> Unit = {},
+    private val onStoppedTransferRetirements: (Long, List<TransferIncident>) -> Unit = { _, _ -> }) : Closeable {
     private data class Entry(val command: AlarmCommand, val sequence: Long)
     private data class Mailbox(val generation: Long = -1, val commands: Map<String, Entry> = emptyMap(),
         val sequence: Long = 0, val terminalPendingUntil: Long? = null, val terminalReduced: Boolean = false,
@@ -21,6 +22,7 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
     private val ready = Semaphore(0)
     private val policy = RecordingAlarmPolicy()
     @Volatile private var latest = AlarmDesiredState.EMPTY
+    @Volatile internal var beforeDesiredPublication: ((AlarmDesiredState) -> Unit)? = null
     private val worker = Thread({
         while (!closed.get()) {
             try { ready.tryAcquire(250, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) { break }
@@ -44,11 +46,21 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
             }
             result = policy.accept(if (stopped.get() == batch.generation)
                 AlarmCommand.UserStop(batch.generation, cutoff) else AlarmCommand.Tick(batch.generation, cutoff))
-            if (result != latest) { latest = result; runCatching { onChange(result) } }
+            if (result != latest) {
+                beforeDesiredPublication?.invoke(result)
+                latest = result
+                // Close prevents the next batch; this completed reduction can
+                // still hand off metadata without reviving the live callback.
+                if (stopped.get() == result.generation) {
+                    val proofs = result.transferIncidentsEndedByStop()
+                    if (proofs.isNotEmpty()) runCatching { onStoppedTransferRetirements(result.generation, proofs) }
+                }
+                if (!closed.get()) runCatching { onChange(result) }
+            }
             if (!batch.terminalReduced && commands.any { it is AlarmCommand.TerminalStop }) mailbox.updateAndGet {
                 if (it.generation == batch.generation) it.copy(terminalReduced = true) else it
             }
-            runCatching { onTick(cutoff) }
+            if (!closed.get()) runCatching { onTick(cutoff) }
         }
     }, "rtkcollector-alarm-policy").apply { isDaemon = true }
     init { runCatching { worker.start() }.onFailure { closed.set(true) } }

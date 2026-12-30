@@ -52,6 +52,12 @@ data class NtripCasterUploadSnapshot(
     val safetyForced: Boolean,
 )
 
+enum class UploadProgressKind {
+    ELIGIBLE, DIALING, PAYLOAD_FLUSHED, WAITING, REJECTION, OUTAGE, RETIRED,
+}
+
+data class UploadProgress(val attempt: Long, val kind: UploadProgressKind)
+
 class NtripCasterUploadController(
     private val capacityChunks: Int = DEFAULT_CAPACITY_CHUNKS,
     private val sessionFactory: (NtripCasterUploadRuntimeConfig) -> CasterUploadSession = { config ->
@@ -60,6 +66,7 @@ class NtripCasterUploadController(
     private val delay: (Long) -> Unit = DEFAULT_UPLOAD_DELAY,
     private val clockMillis: () -> Long = { System.currentTimeMillis() },
     private val eventSink: ((NtripCasterUploadEvent) -> Unit)? = null,
+    private val progressObserver: ((UploadProgress) -> Unit)? = null,
 ) {
     constructor(
         capacityChunks: Int = DEFAULT_CAPACITY_CHUNKS,
@@ -71,12 +78,14 @@ class NtripCasterUploadController(
         delay: (Long) -> Unit = DEFAULT_UPLOAD_DELAY,
         clockMillis: () -> Long = { System.currentTimeMillis() },
         eventSink: ((NtripCasterUploadEvent) -> Unit)? = null,
+        progressObserver: ((UploadProgress) -> Unit)? = null,
     ) : this(
         capacityChunks = capacityChunks,
         sessionFactory = { config -> FunctionCasterUploadSession(config, uploadOnce) },
         delay = delay,
         clockMillis = clockMillis,
         eventSink = eventSink,
+        progressObserver = progressObserver,
     )
 
     init {

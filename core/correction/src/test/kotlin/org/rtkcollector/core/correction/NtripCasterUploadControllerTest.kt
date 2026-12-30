@@ -16,6 +16,163 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicBoolean
 
 class NtripCasterUploadControllerTest {
+    @Test
+    fun `upload proof follows successful flush and attempts are distinct`() {
+        val events = Collections.synchronizedList(mutableListOf<UploadProgress>())
+        val attempts = AtomicInteger()
+        val firstEntered = CountDownLatch(1)
+        val releaseHandshake = CountDownLatch(1)
+        val flushEntered = CountDownLatch(1)
+        val releaseFlush = CountDownLatch(1)
+        val failedFlush = CountDownLatch(1)
+        val secondEntered = CountDownLatch(1)
+        val releaseSecond = CountDownLatch(1)
+        val writes = AtomicInteger()
+        val frame = validRtcmFrame()
+        val controller = NtripCasterUploadController(
+            sessionFactory = {
+                val attempt = attempts.incrementAndGet()
+                object : CasterUploadSession {
+                    override fun connectOnce(
+                        onState: (NtripConnectionState) -> Unit,
+                        writeRtcmBytes: (OutputStream) -> Unit,
+                    ): NtripCasterUploadResult {
+                        if (attempt == 1) {
+                            firstEntered.countDown()
+                            releaseHandshake.await()
+                        } else {
+                            secondEntered.countDown()
+                            releaseSecond.await()
+                        }
+                        onState(NtripConnectionState.STREAMING)
+                        return try {
+                            writeRtcmBytes(object : OutputStream() {
+                                override fun write(b: Int) = Unit
+                                override fun write(b: ByteArray, off: Int, len: Int) { writes.incrementAndGet() }
+                                override fun flush() {
+                                    if (attempt == 1) {
+                                        flushEntered.countDown()
+                                        releaseFlush.await()
+                                        throw IOException("flush failed")
+                                    }
+                                }
+                            })
+                            NtripCasterUploadResult.Completed(0)
+                        } catch (e: IOException) {
+                            failedFlush.countDown()
+                            retryableFailure(e)
+                        }
+                    }
+                    override fun cancel() = Unit
+                }
+            },
+            delay = {},
+            progressObserver = { events += it },
+        )
+        try {
+            controller.start(runtimeConfig())
+            assertTrue(firstEntered.await(2, TimeUnit.SECONDS))
+            assertTrue(controller.offer(frame, messageType = 1005))
+            assertTrue(synchronized(events) { events.none { it.kind == UploadProgressKind.PAYLOAD_FLUSHED } })
+            releaseHandshake.countDown()
+            assertTrue(flushEntered.await(2, TimeUnit.SECONDS))
+            assertEquals(1, writes.get())
+            assertTrue(synchronized(events) { events.none { it.kind == UploadProgressKind.PAYLOAD_FLUSHED } })
+            releaseFlush.countDown()
+            assertTrue(failedFlush.await(2, TimeUnit.SECONDS))
+            assertTrue(secondEntered.await(2, TimeUnit.SECONDS))
+            assertEquals(1, writes.get())
+            assertEquals(0L, controller.snapshot().bytesUploaded)
+            assertTrue(synchronized(events) { events.none { it.kind == UploadProgressKind.PAYLOAD_FLUSHED } })
+            assertTrue(controller.offer(frame, messageType = 1005))
+            releaseSecond.countDown()
+            waitUntil { controller.snapshot().bytesUploaded == frame.size.toLong() }
+        } finally {
+            releaseHandshake.countDown()
+            releaseFlush.countDown()
+            releaseSecond.countDown()
+            controller.stop(2_000)
+        }
+        val captured = synchronized(events) { events.toList() }
+        val dials = captured.filter { it.kind == UploadProgressKind.DIALING }
+        assertEquals(2, dials.size)
+        assertTrue(dials[0].attempt != dials[1].attempt)
+        assertEquals(listOf(dials[1].attempt), captured.filter { it.kind == UploadProgressKind.PAYLOAD_FLUSHED }.map { it.attempt })
+    }
+
+    @Test
+    fun `typed rejection is distinct from no data safety and cancellation`() {
+        val cases = listOf(
+            NtripCasterUploadFailureKind.AUTHENTICATION_FAILED to UploadProgressKind.REJECTION,
+            NtripCasterUploadFailureKind.AUTHORIZATION_FAILED to UploadProgressKind.REJECTION,
+            NtripCasterUploadFailureKind.TLS_FAILED to UploadProgressKind.REJECTION,
+            NtripCasterUploadFailureKind.UNSUPPORTED_RESPONSE to UploadProgressKind.REJECTION,
+            NtripCasterUploadFailureKind.NO_RTCM_DATA to UploadProgressKind.WAITING,
+            NtripCasterUploadFailureKind.SAFETY_STOP to UploadProgressKind.WAITING,
+            NtripCasterUploadFailureKind.CANCELLED to UploadProgressKind.RETIRED,
+        )
+        for ((failureKind, expected) in cases) {
+            val events = Collections.synchronizedList(mutableListOf<UploadProgress>())
+            val done = CountDownLatch(1)
+            val controller = NtripCasterUploadController(
+                sessionFactory = { object : CasterUploadSession {
+                    override fun connectOnce(onState: (NtripConnectionState) -> Unit, writeRtcmBytes: (OutputStream) -> Unit) =
+                        NtripCasterUploadResult.Failure(NtripCasterUploadFailure(failureKind, "redacted", NtripConnectionState.CONNECTING))
+                    override fun cancel() = Unit
+                } },
+                eventSink = { if (it.kind == "final_summary") done.countDown() },
+                progressObserver = { events += it },
+            )
+            try {
+                controller.start(runtimeConfig())
+                assertTrue(done.await(2, TimeUnit.SECONDS), failureKind.name)
+            } finally { controller.stop(2_000) }
+            val kinds = synchronized(events) { events.map { it.kind } }
+            assertTrue(kinds.contains(expected), failureKind.name)
+            if (expected != UploadProgressKind.REJECTION) assertFalse(kinds.contains(UploadProgressKind.REJECTION), failureKind.name)
+            assertFalse(kinds.contains(UploadProgressKind.PAYLOAD_FLUSHED), failureKind.name)
+        }
+    }
+
+    @Test
+    fun `observer exception does not change successful upload report or close`() {
+        val entered = CountDownLatch(1)
+        val observerCalls = AtomicInteger()
+        val cancelled = AtomicBoolean()
+        val frame = validRtcmFrame()
+        val controller = NtripCasterUploadController(
+            sessionFactory = { object : CasterUploadSession {
+                override fun connectOnce(onState: (NtripConnectionState) -> Unit, writeRtcmBytes: (OutputStream) -> Unit): NtripCasterUploadResult {
+                    onState(NtripConnectionState.STREAMING)
+                    entered.countDown()
+                    writeRtcmBytes(ByteArrayOutputStream())
+                    return NtripCasterUploadResult.Completed(frame.size.toLong())
+                }
+                override fun cancel() { cancelled.set(true) }
+            } },
+            progressObserver = { observerCalls.incrementAndGet(); throw IllegalStateException("observer") },
+        )
+        try {
+            controller.start(runtimeConfig())
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            assertTrue(controller.offer(frame, 1005))
+            waitUntil { controller.snapshot().bytesUploaded == frame.size.toLong() }
+        } finally { assertTrue(controller.stop(2_000)) }
+        assertTrue(cancelled.get())
+        assertEquals(frame.size.toLong(), controller.snapshot().bytesUploaded)
+        assertNull(controller.snapshot().lastError)
+        assertTrue(observerCalls.get() > 0)
+    }
+
+    private fun validRtcmFrame(): ByteArray {
+        val frame = byteArrayOf(0xd3.toByte(), 0, 2, 0x3e, 0xd0.toByte(), 0, 0, 0)
+        val crc = Rtcm3Extractor.crc24q(frame, frame.size - 3)
+        frame[5] = (crc shr 16).toByte()
+        frame[6] = (crc shr 8).toByte()
+        frame[7] = crc.toByte()
+        return frame
+    }
+
     @Test fun `unexpected retry-wait interruption does not bypass minimum reconnect delay`() {
         val retry = CountDownLatch(1)
         val secondAttempt = CountDownLatch(1)

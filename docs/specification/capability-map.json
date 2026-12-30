@@ -1950,6 +1950,21 @@
           ]
         },
         {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/alarms/AlarmCategoryEditor.kt",
+          "requirement_ids": [
+            "ANDROID-ALARM-002",
+            "ANDROID-ALARM-010",
+            "ANDROID-ALARM-011"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/alarms/AlarmPreview.kt",
+          "requirement_ids": [
+            "ANDROID-ALARM-004",
+            "ANDROID-ALARM-011"
+          ]
+        },
+        {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/alarms/AlarmSettingsUiModel.kt",
           "requirement_ids": [
             "ANDROID-ALARM-002"

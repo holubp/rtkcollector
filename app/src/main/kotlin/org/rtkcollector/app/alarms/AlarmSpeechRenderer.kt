@@ -22,8 +22,25 @@ internal data class OfflineVoice(val id: String, val localeTag: String, val labe
 internal data class SpeechEngineVoice(val voice: OfflineVoice, val installedOffline: Boolean)
 
 internal enum class SpeechFailure { INVALID_REQUEST, TIMEOUT, ENGINE, INVALID_AUDIO, UNSUPPORTED_PLATFORM }
+
+/** Readiness cutoff on the monotonic nano clock, independent of renderer callbacks. */
+internal class SpeechDeadline private constructor(private val expiresAtNanos: Long) {
+    fun remainingNanos(): Long = (expiresAtNanos - System.nanoTime()).coerceAtLeast(0)
+    fun isExpired(): Boolean = remainingNanos() == 0L
+
+    companion object {
+        fun start(): SpeechDeadline =
+            SpeechDeadline(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(AlarmSpeechRenderer.READY_MS))
+    }
+}
+
 internal sealed interface SpeechResult {
-    class Ready(val clip: PrivateSpeechClip, val voice: OfflineVoice, val savedVoiceMissing: Boolean) : SpeechResult
+    class Ready(
+        val clip: PrivateSpeechClip,
+        val voice: OfflineVoice,
+        val savedVoiceMissing: Boolean,
+        val deadline: SpeechDeadline,
+    ) : SpeechResult
     data class Unavailable(val savedVoiceMissing: Boolean) : SpeechResult
     data class Failed(val reason: SpeechFailure) : SpeechResult
 }
@@ -60,7 +77,10 @@ internal interface SpeechAdmission {
  * if recipients fill both delivery workers and their queue, further deliveries are dropped.
  * Pending work is replaceable; replaced, cancelled and closed work do not deliver. An already
  * handed-off clip belongs to its recipient, including when its captured cue identity is stale.
- * Use unique attempts and recheck cue identity in the recipient before admitting playback.
+ * The cue owner must schedule its own watchdog using the deadline from prepare (or supply
+ * one created at cue admission). At expiry, retire unresolved attempts and cancel renderer
+ * work even if no callback arrived. Recheck the deadline and cue identity when accepting Ready
+ * from the callback queue; dispose stale clips. This does not time-limit playback already admitted.
  */
 internal class AlarmSpeechRenderer(
     private val engine: AlarmSpeechEngine,
@@ -74,8 +94,7 @@ internal class AlarmSpeechRenderer(
         var discardScheduled = false
     }
 
-    private sealed class Work(val timeout: () -> Unit) {
-        val expiresAt = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(READY_MS)
+    private sealed class Work(val deadline: SpeechDeadline, val timeout: () -> Unit) {
         val wake = CountDownLatch(1)
         var timer: ScheduledFuture<*>? = null
         var ended = false
@@ -84,10 +103,10 @@ internal class AlarmSpeechRenderer(
 
     private class Request(
         val attempt: Long, val text: String, val voiceId: String?, val rate: Float,
-        val done: (SpeechResult) -> Unit,
-    ) : Work({ done(SpeechResult.Failed(SpeechFailure.TIMEOUT)) })
+        deadline: SpeechDeadline, val done: (SpeechResult) -> Unit,
+    ) : Work(deadline, { done(SpeechResult.Failed(SpeechFailure.TIMEOUT)) })
 
-    private class Inventory(val deliver: (List<OfflineVoice>) -> Unit) : Work({ deliver(emptyList()) })
+    private class Inventory(val deliver: (List<OfflineVoice>) -> Unit) : Work(SpeechDeadline.start(), { deliver(emptyList()) })
 
     private val lock = Any()
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "alarm-tts-engine").apply { isDaemon = true } }
@@ -118,12 +137,26 @@ internal class AlarmSpeechRenderer(
         wakeWorkerLocked()
     }
 
-    fun prepare(attempt: Long, text: String, voiceId: String?, rate: Float, done: (SpeechResult) -> Unit) =
+    fun prepare(attempt: Long, text: String, voiceId: String?, rate: Float, done: (SpeechResult) -> Unit): SpeechDeadline =
+        prepare(attempt, text, voiceId, rate, SpeechDeadline.start(), done)
+
+    fun prepare(
+        attempt: Long, text: String, voiceId: String?, rate: Float, deadline: SpeechDeadline,
+        done: (SpeechResult) -> Unit,
+    ): SpeechDeadline =
         synchronized(lock) {
-            if (closed) return@synchronized
-            pending?.let(::revokeLocked)
-            pending = Request(attempt, text, voiceId, rate, done).also(::scheduleLocked)
-            wakeWorkerLocked()
+            if (!closed) {
+                val request = Request(attempt, text, voiceId, rate, deadline, done)
+                if (deadline.isExpired()) {
+                    endLocked(request)
+                    publishLocked(request, request.timeout)
+                } else {
+                    pending?.let(::revokeLocked)
+                    pending = request.also(::scheduleLocked)
+                    wakeWorkerLocked()
+                }
+            }
+            deadline
         }
 
     fun cancel(attempt: Long) {
@@ -131,7 +164,7 @@ internal class AlarmSpeechRenderer(
             pending?.takeIf { it.attempt == attempt }?.let(::revokeLocked)
             (active as? Request)?.takeIf { it.attempt == attempt }?.let(::revokeLocked)
             val waiting = awaitingDelivery.keys.filterIsInstance<Request>().filter { it.attempt == attempt }
-            waiting.forEach { awaitingDelivery.remove(it)?.let(::discardLocked) }
+            waiting.forEach(::retireDeliveryLocked)
         }
     }
 
@@ -141,7 +174,10 @@ internal class AlarmSpeechRenderer(
         pending?.let(::revokeLocked)
         inventory?.let(::revokeLocked)
         active?.let(::revokeLocked)
-        awaitingDelivery.values.forEach { it?.let(::discardLocked) }
+        awaitingDelivery.forEach { (work, slot) ->
+            work.timer?.cancel(false)
+            slot?.let(::discardLocked)
+        }
         awaitingDelivery.clear()
         worker.execute {
             cleanup.shutdown()
@@ -155,15 +191,24 @@ internal class AlarmSpeechRenderer(
     private fun scheduleLocked(work: Work) {
         work.timer = deadlines.schedule({
             synchronized(lock) {
-                if (!endLocked(work)) return@synchronized
-                publishLocked(work, work.timeout)
-                work.slot?.let(::discardLocked)
+                if (endLocked(work)) {
+                    publishLocked(work, work.timeout)
+                    work.slot?.let(::discardLocked)
+                } else {
+                    // A queued Ready is still renderer-owned. Reclaim it even if no callback can run.
+                    awaitingDelivery[work]?.let(::discardLocked)
+                }
             }
-        }, work.expiresAt - System.nanoTime(), TimeUnit.NANOSECONDS)
+        }, work.deadline.remainingNanos(), TimeUnit.NANOSECONDS)
     }
 
     private fun revokeLocked(work: Work) {
         if (endLocked(work)) work.slot?.let(::discardLocked)
+    }
+
+    private fun retireDeliveryLocked(work: Work) {
+        work.timer?.cancel(false)
+        awaitingDelivery.remove(work)?.let(::discardLocked)
     }
 
     private fun discardLocked(slot: Slot) {
@@ -184,27 +229,30 @@ internal class AlarmSpeechRenderer(
         awaitingDelivery[work] = readySlot
         return try {
             deliveries.execute {
-                val handoff = synchronized(lock) {
-                    if (!awaitingDelivery.containsKey(work)) false else {
-                        awaitingDelivery.remove(work)
-                        true
-                    }
+                val callback = synchronized(lock) {
+                    if (!awaitingDelivery.containsKey(work)) return@execute
+                    val slot = awaitingDelivery.remove(work)
+                    work.timer?.cancel(false)
+                    if (work.deadline.isExpired()) {
+                        slot?.let(::discardLocked)
+                        work.timeout
+                    } else deliver
                 }
-                if (handoff && runCatching(deliver).isFailure) readySlot?.file?.let(::discardSpeechFile)
+                if (runCatching(callback).isFailure && callback === deliver) readySlot?.file?.let(::discardSpeechFile)
             }
             true
         } catch (_: RejectedExecutionException) {
-            awaitingDelivery.remove(work)
+            retireDeliveryLocked(work)
             false
         }
     }
 
-    private fun endLocked(work: Work): Boolean {
+    private fun endLocked(work: Work, keepTimer: Boolean = false): Boolean {
         if (work.ended) return false
         work.ended = true
         if (inventory === work) inventory = null
         if (pending === work) pending = null
-        work.timer?.cancel(false)
+        if (!keepTimer) work.timer?.cancel(false)
         work.wake.countDown()
         return true
     }
@@ -242,7 +290,7 @@ internal class AlarmSpeechRenderer(
         }
     }
 
-    private fun withinDeadline(work: Work): Boolean = System.nanoTime() - work.expiresAt < 0
+    private fun withinDeadline(work: Work): Boolean = !work.deadline.isExpired()
 
     private fun live(work: Work): Boolean = synchronized(lock) { !work.ended && withinDeadline(work) }
 
@@ -325,7 +373,7 @@ internal class AlarmSpeechRenderer(
                 return@runCatching when {
                     completed.get() != true -> SpeechResult.Failed(SpeechFailure.ENGINE)
                     !engine.materialize(output) || !validSpeechFile(output) -> SpeechResult.Failed(SpeechFailure.INVALID_AUDIO)
-                    else -> SpeechResult.Ready(PrivateSpeechClip(output), actual.voice, missing)
+                    else -> SpeechResult.Ready(PrivateSpeechClip(output), actual.voice, missing, request.deadline)
                 }
             }
             SpeechResult.Unavailable(missing)
@@ -333,7 +381,7 @@ internal class AlarmSpeechRenderer(
 
         val dispose = synchronized(lock) {
             val readySlot = slot.takeIf { result is SpeechResult.Ready }
-            val delivered = withinDeadline(request) && endLocked(request) &&
+            val delivered = withinDeadline(request) && endLocked(request, keepTimer = readySlot != null) &&
                 publishLocked(request, { request.done(result) }, readySlot)
             if (delivered && result is SpeechResult.Ready) null else slot?.also(::discardLocked)
         }

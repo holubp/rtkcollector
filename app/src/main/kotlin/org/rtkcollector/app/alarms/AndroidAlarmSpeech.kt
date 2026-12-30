@@ -201,10 +201,17 @@ private class AndroidAlarmSpeechEngine(private val app: Context) : AlarmSpeechEn
 }
 
 /**
- * An opaque catalog token, not a bound package ID. The public API exposes the default engine
- * preference, visible packages and the connected service's reported voices, but not the bound
- * package. Changing any of these observations invalidates a saved token conservatively.
- * Identical reported catalogs under identical preferences cannot be distinguished by this API.
+ * An opaque catalog token, not a bound package ID. The public API exposes the reported default,
+ * visible engine packages and the connected service's reported voices. The package-taking TTS
+ * constructor requests an engine but can fall back; init success does not report which bound.
+ * A separate package-specific data check or explicit service connection identifies only that
+ * check or connection, not this TTS session. The platform synthesis Binder interface is hidden.
+ *
+ * A changed reported default, visible package set or eligible voice catalog invalidates the
+ * token. Engines with identical observations are indistinguishable; a matching token attests
+ * to neither package provenance nor truthful offline behavior by a third-party engine.
+ * The picker can present reported voices without naming a bound package. A strict provenance
+ * mode would need to disable this path or use a separately controlled offline backend.
  */
 internal fun offlineAlarmVoiceCatalog(
     enginePreference: String?, visibleEngines: List<String>, voices: Set<Voice>,

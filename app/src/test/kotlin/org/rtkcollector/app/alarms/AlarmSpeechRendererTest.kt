@@ -133,6 +133,52 @@ class AlarmSpeechRendererTest {
         }
     }
 
+    @Test fun saturatedDeliveryDisposesQueuedAndDroppedClipsWithoutHandingOffExpiredReadiness() = withRenderer { renderer ->
+        val firstEntered = CountDownLatch(1)
+        val secondEntered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            renderer.prepare(101, "", null, 1f) { firstEntered.countDown(); release.await() }
+            assertTrue(firstEntered.await(2, SECONDS))
+            renderer.prepare(102, "", null, 1f) { secondEntered.countDown(); release.await() }
+            assertTrue(secondEntered.await(2, SECONDS))
+
+            val first = renderer.prepare(103, "first queued", null, 1f) { results.add(it) }
+            val firstCall = calls.next()
+            firstCall.good()
+            val second = renderer.prepare(104, "second queued", null, 1f) { results.add(it) }
+            val secondCall = calls.next()
+            secondCall.good()
+            val droppedResult = LinkedBlockingQueue<SpeechResult>()
+            val dropped = renderer.prepare(105, "no delivery slot", null, 1f) { droppedResult.add(it) }
+            val droppedCall = calls.next()
+            droppedCall.good()
+
+            // Both result workers stay blocked: rejection and expiry must dispose on other lanes.
+            assertEquals(droppedCall.file, disposed.next())
+            assertEquals(setOf(firstCall.file, secondCall.file), setOf(disposed.next(), disposed.next()))
+            assertTrue(first.isExpired())
+            assertTrue(second.isExpired())
+            assertEquals(0L, first.remainingNanos())
+            assertTrue(results.isEmpty())
+            // The coordinator's watchdog can retire a dropped attempt without any renderer result.
+            val remaining = dropped.remainingNanos()
+            if (remaining > 0) CountDownLatch(1).await(remaining, java.util.concurrent.TimeUnit.NANOSECONDS)
+            assertTrue(dropped.isExpired())
+            assertTrue(droppedResult.isEmpty())
+
+            release.countDown()
+            repeat(2) { assertEquals(SpeechResult.Failed(SpeechFailure.TIMEOUT), results.next()) }
+            assertTrue(droppedResult.isEmpty())
+            val reused = renderer.prepare(106, "already stale at dispatch", null, 1f, dropped) { results.add(it) }
+            assertSame(dropped, reused)
+            assertEquals(SpeechResult.Failed(SpeechFailure.TIMEOUT), results.next())
+            assertTrue(calls.isEmpty())
+        } finally {
+            release.countDown()
+        }
+    }
+
     @Test fun onlyLatestPendingRequestStartsAfterActiveSynthesis() = withRenderer { renderer ->
         renderer.prepare(1, "active", null, 1f) { results.add(it) }
         val first = calls.next()
@@ -272,12 +318,14 @@ class AlarmSpeechRendererTest {
             "Cannot start NTRIP upload.", "NTRIP upload started successfully.",
             "NTRIP upload interrupted.", "NTRIP upload resumed.",
         ).forEachIndexed { index, phrase ->
-            renderer.prepare(index.toLong(), phrase, null, 0.5f) { results.add(it) }
+            val deadline = renderer.prepare(index.toLong(), phrase, null, 0.5f) { results.add(it) }
             val call = calls.next()
             assertEquals(phrase, call.text)
             assertEquals(0.5f, engine.rate, 0f)
             call.good()
-            (results.next() as SpeechResult.Ready).clip.close()
+            val ready = results.next() as SpeechResult.Ready
+            assertSame(deadline, ready.deadline)
+            ready.clip.close()
         }
     }
 

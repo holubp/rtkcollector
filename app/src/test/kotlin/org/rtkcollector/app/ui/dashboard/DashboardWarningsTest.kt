@@ -1,0 +1,125 @@
+package org.rtkcollector.app.ui.dashboard
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class DashboardWarningsTest {
+    @Test
+    fun hideIsNotAck() {
+        val warning = warning(occurrence = 1, ackToken = "ack-1")
+        val model = DashboardWarnings()
+        model.update(listOf(warning))
+
+        model.hide(warning.key)
+
+        assertTrue(model.visible.isEmpty())
+        assertEquals(1, model.activeCount)
+        assertEquals(1, model.hiddenCount)
+        model.restoreHidden()
+        assertEquals("ack-1", model.visible.single().ackToken)
+    }
+
+    @Test
+    fun hiddenDoesNotReturnOnTick() {
+        val warning = warning(occurrence = 2)
+        val model = DashboardWarnings()
+        model.update(listOf(warning))
+        model.hide(warning.key)
+
+        model.update(listOf(warning))
+
+        assertTrue(model.visible.isEmpty())
+        assertEquals(1, model.activeCount)
+        assertEquals(1, model.hiddenCount)
+    }
+
+    @Test
+    fun sameTextNewEpisodeIsVisible() {
+        val previous = warning(occurrence = 3, title = "Correction stream lost")
+        val next = warning(occurrence = 4, title = "Correction stream lost")
+        val model = DashboardWarnings()
+        model.update(listOf(previous))
+        model.hide(previous.key)
+
+        model.update(listOf(next))
+
+        assertEquals(listOf(next), model.visible)
+        assertEquals(1, model.activeCount)
+        assertEquals(0, model.hiddenCount)
+    }
+
+    @Test
+    fun fatalAndLastSavingLatchStayNamed() {
+        val fatal = warning(occurrence = 5, title = "Recording storage failed", pinned = true)
+        val lastSaving = warning(occurrence = 6, title = "No usable solution output", pinned = true)
+        val model = DashboardWarnings()
+        model.update(listOf(fatal, lastSaving))
+
+        model.hide(fatal.key)
+        model.hide(lastSaving.key)
+
+        assertEquals(listOf(fatal.title, lastSaving.title), model.visible.map { it.title })
+        assertTrue(model.visible.all { it.pinned })
+        assertEquals(2, model.activeCount)
+        assertEquals(0, model.hiddenCount)
+    }
+
+    @Test
+    fun pinnedHideCollapsesDetailsWithoutClearingTitle() {
+        val warning = warning(
+            occurrence = 7,
+            title = "Receiver capture is degraded",
+            detail = "No receiver bytes have arrived within the configured interval.",
+            pinned = true,
+        )
+        val model = DashboardWarnings()
+        model.update(listOf(warning))
+
+        model.hide(warning.key)
+
+        val visible = model.visible.single()
+        assertEquals(warning.title, visible.title)
+        assertFalse(visible.detailsExpanded)
+        assertEquals(warning.detail, visible.detail)
+        assertEquals(1, model.activeCount)
+        assertEquals(0, model.hiddenCount)
+    }
+
+    @Test
+    fun nonfatalExpiresAtConfiguredBoundary() {
+        val snapshot = DashboardErrorSnapshot(
+            category = "NTRIP",
+            severity = "DEGRADED",
+            message = "Correction stream lost",
+        )
+
+        assertTrue(snapshot.shouldDisplay(ageMillis = 14_999))
+        assertFalse(snapshot.shouldDisplay(ageMillis = 15_000))
+    }
+
+    @Test
+    fun warningCapUsesInsetSafeUsableHeightAndAvailableSpace() {
+        assertEquals(160, warningCapPx(usableHeight = 800, availableHeight = 600, rowHeight = 52, percent = 20))
+        assertEquals(52, warningCapPx(usableHeight = 320, availableHeight = 200, rowHeight = 52, percent = 10))
+        assertEquals(40, warningCapPx(usableHeight = 800, availableHeight = 40, rowHeight = 52, percent = 20))
+        assertEquals(0, warningCapPx(usableHeight = 800, availableHeight = 0, rowHeight = 52, percent = 20))
+    }
+
+    private fun warning(
+        occurrence: Long,
+        title: String = "Warning $occurrence",
+        detail: String? = null,
+        ackToken: String? = null,
+        pinned: Boolean = false,
+    ) = DashboardWarning(
+        key = WarningKey(owner = 1L, source = "test", occurrence = occurrence),
+        title = title,
+        detail = detail,
+        ackToken = ackToken,
+        pinned = pinned,
+        actions = emptyList(),
+        detailsExpanded = detail != null,
+    )
+}

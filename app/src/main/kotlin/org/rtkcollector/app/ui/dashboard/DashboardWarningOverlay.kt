@@ -38,6 +38,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -104,21 +105,23 @@ fun DashboardWarningOverlay(
     var unread by remember { mutableIntStateOf(0) }
     val keys = rows.map { it.key }
     val headerCount = if (extraContent != null) 1 else 0
+    // Sample the old layout before applying the new rows, even if its tail is being removed.
+    val wasFollowing = remember(keys, headerCount) {
+        Snapshot.withoutReadObservation { !listState.canScrollForward }
+    }
     LaunchedEffect(keys, hiddenCount, headerCount) {
         val recalledIndex = beforeRecall?.takeIf { hiddenCount == 0 }?.let { visibleBefore ->
             beforeRecall = null
             keys.indexOfLast { it !in visibleBefore }.takeIf { it >= 0 }
         }
-        val layout = listState.layoutInfo
-        val previousTail = previousKeys.lastOrNull()?.overlayItemKey()
-        val tail = layout.visibleItemsInfo.firstOrNull { it.key == previousTail }
-        val following = previousTail == null || tail != null && tail.offset + tail.size <= layout.viewportEndOffset
         val added = keys.count { it !in previousKeys }
         if (recalledIndex != null) {
             // An explicit bell press may move the viewport; background arrivals still preserve it.
             listState.scrollToItem(recalledIndex + headerCount)
             unread = 0
-        } else if (following && rows.isNotEmpty()) {
+        } else if (rows.isEmpty()) {
+            unread = 0
+        } else if (wasFollowing) {
             listState.scrollToItem(rows.lastIndex + headerCount)
             unread = 0
         } else unread += added
@@ -240,7 +243,8 @@ private fun WarningOverlayRow(row: DashboardWarning, onAction: (WarningKey, Warn
                 }
             }
         }
-        row.actions.filterNot { it == WarningAction.Hide || it is WarningAction.Firmware }.forEach { action ->
+        row.actions.filterNot { it == WarningAction.Hide || it is WarningAction.Firmware }
+            .sortedBy { it == WarningAction.Ack }.forEach { action ->
             val label = when (action) {
                 WarningAction.Ack -> "Ack"
                 WarningAction.Copy -> "Copy"

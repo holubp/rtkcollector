@@ -44,11 +44,15 @@ class WarningOverlayRenderTest {
         val fixture = ComposeRenderFixture(compose) { compose.activity.findViewById(android.R.id.content) }
         fixture.capture("warning-fixture", 360, 240, dark = false, fontScale = 1f) {
             DashboardWarningOverlay(listOf(DashboardWarning(key, "Receiver disconnected", "Retrying",
-                    actions = listOf(WarningAction.Ack, WarningAction.Hide))), 1, 1, { recalls++ }, 180,
+                    actions = listOf(WarningAction.Ack, WarningAction.Copy, WarningAction.Hide))), 1, 1, { recalls++ }, 180,
                     { id, action -> calls.add(id to action) })
         }
         compose.onNodeWithTag("warning-overlay").assertIsDisplayed()
         compose.onNodeWithText("Receiver disconnected").assertIsDisplayed()
+        val copy = compose.onNodeWithContentDescription("Copy Receiver disconnected").fetchSemanticsNode().boundsInRoot
+        val ack = compose.onNodeWithContentDescription("Acknowledge Receiver disconnected").fetchSemanticsNode().boundsInRoot
+        val hide = compose.onNodeWithContentDescription("Hide Receiver disconnected").fetchSemanticsNode().boundsInRoot
+        assertTrue(copy.right <= ack.left && ack.right <= hide.left)
         compose.onNodeWithContentDescription("Acknowledge Receiver disconnected").performClick()
         compose.onNodeWithContentDescription("Hide Receiver disconnected").performClick()
         compose.onNodeWithContentDescription("1 active warnings, 1 hidden. Restore hidden warnings").performClick()
@@ -151,6 +155,16 @@ class WarningOverlayRenderTest {
         val historyTop = compose.onNodeWithText("History 3").fetchSemanticsNode().boundsInRoot.top
         compose.runOnIdle { rows.value = rows.value + warning(11) }
         assertEquals(historyTop, compose.onNodeWithText("History 3").fetchSemanticsNode().boundsInRoot.top, 1f)
+        compose.onNodeWithContentDescription("1 new warnings. Show latest").assertIsDisplayed()
+        compose.runOnIdle { rows.value = rows.value.dropLast(1) + (12..14).map(::warning) }
+        assertEquals(historyTop, compose.onNodeWithText("History 3").fetchSemanticsNode().boundsInRoot.top, 1f)
+        compose.onNodeWithContentDescription("4 new warnings. Show latest").performClick()
+        compose.onNodeWithText("History 14").assertIsDisplayed()
+        compose.runOnIdle { rows.value = rows.value.dropLast(1) + (15..17).map(::warning) }
+        compose.onNodeWithText("History 17").assertIsDisplayed()
+        compose.onNodeWithContentDescription("3 new warnings. Show latest").assertDoesNotExist()
+        compose.onNodeWithTag("warning-list").performScrollToIndex(2)
+        compose.runOnIdle { rows.value = rows.value + warning(18) }
         compose.onNodeWithContentDescription("1 new warnings. Show latest").assertIsDisplayed()
         compose.runOnIdle { rows.value = emptyList() }
         compose.onNodeWithTag("warning-recall").assertDoesNotExist()

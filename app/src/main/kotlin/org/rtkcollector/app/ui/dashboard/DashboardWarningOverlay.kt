@@ -146,7 +146,7 @@ fun DashboardWarningOverlay(
     val surface = MaterialTheme.colorScheme.surface
     val blurTint = surface.copy(alpha = if (surface.luminance() < 0.5f) 0.7f else 0.5f)
     val fallbackTint = surface.copy(alpha = 0.97f)
-    val activate = {
+    val activate: () -> Unit = {
         if (unread > 0) {
             scope.launch {
                 if (rows.isNotEmpty()) listState.animateScrollToItem(rows.lastIndex + headerCount)

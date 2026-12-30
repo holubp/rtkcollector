@@ -92,6 +92,7 @@ class RecordingAlarmPolicy {
                 settings = command.settings.effective(mode); settingsRevision = command.settingsRevision
             }
             is AlarmCommand.DeliveryChanged -> Unit
+            is AlarmCommand.CueFinished -> Unit
             is AlarmCommand.Begin -> Unit
         }
         if (!stopped && !terminal && !receiverLost() && lastValid?.let {

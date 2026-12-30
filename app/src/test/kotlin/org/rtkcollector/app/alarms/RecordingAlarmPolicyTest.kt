@@ -15,6 +15,51 @@ class RecordingAlarmPolicyTest {
     private fun valid(policy: RecordingAlarmPolicy, time: Long = 0, sequence: Long = 1) =
         policy.accept(AlarmCommand.Position(1, AlarmPositionEvidence("main", sequence, time, true)))
 
+    @Test fun independentIncidentsKeepBothOpeningPatternsAndPhrases() {
+        val p = started()
+        val download = AlarmCauseKey(AlarmCategory.DOWNLOAD_INTERRUPTED, "NTRIP DOWNLOAD", "1")
+        val first = p.accept(AlarmCommand.CauseRaised(1, connection, "Receiver disconnected", 1))
+        val second = p.accept(AlarmCommand.CauseRaised(1, download, "Corrections disconnected", 2))
+        val receiver = first.activeEpisodes.single().id
+        val ntrip = second.activeEpisodes.single { it.id.cause == download }.id
+        assertEquals(setOf(
+            AlarmCueId(receiver, CuePhase.FIRST_SOUND), AlarmCueId(receiver, CuePhase.WARNING),
+            AlarmCueId(ntrip, CuePhase.FIRST_SOUND), AlarmCueId(ntrip, CuePhase.WARNING),
+        ), second.cues.map { it.id }.toSet())
+        val queue = AlarmCueQueue()
+        queue.reconcile(second)
+        val opening = AlarmCueId(receiver, CuePhase.FIRST_SOUND)
+        assertEquals(opening, queue.next(2))
+        val attempt = requireNotNull(queue.claim(opening))
+        assertTrue(queue.complete(opening, attempt, played = true))
+        queue.reconcile(p.accept(AlarmCommand.CueFinished(1, opening, attempt, true, 3)))
+        assertEquals(AlarmCueId(receiver, CuePhase.WARNING), queue.next(3))
+    }
+
+    @Test fun ackEnablesRecoveryAndReplacementRevokesItBeforePlayback() {
+        val p = started()
+        val raised = p.accept(AlarmCommand.CauseRaised(1, connection, "Receiver disconnected", 1))
+        val episode = raised.activeEpisodes.single().id
+        val quiet = p.accept(AlarmCommand.Acknowledge(1, setOf(episode), 2))
+        assertTrue(quiet.cues.isEmpty())
+        val recovery = p.accept(AlarmCommand.CauseRecovered(1, connection, 3))
+        assertEquals(AlarmCueId(episode, CuePhase.RECOVERY), recovery.cues.single().id)
+        val replacement = p.accept(AlarmCommand.CauseRaised(1, connection, "Receiver disconnected again", 4))
+        assertTrue(replacement.cues.isNotEmpty())
+        assertTrue(replacement.cues.all { it.id.episode != episode && it.id.phase != CuePhase.RECOVERY })
+    }
+
+    @Test fun mutedOpeningDoesNotReappearWithPreferenceChanges() {
+        val defaults = AlarmSettingsSnapshot.defaults()
+        val p = started(defaults.copy(categories = defaults.categories.mapValues {
+            if (it.key == AlarmCategory.RTKLIB_FAILED) it.value.copy(acoustic = false, speech = false) else it.value
+        }))
+        val muted = p.accept(AlarmCommand.CauseRaised(1, RecordingAlarmEvidence.RTKLIB, "Solver failed", 1))
+        assertTrue(muted.cues.isEmpty())
+        val enabled = p.accept(AlarmCommand.SettingsChanged(1, defaults, 2, 1))
+        assertTrue(enabled.cues.isEmpty())
+    }
+
     @Test fun `all operational causes remain available to Home with visual notifications disabled`() {
         val defaults = AlarmSettingsSnapshot.defaults()
         val policy = started(defaults.copy(categories = defaults.categories.mapValues { it.value.copy(visual = false) }))

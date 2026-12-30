@@ -92,4 +92,6 @@ sealed interface AlarmCommand {
     data class UserStop(override val generation: Long, val nowElapsedMillis: Long) : AlarmCommand
     data class TerminalStop(override val generation: Long, val key: AlarmCauseKey, val detail: String, val nowElapsedMillis: Long) : AlarmCommand
     data class DeliveryChanged(override val generation: Long, val status: AlarmDeliveryStatus, val nowElapsedMillis: Long) : AlarmCommand
+    data class CueFinished(override val generation: Long, val cue: AlarmCueId, val attempt: Long,
+        val played: Boolean, val nowElapsedMillis: Long) : AlarmCommand
 }

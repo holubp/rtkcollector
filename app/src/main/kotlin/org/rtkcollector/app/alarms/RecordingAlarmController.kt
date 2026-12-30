@@ -180,6 +180,7 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
         is AlarmCommand.UserStop -> command.nowElapsedMillis
         is AlarmCommand.TerminalStop -> command.nowElapsedMillis
         is AlarmCommand.DeliveryChanged -> command.nowElapsedMillis
+        is AlarmCommand.CueFinished -> command.nowElapsedMillis
     }
 
     private companion object {

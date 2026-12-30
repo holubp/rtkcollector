@@ -33,7 +33,9 @@ class AlarmCueQueueTest {
         queue.reconcile(desired(1, old))
         assertEquals(old.id, queue.next(0))
         val oldAttempt = requireNotNull(queue.claim(old.id))
+        assertTrue(queue.owns(old.id, oldAttempt))
         queue.reconcile(desired(2, replacement))
+        assertFalse(queue.owns(old.id, oldAttempt))
         assertEquals(replacement.id, queue.next(1))
         val newAttempt = requireNotNull(queue.claim(replacement.id))
         assertNotEquals(oldAttempt, newAttempt)
@@ -54,5 +56,18 @@ class AlarmCueQueueTest {
         assertNull(queue.next(1))
         queue.reconcile(desired(2, voice.copy(ready = true), pattern))
         assertEquals(voice.id, queue.next(2))
+    }
+
+    @Test fun warningWaitsForItsFinitePatternAndCueOnlyStateIsNotCancellation() {
+        val queue = AlarmCueQueue()
+        val warning = cue(AlarmCategory.CONNECTION_LOST, CuePhase.WARNING, 1)
+        val pattern = cue(AlarmCategory.CONNECTION_LOST, CuePhase.FIRST_SOUND, 1)
+        val snapshot = desired(1, warning, pattern)
+        assertFalse(snapshot.isCancelOnly)
+        queue.reconcile(snapshot)
+        assertEquals(pattern.id, queue.next(0))
+        assertNull(queue.claim(warning.id))
+        assertTrue(queue.complete(pattern.id, requireNotNull(queue.claim(pattern.id)), played = false))
+        assertEquals(warning.id, queue.next(1))
     }
 }

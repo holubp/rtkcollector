@@ -219,6 +219,7 @@ tasks.register<org.gradle.api.tasks.testing.Test>("termuxTestDebugUnitTest") {
         excludeTestsMatching("org.rtkcollector.app.profile.NtripSecretAvailabilityTest")
         excludeTestsMatching("org.rtkcollector.app.recording.ServiceNtripIntentParserTest")
         excludeTestsMatching("org.rtkcollector.app.alarms.AlarmSettingsStoreTest")
+        excludeTestsMatching("org.rtkcollector.app.settings.WarningAreaSettingsTest")
         excludeTestsMatching("org.rtkcollector.app.alarms.AlarmPlatformTest")
         excludeTestsMatching("org.rtkcollector.app.recording.RecordingAlarmServiceTest")
         excludeTestsMatching("org.rtkcollector.app.recording.MockGpsServiceTest")

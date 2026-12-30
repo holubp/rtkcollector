@@ -2326,15 +2326,23 @@ fun RtkCollectorApp(
                                                 style = MaterialTheme.typography.labelMedium)
                                         }
                                     }
-                                    if (alarmUiState.hasActions) Row {
+                                    alarmUiState.tokens.forEach { token ->
+                                        val category = org.rtkcollector.app.alarms.AlarmCategory.entries
+                                            .firstOrNull { it.name == token.substringBefore('|') }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(category?.title ?: "Alarm", Modifier.weight(1f))
+                                            TextButton(onClick = {
+                                                runCatching { context.startService(Intent(context, RecordingForegroundService::class.java)
+                                                    .setAction(AlarmActions.ACK).putExtra(AlarmActions.GENERATION, alarmUiState.generation)
+                                                    .putExtra(AlarmActions.CATEGORY, category?.name)
+                                                    .putExtra("alarmToken", token)
+                                                    .putStringArrayListExtra(AlarmActions.EPISODES, arrayListOf(token))) }
+                                                    .onFailure { Toast.makeText(context, "Could not acknowledge alarm.", Toast.LENGTH_SHORT).show() }
+                                            }) { Text("Ack") }
+                                        }
+                                    }
+                                    if (alarmUiState.terminalPending) Row {
                                         TextButton(onClick = {
-                                            runCatching { context.startService(Intent(context, RecordingForegroundService::class.java)
-                                                .setAction(AlarmActions.ACK).putExtra(AlarmActions.GENERATION, alarmUiState.generation)
-                                                .putExtra(AlarmActions.CATEGORY, alarmUiState.tokens.firstOrNull()?.substringBefore('|'))
-                                                .putStringArrayListExtra(AlarmActions.EPISODES, ArrayList(alarmUiState.tokens))) }
-                                                .onFailure { Toast.makeText(context, "Could not acknowledge alarm.", Toast.LENGTH_SHORT).show() }
-                                        }) { Text("Acknowledge") }
-                                        if (alarmUiState.terminalPending) TextButton(onClick = {
                                             runCatching { context.startService(RecordingForegroundService.stopIntent(context)
                                                 .putExtra(AlarmActions.GENERATION, alarmUiState.generation)) }
                                                 .onFailure { Toast.makeText(context, "Could not stop alarm.", Toast.LENGTH_SHORT).show() }

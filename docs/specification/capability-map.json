@@ -1578,6 +1578,50 @@
           ]
         },
         {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/TransferAlarmEvidence.kt",
+          "requirement_ids": [
+            "ANDROID-ALARM-001",
+            "ANDROID-ALARM-010"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/alarms/SolverAlarmEvidence.kt",
+          "requirement_ids": [
+            "ANDROID-ALARM-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/alarms/AlarmCueQueue.kt",
+          "requirement_ids": [
+            "ANDROID-ALARM-004",
+            "ANDROID-ALARM-011"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/CorrectionHandover.kt",
+          "requirement_ids": [
+            "ANDROID-ALARM-010"
+          ]
+        },
+        {
+          "pattern": "core/correction/src/main/kotlin/org/rtkcollector/core/correction/NtripCasterUploadController.kt",
+          "requirement_ids": [
+            "ANDROID-ALARM-010"
+          ]
+        },
+        {
+          "pattern": "core/correction/src/main/kotlin/org/rtkcollector/core/correction/NtripCasterUploadClient.kt",
+          "requirement_ids": [
+            "ANDROID-ALARM-010"
+          ]
+        },
+        {
+          "pattern": "core/correction/src/main/kotlin/org/rtkcollector/core/correction/NtripClient.kt",
+          "requirement_ids": [
+            "ANDROID-ALARM-010"
+          ]
+        },
+        {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/alarms/AlarmAudioPlayer.kt",
           "requirement_ids": [
             "ANDROID-ALARM-011",

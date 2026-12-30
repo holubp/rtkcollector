@@ -52,6 +52,7 @@ internal class AlarmPresentationStore {
 private const val REVISION = "alarmPresentationRevision"
 private const val ROW_TOKENS = "alarmRowTokens"
 private const val ROW_FLAGS = "alarmRowFlags"
+private const val ROW_FAILURE_ATTEMPTS = "alarmRowFailureAttempts"
 private const val AUDIBLE_ENABLED = "alarmAudibleEnabled"
 
 fun Intent.putAlarmSnapshot(snapshot: AlarmBroadcastSnapshot): Intent {
@@ -62,6 +63,11 @@ fun Intent.putAlarmSnapshot(snapshot: AlarmBroadcastSnapshot): Intent {
         .putExtra(RecordingForegroundService.EXTRA_STATE_ALARM_TERMINAL_PENDING, snapshot.terminalPending)
         .putExtra(RecordingForegroundService.EXTRA_STATE_ALARM_DELIVERY, snapshot.delivery)
         .putStringArrayListExtra(ROW_TOKENS, ArrayList(rows.map { it.token }))
+        .putExtra(ROW_FAILURE_ATTEMPTS, rows.map { row ->
+            row.failureIncident?.takeIf {
+                !row.terminal && it.generation == snapshot.generation && it.direction == row.category.transferDirection()
+            }?.physicalAttempt ?: 0L
+        }.toLongArray())
         .putExtra(ROW_FLAGS, rows.map { (if (it.acknowledged) 1 else 0) or
             (if (it.waiting) 2 else 0) or (if (it.terminal) 4 else 0) or (if (it.solutionSaving) 8 else 0) }.toIntArray())
 }
@@ -69,14 +75,19 @@ fun Intent.putAlarmSnapshot(snapshot: AlarmBroadcastSnapshot): Intent {
 fun Intent.readAlarmSnapshot(): AlarmBroadcastSnapshot {
     val tokens = getStringArrayListExtra(ROW_TOKENS).orEmpty().take(32)
     val flags = getIntArrayExtra(ROW_FLAGS) ?: intArrayOf()
+    val generation = getLongExtra(AlarmActions.GENERATION, -1)
+    val failureAttempts = getLongArrayExtra(ROW_FAILURE_ATTEMPTS)
     val rows = tokens.mapIndexedNotNull { index, token ->
         val parts = token.split('|')
         val category = parts.firstOrNull()?.let { name -> AlarmCategory.entries.firstOrNull { it.name == name } }
         if (parts.size != 2 || category == null || parts[1].toLongOrNull()?.let { it > 0 } != true || index >= flags.size) null
         else AlarmRow(token, category, category.title, flags[index] and 1 != 0, flags[index] and 2 != 0, flags[index] and 4 != 0,
-            solutionSaving = category == AlarmCategory.RECORDING_INTERRUPTED && flags[index] and 12 == 8)
+            solutionSaving = category == AlarmCategory.RECORDING_INTERRUPTED && flags[index] and 12 == 8,
+            failureIncident = failureAttempts?.getOrNull(index)?.takeIf {
+                generation >= 0 && flags[index] and 4 == 0 && it > 0
+            }?.let { attempt -> category.transferDirection()?.let { TransferIncident(generation, it, attempt) } })
     }
-    return AlarmBroadcastSnapshot(generation = getLongExtra(AlarmActions.GENERATION, -1),
+    return AlarmBroadcastSnapshot(generation = generation,
         message = rows.map { it.detail }.distinct().joinToString("; ").ifBlank { null },
         terminalPending = getBooleanExtra(RecordingForegroundService.EXTRA_STATE_ALARM_TERMINAL_PENDING, false),
         tokens = rows.filterNot { it.acknowledged }.map { it.token },

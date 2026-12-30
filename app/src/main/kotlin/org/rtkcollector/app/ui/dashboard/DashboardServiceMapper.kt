@@ -1,6 +1,7 @@
 package org.rtkcollector.app.ui.dashboard
 
 import android.content.Intent
+import org.rtkcollector.app.alarms.TransferIncident
 import org.rtkcollector.app.recording.CorrectionHandoverPhase
 import org.rtkcollector.app.recording.RecordingForegroundService
 import org.rtkcollector.core.correction.NtripTransportMode
@@ -195,6 +196,8 @@ fun dashboardStateFromRecordingIntent(intent: Intent): DashboardState {
             errorSeverity = errorSeverity,
         ).copy(
             receiverBusy = receiverBusy,
+            errorTransferIncident = TransferIncident.fromWire(
+                intent.getLongArrayExtra(RecordingForegroundService.EXTRA_STATE_ERROR_TRANSFER_INCIDENT)),
             discoveryRoverSession = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_SETUP_SESSION_ID),
             discoveryRoverLat = finiteDoubleExtra(intent, RecordingForegroundService.EXTRA_STATE_DISCOVERY_ROVER_LAT),
             discoveryRoverLon = finiteDoubleExtra(intent, RecordingForegroundService.EXTRA_STATE_DISCOVERY_ROVER_LON),

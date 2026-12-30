@@ -151,7 +151,9 @@ class RecordingAlarmPolicy {
                         TransferReason.NETWORK_FAILURE -> "Caster connection interrupted."
                         else -> if (direction == TransferDirection.DOWNLOAD) "No corrections received." else "No corrections sent."
                     }
-                    raise(key, detail, false)
+                    raise(key, detail, false, change.failureIncident?.takeIf {
+                        it.generation == generation && it.direction == direction && it.physicalAttempt > 0
+                    })
                     if (change.waiting) {
                         transferRepeatHeld.add(key)
                         causes[key]?.let { causes[key] = it.copy(waiting = true) }
@@ -179,11 +181,12 @@ class RecordingAlarmPolicy {
         }
     }
 
-    private fun raise(key: AlarmCauseKey, detail: String, fatal: Boolean) {
+    private fun raise(key: AlarmCauseKey, detail: String, fatal: Boolean, failureIncident: TransferIncident? = null) {
         val previous = causes[key]
         if (previous == null && causes.size >= 32) return
         val episode = previous?.copy(detail = detail.take(240))
-            ?: AlarmEpisode(AlarmEpisodeId(generation, key, ++episodeRevision), detail.take(240), fatal)
+            ?: AlarmEpisode(AlarmEpisodeId(generation, key, ++episodeRevision), detail.take(240), fatal,
+                failureIncident = failureIncident)
         causes[key] = episode
         if (previous == null) cuePolicy.raise(episode.id, settings.categories.getValue(key.category), now)
         val first = evidence[episode.id]?.firstElapsedMillis ?: now

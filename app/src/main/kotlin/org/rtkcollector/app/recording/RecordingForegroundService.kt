@@ -34,6 +34,7 @@ import org.rtkcollector.app.diagnostics.RuntimeDiagnosticRecord
 import org.rtkcollector.app.diagnostics.RuntimeDiagnostics
 import org.rtkcollector.app.diagnostics.DiagnosticLevel
 import org.rtkcollector.app.diagnostics.SessionDiagnostics
+import org.rtkcollector.app.diagnostics.redactDiagnosticText
 import org.rtkcollector.app.mocklocation.MockFixFeed
 import org.rtkcollector.app.mocklocation.MockDeviceTime
 import org.rtkcollector.app.mocklocation.MockGpsController
@@ -1379,6 +1380,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             lifecycle = RecordingLifecycleState.STARTING,
             solutionSavingFailed = false,
             errorTransferDirection = null,
+            errorTransferIncident = null,
             correctionStallError = false,
             failedSolutionFiles = emptyList(),
             errorCategory = RecordingErrorCategory.NONE,
@@ -1763,7 +1765,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 val controller = NtripCasterUploadController(
                     eventSink = { event -> essentialLog.record("base-caster-upload", event.message,
                         fields = mapOf("kind" to event.kind, "sourceTimestampMillis" to event.timestampMillis)) },
-                    progressObserver = { progress -> postUploadAlarm(alarmOwner) { alarmOwner.evidence.observe(progress) } },
+                    progressObserver = { progress -> postUploadAlarm(alarmOwner) {
+                        alarmOwner.evidence.observe(progress, alarmOwner.generation)
+                    } },
                     monotonicNanos = SystemClock::elapsedRealtimeNanos,
                 )
                 val request = upload.request
@@ -1964,6 +1968,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 errorCategory = startErrorCategory,
                 errorSeverity = RecordingErrorSeverity.FATAL,
                 errorTransferDirection = null,
+                errorTransferIncident = null,
                 correctionStallError = false,
                 rawRecordingActive = false,
                 correctionsActive = false,
@@ -2484,9 +2489,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val statusDelivery = LatestNtripStatusDelivery<NtripRuntimeSnapshot>(
             schedule = { alarmMain.post(it); Unit },
             deliver = { snapshot ->
-                if (running.get() && ntripController === controller &&
+                if (running.get() && ntripController === controller && alarmGeneration == recordingGeneration &&
                     (startupLease == null || startupOwner.isCurrent(startupLease))) {
-                    runCatching { handleNtripSnapshot(snapshot) }.onFailure { error ->
+                    runCatching { handleNtripSnapshot(snapshot, recordingGeneration) }.onFailure { error ->
                         recordRuntimeDiagnostic(DiagnosticCategory.NTRIP, "ERROR",
                             { "NTRIP status display failed: ${error.javaClass.simpleName}" })
                     }
@@ -2581,7 +2586,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                             failure != NtripFailureKind.DIAL_OWNERSHIP_FAILED
                         ) postTransfer(transferEvidence.physical(transferWorker, generation, at,
                             if (rejection != null) TransferEvidenceKind.REJECTION else TransferEvidenceKind.DISCONNECT,
-                            rejection ?: TransferReason.NETWORK_FAILURE))
+                            rejection ?: TransferReason.NETWORK_FAILURE,
+                            TransferIncident(recordingGeneration, TransferDirection.DOWNLOAD, generation)
+                                .takeUnless { firstProof?.needsProof() == true }))
                     },
                 )
                 DefaultNtripRuntimeClient(
@@ -2598,7 +2605,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             },
             emit = { snapshot ->
                 firstProof?.observe(snapshot)
-                statusDelivery.offer(snapshot)
+                statusDelivery.offer(if (snapshot.failureAttempt != null && firstProof?.needsProof() == true)
+                    snapshot.copy(failureAttempt = null) else snapshot)
             },
         )
         synchronized(ntripOperationLock) {
@@ -2993,6 +3001,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             errorCategory = RecordingErrorCategory.NTRIP,
             errorSeverity = RecordingErrorSeverity.DEGRADED,
             errorTransferDirection = TransferDirection.DOWNLOAD,
+            errorTransferIncident = null,
             correctionStallError = false,
             correctionsActive = false,
         ).preservingFatalError(state)
@@ -3091,6 +3100,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         errorCategory = RecordingErrorCategory.NTRIP,
                         errorSeverity = RecordingErrorSeverity.DEGRADED,
                         errorTransferDirection = TransferDirection.DOWNLOAD,
+                        errorTransferIncident = null,
                         correctionStallError = true,
                         correctionsActive = false,
                     ).preservingFatalError(state)
@@ -3161,7 +3171,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun correctionRoverClock(): RoverEpoch? =
         receiverRead?.takeIf { running.get() && !usbRecoveryNeeded.get() }?.correctionClock
 
-    private fun handleNtripSnapshot(snapshot: NtripRuntimeSnapshot) {
+    private fun handleNtripSnapshot(snapshot: NtripRuntimeSnapshot, recordingGeneration: Long) {
         if (state.ntripState != snapshot.state.name) {
             recordSessionEvent("ntrip-state-changed", snapshot.state.name)
         }
@@ -3178,6 +3188,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             errorCategory = if (error != null) RecordingErrorCategory.NTRIP else previous.errorCategory,
             errorSeverity = if (error != null) RecordingErrorSeverity.DEGRADED else previous.errorSeverity,
             errorTransferDirection = if (error != null) TransferDirection.DOWNLOAD else previous.errorTransferDirection,
+            errorTransferIncident = if (error == null) previous.errorTransferIncident else
+                snapshot.failureAttempt?.takeIf { it > 0 && recordingGeneration >= 0 }?.let {
+                    TransferIncident(recordingGeneration, TransferDirection.DOWNLOAD, it)
+                },
             correctionStallError = error == null && previous.correctionStallError,
             correctionsActive = snapshot.correctionsActive,
         ).preservingFatalError(previous)
@@ -3374,6 +3388,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 errorCategory = RecordingErrorCategory.NTRIP,
                 errorSeverity = RecordingErrorSeverity.DEGRADED,
                 errorTransferDirection = TransferDirection.DOWNLOAD,
+                errorTransferIncident = null,
                 correctionStallError = false,
             ).preservingFatalError(state)
             broadcastState()
@@ -3459,6 +3474,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 errorCategory = RecordingErrorCategory.NTRIP,
                 errorSeverity = RecordingErrorSeverity.DEGRADED,
                 errorTransferDirection = TransferDirection.UPLOAD,
+                errorTransferIncident = null,
                 correctionStallError = false,
             ).preservingFatalError(state)
             broadcastState()
@@ -5082,8 +5098,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     private fun publishDashboard(epoch: Long) {
-        casterUploadController?.snapshot()?.let { snapshot ->
-            state = state.withCasterUploadSnapshot(snapshot)
+        casterUploadController?.let { uploader ->
+            val snapshot = uploader.snapshot()
+            val generation = boundUploadAlarm?.takeIf { it.controller === uploader }?.generation ?: -1L
+            state = state.withCasterUploadSnapshot(snapshot, generation)
         }
         val rtklibOwner = committedRtklib()
         val rtklib = rtklibOwner?.snapshot()
@@ -5233,6 +5251,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val satelliteMonitor = satelliteMonitorBroadcastPayload()
         val setup = publication.setup
         val mockStatus = publication.mock
+        val transferError = state.correlatedTransferError().takeIf { state.running && it?.generation == alarmGeneration }
         val discoveryRover = if (state.running && activeSessionMetadata?.mode == SessionMode.ROVER &&
             setup?.sessionId == activeSetupSessionId && !usbRecoveryNeeded.get()) {
             val now = System.currentTimeMillis()
@@ -5373,7 +5392,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 putExtra(EXTRA_STATE_DIFFERENTIAL_AGE, state.differentialAge)
                 putExtra(EXTRA_STATE_BASELINE, state.baseline)
                 putExtra(EXTRA_STATE_RTCM_FRAMES, rtcmFrameCount())
-                putExtra(EXTRA_STATE_ERROR, state.lastError)
+                putExtra(EXTRA_STATE_ERROR, if (transferError != null) state.lastError?.let(::redactDiagnosticText) else state.lastError)
+                transferError?.let { putExtra(EXTRA_STATE_ERROR_TRANSFER_INCIDENT, it.toWire()) }
                 putExtra(EXTRA_STATE_SOLUTION_SAVING_FAILED, state.solutionSavingFailed)
                 putExtra(EXTRA_STATE_SOLUTION_SAVING_GENERATION, state.solutionSavingGeneration)
                 putExtra(EXTRA_STATE_FAILED_SOLUTION_FILES, state.failedSolutionFiles.toTypedArray())
@@ -6160,6 +6180,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun RecordingServiceState.withCasterUploadSnapshot(
         snapshot: NtripCasterUploadSnapshot,
+        recordingGeneration: Long,
     ): RecordingServiceState {
         val uploadHasProblem = !snapshot.lastError.isNullOrBlank() &&
             snapshot.state != "STOPPED" &&
@@ -6186,6 +6207,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             errorCategory = if (uploadHasProblem) RecordingErrorCategory.NTRIP else errorCategory,
             errorSeverity = if (uploadHasProblem) RecordingErrorSeverity.DEGRADED else errorSeverity,
             errorTransferDirection = if (uploadHasProblem) TransferDirection.UPLOAD else errorTransferDirection,
+            errorTransferIncident = if (!uploadHasProblem) errorTransferIncident else
+                snapshot.failureAttempt?.takeIf { it > 0 && recordingGeneration >= 0 }?.let {
+                    TransferIncident(recordingGeneration, TransferDirection.UPLOAD, it)
+                },
             correctionStallError = if (uploadHasProblem) false else correctionStallError,
         ).preservingFatalError(this)
     }
@@ -6611,6 +6636,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         const val EXTRA_STATE_BASELINE = "baseline"
         const val EXTRA_STATE_RTCM_FRAMES = "rtcmFrames"
         const val EXTRA_STATE_ERROR = "lastError"
+        const val EXTRA_STATE_ERROR_TRANSFER_INCIDENT = "errorTransferIncident"
         const val EXTRA_STATE_SOLUTION_SAVING_FAILED = "solutionSavingFailed"
         const val EXTRA_STATE_SOLUTION_SAVING_GENERATION = "solutionSavingGeneration"
         const val EXTRA_STATE_FAILED_SOLUTION_FILES = "failedSolutionFiles"

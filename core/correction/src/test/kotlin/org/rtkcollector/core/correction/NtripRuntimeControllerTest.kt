@@ -47,6 +47,7 @@ class NtripRuntimeControllerTest {
                             kind = NtripFailureKind.AUTHORIZATION_FAILED,
                             state = NtripConnectionState.AUTHENTICATING,
                             message = "HTTP 403 Forbidden",
+                            physicalAttempt = 3,
                         ),
                     ),
                 )
@@ -63,6 +64,7 @@ class NtripRuntimeControllerTest {
 
         assertTrue(terminal.await(2, TimeUnit.SECONDS))
         assertEquals(NtripRuntimeState.AUTH_ERROR, states.last().state)
+        assertEquals(3L, states.last().failureAttempt)
         assertTrue(states.last().rawRecordingActive)
         assertFalse(states.last().correctionsActive)
     }

@@ -52,14 +52,16 @@ data class AlarmCauseKey(val category: AlarmCategory, val component: String, val
 data class AlarmEpisodeId(val generation: Long, val cause: AlarmCauseKey, val revision: Long)
 data class AlarmPositionEvidence(val sourceId: String, val sequence: Long, val receivedElapsedMillis: Long, val valid: Boolean)
 data class AlarmEpisode(val id: AlarmEpisodeId, val detail: String, val terminal: Boolean,
-    val acknowledged: Boolean = false, val waiting: Boolean = false)
+    val acknowledged: Boolean = false, val waiting: Boolean = false, val failureIncident: TransferIncident? = null)
 data class AlarmRow(val token: String, val category: AlarmCategory, val detail: String,
-    val acknowledged: Boolean, val waiting: Boolean, val terminal: Boolean, val solutionSaving: Boolean = false) {
+    val acknowledged: Boolean, val waiting: Boolean, val terminal: Boolean, val solutionSaving: Boolean = false,
+    val failureIncident: TransferIncident? = null) {
     companion object {
         fun fromEpisode(episode: AlarmEpisode) = AlarmRow(AlarmActions.token(episode.id),
             episode.id.cause.category, episode.id.cause.category.title,
             episode.acknowledged, episode.waiting, episode.terminal,
-            solutionSaving = episode.id.cause == RecordingAlarmEvidence.SOLUTION_SAVING)
+            solutionSaving = episode.id.cause == RecordingAlarmEvidence.SOLUTION_SAVING,
+            failureIncident = episode.failureIncident)
     }
 }
 data class AlarmEpisodeEvidence(val firstElapsedMillis: Long, val lastElapsedMillis: Long, val detail: String)

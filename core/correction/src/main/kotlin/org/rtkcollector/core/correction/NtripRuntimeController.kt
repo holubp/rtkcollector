@@ -31,6 +31,7 @@ data class NtripRuntimeSnapshot(
     val rawRecordingActive: Boolean,
     val correctionsActive: Boolean,
     val message: String? = null,
+    val failureAttempt: Long? = null,
 )
 
 interface NtripRuntimeClient {
@@ -334,6 +335,7 @@ class NtripRuntimeController(
             rawRecordingActive = true,
             correctionsActive = state == NtripConnectionState.STREAMING,
             message = lastError,
+            failureAttempt = failureAttempt,
         )
 
     private fun NtripConnectionResult.toFinalSnapshot(): NtripRuntimeSnapshot =
@@ -348,6 +350,7 @@ class NtripRuntimeController(
                     rawRecordingActive = true,
                     correctionsActive = false,
                     message = failure.message,
+                    failureAttempt = failure.physicalAttempt,
                 )
                 NtripFailureKind.CANCELLED -> NtripRuntimeSnapshot(
                     state = NtripRuntimeState.STOPPED,
@@ -360,12 +363,14 @@ class NtripRuntimeController(
                     rawRecordingActive = true,
                     correctionsActive = false,
                     message = failure.message,
+                    failureAttempt = failure.physicalAttempt,
                 )
                 else -> NtripRuntimeSnapshot(
                     state = NtripRuntimeState.NETWORK_ERROR,
                     rawRecordingActive = true,
                     correctionsActive = false,
                     message = failure.message,
+                    failureAttempt = failure.physicalAttempt.takeUnless { failure.kind == NtripFailureKind.DIAL_OWNERSHIP_FAILED },
                 )
             }
         }

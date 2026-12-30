@@ -11,6 +11,7 @@ import org.rtkcollector.app.alarms.RecordingAlarmController
 import org.rtkcollector.app.alarms.RecordingAlarmPolicy
 import org.rtkcollector.app.alarms.TransferChangeKind
 import org.rtkcollector.app.alarms.TransferDirection
+import org.rtkcollector.app.alarms.TransferIncident
 import org.rtkcollector.app.alarms.TransferEvidence
 import org.rtkcollector.app.alarms.TransferEvidenceKind
 import org.rtkcollector.app.alarms.TransferReason
@@ -34,6 +35,22 @@ import java.util.concurrent.atomic.AtomicLong
 
 class TransferAlarmEvidenceTest {
     private val endpoint = TransferEndpoint("caster.example", 2101, "TARGET")
+
+    @Test fun onlyAProvenNetworkFailureCanOwnTheTimedAlarm() {
+        val settings = AlarmSettingsSnapshot.defaults()
+        val proof = TransferIncident(7, TransferDirection.DOWNLOAD, 10)
+        for ((waiting, evidenceGap) in listOf(false to false, true to false, true to true)) {
+            val producer = TransferAlarmEvidence()
+            val tracker = NtripAlarmTracker(TransferDirection.DOWNLOAD)
+            fun apply(events: List<TransferEvidence>) = events.flatMap { tracker.accept(it, settings) }
+            apply(producer.committed(endpoint, 1, 0, currentDial = 10, waitForPayload = waiting))
+            apply(producer.physical(1, 10, 10, TransferEvidenceKind.DISCONNECT, TransferReason.NETWORK_FAILURE, proof))
+            if (evidenceGap) tracker.noteEvidenceGap()
+            val raised = tracker.tick(30_010, settings).single()
+            assertEquals(TransferChangeKind.RAISE, raised.kind)
+            assertEquals(proof.takeIf { waiting && !evidenceGap }, raised.failureIncident)
+        }
+    }
 
     @Test fun committedCasterProfileIdentityDistinguishesTheSameAddress() {
         val producer = TransferAlarmEvidence()

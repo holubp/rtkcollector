@@ -50,6 +50,7 @@ data class NtripCasterUploadSnapshot(
     val stopReason: String?,
     val safetyEnabled: Boolean,
     val safetyForced: Boolean,
+    val failureAttempt: Long? = null,
 )
 
 // ELIGIBLE is route evidence, not evidence for any physical dial attempt.
@@ -120,7 +121,10 @@ class NtripCasterUploadController(
     private val state = AtomicReference("IDLE")
     private val bytesUploaded = AtomicLong(0)
     private val bytesDropped = AtomicLong(0)
-    private val lastError = AtomicReference<String?>(null)
+    // Keep diagnostic text and the attempt published in UploadProgress atomic
+    // with respect to snapshot readers, including during reconnect.
+    private data class UploadFailureReport(val message: String, val attempt: Long)
+    private val lastError = AtomicReference<UploadFailureReport?>(null)
     private val mountpointUrl = AtomicReference("")
     private val currentRetryDelayMillis = AtomicReference<Long?>(null)
     private val consecutiveFailures = AtomicLong(0)
@@ -251,11 +255,12 @@ class NtripCasterUploadController(
             nowMillis = clockMillis(),
             bitrateWindowMillis = activePolicy.safety.bitrateWindowMillis,
         )
+        val failure = lastError.get()
         return NtripCasterUploadSnapshot(
             state = state.get(),
             bytesUploaded = bytesUploaded.get(),
             bytesDropped = bytesDropped.get(),
-            lastError = lastError.get(),
+            lastError = failure?.message,
             mountpointUrl = mountpointUrl.get(),
             bitrateKbps = statsSnapshot.bitrateKbps,
             totalRtcmHz = statsSnapshot.totalRtcmHz,
@@ -265,6 +270,7 @@ class NtripCasterUploadController(
             stopReason = stopReason.get(),
             safetyEnabled = safetyEnabled.get(),
             safetyForced = safetyForced.get(),
+            failureAttempt = failure?.attempt,
         )
     }
 
@@ -333,7 +339,7 @@ class NtripCasterUploadController(
                 }
                 when (result) {
                     is NtripCasterUploadResult.Completed -> handleCompleted(config.effectivePolicy)
-                    is NtripCasterUploadResult.Failure -> handleFailure(config.effectivePolicy, result.failure)
+                    is NtripCasterUploadResult.Failure -> handleFailure(config.effectivePolicy, result.failure, attempt)
                 }
                 if (running) {
                     val pending = synchronized(lifecycleLock) {
@@ -379,6 +385,7 @@ class NtripCasterUploadController(
     private fun handleFailure(
         policy: NtripCasterUploadPolicy,
         failure: NtripCasterUploadFailure,
+        attempt: Long,
     ) {
         val safeMessage = when (failure.kind) {
             NtripCasterUploadFailureKind.AUTHENTICATION_FAILED -> "NTRIP caster upload authentication failed."
@@ -394,7 +401,7 @@ class NtripCasterUploadController(
         }
         when (failure.kind) {
             NtripCasterUploadFailureKind.TLS_FAILED -> {
-                lastError.set(safeMessage)
+                lastError.set(UploadFailureReport(safeMessage, attempt))
                 currentRetryDelayMillis.set(null)
                 emitEvent("tls_stop", safeMessage)
                 state.set("TLS_ERROR")
@@ -404,7 +411,7 @@ class NtripCasterUploadController(
             NtripCasterUploadFailureKind.AUTHENTICATION_FAILED,
             NtripCasterUploadFailureKind.AUTHORIZATION_FAILED,
             -> {
-                lastError.set(safeMessage)
+                lastError.set(UploadFailureReport(safeMessage, attempt))
                 currentRetryDelayMillis.set(null)
                 emitEvent("auth_stop", safeMessage)
                 state.set("AUTH_ERROR")
@@ -438,7 +445,7 @@ class NtripCasterUploadController(
                     running = false
                     return
                 } else {
-                    lastError.set(safeMessage)
+                    lastError.set(UploadFailureReport(safeMessage, attempt))
                 }
                 val failures = consecutiveFailures.incrementAndGet().toInt()
                 if (

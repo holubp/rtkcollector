@@ -194,7 +194,7 @@ fun HomeDashboard(
     var errorFirstSeenAtMillis by remember { mutableStateOf(0L) }
     var errorNowMillis by remember { mutableStateOf(System.currentTimeMillis()) }
     val currentErrorFingerprint = errorSnapshot.message?.takeIf { it.isNotBlank() }?.let {
-        "${errorSnapshot.category}|${errorSnapshot.severity}"
+        "${errorSnapshot.category}|${errorSnapshot.severity}|${state.errorTransferIncident}"
     }
     val setupNeedsAttention = state.status.requiresSetupAttention()
     val setupExpanded = effectiveDashboardSetupExpanded(setupExpandedPreference, state.status)
@@ -225,11 +225,6 @@ fun HomeDashboard(
     }
 
     val warningInput = buildList {
-        displayedError?.let { error ->
-            add(DashboardWarning(WarningKey(0, "error", 1), error.category, error.message,
-                pinned = error.severity.equals("FATAL", ignoreCase = true),
-                actions = listOf(WarningAction.Copy, WarningAction.Hide)))
-        }
         usbCompatibilityWarning?.takeUnless { it == displayedError?.message }?.let {
             add(DashboardWarning(WarningKey(0, "usb", 1), it, actions = listOf(WarningAction.Hide)))
         }
@@ -257,7 +252,7 @@ fun HomeDashboard(
         }
         addAll(mergeSolutionSavingWarning(externalWarnings, state.solutionSavingGeneration,
             state.solutionSavingFailed, state.failedSolutionFiles))
-    }
+    }.let { mergeTransferErrorWarning(it, errorSnapshot, displayedError != null, state.errorTransferIncident) }
     val visibleWarnings = remember(warningsRevision, warningInput) {
         warnings.update(warningInput)
         warnings.visible

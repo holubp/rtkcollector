@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
@@ -466,7 +467,12 @@ class NtripClientTest {
             }
         }, NtripReconnectPolicy(maxAttempts = 3, delayMillis = 0), dialLifecycle = lifecycle)
 
-        assertInstanceOf(NtripConnectionResult.Completed::class.java, client.runWithReconnect())
+        val reconnects = mutableListOf<Long?>()
+        val result = client.runWithReconnect(onState = {
+            if (it.state == NtripConnectionState.RECONNECT_WAIT) reconnects += it.failureAttempt
+        })
+        assertInstanceOf(NtripConnectionResult.Completed::class.java, result)
+        assertEquals(listOf(1L, 3L), reconnects)
         assertEquals(listOf("begin:1", "dial:1", "end:1",
             "begin:2", "dial:2", "close:2", "end:2",
             "begin:3", "dial:3", "data:3:51", "close:3", "end:3",
@@ -490,6 +496,7 @@ class NtripClientTest {
         )
         val result = client.connectOnce() as NtripConnectionResult.Failure
         assertEquals(NtripFailureKind.AUTHENTICATION_FAILED, result.failure.kind)
+        assertEquals(7L, result.failure.physicalAttempt)
         assertEquals(listOf("outcome:7:AUTHENTICATION_FAILED", "retired:7"), progress)
     }
 
@@ -514,6 +521,7 @@ class NtripClientTest {
         })
         val result = client.runWithReconnect() as NtripConnectionResult.Failure
         assertEquals(NtripFailureKind.DIAL_OWNERSHIP_FAILED, result.failure.kind)
+        assertNull(result.failure.physicalAttempt)
         assertEquals(1, begins)
         assertEquals(1, dials)
         assertEquals(0, ends)

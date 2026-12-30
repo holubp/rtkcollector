@@ -4,6 +4,7 @@ import org.rtkcollector.app.mocklocation.MockGpsPhase
 import org.rtkcollector.app.mocklocation.MockGpsRequest
 import org.rtkcollector.app.mocklocation.MockGpsStatus
 import org.rtkcollector.app.alarms.TransferDirection
+import org.rtkcollector.app.alarms.TransferIncident
 import org.rtkcollector.core.correction.Rtcm3Frame
 
 enum class CorrectionHandoverPhase { PREVIOUS, CHECKING, RESTORING, DISCONNECTED }
@@ -71,6 +72,7 @@ internal data class RecordingErrorSnapshot(
     val severity: RecordingErrorSeverity,
     val transferDirection: TransferDirection? = null,
     val correctionStallError: Boolean = false,
+    val failureIncident: TransferIncident? = null,
 )
 
 data class RecordingServiceState(
@@ -204,6 +206,7 @@ data class RecordingServiceState(
     val ntripBaseLonDeg: Double? = null,
     val errorTransferDirection: TransferDirection? = null,
     val correctionStallError: Boolean = false,
+    val errorTransferIncident: TransferIncident? = null,
 ) {
     val positionLatError: String get() = if (latDeg == null || lonDeg == null) "n/a" else selectedRtklibLatError ?: latError
     val positionLonError: String get() = if (latDeg == null || lonDeg == null) "n/a" else selectedRtklibLonError ?: lonError
@@ -366,12 +369,20 @@ internal fun RecordingServiceState.recordingErrorSnapshot(): RecordingErrorSnaps
         severity = errorSeverity,
         transferDirection = errorTransferDirection.takeIf { errorCategory == RecordingErrorCategory.NTRIP },
         correctionStallError = errorCategory == RecordingErrorCategory.NTRIP && correctionStallError,
+        failureIncident = correlatedTransferError(),
     )
+
+internal fun RecordingServiceState.correlatedTransferError(): TransferIncident? =
+    errorTransferIncident?.takeIf {
+        errorCategory == RecordingErrorCategory.NTRIP && errorSeverity == RecordingErrorSeverity.DEGRADED &&
+            !lastError.isNullOrBlank() && !correctionStallError && it.direction == errorTransferDirection
+    }
 
 internal fun RecordingServiceState.preservingFatalError(previous: RecordingServiceState): RecordingServiceState =
     if (previous.errorSeverity == RecordingErrorSeverity.FATAL && errorSeverity != RecordingErrorSeverity.FATAL)
         copy(lastError = previous.lastError, errorCategory = previous.errorCategory, errorSeverity = previous.errorSeverity,
-            errorTransferDirection = previous.errorTransferDirection, correctionStallError = previous.correctionStallError)
+            errorTransferDirection = previous.errorTransferDirection, correctionStallError = previous.correctionStallError,
+            errorTransferIncident = previous.errorTransferIncident)
     else this
 
 internal fun RecordingServiceState.restoreErrorAfterCompletedFinalization(
@@ -390,6 +401,7 @@ internal fun RecordingServiceState.restoreErrorAfterCompletedFinalization(
             errorSeverity = beforeWait.severity,
             errorTransferDirection = beforeWait.transferDirection,
             correctionStallError = beforeWait.correctionStallError,
+            errorTransferIncident = beforeWait.failureIncident,
         )
     } else {
         this
@@ -399,7 +411,8 @@ internal fun RecordingServiceState.afterCorrectionsRecovered(): RecordingService
     if (errorCategory == RecordingErrorCategory.NTRIP && errorSeverity == RecordingErrorSeverity.DEGRADED &&
         errorTransferDirection == TransferDirection.DOWNLOAD && correctionStallError) {
         copy(lastError = null, errorCategory = RecordingErrorCategory.NONE, errorSeverity = RecordingErrorSeverity.NONE,
-            errorTransferDirection = null, correctionStallError = false, correctionsActive = true)
+            errorTransferDirection = null, correctionStallError = false, correctionsActive = true,
+            errorTransferIncident = null)
     } else copy(correctionsActive = true)
 
 private const val WRITER_FINALIZATION_WAIT_PREFIX = "Stopping: waiting for "

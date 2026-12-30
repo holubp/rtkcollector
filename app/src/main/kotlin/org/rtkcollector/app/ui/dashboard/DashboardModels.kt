@@ -1,5 +1,7 @@
 package org.rtkcollector.app.ui.dashboard
 
+import org.rtkcollector.app.alarms.TransferIncident
+
 import org.rtkcollector.app.profile.NtripCasterUploadProfile
 import org.rtkcollector.app.profile.ActiveSetupOptionKey
 import org.rtkcollector.app.profile.RecordingSettingsSet
@@ -46,6 +48,7 @@ data class DashboardState(
     val discoveryRoverLat: Double? = null,
     val discoveryRoverLon: Double? = null,
     val discoveryRoverReceiptMs: Long? = null,
+    val errorTransferIncident: TransferIncident? = null,
 ) {
     fun withCurrentMockStatus(status: MockGpsStatus, setup: SetupBridgeState?): DashboardState {
         val running = setup

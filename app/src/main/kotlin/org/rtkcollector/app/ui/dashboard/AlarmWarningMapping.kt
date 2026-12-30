@@ -1,19 +1,29 @@
 package org.rtkcollector.app.ui.dashboard
 
 import org.rtkcollector.app.alarms.AlarmRow
+import org.rtkcollector.app.alarms.TransferIncident
+import org.rtkcollector.app.alarms.transferDirection
 import org.rtkcollector.app.recording.NO_POSITIONS_SAVING_MESSAGE
 
 private fun savingWarningKey(generation: Long) = WarningKey(generation, "solution-saving", 0)
 
+private fun TransferIncident.warningKey() = WarningKey(generation, "transfer:${direction.name}", physicalAttempt)
+
 fun alarmWarningRows(generation: Long, rows: List<AlarmRow>, terminalPending: Boolean): List<DashboardWarning> =
     rows.map { row ->
+        val incident = row.failureIncident?.takeIf {
+            !row.terminal && it.generation == generation && it.direction == row.category.transferDirection() &&
+                it.physicalAttempt > 0
+        }
         DashboardWarning(
-            key = if (row.solutionSaving) savingWarningKey(generation) else WarningKey(generation, "alarm:${row.token}", 0),
+            key = if (row.solutionSaving) savingWarningKey(generation)
+                else incident?.warningKey() ?: WarningKey(generation, "alarm:${row.token}", 0),
             title = if (row.solutionSaving) NO_POSITIONS_SAVING_MESSAGE else row.category.title,
             detail = listOfNotNull(row.detail.takeUnless { it == row.category.title },
                 "Acknowledged".takeIf { row.acknowledged }, "Waiting".takeIf { row.waiting }).joinToString(" · ").ifBlank { null },
             ackToken = row.token,
             pinned = row.terminal || row.solutionSaving,
+            failureIncident = incident,
             actions = buildList {
                 if (!row.acknowledged) add(WarningAction.Ack)
                 if (row.terminal && terminalPending) add(WarningAction.Stop)
@@ -21,6 +31,30 @@ fun alarmWarningRows(generation: Long, rows: List<AlarmRow>, terminalPending: Bo
             },
         )
     }
+
+internal fun mergeTransferErrorWarning(
+    warnings: List<DashboardWarning>,
+    error: DashboardErrorSnapshot,
+    errorVisible: Boolean,
+    failureIncident: TransferIncident?,
+): List<DashboardWarning> {
+    val reason = error.message?.takeUnless { it.isBlank() } ?: return warnings
+    val incident = failureIncident?.takeIf { error.category == "NTRIP" && error.severity == "DEGRADED" }
+    val match = incident?.let { proof -> warnings.indexOfFirst { it.failureIncident == proof && it.ackToken != null } } ?: -1
+    return when {
+        match >= 0 -> warnings.mapIndexed { index, warning ->
+            if (index != match) warning else warning.copy(
+                detail = listOfNotNull(warning.detail, reason).joinToString(" · "),
+                detailsExpanded = true,
+                actions = (warning.actions + WarningAction.Copy).distinct(),
+            )
+        }
+        errorVisible -> listOf(DashboardWarning(incident?.warningKey() ?: WarningKey(0, "error", 1),
+            error.category, reason, pinned = error.severity.equals("FATAL", ignoreCase = true),
+            actions = listOf(WarningAction.Copy, WarningAction.Hide))) + warnings
+        else -> warnings
+    }
+}
 
 internal fun mergeSolutionSavingWarning(
     alarms: List<DashboardWarning>,

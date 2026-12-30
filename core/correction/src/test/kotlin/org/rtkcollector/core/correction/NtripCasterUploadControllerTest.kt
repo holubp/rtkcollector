@@ -59,6 +59,8 @@ class NtripCasterUploadControllerTest {
                 val outcomes = frozen.filter { it.kind == expected }
                 assertEquals(2, attempts.get(), status)
                 assertEquals(2, outcomes.size, status)
+                assertTrue(outcomes.first().attempt != outcomes.last().attempt, status)
+                assertEquals(outcomes.last().attempt, controller.snapshot().failureAttempt, status)
                 assertTrue(outcomes.all { it.failureKind == NtripCasterUploadFailureKind.UNSUPPORTED_RESPONSE && it.alarmHint == hint }, status)
                 assertTrue(frozen.none { it.kind == UploadProgressKind.WAITING || (it.kind == UploadProgressKind.REJECTION && expected != UploadProgressKind.REJECTION) }, status)
                 assertEquals(NtripCasterUploadStopReason.RETRY_LIMIT.name, controller.snapshot().stopReason)

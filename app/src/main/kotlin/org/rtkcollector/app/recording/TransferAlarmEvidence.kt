@@ -3,6 +3,8 @@ package org.rtkcollector.app.recording
 import org.rtkcollector.app.alarms.TransferEvidence
 import org.rtkcollector.app.alarms.TransferEvidenceKind
 import org.rtkcollector.app.alarms.TransferReason
+import org.rtkcollector.app.alarms.TransferDirection
+import org.rtkcollector.app.alarms.TransferIncident
 import org.rtkcollector.core.correction.NtripCasterUploadFailureKind
 import org.rtkcollector.core.correction.UploadProgress
 import org.rtkcollector.core.correction.UploadProgressKind
@@ -63,11 +65,15 @@ internal class TransferAlarmEvidence {
 
     @Synchronized
     fun physical(worker: Long, physicalAttempt: Long, at: Long, kind: TransferEvidenceKind,
-        reason: TransferReason = TransferReason.NONE): List<TransferEvidence> {
+        reason: TransferReason = TransferReason.NONE, failureIncident: TransferIncident? = null): List<TransferEvidence> {
         require(kind in PHYSICAL_EVENTS)
         val owner = current?.takeIf { it.worker == worker && it.physicalAttempt == physicalAttempt }
             ?: return emptyList()
-        return listOf(owner.event(at, kind, reason))
+        val proof = failureIncident?.takeIf {
+            it.physicalAttempt == physicalAttempt &&
+                (kind == TransferEvidenceKind.REJECTION || kind == TransferEvidenceKind.DISCONNECT)
+        }
+        return listOf(owner.event(at, kind, reason, proof))
     }
 
     @Synchronized
@@ -90,8 +96,9 @@ internal class TransferAlarmEvidence {
         return listOf(owner.event(at, TransferEvidenceKind.RETIRE))
     }
 
-    private fun Owner.event(at: Long, kind: TransferEvidenceKind, reason: TransferReason = TransferReason.NONE) =
-        TransferEvidence(source, attempt, at, kind, reason)
+    private fun Owner.event(at: Long, kind: TransferEvidenceKind, reason: TransferReason = TransferReason.NONE,
+        failureIncident: TransferIncident? = null) =
+        TransferEvidence(source, attempt, at, kind, reason, failureIncident)
 
     private companion object {
         val PHYSICAL_EVENTS = setOf(TransferEvidenceKind.PAYLOAD, TransferEvidenceKind.DISCONNECT,
@@ -125,9 +132,11 @@ internal class UploadTransferAlarmEvidence(
         } else emptyList()
     }
 
-    fun observe(progress: UploadProgress): List<TransferEvidence> {
+    fun observe(progress: UploadProgress, recordingGeneration: Long = -1): List<TransferEvidence> {
         val at = ms(progress.monotonicNanos)
         val attempt = progress.attempt
+        val failureIncident = if (recordingGeneration >= 0 && progress.failureKind != null && attempt > 0)
+            TransferIncident(recordingGeneration, TransferDirection.UPLOAD, attempt) else null
         return when (progress.kind) {
             UploadProgressKind.ELIGIBLE -> frameAdmitted(progress.monotonicNanos)
             UploadProgressKind.DIALING -> source.dialing(worker, attempt, at)
@@ -145,14 +154,14 @@ internal class UploadTransferAlarmEvidence(
             }
             UploadProgressKind.NO_DATA_WATCHDOG -> source.physical(worker, attempt, at, TransferEvidenceKind.DISCONNECT)
             UploadProgressKind.OUTAGE -> source.physical(worker, attempt, at,
-                TransferEvidenceKind.DISCONNECT, TransferReason.NETWORK_FAILURE)
+                TransferEvidenceKind.DISCONNECT, TransferReason.NETWORK_FAILURE, failureIncident)
             UploadProgressKind.REJECTION -> source.physical(worker, attempt, at, TransferEvidenceKind.REJECTION,
                 when (progress.failureKind) {
                     NtripCasterUploadFailureKind.AUTHENTICATION_FAILED -> TransferReason.AUTHENTICATION
                     NtripCasterUploadFailureKind.AUTHORIZATION_FAILED -> TransferReason.AUTHORIZATION
                     NtripCasterUploadFailureKind.TLS_FAILED -> TransferReason.TLS_VALIDATION
                     else -> TransferReason.NONRETRYABLE_DENIAL
-                })
+                }, failureIncident)
             UploadProgressKind.RETIRED -> source.retire(worker, at)
         }
     }

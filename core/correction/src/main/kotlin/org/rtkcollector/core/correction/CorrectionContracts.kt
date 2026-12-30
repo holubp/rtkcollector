@@ -14,4 +14,5 @@ data class CorrectionStatus(
     val state: NtripConnectionState,
     val correctionAgeSeconds: Double? = null,
     val lastError: String? = null,
+    val failureAttempt: Long? = null,
 )

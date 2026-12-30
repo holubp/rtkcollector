@@ -463,10 +463,11 @@ data class NtripFailure(
     val message: String,
     val state: NtripConnectionState,
     val cause: Throwable? = null,
+    val physicalAttempt: Long? = null,
 )
 
 sealed class NtripConnectionResult {
-    data class Completed(val bytesRead: Long) : NtripConnectionResult()
+    data class Completed(val bytesRead: Long, val physicalAttempt: Long? = null) : NtripConnectionResult()
     data class Failure(val failure: NtripFailure) : NtripConnectionResult()
 }
 
@@ -602,7 +603,14 @@ class NtripClient(
         if (generation != null && !cancelled.get()) {
             runCatching { dialLifecycle?.onOutcome(generation, (result as? NtripConnectionResult.Failure)?.failure?.kind) }
         }
-        return finishDial(generation, result, onState)
+        // Only a result returned from this owned dial can name its outcome.
+        // A failure transferring ownership in finishDial remains uncorrelated.
+        val ownedResult = if (generation == null) result else when (result) {
+            is NtripConnectionResult.Failure ->
+                NtripConnectionResult.Failure(result.failure.copy(physicalAttempt = generation))
+            is NtripConnectionResult.Completed -> result.copy(physicalAttempt = generation)
+        }
+        return finishDial(generation, ownedResult, onState)
     }
 
     private var dialBlocked = false
@@ -665,12 +673,14 @@ class NtripClient(
                                 kind = NtripFailureKind.STREAM_FAILED,
                                 state = NtripConnectionState.STREAMING,
                                 message = "NTRIP stream ended unexpectedly after ${result.bytesRead} bytes",
+                                physicalAttempt = result.physicalAttempt,
                             ),
                         )
                         onState(
                             CorrectionStatus(
                                 NtripConnectionState.RECONNECT_WAIT,
                                 lastError = "NTRIP stream ended unexpectedly after ${result.bytesRead} bytes",
+                                failureAttempt = result.physicalAttempt,
                             ),
                         )
                         try {
@@ -692,7 +702,8 @@ class NtripClient(
                         return result
                     }
                     if (attemptIndex < reconnectPolicy.maxAttempts - 1) {
-                        onState(CorrectionStatus(NtripConnectionState.RECONNECT_WAIT, lastError = result.failure.message))
+                        onState(CorrectionStatus(NtripConnectionState.RECONNECT_WAIT, lastError = result.failure.message,
+                            failureAttempt = result.failure.physicalAttempt))
                         try {
                             waitBeforeReconnect(reconnectPolicy.delayMillis)
                         } catch (exception: InterruptedException) {

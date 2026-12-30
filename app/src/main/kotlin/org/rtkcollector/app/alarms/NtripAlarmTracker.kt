@@ -3,6 +3,25 @@ package org.rtkcollector.app.alarms
 import org.rtkcollector.core.capture.RecordingHealthMonitor
 
 enum class TransferDirection { DOWNLOAD, UPLOAD }
+
+internal fun AlarmCategory.transferDirection(): TransferDirection? = when (this) {
+    AlarmCategory.DOWNLOAD_START_FAILED, AlarmCategory.DOWNLOAD_INTERRUPTED -> TransferDirection.DOWNLOAD
+    AlarmCategory.UPLOAD_START_FAILED, AlarmCategory.UPLOAD_INTERRUPTED -> TransferDirection.UPLOAD
+    else -> null
+}
+
+/** A physical outcome, not the longer-lived logical route alarm episode. */
+data class TransferIncident(val generation: Long, val direction: TransferDirection, val physicalAttempt: Long) {
+    internal fun toWire() = longArrayOf(generation, direction.ordinal.toLong(), physicalAttempt)
+
+    internal companion object {
+        fun fromWire(value: LongArray?): TransferIncident? {
+            if (value == null || value.size != 3 || value[0] < 0 || value[2] <= 0) return null
+            val direction = TransferDirection.entries.firstOrNull { it.ordinal.toLong() == value[1] } ?: return null
+            return TransferIncident(value[0], direction, value[2])
+        }
+    }
+}
 enum class TransferPhase { INITIAL, ESTABLISHED }
 enum class TransferEvidenceKind { ENABLE, RETRY, PAYLOAD, DISCONNECT, REJECTION, WAIT, ELIGIBLE, RETIRE }
 enum class TransferReason {
@@ -17,6 +36,7 @@ data class TransferEvidence(
     val elapsedMs: Long,
     val kind: TransferEvidenceKind,
     val reason: TransferReason = TransferReason.NONE,
+    val failureIncident: TransferIncident? = null,
 )
 
 data class TransferChange(
@@ -26,6 +46,7 @@ data class TransferChange(
     val kind: TransferChangeKind,
     val reason: TransferReason = TransferReason.NONE,
     val waiting: Boolean = false,
+    val failureIncident: TransferIncident? = null,
 )
 
 // Owner evidence must be serialized in timestamp order per direction, using the same
@@ -57,6 +78,7 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
     private var raisedAt = Long.MIN_VALUE
     private var repeatGraceSince: Long? = null
     private var independentFailureSince: Long? = null
+    private var independentFailureIncident: TransferIncident? = null
 
     fun accept(event: TransferEvidence, settings: AlarmSettingsSnapshot, continuityLost: Boolean = false): List<TransferChange> {
         if (event.elapsedMs < lastEvidenceTime) return emptyList()
@@ -72,7 +94,7 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
                 TransferEvidenceKind.DISCONNECT, TransferEvidenceKind.REJECTION)) return emptyList()
         lastEvidenceTime = event.elapsedMs
         policyTime = maxOf(policyTime, event.elapsedMs)
-        if (continuityLost) recoverySince = null
+        if (continuityLost) noteEvidenceGap()
         return acceptCurrent(event, settings, continuityLost) +
             if (continuityLost) emptyList() else evaluate(event.elapsedMs, settings)
     }
@@ -99,6 +121,7 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
                 lastPayload = now
                 lossSince = now
                 independentFailureSince = null
+                independentFailureIncident = null
                 val active = incident ?: return overdue
                 if ((overdue.isEmpty() && now <= raisedAt) || policyTime - now >= freshnessMs(settings)) {
                     recoverySince = null
@@ -120,6 +143,7 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
                 recoverySince = null
                 if (event.reason == TransferReason.NETWORK_FAILURE && independentFailureSince == null) {
                     independentFailureSince = now
+                    independentFailureIncident = event.failureIncident.takeUnless { continuityLost }
                 }
                 emptyList()
             }
@@ -130,7 +154,7 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
                     val phase = phase()
                     incident = phase
                     raisedAt = policyTime
-                    listOf(change(phase, TransferChangeKind.RAISE, event.reason))
+                    listOf(change(phase, TransferChangeKind.RAISE, event.reason, event.failureIncident))
                 } else emptyList()
             }
             TransferEvidenceKind.WAIT -> {
@@ -163,6 +187,7 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
 
     fun noteEvidenceGap() {
         recoverySince = null
+        independentFailureIncident = null
     }
 
     fun logicalGeneration(): Long? = source
@@ -203,8 +228,13 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
         if (nowMs - since >= delayMs(phase, settings)) {
             incident = phase
             raisedAt = policyTime
+            // A timer already running from enable/payload is not proof of this
+            // failure. A tie can also be an artifact of millisecond rounding.
+            val provedFailure = if (independent != null && (waiting || independent < lossSince))
+                independentFailureIncident else null
             return listOf(change(phase, TransferChangeKind.RAISE,
-                if (independent != null && (waiting || independent <= lossSince)) TransferReason.NETWORK_FAILURE else TransferReason.NONE))
+                if (independent != null && (waiting || independent <= lossSince)) TransferReason.NETWORK_FAILURE else TransferReason.NONE,
+                provedFailure))
         }
         return emptyList()
     }
@@ -224,6 +254,7 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
         incident = null
         repeatGraceSince = null
         independentFailureSince = null
+        independentFailureIncident = null
         return changes
     }
 
@@ -247,8 +278,9 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
         // Intake already uses 15s; upload adopts that cap for alarm evidence only.
         minOf(RecordingHealthMonitor.DEFAULT_CORRECTION_STALL_MILLIS, delayMs(TransferPhase.ESTABLISHED, settings))
 
-    private fun change(phase: TransferPhase, kind: TransferChangeKind, reason: TransferReason = TransferReason.NONE) =
-        TransferChange(source!!, phase, category(phase), kind, reason, waiting)
+    private fun change(phase: TransferPhase, kind: TransferChangeKind, reason: TransferReason = TransferReason.NONE,
+        failureIncident: TransferIncident? = null) =
+        TransferChange(source!!, phase, category(phase), kind, reason, waiting, failureIncident)
 
     private companion object {
         val definitiveReasons = setOf(TransferReason.AUTHENTICATION, TransferReason.AUTHORIZATION,

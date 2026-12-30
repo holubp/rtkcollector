@@ -12,6 +12,13 @@ import org.robolectric.Shadows.shadowOf
 import org.rtkcollector.app.ui.alarms.AlarmUiState
 import org.rtkcollector.app.profile.ProfileStores
 import org.rtkcollector.app.profile.SettingsSetExportOptions
+import org.rtkcollector.app.recording.RecordingForegroundService
+import org.rtkcollector.app.ui.dashboard.DashboardErrorSnapshot
+import org.rtkcollector.app.ui.dashboard.WarningAction
+import org.rtkcollector.app.ui.dashboard.alarmWarningRows
+import org.rtkcollector.app.ui.dashboard.dashboardStateFromRecordingIntent
+import org.rtkcollector.app.ui.dashboard.errorClipboardText
+import org.rtkcollector.app.ui.dashboard.mergeTransferErrorWarning
 
 @RunWith(RobolectricTestRunner::class)
 class AlarmPresentationTest {
@@ -66,7 +73,8 @@ class AlarmPresentationTest {
 
     @Test fun liveAndReplayUseIdenticalTypedPayloadWithoutPrivateDetails() {
         val episode = AlarmEpisode(AlarmEpisodeId(7, AlarmCauseKey(AlarmCategory.DOWNLOAD_INTERRUPTED,
-            "private component", "private code"), 4), "private supplied phrase", false)
+            "private component", "private code"), 4), "private supplied phrase", false,
+            failureIncident = TransferIncident(7, TransferDirection.DOWNLOAD, 23))
         val row = AlarmRow.fromEpisode(episode)
         val saving = AlarmRow.fromEpisode(AlarmEpisode(
             AlarmEpisodeId(7, RecordingAlarmEvidence.SOLUTION_SAVING, 5), "private file path", false))
@@ -81,6 +89,30 @@ class AlarmPresentationTest {
         assertEquals(listOf(saving), live.rows.filter { it.solutionSaving })
         assertEquals(3L, live.presentationRevision)
         assertFalse(row.toString().contains("private"))
+    }
+
+    @Test fun dashboardAndAlarmWireProofGiveOneCopyableWarningWithoutShippingReasonOnAlarmLane() {
+        val proof = TransferIncident(7, TransferDirection.DOWNLOAD, 23)
+        val reason = "HTTP 403 Forbidden: token=<redacted>; access not granted"
+        val episode = AlarmEpisode(AlarmEpisodeId(7, AlarmCauseKey(AlarmCategory.DOWNLOAD_START_FAILED,
+            "NTRIP", "23"), 4), reason, false, failureIncident = proof)
+        val alarmWire = Intent().putAlarmSnapshot(AlarmBroadcastSnapshot(generation = 7,
+            rows = listOf(AlarmRow.fromEpisode(episode))))
+        assertFalse(alarmWire.extras.toString().contains("access not granted"))
+        val decoded = alarmWire.readAlarmSnapshot()
+        val alarms = alarmWarningRows(decoded.generation, decoded.rows, decoded.terminalPending)
+        val dashboard = dashboardStateFromRecordingIntent(Intent()
+            .putExtra(RecordingForegroundService.EXTRA_STATE_RUNNING, true)
+            .putExtra(RecordingForegroundService.EXTRA_STATE_ERROR_CATEGORY, "NTRIP")
+            .putExtra(RecordingForegroundService.EXTRA_STATE_ERROR_SEVERITY, "DEGRADED")
+            .putExtra(RecordingForegroundService.EXTRA_STATE_ERROR, reason)
+            .putExtra(RecordingForegroundService.EXTRA_STATE_ERROR_TRANSFER_INCIDENT, proof.toWire()))
+        val error = DashboardErrorSnapshot(dashboard.errorCategory, dashboard.errorSeverity, dashboard.lastError)
+        val merged = mergeTransferErrorWarning(alarms, error, true, dashboard.errorTransferIncident).single()
+        assertEquals(reason, merged.detail)
+        assertEquals("NTRIP: $reason", dashboard.errorClipboardText())
+        assertEquals(AlarmActions.token(episode.id), merged.ackToken)
+        assertTrue(WarningAction.Copy in merged.actions)
     }
 
     @Test fun acknowledgementPreservesNonfatalRowAndOtherAudio() {

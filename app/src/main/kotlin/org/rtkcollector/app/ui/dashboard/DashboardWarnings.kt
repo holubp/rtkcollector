@@ -1,5 +1,7 @@
 package org.rtkcollector.app.ui.dashboard
 
+import org.rtkcollector.app.alarms.TransferIncident
+
 import java.util.Collections
 import java.util.LinkedHashMap
 import java.util.LinkedHashSet
@@ -27,6 +29,7 @@ data class DashboardWarning(
     val pinned: Boolean = false,
     val actions: List<WarningAction> = emptyList(),
     val detailsExpanded: Boolean = detail != null,
+    val failureIncident: TransferIncident? = null,
 )
 
 class DashboardWarnings {

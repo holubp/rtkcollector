@@ -228,13 +228,15 @@ class RecordingAlarmServiceTest {
                 state = "RECONNECT_WAIT", bytesUploaded = 0, bytesDropped = 0, lastError = "upload failed",
                 mountpointUrl = "", bitrateKbps = 0.0, totalRtcmHz = 0.0, messageRates = emptyList(),
                 currentRetryDelayMillis = null, consecutiveFailures = 1, stopReason = null,
-                safetyEnabled = false, safetyForced = false)
+                safetyEnabled = false, safetyForced = false, failureAttempt = 5)
             val method = RecordingForegroundService::class.java.getDeclaredMethod("withCasterUploadSnapshot",
-                RecordingServiceState::class.java, org.rtkcollector.core.correction.NtripCasterUploadSnapshot::class.java)
+                RecordingServiceState::class.java, org.rtkcollector.core.correction.NtripCasterUploadSnapshot::class.java,
+                Long::class.javaPrimitiveType!!)
                 .apply { isAccessible = true }
-            fun apply(state: RecordingServiceState) = method.invoke(service, state, snapshot) as RecordingServiceState
+            fun apply(state: RecordingServiceState) = method.invoke(service, state, snapshot, 4L) as RecordingServiceState
             val uploaded = apply(RecordingServiceState())
             assertEquals(TransferDirection.UPLOAD, uploaded.errorTransferDirection)
+            assertEquals(TransferIncident(4, TransferDirection.UPLOAD, 5), uploaded.correlatedTransferError())
             assertEquals("upload failed", uploaded.afterCorrectionsRecovered().lastError)
             val fatal = RecordingServiceState(lastError = "storage failure", errorCategory = RecordingErrorCategory.STORAGE,
                 errorSeverity = RecordingErrorSeverity.FATAL)
@@ -247,21 +249,27 @@ class RecordingAlarmServiceTest {
             val service = owner.get()
             val field = RecordingForegroundService::class.java.getDeclaredField("state").apply { isAccessible = true }
             val method = RecordingForegroundService::class.java.getDeclaredMethod("handleNtripSnapshot",
-                org.rtkcollector.core.correction.NtripRuntimeSnapshot::class.java).apply { isAccessible = true }
+                org.rtkcollector.core.correction.NtripRuntimeSnapshot::class.java, Long::class.javaPrimitiveType!!)
+                .apply { isAccessible = true }
             val withoutDetail = org.rtkcollector.core.correction.NtripRuntimeSnapshot(
                 org.rtkcollector.core.correction.NtripRuntimeState.NETWORK_ERROR, true, false)
             val upload = RecordingServiceState(lastError = "upload failed", errorCategory = RecordingErrorCategory.NTRIP,
                 errorSeverity = RecordingErrorSeverity.DEGRADED, errorTransferDirection = TransferDirection.UPLOAD)
             field.set(service, upload)
-            method.invoke(service, withoutDetail)
+            method.invoke(service, withoutDetail, 4L)
             val preserved = field.get(service) as RecordingServiceState
             assertEquals("upload failed", preserved.lastError)
             assertEquals(TransferDirection.UPLOAD, preserved.errorTransferDirection)
             assertEquals("upload failed", preserved.afterCorrectionsRecovered().lastError)
+            method.invoke(service, withoutDetail.copy(message = "download failed", failureAttempt = 5), 4L)
+            assertEquals(TransferIncident(4, TransferDirection.DOWNLOAD, 5),
+                (field.get(service) as RecordingServiceState).correlatedTransferError())
+            method.invoke(service, withoutDetail.copy(message = "unproved failure"), 4L)
+            assertNull((field.get(service) as RecordingServiceState).correlatedTransferError())
             val fatal = RecordingServiceState(lastError = "storage failure", errorCategory = RecordingErrorCategory.STORAGE,
                 errorSeverity = RecordingErrorSeverity.FATAL)
             field.set(service, fatal)
-            method.invoke(service, withoutDetail.copy(message = "download failed"))
+            method.invoke(service, withoutDetail.copy(message = "download failed", failureAttempt = 5), 4L)
             assertEquals(fatal.recordingErrorSnapshot(), (field.get(service) as RecordingServiceState).recordingErrorSnapshot())
         } finally { owner.destroy() }
     }

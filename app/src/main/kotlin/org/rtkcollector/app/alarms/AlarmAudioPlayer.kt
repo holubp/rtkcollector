@@ -52,9 +52,9 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
     private val suppressed = AtomicReference<AlarmAudioSelection?>(null)
     private val scheduled = AtomicBoolean(false)
     private val bluetoothPreference = AtomicReference(RoutingPreference(false))
+    private val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val worker = HandlerThread("rtkcollector-alarm-player").apply { start() }
     private val handler = Handler(worker.looper)
-    private val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val policy = AlarmAudioPolicy()
     private val cueQueue = AlarmCueQueue()
     private val speech by lazy { androidAlarmSpeechRenderer(context) }
@@ -151,6 +151,9 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
 
     private fun ownsFlight(flight: CueFlight): Boolean = flight.live && ownsFlightIdentity(flight)
 
+    private fun canPlayFlight(flight: CueFlight): Boolean =
+        flight.ticket?.let { flight.session?.canPlay(it) == true } ?: true
+
     private fun ownsFlightIdentity(flight: CueFlight): Boolean {
         flight.preview?.let { return ownsPreview(it) }
         val request = real.get()
@@ -233,6 +236,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
         }
         cueFlight?.takeIf(::ownsFlight)?.let { flight ->
             if (flight.interrupted) finishManaged(flight, false)
+            else if (!canPlayFlight(flight)) finishManaged(flight, false.takeIf { flight.nativeAttempt != null })
             else playManaged(flight, preference, now)
         }
         if (focusOwner != null && (pendingManaged() || preview.get() != null)) return true
@@ -288,7 +292,9 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
     }
 
     private fun playManaged(flight: CueFlight, preference: RoutingPreference, now: Long) {
-        fun current() = ownsFlight(flight) && focus == AlarmFocusState.AVAILABLE &&
+        fun admitted() = ownsFlight(flight) && canPlayFlight(flight)
+        if (!admitted()) return
+        fun current() = admitted() && focus == AlarmFocusState.AVAILABLE &&
             bluetoothPreference.get() === preference
         fun progress(status: AlarmEffectStatus) { flight.ticket?.let { flight.session?.progress(it, status) } }
         val group = focusOwner ?: return
@@ -320,7 +326,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
             finishManaged(flight, false)
             return
         }
-        if (decision.requestFocus && ownsFlight(flight) && request?.let(manager::requestAudioFocus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        if (decision.requestFocus && admitted() && request?.let(manager::requestAudioFocus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
             focus = AlarmFocusState.AVAILABLE
         if (focus != AlarmFocusState.AVAILABLE) {
             progress(AlarmEffectStatus.PENDING)
@@ -664,6 +670,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
     }
     companion object {
         @Volatile private var instance: AlarmAudioPlayer? = null
+        internal fun initialized(): AlarmAudioPlayer? = instance
         fun get(context: Context): AlarmAudioPlayer = instance ?: synchronized(this) {
             instance ?: AlarmAudioPlayer(context.applicationContext).also { instance = it }
         }

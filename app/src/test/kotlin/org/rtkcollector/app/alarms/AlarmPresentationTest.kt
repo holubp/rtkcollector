@@ -114,10 +114,10 @@ class AlarmPresentationTest {
         val intent = shadowOf(action).savedIntent
         assertEquals(AlarmActions.token(old.id), intent.getStringExtra(AlarmActions.TOKEN))
         publisher.apply(AlarmDesiredState(900001, 2, listOf(replacement), null, false)) { true }
-        publisher.cancelAcknowledged(intent)
-        assertTrue(manager.activeNotifications.any { it.id == id && it.tag == "alarm-900001" })
-        publisher.cancelAcknowledged(Intent(intent).putExtra(AlarmActions.TOKEN, "POSITION_LOST|2"))
-        assertTrue(manager.activeNotifications.any { it.id == id && it.tag == "alarm-900001" })
+        publisher.cancelAcknowledged(requireNotNull(AlarmNotificationAck.from(intent)))
+        assertEquals("alarm-900001-2", manager.activeNotifications.single { it.id == id }.tag)
+        assertNull(AlarmNotificationAck.from(Intent(intent).putExtra(AlarmActions.TOKEN, "POSITION_LOST|2")))
+        assertEquals("alarm-900001-2", manager.activeNotifications.single { it.id == id }.tag)
     }
 
     @Test fun encodedRowsAreBounded() {

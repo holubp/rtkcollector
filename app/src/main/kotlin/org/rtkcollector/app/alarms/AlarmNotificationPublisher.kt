@@ -20,10 +20,28 @@ object AlarmActions {
     fun token(id: AlarmEpisodeId): String = "${id.cause.category.name}|${id.revision}"
 }
 
+internal data class AlarmNotificationAck(val generation: Long, val category: AlarmCategory, val revision: Long) {
+    val tag get() = "alarm-$generation-$revision"
+
+    companion object {
+        fun from(intent: Intent): AlarmNotificationAck? {
+            val name = intent.getStringExtra(AlarmActions.CATEGORY) ?: return null
+            val category = AlarmCategory.entries.firstOrNull { it.name == name } ?: return null
+            val token = intent.getStringExtra(AlarmActions.TOKEN) ?: return null
+            val revision = token.substringAfter('|').toLongOrNull()?.takeIf { it > 0 } ?: return null
+            if (token != "${category.name}|$revision") return null
+            val generation = intent.getLongExtra(AlarmActions.GENERATION, -1)
+            return if (generation >= 0) AlarmNotificationAck(generation, category, revision) else null
+        }
+    }
+}
+
 class AlarmNotificationPublisher(context: Context) : AlarmEffect {
     private val context = context.applicationContext
     private val newestGeneration = synchronized(generations) { generations.getOrPut(this.context) { AtomicLong(-1) } }
     private val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    // At most one key per category, including posts not yet returned by Android's active list.
+    private val posted = mutableMapOf<AlarmCategory, AlarmNotificationAck>()
     override fun apply(state: AlarmDesiredState, isCurrent: () -> Boolean) {
         if (!isCurrent()) return
         if (state.isCancelOnly) {
@@ -38,10 +56,13 @@ class AlarmNotificationPublisher(context: Context) : AlarmEffect {
                 setSound(null, null); enableVibration(true); lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             })
             val episodes = state.visibleEpisodes.filter { it.id.cause.category == category && !it.acknowledged }
-            if (episodes.isEmpty()) manager.cancel("alarm-${state.generation}", notificationId(category))
+            if (episodes.isEmpty()) {
+                posted[category]?.takeIf { it.generation == state.generation }?.let(::cancelPosted)
+            }
             else {
                 val episode = episodes.first()
                 val revision = episode.id.revision
+                val key = AlarmNotificationAck(state.generation, category, revision)
                 val intent = Intent().setClassName(context, "org.rtkcollector.app.recording.RecordingForegroundService")
                     .setAction(AlarmActions.ACK)
                     .setData(Uri.parse("rtkcollector://alarm/${state.generation}/${category.name}/$revision"))
@@ -84,28 +105,37 @@ class AlarmNotificationPublisher(context: Context) : AlarmEffect {
                     .setExtras(android.os.Bundle().apply { putLong(AlarmActions.GENERATION, state.generation); putLong("alarmRevision", revision) })
                     .build()
                 if (isCurrent() && state.generation >= newestGeneration.get()) {
-                    manager.notify("alarm-${state.generation}", notificationId(category), notification)
+                    posted[category]?.takeIf { it != key }?.let(::cancelPosted)
+                    if (!isCurrent() || state.generation < newestGeneration.get()) return
+                    posted[category] = key
+                    manager.notify(key.tag, notificationId(category), notification)
                     if (!isCurrent() || state.generation < newestGeneration.get())
-                        manager.cancel("alarm-${state.generation}", notificationId(category))
+                        cancelPosted(key)
                 }
             }
         }
     }
     internal fun cancelRetiredThrough(generation: Long) {
         if (generation < 0) return
+        posted.values.filter { it.generation <= generation }.forEach(::cancelPosted)
         val alarmIds = AlarmCategory.entries.map(::notificationId)
         manager.activeNotifications.forEach {
             val owner = it.notification.extras.getLong(AlarmActions.GENERATION, -1)
-            if (owner in 0..generation && it.tag == "alarm-$owner" && it.id in alarmIds) manager.cancel(it.tag, it.id)
+            val revision = it.notification.extras.getLong("alarmRevision", -1)
+            if (owner in 0..generation && it.id in alarmIds &&
+                (it.tag == "alarm-$owner" || revision > 0 && it.tag == "alarm-$owner-$revision")) manager.cancel(it.tag, it.id)
         }
     }
-    fun cancelAcknowledged(intent: Intent) {
-        val category = runCatching { AlarmCategory.valueOf(intent.getStringExtra(AlarmActions.CATEGORY).orEmpty()) }.getOrNull() ?: return
-        val token = intent.getStringExtra(AlarmActions.TOKEN) ?: return
-        val revision = token.substringAfter('|').toLongOrNull()?.takeIf { it > 0 } ?: return
-        if (token != "${category.name}|$revision") return
-        val generation = intent.getLongExtra(AlarmActions.GENERATION, -1)
-        if (generation < 0) return
+    private fun cancelPosted(key: AlarmNotificationAck) {
+        manager.cancel(key.tag, notificationId(key.category))
+        if (posted[key.category] == key) posted.remove(key.category)
+    }
+
+    internal fun cancelAcknowledged(ack: AlarmNotificationAck) {
+        val (generation, category, revision) = ack
+        // A successor never reuses this tag, even if Android has not applied the
+        // successor's queued notify yet. Generation-only tags remain read/cleanup-only.
+        cancelPosted(ack)
         manager.activeNotifications.firstOrNull { it.id == notificationId(category) && it.tag == "alarm-$generation" &&
             it.notification.extras.getLong(AlarmActions.GENERATION, -1) == generation &&
             it.notification.extras.getLong("alarmRevision", -1) == revision }?.let { manager.cancel(it.tag, it.id) }

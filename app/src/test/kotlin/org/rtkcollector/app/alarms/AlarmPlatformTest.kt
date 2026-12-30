@@ -172,7 +172,7 @@ class AlarmPlatformTest {
         manager.notify("alarm-100", id, retired)
         manager.notify("unrelated", id, retired)
         publisher.apply(AlarmDesiredState(100, 2, emptyList(), null, false)) { true }
-        assertEquals(setOf("alarm-200", "unrelated"), manager.activeNotifications.map { it.tag }.toSet())
+        assertEquals(setOf("alarm-200-1", "unrelated"), manager.activeNotifications.map { it.tag }.toSet())
     }
     @Test fun `built in sound URIs refer to distinct packaged assets`() {
         val context = RuntimeEnvironment.getApplication()

@@ -545,20 +545,17 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             Thread(it, "rtkcollector-alarm-settings").apply { isDaemon = true }.also(alarmSettingsThread::set)
         })
     private val alarmSettings by lazy { AlarmSettingsStore(this) }
-    private val alarmAudio by lazy { AlarmAudioPlayer.get(this) }
-    private val alarmPublisher by lazy { AlarmNotificationPublisher(this) }
     private var alarmSettingsSubscription: java.io.Closeable? = null
-    private var alarmEffects: AlarmEffectsRuntime? = null
+    @Volatile private var alarmEffects: AlarmEffectsRuntime? = null
     private var alarmStateBroadcaster: AlarmStateBroadcaster? = null
     private var alarmController: RecordingAlarmController? = null
     @Volatile private var alarmGeneration = -1L
     private val alarmSettingsFence = AlarmSettingsFence()
-    @Volatile private var alarmSettingsRevision = 0L
-    @Volatile private var alarmSettingsReady = false
     @Volatile private var alarmSettingsSnapshot = AlarmSettingsSnapshot.defaults()
     @Volatile private var alarmDestroyed = false
     private val alarmSettingsPending = java.util.concurrent.atomic.AtomicBoolean(false)
-    private val alarmSettingsDirty = java.util.concurrent.atomic.AtomicBoolean(false)
+    private data class AlarmSettingsRead(val revision: Long, val result: Result<AlarmSettingsSnapshot>)
+    private val pendingAlarmSettingsRead = java.util.concurrent.atomic.AtomicReference<AlarmSettingsRead?>(null)
     private val alarmReceiverLost = java.util.concurrent.atomic.AtomicBoolean(false)
     private val receiverAlarmRecovery = ReceiverAlarmRecovery(RecordingHealthMonitor.DEFAULT_RECEIVER_STALL_MILLIS)
     private val alarmProtocolLost = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -664,34 +661,19 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             ContextCompat.registerReceiver(this, usbPermissionReceiver, usbConsentFilter(), ContextCompat.RECEIVER_NOT_EXPORTED)
             usbPermissionRegistered = true
         }.onFailure { recordRuntimeDiagnostic(DiagnosticCategory.USB, "ERROR", { "USB recovery event registration failed; reconnect permission may require reopening the app." }) }
-        runCatching {
-            alarmEffects = AlarmEffectsRuntime.get(this).also { it.attach(this) }
-            alarmStateBroadcaster = AlarmStateBroadcaster.get(this)
-            alarmController = RecordingAlarmController(SystemClock::elapsedRealtime,
-                { desired -> alarmMain.post { handleAlarmDesired(desired) } },
-                { generation -> alarmEffects?.invalidate(generation); alarmAudio.cancel(generation) },
-                onTick = ::checkAlarmPlaybackDeadline)
-            alarmAudio.onStatus = { generation, revision, status, message ->
-                val origin = alarmLastDesired
-                if (ownsAlarmState(origin) && generation == origin.generation && revision == origin.revision) {
-                    origin.audio?.let { selection ->
-                        alarmPlaybackDeadline.report(selection, status, SystemClock.elapsedRealtime())
-                        if (!alarmPlaybackDeadline.allowed(selection)) alarmAudio.suppress(selection)
-                    }
-                    alarmMain.post {
-                        if (origin == alarmLastDesired && ownsAlarmState(origin)) {
-                            if (alarmAudioStatus != AlarmEffectStatus.FAILED || message != null)
-                                alarmPresentation.update(origin.generation) {
-                                    it.copy(delivery = message?.let { "Alarm audio needs attention." })
-                                }
-                            broadcastAlarmState()
-                            requestAlarmReconcile(alarmLastDesired)
-                        }
-                    }
-                }
-            }
-            refreshAlarmSettings()
-        }.onFailure { recordRuntimeDiagnostic(DiagnosticCategory.SERVICE, "ERROR", { "Alarm delivery initialization failed; recording remains available." }) }
+        alarmController = RecordingAlarmController(SystemClock::elapsedRealtime,
+            { desired -> alarmMain.post { handleAlarmDesired(desired) } },
+            { generation ->
+                alarmEffects?.invalidate(generation)
+                alarmEffects?.cancelAudio(generation)
+            }, onTick = ::checkAlarmPlaybackDeadline)
+        alarmStateBroadcaster = runCatching { AlarmStateBroadcaster.get(this) }.getOrNull()
+        // Attaching the host only publishes ownership. The process runtime acquires and
+        // configures each Android effect on its own lane, not here or during Stop.
+        alarmEffects = runCatching { AlarmEffectsRuntime.get(this).also { it.attach(this) } }
+            .onFailure { recordRuntimeDiagnostic(DiagnosticCategory.SERVICE, "ERROR",
+                { "Alarm delivery initialization failed; recording remains available." }) }.getOrNull()
+        refreshAlarmSettings()
         mockGps = ProcessMockGps.controllerOrNull(this)
         if (mockGps != null) {
             mockObserver = runCatching { scheduleMockObserver(::observeMockGps) }.getOrNull()
@@ -772,7 +754,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         stopRecording(sendShutdown = false, reason = RecordingStopReason.SERVICE_DESTROYED)
         alarmController?.close()
         alarmEffects?.detach(this)
-        runCatching { if (alarmGeneration >= 0) alarmAudio.cancel(alarmGeneration); alarmAudio.onStatus = null }
+        if (alarmGeneration >= 0) runCatching { alarmEffects?.cancelAudio(alarmGeneration) }
         // Interrupt an in-flight read without waiting on the preference provider or its listener lock.
         runCatching { alarmSettingsThread.get()?.interrupt() }
         runCatching { alarmSettingsIo.execute(::closeAlarmSettingsSubscription) }
@@ -789,38 +771,56 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     private fun refreshAlarmSettings() {
-        alarmSettingsDirty.set(true)
+        if (alarmDestroyed) return
+        alarmSettingsFence.request()
+        scheduleAlarmSettingsRead()
+    }
+
+    private fun scheduleAlarmSettingsRead() {
         if (alarmDestroyed || !alarmSettingsPending.compareAndSet(false, true)) return
+        val scheduledRevision = alarmSettingsFence.requestedRevision
         runCatching { alarmSettingsIo.execute {
+            var attempted = scheduledRevision
             try {
-                if (alarmDestroyed) return@execute
-                do {
-                    alarmSettingsDirty.set(false)
-                    if (alarmSettingsSubscription == null) alarmSettingsSubscription = alarmSettings.observeChanges(::refreshAlarmSettings)
-                    val next = alarmSettings.read()
-                    alarmMain.post {
-                        if (!alarmDestroyed) {
-                            alarmSettingsSnapshot = next
-                            val revision = ++alarmSettingsRevision
-                            val generation = alarmGeneration
-                            alarmSettingsFence.expect(generation, revision)
-                            alarmSettingsReady = true
-                            runCatching { alarmAudio.setBluetoothPreference(next.preferBluetoothAudio) }
-                                .onFailure { alarmDeliveryFailed("audio routing") }
-                            if (generation >= 0) postAlarmSettings(generation, revision, next)
-                        }
+                while (!alarmDestroyed) {
+                    val revision = alarmSettingsFence.requestedRevision
+                    attempted = revision
+                    val result = runCatching {
+                        if (alarmSettingsSubscription == null)
+                            alarmSettingsSubscription = alarmSettings.observeWrites(::refreshAlarmSettings)
+                        alarmSettings.read()
                     }
-                } while (alarmSettingsDirty.get() && !alarmDestroyed)
-            } catch (_: Exception) {
-                alarmMain.post(::reportAlarmSettingsUnavailable)
+                    offerAlarmSettingsRead(AlarmSettingsRead(revision, result))
+                    if (alarmSettingsFence.requestedRevision == revision) break
+                }
             } finally {
                 alarmSettingsPending.set(false)
                 if (alarmDestroyed) closeAlarmSettingsSubscription()
-                else if (alarmSettingsDirty.get()) refreshAlarmSettings()
+                else if (alarmSettingsFence.requestedRevision != attempted) scheduleAlarmSettingsRead()
             }
         } }.onFailure {
             alarmSettingsPending.set(false)
-            alarmMain.post(::reportAlarmSettingsUnavailable)
+            offerAlarmSettingsRead(AlarmSettingsRead(scheduledRevision, Result.failure(it)))
+        }
+    }
+
+    private fun offerAlarmSettingsRead(read: AlarmSettingsRead) {
+        if (alarmDestroyed) return
+        val previous = pendingAlarmSettingsRead.getAndUpdate { old ->
+            if (old == null || old.revision < read.revision) read else old
+        }
+        if (previous != null) return
+        alarmMain.post {
+            val pending = pendingAlarmSettingsRead.getAndSet(null) ?: return@post
+            if (!alarmDestroyed) pending.result.fold(
+                onSuccess = { next ->
+                    if (alarmSettingsFence.validate(pending.revision)) {
+                        alarmSettingsSnapshot = next
+                        val generation = alarmGeneration
+                        if (generation >= 0) postAlarmSettings(generation, pending.revision, next)
+                    }
+                },
+                onFailure = { reportAlarmSettingsUnavailable(pending.revision) })
         }
     }
 
@@ -829,17 +829,15 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         alarmSettingsSubscription = null
     }
 
-    private fun reportAlarmSettingsUnavailable() {
-        if (alarmDestroyed) return
-        alarmSettingsFence.expect(alarmGeneration, 0)
-        alarmSettingsReady = false
+    private fun reportAlarmSettingsUnavailable(revision: Long) {
+        if (alarmDestroyed || revision != alarmSettingsFence.requestedRevision || alarmSettingsFence.validatedRevision != 0L) return
         alarmPresentation.update(alarmGeneration) { it.copy(delivery = "Alarm settings unavailable; recording is unaffected.") }
         broadcastAlarmState()
         recordRuntimeDiagnostic(DiagnosticCategory.SERVICE, "ERROR", { "Alarm settings could not be loaded." })
     }
 
     private fun postAlarmSettings(generation: Long, revision: Long, settings: AlarmSettingsSnapshot) {
-        if (alarmDestroyed || !alarmSettingsReady || generation != alarmGeneration || revision != alarmSettingsRevision) return
+        if (!ownsAlarmSettings(generation, revision)) return
         val controller = alarmController ?: return
         if (!controller.post(AlarmCommand.SettingsChanged(generation, settings, SystemClock.elapsedRealtime(), revision)) &&
             controller.acceptsGeneration(generation)) {
@@ -850,8 +848,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun beginAlarms(mode: SessionMode) {
         alarmController?.userStop(alarmGeneration)
         alarmGeneration = alarmGenerationSequence.incrementAndGet()
-        val revision = if (alarmSettingsReady) alarmSettingsRevision else 0
-        alarmSettingsFence.expect(alarmGeneration, revision)
+        val revision = alarmSettingsFence.bind(alarmGeneration)
         alarmReceiverLost.set(false); alarmProtocolLost.set(false); alarmPositionSequence.set(0)
         receiverAlarmRecovery.reset()
         alarmRtklibEpoch = AlarmRtklibEpochTracker()
@@ -942,6 +939,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             desired.copy(audio = null) else desired)
     }
     override fun ownsAlarmGeneration(generation: Long) = !alarmDestroyed && generation == alarmGeneration
+    override fun ownsAlarmSettings(generation: Long, revision: Long) =
+        ownsAlarmGeneration(generation) && alarmSettingsFence.allows(generation, revision)
     override fun ownsAlarmState(state: AlarmDesiredState): Boolean = ownsAlarmGeneration(state.generation) &&
         (state.isCancelOnly || alarmSettingsFence.allows(state) &&
             (!state.managedPlayback || alarmController?.isCurrent(state) == true))
@@ -972,9 +971,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         managedAlarmDeadline.release(ticket)
         if (!current || played == null) return
         if (!played) {
-            val settingsRevision = alarmSettingsRevision
+            val settingsRevision = alarmSettingsFence.validatedRevision
             alarmMain.post {
-                if (ownsAlarmGeneration(ticket.generation) && alarmSettingsReady && alarmSettingsRevision == settingsRevision &&
+                if (ownsAlarmSettings(ticket.generation, settingsRevision) &&
                     alarmController?.acceptsGeneration(ticket.generation) == true) {
                     if (alarmPresentation.update(ticket.generation) {
                             it.copy(delivery = "Alarm audio needs attention.")
@@ -1008,6 +1007,25 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     override fun finishAlarmService(generation: Long, startId: Int) {
         if (ownsAlarmGeneration(generation) && !alarmOwnsRecording() && !alarmKeepsAlive()) stopSelfResult(startId)
     }
+    override fun alarmPrefersBluetooth() = alarmSettingsSnapshot.preferBluetoothAudio
+    override fun alarmAudioStatusChanged(generation: Long, revision: Long, status: AlarmEffectStatus, message: String?) {
+        val origin = alarmLastDesired
+        if (!ownsAlarmState(origin) || generation != origin.generation || revision != origin.revision) return
+        origin.audio?.let { selection ->
+            alarmPlaybackDeadline.report(selection, status, SystemClock.elapsedRealtime())
+            if (!alarmPlaybackDeadline.allowed(selection)) alarmEffects?.suppress(selection)
+        }
+        alarmMain.post {
+            if (origin == alarmLastDesired && ownsAlarmState(origin)) {
+                if (alarmAudioStatus != AlarmEffectStatus.FAILED || message != null)
+                    alarmPresentation.update(origin.generation) {
+                        it.copy(delivery = message?.let { "Alarm audio needs attention." })
+                    }
+                broadcastAlarmState()
+                requestAlarmReconcile(origin)
+            }
+        }
+    }
     override fun alarmDeliveryFailed(lane: String) {
         alarmDeliveryFailed(lane, alarmLastDesired)
     }
@@ -1030,8 +1048,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 requestAlarmReconcile(it)
             }
         }
-        alarmPlaybackDeadline.expire(now, runCatching { alarmAudio.lastProgressElapsedMillis }.getOrNull())?.let { expired ->
-            runCatching { alarmAudio.suppress(expired) }
+        alarmPlaybackDeadline.expire(now, alarmEffects?.lastAudioProgress())?.let { expired ->
+            runCatching { alarmEffects?.suppress(expired) }
             alarmController?.snapshot()?.let(::requestAlarmReconcile)
             alarmController?.snapshot()?.takeIf { it.audio == expired }?.let { alarmDeliveryFailed("audio (timeout)", it) }
         }
@@ -1064,7 +1082,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 if (desired.managedPlayback && current()) managedAlarmDeadline.fail(desired.generation)
                 desired.audio?.let {
                     alarmPlaybackDeadline.report(it, AlarmEffectStatus.FAILED, SystemClock.elapsedRealtime())
-                    alarmAudio.suppress(it)
+                    alarmEffects?.suppress(it)
                 }
                 if (current()) alarmDeliveryFailed("foreground playback", desired)
                 if (!ownsRecording) requestAlarmExit()
@@ -1087,7 +1105,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 alarmController?.post(AlarmCommand.Acknowledge(generation, setOf(episode.id), SystemClock.elapsedRealtime()))
             }
         } else {
-            runCatching { alarmPublisher.cancelAcknowledged(intent) }
+            AlarmNotificationAck.from(intent)?.let { alarmEffects?.acknowledge(it) }
             if (!alarmOwnsRecording() && alarmGeneration < 0) {
                 alarmPresentation.retire(generation)
                 broadcastAlarmState()
@@ -3991,7 +4009,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         if (startupOwner.isBusy) canceledStartup?.let { startupStage(it, "canceled") }
         if (reason == RecordingStopReason.USER) {
             alarmController?.userStop(alarmGeneration)
-            runCatching { alarmAudio.cancel(alarmGeneration) }
+            runCatching { alarmEffects?.cancelAudio(alarmGeneration) }
             alarmPresentation.retire(alarmGeneration)
             alarmLastDesired = alarmLastDesired.copy(revision = alarmLastDesired.revision + 1,
                 visibleEpisodes = emptyList(), activeEpisodes = emptyList(), audio = null, terminalAlertPending = false,

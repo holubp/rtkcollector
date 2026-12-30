@@ -6,7 +6,8 @@ import org.json.JSONObject
 import java.io.Closeable
 
 class AlarmSettingsStore(context: Context) {
-    private val preferences = context.applicationContext.getSharedPreferences("rtkcollector-alarms", Context.MODE_PRIVATE)
+    private val app = context.applicationContext
+    private val preferences = app.getSharedPreferences("rtkcollector-alarms", Context.MODE_PRIVATE)
     fun read(): AlarmSettingsSnapshot = synchronized(lock) {
         if (!preferences.contains("snapshot")) return@synchronized AlarmSettingsSnapshot.defaults()
         val raw = preferences.getString("snapshot", null) ?: throw IllegalStateException("Alarm settings unavailable")
@@ -84,11 +85,22 @@ class AlarmSettingsStore(context: Context) {
             }
             root.put(category.name, item)
         }
-        preferences.edit().putString("snapshot", root.toString()).apply()
+        val edit = preferences.edit().putString("snapshot", root.toString())
+        // Android may dispatch the preference listener later on main. Fence service effects
+        // at the write boundary instead; a reload cannot pass the store lock until apply returns.
+        writeObservers.forEach { if (it.app === app) runCatching(it.listener) }
+        edit.apply()
     }
     companion object {
         private val lock = Any()
+        private class WriteObserver(val app: Context, val listener: () -> Unit)
+        private val writeObservers = java.util.concurrent.CopyOnWriteArrayList<WriteObserver>()
         private val legacyCategories = setOf(AlarmCategory.CONNECTION_LOST, AlarmCategory.POSITION_LOST, AlarmCategory.RECORDING_INTERRUPTED)
+    }
+    internal fun observeWrites(listener: () -> Unit): Closeable {
+        val observer = WriteObserver(app, listener)
+        writeObservers.add(observer)
+        return Closeable { writeObservers.remove(observer) }
     }
     fun observeChanges(listener: () -> Unit): Closeable {
         val observer = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> listener() }

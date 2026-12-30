@@ -6,6 +6,47 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class AlarmEffectsRuntimeTest {
+    @Test fun `a newer validated read lets an old ticket settle but never start playback`() {
+        val accepted = java.util.concurrent.atomic.AtomicLong(1)
+        val delivered = java.util.concurrent.LinkedBlockingQueue<ManagedAlarmSession>()
+        val cue = desired(1).audio!!.let { AlarmCue(AlarmCueId(it.episodeId, CuePhase.FIRST_SOUND), 0,
+            material = AlarmCueMaterial.Pattern(it.sound)) }
+        val state = desired(1).copy(audio = null, cues = listOf(cue), settingsRevision = 1, managedPlayback = true)
+        val ticket = AlarmCueAttempt(cue.id, cue.dueAt, 1)
+        val settled = CountDownLatch(1)
+        val host = object : AlarmForegroundHost {
+            override fun ownsAlarmGeneration(generation: Long) = generation == 1L
+            override fun ownsAlarmSettings(generation: Long, revision: Long) =
+                ownsAlarmGeneration(generation) && accepted.get() == revision
+            override fun ownsAlarmCue(cue: AlarmCue) = accepted.get() > 0
+            override fun beginAlarmCue(ticket: AlarmCueAttempt) = accepted.get() > 0
+            override fun ownsAlarmAttempt(ticket: AlarmCueAttempt) = accepted.get() > 0
+            override fun endAlarmCue(ticket: AlarmCueAttempt, played: Boolean?, repeatOnFailure: Boolean) { settled.countDown() }
+            override fun applyAlarmForeground(state: AlarmDesiredState, current: () -> Boolean) = current()
+            override fun alarmDeliveryFailed(lane: String) {}
+        }
+        val effect = object : ManagedAlarmEffect {
+            override fun apply(state: AlarmDesiredState, isCurrent: () -> Boolean) = error("Expected managed effect")
+            override fun applyManaged(state: AlarmDesiredState, session: ManagedAlarmSession) { delivered.offer(session) }
+        }
+        val effects = AlarmEffectsRuntime(AlarmEffect { _, _ -> }, effect)
+        try {
+            effects.attach(host)
+            effects.offer(state)
+            val session = requireNotNull(delivered.poll(5, TimeUnit.SECONDS))
+            assertTrue(session.begin(ticket))
+            assertTrue(session.canPlay(ticket))
+            accepted.set(0)
+            assertFalse(session.canPlay(ticket))
+            accepted.set(2)
+            assertTrue(session.owns(ticket))
+            assertFalse(session.owns(cue))
+            assertFalse(session.canPlay(ticket))
+            session.end(ticket, true, true)
+            assertEquals(0L, settled.count)
+        } finally { effects.close() }
+    }
+
     @Test fun managedEmptyStateNeverDispatchesTheLegacyEffect() {
         val received = java.util.concurrent.LinkedBlockingQueue<AlarmDesiredState>()
         val legacy = java.util.concurrent.atomic.AtomicInteger()

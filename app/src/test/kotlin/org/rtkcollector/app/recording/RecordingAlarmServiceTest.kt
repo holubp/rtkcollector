@@ -2503,6 +2503,267 @@ class RecordingAlarmServiceTest {
             assertEquals("Alarm notification delivery unavailable.", presentation.snapshot().delivery)
         } finally { owner.destroy() }
     }
+
+    class AlarmBarrierApplication : android.app.Application() {
+        val beforeAudioLookup = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>()
+        val afterSettingsRead = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>()
+
+        override fun getSystemService(name: String): Any? {
+            if (name == AUDIO_SERVICE) beforeAudioLookup.getAndSet(null)?.invoke()
+            return super.getSystemService(name)
+        }
+
+        override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences {
+            val backing = super.getSharedPreferences(name, mode)
+            if (name != "rtkcollector-alarms") return backing
+            return object : android.content.SharedPreferences by backing {
+                override fun getString(key: String, defValue: String?): String? = backing.getString(key, defValue).also {
+                    if (key == "snapshot" && Thread.currentThread().name == "rtkcollector-alarm-settings")
+                        afterSettingsRead.getAndSet(null)?.invoke()
+                }
+            }
+        }
+    }
+
+    @Implements(NotificationManager::class)
+    class AlarmNotificationBarrierShadow : org.robolectric.shadows.ShadowNotificationManager() {
+        @Implementation
+        override fun getActiveNotifications(): Array<android.service.notification.StatusBarNotification> =
+            super.getActiveNotifications().also { afterLookup.getAndSet(null)?.invoke() }
+
+        companion object {
+            val afterLookup = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>()
+        }
+    }
+
+    private class AlarmBarrier {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        @Volatile var thread: String? = null
+        fun block() {
+            thread = Thread.currentThread().name
+            entered.countDown()
+            check(release.await(30, TimeUnit.SECONDS)) { "alarm fixture was not released" }
+        }
+    }
+
+    private fun alarmFenceSetup(): RunningSetupSnapshot = RecordingSetupBridgeTest.snapshot(ntripEnabled = false).let {
+        it.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            config = it.config.copy(initCommands = emptyList(), baudSwitchCommands = emptyList(),
+                modeCommands = emptyList(), shutdownCommands = emptyList()))
+    }
+
+    private fun awaitAlarmFence(label: String, condition: () -> Boolean) {
+        val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (!condition() && System.nanoTime() < until) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(5)
+        }
+        assertTrue(label, condition())
+    }
+
+    @Test
+    @Config(application = AlarmBarrierApplication::class,
+        shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `blocked audio construction leaves Start policy notifications raw recording and Stop available`() {
+        val app = org.robolectric.RuntimeEnvironment.getApplication() as AlarmBarrierApplication
+        val block = AlarmBarrier()
+        app.beforeAudioLookup.set {
+            check(Thread.currentThread().name == "rtkcollector-alarm-audio") { "eager audio construction" }
+            block.block()
+        }
+        val io = StartupIo("alarm-construction")
+        startupIo = io
+        val snapshot = alarmFenceSetup()
+        val owner = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = owner.get()
+        val bytes = byteArrayOf(0x55, 0x7f, 0, 0x31)
+        val manager = service.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        fun state() = field("state").get(service) as RecordingServiceState
+        try {
+            assertNotNull("policy must exist even if audio construction would fail", field("alarmController").get(service))
+            val policy = field("alarmController").get(service) as RecordingAlarmController
+            startWithUsb(service, snapshot)
+            awaitAlarmFence("audio platform lookup did not enter its lane") { block.entered.count == 0L }
+            assertEquals("rtkcollector-alarm-audio", block.thread)
+            io.incoming.add(bytes)
+            awaitAlarmFence("Start/raw append waited for the player") { state().receiverRxBytes == bytes.size.toLong() }
+            val raw = java.io.File(requireNotNull(state().sessionPath), "receiver-rx.raw")
+            val generation = policy.snapshot().generation
+            val now = android.os.SystemClock.elapsedRealtime()
+            assertTrue(policy.postTransfers(generation, TransferDirection.UPLOAD, listOf(
+                TransferEvidence(1, 1, now, TransferEvidenceKind.ENABLE),
+                TransferEvidence(1, 1, now, TransferEvidenceKind.REJECTION, TransferReason.AUTHENTICATION))))
+            val category = AlarmCategory.UPLOAD_START_FAILED
+            awaitAlarmFence("directional policy or notification waited for audio") {
+                policy.snapshot().cues.any { it.id.episode.cause.category == category } &&
+                    manager.activeNotifications.any { it.id == AlarmNotificationPublisher.notificationId(category) }
+            }
+            service.onStartCommand(confirmedStopForTest(service), 0, 2)
+            awaitStop(service)
+            assertFalse(policy.acceptsGeneration(generation))
+            assertEquals(1L, block.release.count)
+            assertArrayEquals(bytes, raw.readBytes())
+            awaitAlarmFence("Stop did not retire the upload notification") {
+                manager.activeNotifications.none { it.tag?.startsWith("alarm-$generation-") == true }
+            }
+        } finally {
+            block.release.countDown()
+            app.beforeAudioLookup.set(null)
+            owner.destroy(); awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId); startupIo = null
+        }
+    }
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class, AlarmNotificationBarrierShadow::class])
+    fun `stale notification Ack lookup survives service recreation without canceling successor`() {
+        val retired = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val oldService = retired.get()
+        val manager = oldService.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val block = AlarmBarrier()
+        val category = AlarmCategory.CONNECTION_LOST
+        val old = AlarmEpisode(AlarmEpisodeId(1, RecordingAlarmEvidence.CONNECTION, 1), "old", true)
+        val notificationId = AlarmNotificationPublisher.notificationId(category)
+        AlarmNotificationPublisher(oldService).apply(AlarmDesiredState(1, 1, listOf(old), null, true)) { true }
+        val oldNotification = manager.activeNotifications.single { it.id == notificationId }
+        val oldAction = oldNotification.notification.actions.single().actionIntent
+        // Exercise the real exact-token lookup for a notification posted before episode tags.
+        manager.cancel(oldNotification.tag, notificationId)
+        manager.notify("alarm-1", notificationId, oldNotification.notification)
+        val ack = shadowOf(oldAction).savedIntent
+        AlarmNotificationBarrierShadow.afterLookup.set {
+            check(Thread.currentThread().name == "rtkcollector-alarm-notification") { "stale Ack blocked service control" }
+            block.block()
+        }
+        val io = StartupIo("alarm-ack")
+        startupIo = io
+        val snapshot = alarmFenceSetup()
+        val next = Robolectric.buildService(RecordingForegroundService::class.java)
+        var destroyedOld = false
+        var createdNext = false
+        try {
+            oldService.onStartCommand(ack, 0, 1)
+            assertTrue("exact-token lookup did not reach the notification lane", block.entered.await(5, TimeUnit.SECONDS))
+            retired.destroy()
+            destroyedOld = true
+            val service = next.create().get()
+            createdNext = true
+            startWithUsb(service, snapshot)
+            val policy = field("alarmController").get(service) as RecordingAlarmController
+            awaitAlarmFence("Begin blocked behind stale Ack") { policy.snapshot().generation > old.id.generation }
+            val generation = policy.snapshot().generation
+            assertTrue(policy.post(AlarmCommand.CauseRaised(generation, RecordingAlarmEvidence.CONNECTION, "successor",
+                android.os.SystemClock.elapsedRealtime())))
+            awaitAlarmFence("policy blocked behind stale Ack") { policy.snapshot().activeEpisodes.isNotEmpty() }
+            assertEquals(1L, block.release.count)
+            block.release.countDown()
+            awaitAlarmFence("successor was lost by cleanup") {
+                val alarms = manager.activeNotifications.filter { it.id == notificationId }
+                alarms.singleOrNull()?.tag?.startsWith("alarm-$generation-") == true
+            }
+            assertFalse(policy.snapshot().activeEpisodes.single().acknowledged)
+            service.onStartCommand(confirmedStopForTest(service), 0, 2)
+            awaitStop(service)
+        } finally {
+            block.release.countDown()
+            AlarmNotificationBarrierShadow.afterLookup.set(null)
+            if (!destroyedOld) retired.destroy()
+            if (createdNext) { next.destroy(); awaitStop(next.get()) }
+            RecordingSetupBridge.stop(snapshot.sessionId); startupIo = null
+        }
+    }
+
+    @Test
+    @Config(application = AlarmBarrierApplication::class,
+        shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `accepted alarm edits fence claims before read and late reads cannot reopen Stop`() {
+        val app = org.robolectric.RuntimeEnvironment.getApplication() as AlarmBarrierApplication
+        val original = AlarmSettingsSnapshot.defaults()
+        val category = AlarmCategory.CONNECTION_LOST
+        val muted = original.copy(categories = original.categories +
+            (category to original.categories.getValue(category).copy(acoustic = false, speech = false)))
+        val store = AlarmSettingsStore(app)
+        store.write(original)
+        val audio = AlarmBarrier()
+        val stale = AlarmBarrier()
+        val latest = AlarmBarrier()
+        val stopRead = AlarmBarrier()
+        app.beforeAudioLookup.set { audio.block() }
+        val io = StartupIo("alarm-settings")
+        startupIo = io
+        val snapshot = alarmFenceSetup()
+        val owner = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = owner.get()
+        val policy = field("alarmController").get(service) as RecordingAlarmController
+        val pending = field("alarmSettingsPending").get(service) as java.util.concurrent.atomic.AtomicBoolean
+        try {
+            startWithUsb(service, snapshot)
+            awaitAlarmFence("initial settings never applied") { audio.entered.count == 0L && policy.snapshot().settingsRevision > 0 }
+            val generation = policy.snapshot().generation
+            assertTrue(policy.post(AlarmCommand.CauseRaised(generation, RecordingAlarmEvidence.CONNECTION, "lost",
+                android.os.SystemClock.elapsedRealtime())))
+            awaitAlarmFence("opening cue was not admitted") {
+                policy.snapshot().cues.firstOrNull()?.let(service::ownsAlarmCue) == true
+            }
+            val before = policy.snapshot()
+            val cue = before.cues.first()
+            val ticket = AlarmCueAttempt(cue.id, cue.dueAt, 1)
+            field("alarmPlaybackForeground").setBoolean(service, true)
+            assertTrue(service.beginAlarmCue(ticket))
+
+            app.afterSettingsRead.set { stale.block() }
+            store.write(muted)
+            assertTrue("edit did not trigger a validated read", stale.entered.await(5, TimeUnit.SECONDS))
+            assertFalse(service.ownsAlarmCue(cue))
+            assertFalse(service.ownsAlarmAttempt(ticket))
+            assertFalse(service.beginAlarmCue(ticket.copy(attempt = 2)))
+            stale.release.countDown()
+
+            // Hold main dispatch while the older read completes, then supersede its result.
+            val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (pending.get() && System.nanoTime() < until) Thread.sleep(5)
+            assertFalse("older read did not publish its result", pending.get())
+            app.afterSettingsRead.set { latest.block() }
+            store.write(muted.copy(positionLossDelayMillis = 6_000))
+            assertTrue(latest.entered.await(5, TimeUnit.SECONDS))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(before.settingsRevision, policy.snapshot().settingsRevision)
+            assertFalse(service.ownsAlarmCue(cue))
+            latest.release.countDown()
+            awaitAlarmFence("matching settings did not replace the old revision") {
+                val desired = policy.snapshot()
+                desired.settingsRevision > before.settingsRevision && service.ownsAlarmState(desired)
+            }
+            assertEquals(before.activeEpisodes.single().id, policy.snapshot().activeEpisodes.single().id)
+            assertTrue(policy.snapshot().cues.isEmpty())
+
+            app.afterSettingsRead.set { stopRead.block() }
+            store.write(original)
+            assertTrue(stopRead.entered.await(5, TimeUnit.SECONDS))
+            val bytes = byteArrayOf(0x55, 0x7f, 0, 0x31)
+            io.incoming.add(bytes)
+            fun state() = field("state").get(service) as RecordingServiceState
+            awaitAlarmFence("settings provider blocked raw capture") { state().receiverRxBytes == bytes.size.toLong() }
+            val raw = java.io.File(requireNotNull(state().sessionPath), "receiver-rx.raw")
+            service.onStartCommand(confirmedStopForTest(service), 0, 2)
+            awaitStop(service)
+            assertEquals(1L, stopRead.release.count)
+            assertArrayEquals(bytes, raw.readBytes())
+            stopRead.release.countDown()
+            awaitAlarmFence("late read did not drain") { !pending.get() }
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(policy.acceptsGeneration(generation))
+            assertFalse(service.ownsAlarmCue(cue))
+        } finally {
+            listOf(audio, stale, latest, stopRead).forEach { it.release.countDown() }
+            app.beforeAudioLookup.set(null)
+            app.afterSettingsRead.set(null)
+            owner.destroy(); awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId); startupIo = null
+        }
+    }
+
     @Test fun `managed terminal speech releases the shell and leaves terminal evidence`() {
         val service = Robolectric.buildService(RecordingForegroundService::class.java).get()
         val terminalStates = java.util.concurrent.LinkedBlockingQueue<AlarmDesiredState>()

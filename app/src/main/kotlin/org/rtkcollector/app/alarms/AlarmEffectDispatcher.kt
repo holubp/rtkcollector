@@ -9,10 +9,11 @@ import java.util.concurrent.atomic.AtomicReference
 fun interface AlarmEffect { fun apply(state: AlarmDesiredState, isCurrent: () -> Boolean) }
 
 /** One in-flight and one conflated desired state per independent effect lane. */
-class AlarmEffectDispatcher(notification: AlarmEffect, audio: AlarmEffect,
+class AlarmEffectDispatcher internal constructor(notification: AlarmEffect, audio: AlarmEffect,
     private val onFailure: (String) -> Unit = {},
     private val onScopedFailure: (String, AlarmDesiredState) -> Unit = { _, _ -> },
-    private val retireNotifications: (Long) -> Unit = {}) : Closeable {
+    private val retireNotifications: (Long) -> Unit = {},
+    private val acknowledgeNotification: (AlarmNotificationAck) -> Unit = {}) : Closeable {
     private val closed = AtomicBoolean(false)
     private data class Admission(val latest: AlarmDesiredState, val retiredThrough: Long) {
         fun allows(state: AlarmDesiredState) = state.generation > retiredThrough || state.isCancelOnly
@@ -21,18 +22,24 @@ class AlarmEffectDispatcher(notification: AlarmEffect, audio: AlarmEffect,
     // Retire and replace the desired state atomically; draining cleanup never reopens admission.
     private val admission = AtomicReference(Admission(AlarmDesiredState.EMPTY, -1))
     private val pendingRetirement = AtomicLong(-1)
+    private val pendingAcks = AtomicReference<List<AlarmNotificationAck>>(emptyList())
     private inner class Lane(private val label: String, private val effect: AlarmEffect) {
         private val pending = AtomicBoolean(false)
         private val ready = Semaphore(0)
         private val notificationLane = label == "notification"
         init {
             runCatching { Thread({
-                while (!closed.get() || pending.get() || notificationLane && pendingRetirement.get() >= 0) {
+                while (!closed.get() || pending.get() ||
+                    notificationLane && (pendingRetirement.get() >= 0 || pendingAcks.get().isNotEmpty())) {
                     try { ready.acquire() } catch (_: InterruptedException) { break }
                     if (notificationLane) {
                         val through = pendingRetirement.getAndSet(-1)
                         if (through >= 0) runCatching { retireNotifications(through) }
                             .onFailure { runCatching { onFailure("notification cleanup") } }
+                        for (ack in pendingAcks.getAndSet(emptyList())) {
+                            runCatching { acknowledgeNotification(ack) }
+                                .onFailure { runCatching { onFailure("notification cleanup") } }
+                        }
                     }
                     if (!pending.getAndSet(false)) continue
                     val next = admission.get().latest
@@ -49,6 +56,16 @@ class AlarmEffectDispatcher(notification: AlarmEffect, audio: AlarmEffect,
     }
     private val visual = Lane("notification", notification)
     private val acoustic = Lane("audio", audio)
+    internal fun acknowledge(ack: AlarmNotificationAck) {
+        while (!closed.get()) {
+            val queued = pendingAcks.get()
+            if (ack in queued) return
+            if (pendingAcks.compareAndSet(queued, queued.takeLast(31) + ack)) {
+                if (queued.isEmpty()) visual.wake()
+                return
+            }
+        }
+    }
     private fun current(state: AlarmDesiredState, finalVisual: Boolean = false) =
         (!closed.get() || finalVisual) && admission.get().let { it.latest == state && it.allows(state) }
     fun offer(desired: AlarmDesiredState): Boolean {

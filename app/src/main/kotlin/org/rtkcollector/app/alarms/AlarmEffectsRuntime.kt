@@ -14,11 +14,14 @@ interface AlarmForegroundHost {
     fun applyAlarmForeground(state: AlarmDesiredState, current: () -> Boolean): Boolean
     fun alarmDeliveryFailed(lane: String)
     fun alarmDeliveryFailed(lane: String, state: AlarmDesiredState) { alarmDeliveryFailed(lane) }
+    fun alarmPrefersBluetooth(): Boolean = false
+    fun alarmAudioStatusChanged(generation: Long, revision: Long, status: AlarmEffectStatus, message: String?) {}
     fun alarmStartId(): Int = 0
     fun finishAlarmService(generation: Long, startId: Int) {}
     fun ownsAlarmCue(cue: AlarmCue): Boolean = false
     fun beginAlarmCue(ticket: AlarmCueAttempt): Boolean = false
     fun ownsAlarmAttempt(ticket: AlarmCueAttempt): Boolean = false
+    fun ownsAlarmSettings(generation: Long, revision: Long): Boolean = ownsAlarmGeneration(generation)
     fun alarmCueProgress(ticket: AlarmCueAttempt, status: AlarmEffectStatus) {}
     fun endAlarmCue(ticket: AlarmCueAttempt, played: Boolean?, repeatOnFailure: Boolean) {}
     fun managedAlarmFailed(ticket: AlarmCueAttempt) {}
@@ -28,6 +31,8 @@ interface ManagedAlarmSession {
     fun owns(cue: AlarmCue): Boolean
     fun begin(ticket: AlarmCueAttempt): Boolean
     fun owns(ticket: AlarmCueAttempt): Boolean
+    /** A superseded request may settle its ticket but may not start native playback. */
+    fun canPlay(ticket: AlarmCueAttempt): Boolean = owns(ticket)
     fun progress(ticket: AlarmCueAttempt, status: AlarmEffectStatus)
     /** A null result relinquishes the attempt without reporting a playback completion. */
     fun end(ticket: AlarmCueAttempt, played: Boolean?, repeatOnFailure: Boolean)
@@ -39,8 +44,21 @@ interface ManagedAlarmEffect : AlarmEffect {
 }
 
 /** Process-owned lanes: blocked platform calls cannot accumulate threads on service recreation. */
-class AlarmEffectsRuntime(notification: AlarmEffect, audio: AlarmEffect,
-    retireNotifications: (Long) -> Unit = {}) : Closeable {
+class AlarmEffectsRuntime internal constructor(notificationFactory: () -> AlarmEffect, audioFactory: () -> AlarmEffect,
+    retireNotifications: (Long) -> Unit = {},
+    acknowledgeNotification: (AlarmNotificationAck) -> Unit = {},
+    private val existingPlayer: () -> AlarmAudioPlayer? = { null }) : Closeable {
+    constructor(notification: AlarmEffect, audio: AlarmEffect, retireNotifications: (Long) -> Unit = {}) :
+        this({ notification }, { audio }, retireNotifications)
+
+    private val notification = lazy(notificationFactory)
+    // A failed player constructor may have allocated a platform worker. Do not retry
+    // construction on each offer or service recreation.
+    private val audio = lazy { runCatching(audioFactory) }
+    // The preview path can have published the singleton without the service acquiring it.
+    // This accessor never triggers construction or enters the singleton's initialization lock.
+    private fun readyPlayer() = existingPlayer() ?:
+        if (audio.isInitialized()) audio.value.getOrNull() as? AlarmAudioPlayer else null
     private data class VisualTicket(val generation: Long, val revision: Long, val settingsRevision: Long)
     private fun AlarmDesiredState.visualTicket() = VisualTicket(generation, revision, settingsRevision)
     private val host = AtomicReference<WeakReference<AlarmForegroundHost>?>(null)
@@ -49,37 +67,55 @@ class AlarmEffectsRuntime(notification: AlarmEffect, audio: AlarmEffect,
     private val dispatcher = AlarmEffectDispatcher(AlarmEffect { state, current ->
         val valid = { current() && (state.isCancelOnly || admissible(state) ||
             host.get()?.get() == null && state.visualTicket() == retainedTerminal.get()) }
-        if (valid()) notification.apply(state, valid)
+        if (valid()) {
+            val effect = notification.value
+            if (valid()) effect.apply(state, valid)
+        }
     }, AlarmEffect { state, current ->
         val valid = { current() && admissible(state) }
-        val owner = host.get()?.get()?.takeIf { valid() }
-        val play = if (owner != null && valid()) runCatching { owner.applyAlarmForeground(state, valid) }
+        val owner = host.get()?.get()?.takeIf { valid() } ?: return@AlarmEffect
+        val effect = readyPlayer() ?: audio.value.getOrThrow()
+        if (!valid() || host.get()?.get() !== owner) return@AlarmEffect
+        (effect as? AlarmAudioPlayer)?.let { player ->
+            player.onStatus = { generation, revision, status, message ->
+                host.get()?.get()?.alarmAudioStatusChanged(generation, revision, status, message)
+            }
+            player.setBluetoothPreference(owner.alarmPrefersBluetooth())
+        }
+        val play = if (valid()) runCatching { owner.applyAlarmForeground(state, valid) }
             .onFailure { if (valid()) owner.alarmDeliveryFailed("foreground", state) }.getOrDefault(false) else false
         if (valid()) {
-            if (state.managedPlayback && audio is ManagedAlarmEffect) {
+            if (state.managedPlayback && effect is ManagedAlarmEffect) {
                 val reference = WeakReference(owner)
                 val generation = state.generation
-                audio.applyManaged(if (play) state else state.copy(cues = emptyList()), object : ManagedAlarmSession {
+                val settingsRevision = state.settingsRevision
+                effect.applyManaged(if (play) state else state.copy(cues = emptyList()), object : ManagedAlarmSession {
                     fun owner() = reference.get()?.takeIf { host.get()?.get() === it && it.ownsAlarmGeneration(generation) }
-                    override fun owns(cue: AlarmCue) = owner()?.ownsAlarmCue(cue) == true
-                    override fun begin(ticket: AlarmCueAttempt) = owner()?.beginAlarmCue(ticket) == true
+                    fun settingsOwner() = owner()?.takeIf { it.ownsAlarmSettings(generation, settingsRevision) }
+                    override fun owns(cue: AlarmCue) = settingsOwner()?.ownsAlarmCue(cue) == true
+                    override fun begin(ticket: AlarmCueAttempt) = settingsOwner()?.beginAlarmCue(ticket) == true
                     override fun owns(ticket: AlarmCueAttempt) = owner()?.ownsAlarmAttempt(ticket) == true
+                    override fun canPlay(ticket: AlarmCueAttempt) = settingsOwner()?.ownsAlarmAttempt(ticket) == true
                     override fun progress(ticket: AlarmCueAttempt, status: AlarmEffectStatus) {
-                        owner()?.alarmCueProgress(ticket, status)
+                        settingsOwner()?.alarmCueProgress(ticket, status)
                     }
                     override fun end(ticket: AlarmCueAttempt, played: Boolean?, repeatOnFailure: Boolean) {
                         owner()?.endAlarmCue(ticket, played, repeatOnFailure)
                     }
-                    override fun fail(ticket: AlarmCueAttempt) { owner()?.managedAlarmFailed(ticket) }
+                    override fun fail(ticket: AlarmCueAttempt) { settingsOwner()?.managedAlarmFailed(ticket) }
                 })
-            } else audio.apply(if (play) state else state.copy(audio = null), valid)
+            } else effect.apply(if (play) state else state.copy(audio = null), valid)
         }
     }, onScopedFailure = { lane, state ->
         host.get()?.get()?.takeIf { it.ownsAlarmGeneration(state.generation) }?.alarmDeliveryFailed(lane, state)
-    }, retireNotifications = retireNotifications)
+    }, retireNotifications = retireNotifications, acknowledgeNotification = acknowledgeNotification)
     fun attach(owner: AlarmForegroundHost) { host.set(WeakReference(owner)) }
     fun detach(owner: AlarmForegroundHost) { host.updateAndGet { if (it?.get() === owner) null else it } }
     fun offer(desired: AlarmDesiredState) = dispatcher.offer(desired)
+    internal fun acknowledge(ack: AlarmNotificationAck) = dispatcher.acknowledge(ack)
+    internal fun cancelAudio(generation: Long) { readyPlayer()?.cancel(generation) }
+    internal fun suppress(selection: AlarmAudioSelection) { readyPlayer()?.suppress(selection) }
+    internal fun lastAudioProgress(): Long? = readyPlayer()?.lastProgressElapsedMillis
     fun retainTerminalOnExit(owner: AlarmForegroundHost, desired: AlarmDesiredState) {
         // A terminal visual already authorized by the service may outlive its audio shell.
         // Explicit Stop still revokes dispatcher currentness before the notification can post.
@@ -112,12 +148,11 @@ class AlarmEffectsRuntime(notification: AlarmEffect, audio: AlarmEffect,
             val app = context.applicationContext
             instance?.takeIf { it.first === app }?.let { return it.second }
             instance?.second?.close()
-            val publisher = AlarmNotificationPublisher(app)
-            return AlarmEffectsRuntime(publisher, AlarmAudioPlayer.get(app)) { through ->
-                runCatching { publisher.cancelRetiredThrough(through) }
-                    .onFailure { android.util.Log.w("AlarmEffectsRuntime", "Retired alarm notification cleanup failed.") }
-            }
-                .also { instance = app to it }
+            val publisher = lazy { AlarmNotificationPublisher(app) }
+            return AlarmEffectsRuntime({ publisher.value }, { AlarmAudioPlayer.get(app) },
+                { through -> publisher.value.cancelRetiredThrough(through) },
+                { ack -> publisher.value.cancelAcknowledged(ack) },
+                existingPlayer = { AlarmAudioPlayer.initialized() }).also { instance = app to it }
         }
     }
 }

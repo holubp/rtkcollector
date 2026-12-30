@@ -5,11 +5,15 @@ import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -17,7 +21,7 @@ import kotlin.math.roundToInt
 internal data class OfflineVoice(val id: String, val localeTag: String, val label: String)
 internal data class SpeechEngineVoice(val voice: OfflineVoice, val installedOffline: Boolean)
 
-internal enum class SpeechFailure { INVALID_REQUEST, TIMEOUT, ENGINE, INVALID_AUDIO }
+internal enum class SpeechFailure { INVALID_REQUEST, TIMEOUT, ENGINE, INVALID_AUDIO, UNSUPPORTED_PLATFORM }
 internal sealed interface SpeechResult {
     class Ready(val clip: PrivateSpeechClip, val voice: OfflineVoice, val savedVoiceMissing: Boolean) : SpeechResult
     data class Unavailable(val savedVoiceMissing: Boolean) : SpeechResult
@@ -30,17 +34,30 @@ internal class PrivateSpeechClip internal constructor(val file: File) : AutoClos
 }
 
 internal interface AlarmSpeechEngine : AutoCloseable {
+    val supportsBoundedSynthesis: Boolean get() = true
     fun voices(): List<SpeechEngineVoice>
     /** Set rate and voice, then return fresh metadata for the actual selected voice. */
     fun select(id: String, rate: Float): SpeechEngineVoice?
-    /** Callback is asynchronous and may arrive on any thread, including after stop. */
-    fun synthesize(text: String, file: File, id: String, complete: (String, Boolean) -> Unit): Boolean
+    /** Claim admission immediately before the text-bearing platform call. */
+    fun synthesize(
+        text: String, file: File, id: String, admission: SpeechAdmission, complete: (String, Boolean) -> Unit,
+    ): SpeechSubmission
+    /** Write completed bounded output on the engine worker, never on a descriptor callback. */
+    fun materialize(file: File): Boolean
     fun stop(): Boolean
+}
+
+internal enum class SpeechSubmission { ACCEPTED, REJECTED, REVOKED, VOICE_CHANGED, UNSUPPORTED_PLATFORM }
+
+internal interface SpeechAdmission {
+    fun isLive(): Boolean
+    fun trySubmit(): Boolean
 }
 
 /**
  * One instance per alarm effect owner. No caller performs engine or file work. Callbacks run
- * off-caller and must only post a result to the owning coordinator; they must never block.
+ * off-caller and must only post a result to the owning coordinator. Delivery is bounded:
+ * if recipients fill both delivery workers and their queue, further deliveries are dropped.
  * Pending work is replaceable; replaced, cancelled and closed work do not deliver. An already
  * handed-off clip belongs to its recipient, including when its captured cue identity is stale.
  * Use unique attempts and recheck cue identity in the recipient before admitting playback.
@@ -50,13 +67,19 @@ internal class AlarmSpeechRenderer(
     private val directory: () -> File,
     private val appLocale: () -> Locale,
     private val likelyScript: (Locale) -> String = { it.script },
+    private val discard: (File) -> Unit = ::discardSpeechFile,
 ) : AutoCloseable {
+    private class Slot(val file: File) {
+        val discarded = CountDownLatch(1)
+        var discardScheduled = false
+    }
+
     private sealed class Work(val timeout: () -> Unit) {
         val expiresAt = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(READY_MS)
         val wake = CountDownLatch(1)
         var timer: ScheduledFuture<*>? = null
         var ended = false
-        var file: File? = null
+        var slot: Slot? = null
     }
 
     private class Request(
@@ -70,9 +93,18 @@ internal class AlarmSpeechRenderer(
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "alarm-tts-engine").apply { isDaemon = true } }
     private val deadlines = ScheduledThreadPoolExecutor(1) { Thread(it, "alarm-tts-deadline").apply { isDaemon = true } }
         .apply { removeOnCancelPolicy = true }
+    // At most the active slot and the bounded delivery queue can require cleanup.
+    private val cleanup = Executors.newSingleThreadExecutor { Thread(it, "alarm-tts-cleanup").apply { isDaemon = true } }
+    private val deliveries = ThreadPoolExecutor(
+        2, 2, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(2),
+        ThreadFactory { Thread(it, "alarm-tts-result").apply { isDaemon = true } },
+    )
     private var active: Work? = null
     private var pending: Request? = null
     private var inventory: Inventory? = null
+    // At most the jobs accepted by the bounded delivery executor, until callback entry.
+    private val awaitingDelivery = mutableMapOf<Work, Slot?>()
+    private var latestDisposal: Slot? = null
     private var running = false
     private var closed = false
     // Engine and cache state are worker-confined, even after a timeout.
@@ -98,6 +130,8 @@ internal class AlarmSpeechRenderer(
         synchronized(lock) {
             pending?.takeIf { it.attempt == attempt }?.let(::revokeLocked)
             (active as? Request)?.takeIf { it.attempt == attempt }?.let(::revokeLocked)
+            val waiting = awaitingDelivery.keys.filterIsInstance<Request>().filter { it.attempt == attempt }
+            waiting.forEach { awaitingDelivery.remove(it)?.let(::discardLocked) }
         }
     }
 
@@ -107,24 +141,62 @@ internal class AlarmSpeechRenderer(
         pending?.let(::revokeLocked)
         inventory?.let(::revokeLocked)
         active?.let(::revokeLocked)
-        worker.execute { runCatching { engine.close() } }
+        awaitingDelivery.values.forEach { it?.let(::discardLocked) }
+        awaitingDelivery.clear()
+        worker.execute {
+            cleanup.shutdown()
+            runCatching { engine.close() }
+        }
         worker.shutdown()
         deadlines.shutdown()
+        deliveries.shutdown()
     }
 
     private fun scheduleLocked(work: Work) {
         work.timer = deadlines.schedule({
-            val file = synchronized(lock) {
-                if (!endLocked(work)) return@schedule
-                work.file
+            synchronized(lock) {
+                if (!endLocked(work)) return@synchronized
+                publishLocked(work, work.timeout)
+                work.slot?.let(::discardLocked)
             }
-            file?.let(::discardSpeechFile)
-            if (synchronized(lock) { !closed }) runCatching(work.timeout)
         }, work.expiresAt - System.nanoTime(), TimeUnit.NANOSECONDS)
     }
 
     private fun revokeLocked(work: Work) {
-        if (endLocked(work)) work.file?.let { file -> deadlines.execute { discardSpeechFile(file) } }
+        if (endLocked(work)) work.slot?.let(::discardLocked)
+    }
+
+    private fun discardLocked(slot: Slot) {
+        if (slot.discardScheduled) return
+        slot.discardScheduled = true
+        latestDisposal = slot
+        cleanup.execute {
+            try {
+                runCatching { discard(slot.file) }
+            } finally {
+                slot.discarded.countDown()
+            }
+        }
+    }
+
+    private fun publishLocked(work: Work, deliver: () -> Unit, readySlot: Slot? = null): Boolean {
+        if (closed) return false
+        awaitingDelivery[work] = readySlot
+        return try {
+            deliveries.execute {
+                val handoff = synchronized(lock) {
+                    if (!awaitingDelivery.containsKey(work)) false else {
+                        awaitingDelivery.remove(work)
+                        true
+                    }
+                }
+                if (handoff && runCatching(deliver).isFailure) readySlot?.file?.let(::discardSpeechFile)
+            }
+            true
+        } catch (_: RejectedExecutionException) {
+            awaitingDelivery.remove(work)
+            false
+        }
     }
 
     private fun endLocked(work: Work): Boolean {
@@ -158,7 +230,9 @@ internal class AlarmSpeechRenderer(
                         is Inventory -> {
                             val voices = if (live(work)) runCatching { localVoices() }.getOrDefault(emptyList())
                                 else emptyList()
-                            if (finishInTime(work)) runCatching { work.deliver(voices) }
+                            synchronized(lock) {
+                                if (withinDeadline(work) && endLocked(work)) publishLocked(work, { work.deliver(voices) })
+                            }
                         }
                     }
                 } finally {
@@ -172,17 +246,24 @@ internal class AlarmSpeechRenderer(
 
     private fun live(work: Work): Boolean = synchronized(lock) { !work.ended && withinDeadline(work) }
 
-    private fun finishInTime(work: Work): Boolean = synchronized(lock) {
-        withinDeadline(work) && endLocked(work)
-    }
-
     private fun localVoices(): List<OfflineVoice> =
-        if (engineFailed) emptyList() else engine.voices().filter { it.installedOffline }.map { it.voice }
+        if (engineFailed || !engine.supportsBoundedSynthesis) emptyList()
+        else engine.voices().filter { it.installedOffline }.map { it.voice }
 
     private fun render(request: Request) {
-        var file: File? = null
-        var stop = false
+        var slot: Slot? = null
+        var submitted = false
         val completed = AtomicReference<Boolean>()
+        val admission = object : SpeechAdmission {
+            override fun isLive() = live(request)
+            override fun trySubmit() = synchronized(lock) {
+                if (submitted || request.ended || !withinDeadline(request)) false
+                else {
+                    submitted = true
+                    true
+                }
+            }
+        }
         val result = runCatching {
             if (!live(request)) return
             val rate = request.rate
@@ -190,54 +271,76 @@ internal class AlarmSpeechRenderer(
                 rate !in 0.5f..2f || abs(rate * 10 - (rate * 10).roundToInt()) > 0.0001f
             ) return@runCatching SpeechResult.Failed(SpeechFailure.INVALID_REQUEST)
 
-            val voices = localVoices()
-            val saved = voices.firstOrNull { it.id == request.voiceId }
-            val missing = request.voiceId != null && saved == null
+            if (!engine.supportsBoundedSynthesis) return@runCatching SpeechResult.Failed(SpeechFailure.UNSUPPORTED_PLATFORM)
             val locale = appLocale()
-            val selected = saved ?: voices.filter { compatible(locale, Locale.forLanguageTag(it.localeTag)) }
-                .minWithOrNull(compareBy({ it.localeTag != locale.toLanguageTag() }, { it.id }))
-                ?: return@runCatching SpeechResult.Unavailable(missing)
-            if (!live(request)) return
-            val actual = engine.select(selected.id, rate)
-            if (actual?.installedOffline != true || actual.voice.id != selected.id ||
-                !compatible(Locale.forLanguageTag(selected.localeTag), Locale.forLanguageTag(actual.voice.localeTag))
-            ) return@runCatching SpeechResult.Unavailable(missing)
+            var failedVoice: String? = null
+            var missing = false
+            // A re-enumerated, compatible local fallback is allowed once, before text submission.
+            repeat(2) {
+                if (!live(request)) return@runCatching SpeechResult.Failed(SpeechFailure.TIMEOUT)
+                val voices = localVoices().filter { it.id != failedVoice }
+                val saved = voices.firstOrNull { it.id == request.voiceId }
+                missing = request.voiceId != null && saved == null
+                val selected = saved ?: voices.filter { compatible(locale, Locale.forLanguageTag(it.localeTag)) }
+                    .minWithOrNull(compareBy({ it.localeTag != locale.toLanguageTag() }, { it.id }))
+                    ?: return@runCatching SpeechResult.Unavailable(missing)
 
-            if (!live(request)) return
-            val output = createFile()
-            file = output
-            val admitted = synchronized(lock) {
-                if (request.ended || !withinDeadline(request)) false else {
-                    request.file = output
-                    true
+                if (!live(request)) return@runCatching SpeechResult.Failed(SpeechFailure.TIMEOUT)
+                val actual = engine.select(selected.id, rate)
+                if (actual?.installedOffline != true || actual.voice.id != selected.id ||
+                    actual.voice.localeTag != selected.localeTag
+                ) {
+                    failedVoice = selected.id
+                    missing = missing || saved != null
+                    return@repeat
                 }
-            }
-            if (!admitted) return@runCatching SpeechResult.Failed(SpeechFailure.TIMEOUT)
-            val id = UUID.randomUUID().toString()
-            if (!live(request)) return@runCatching SpeechResult.Failed(SpeechFailure.TIMEOUT)
-            stop = true
-            if (!engine.synthesize(request.text, output, id) { callbackId, ok ->
+                if (!live(request)) return@runCatching SpeechResult.Failed(SpeechFailure.TIMEOUT)
+                // A stuck cleanup lane cannot accumulate staging files or stop independent deadlines.
+                synchronized(lock) { latestDisposal }?.discarded?.await()
+                if (!live(request)) return@runCatching SpeechResult.Failed(SpeechFailure.TIMEOUT)
+                val output = slot?.file ?: createFile().also { file ->
+                    val created = Slot(file)
+                    slot = created
+                    synchronized(lock) { request.slot = created }
+                    if (!live(request)) return@runCatching SpeechResult.Failed(SpeechFailure.TIMEOUT)
+                }
+                val id = UUID.randomUUID().toString()
+                val submission = engine.synthesize(request.text, output, id, admission) { callbackId, ok ->
                     if (callbackId == id && completed.compareAndSet(null, ok)) request.wake.countDown()
                 }
-            ) return@runCatching SpeechResult.Failed(SpeechFailure.ENGINE)
-            request.wake.await()
-            if (!live(request)) return@runCatching SpeechResult.Failed(SpeechFailure.TIMEOUT)
-            val ok = completed.get()
-            if (ok == true) stop = false
-            when {
-                ok != true -> SpeechResult.Failed(SpeechFailure.ENGINE)
-                !validSpeechFile(output) -> SpeechResult.Failed(SpeechFailure.INVALID_AUDIO)
-                else -> SpeechResult.Ready(PrivateSpeechClip(output), actual.voice, missing)
+                when (submission) {
+                    SpeechSubmission.UNSUPPORTED_PLATFORM -> return@runCatching SpeechResult.Failed(SpeechFailure.UNSUPPORTED_PLATFORM)
+                    SpeechSubmission.REVOKED -> return@runCatching SpeechResult.Failed(SpeechFailure.TIMEOUT)
+                    SpeechSubmission.REJECTED -> return@runCatching SpeechResult.Failed(SpeechFailure.ENGINE)
+                    SpeechSubmission.VOICE_CHANGED -> {
+                        if (submitted) return@runCatching SpeechResult.Failed(SpeechFailure.ENGINE)
+                        failedVoice = selected.id
+                        missing = missing || saved != null
+                        return@repeat
+                    }
+                    SpeechSubmission.ACCEPTED -> if (!submitted) return@runCatching SpeechResult.Failed(SpeechFailure.ENGINE)
+                }
+                request.wake.await()
+                if (!live(request)) return@runCatching SpeechResult.Failed(SpeechFailure.TIMEOUT)
+                return@runCatching when {
+                    completed.get() != true -> SpeechResult.Failed(SpeechFailure.ENGINE)
+                    !engine.materialize(output) || !validSpeechFile(output) -> SpeechResult.Failed(SpeechFailure.INVALID_AUDIO)
+                    else -> SpeechResult.Ready(PrivateSpeechClip(output), actual.voice, missing)
+                }
             }
+            SpeechResult.Unavailable(missing)
         }.getOrElse { SpeechResult.Failed(SpeechFailure.ENGINE) }
 
-        val deliver = finishInTime(request)
-        if (!deliver || result !is SpeechResult.Ready) file?.let(::discardSpeechFile)
-        if (deliver) {
-            val accepted = runCatching { request.done(result) }.isSuccess
-            if (!accepted && result is SpeechResult.Ready) result.clip.close()
+        val dispose = synchronized(lock) {
+            val readySlot = slot.takeIf { result is SpeechResult.Ready }
+            val delivered = withinDeadline(request) && endLocked(request) &&
+                publishLocked(request, { request.done(result) }, readySlot)
+            if (delivered && result is SpeechResult.Ready) null else slot?.also(::discardLocked)
         }
-        if (stop && !runCatching { engine.stop() }.getOrDefault(false)) engineFailed = true
+        if (submitted && (completed.get() != true || result !is SpeechResult.Ready) &&
+            !runCatching { engine.stop() }.getOrDefault(false)
+        ) engineFailed = true
+        dispose?.discarded?.await()
     }
 
     private fun createFile(): File {

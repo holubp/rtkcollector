@@ -15,6 +15,65 @@ import org.robolectric.annotation.Config
 @Config(sdk = [26, 27, 33])
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class AlarmPlatformTest {
+    @Test fun catalogIdsAreScopedToObservationsAndExcludeAmbiguousVoiceNames() {
+        fun voice(name: String, locale: java.util.Locale, network: Boolean = false) =
+            android.speech.tts.Voice(name, locale, 300, 300, network, emptySet())
+        val local = voice("local", java.util.Locale.US)
+        val ambiguous = voice("same", java.util.Locale.US)
+        val other = voice("same", java.util.Locale.UK, network = true)
+        val catalog = offlineAlarmVoiceCatalog("preferred", listOf("preferred", "alternate"), setOf(local, ambiguous, other))
+        assertEquals(setOf(local), catalog.keys)
+        val id = catalog.getValue(local).id
+        assertFalse(id.contains("preferred"))
+        assertEquals(id, offlineAlarmVoiceCatalog(
+            "preferred", listOf("alternate", "preferred"), setOf(other, local, ambiguous),
+        ).getValue(local).id)
+        assertNotEquals(id, offlineAlarmVoiceCatalog(
+            "alternate", listOf("preferred", "alternate"), setOf(local, ambiguous, other),
+        ).getValue(local).id)
+        assertNotEquals(id, offlineAlarmVoiceCatalog(
+            "preferred", listOf("preferred", "alternate"), setOf(local, ambiguous),
+        ).getValue(local).id)
+    }
+
+    @Test
+    @Config(sdk = [26, 29])
+    fun androidBeforeApi30FailsWithoutAFileSynthesisFallback() {
+        val results = java.util.concurrent.LinkedBlockingQueue<SpeechResult>()
+        androidAlarmSpeechRenderer(RuntimeEnvironment.getApplication()).use { renderer ->
+            renderer.prepare(1, "private phrase", null, 1f) { results.add(it) }
+            assertEquals(
+                SpeechResult.Failed(SpeechFailure.UNSUPPORTED_PLATFORM),
+                results.poll(3, java.util.concurrent.TimeUnit.SECONDS),
+            )
+        }
+    }
+
+    @Test fun proxyCapsExtentAndTotalWritesIncludingHeaderRewrites() {
+        var live = true
+        val proxy = BoundedAlarmSpeechProxy({ live }, {})
+        val chunk = ByteArray(4096)
+        val limit = AlarmSpeechRenderer.MAX_BYTES
+        assertEquals(44, proxy.onWrite(0, 44, chunk))
+        assertEquals(44, proxy.onWrite(0, 44, chunk))
+        var offset = 44L
+        while (offset < limit - 44) {
+            val size = minOf(chunk.size.toLong(), limit - 44 - offset).toInt()
+            assertEquals(size, proxy.onWrite(offset, size, chunk))
+            offset += size
+        }
+        assertEquals(limit - 44, proxy.onGetSize())
+        val budget = runCatching { proxy.onWrite(0, 1, chunk) }.exceptionOrNull() as android.system.ErrnoException
+        assertEquals(android.system.OsConstants.EFBIG, budget.errno)
+        val outside = BoundedAlarmSpeechProxy({ live }, {})
+        val overflow = runCatching { outside.onWrite(Long.MAX_VALUE, 2, chunk) }.exceptionOrNull() as android.system.ErrnoException
+        assertEquals(android.system.OsConstants.EFBIG, overflow.errno)
+        val cancelled = BoundedAlarmSpeechProxy({ live }, {})
+        live = false
+        val revoked = runCatching { cancelled.onWrite(0, 1, chunk) }.exceptionOrNull() as android.system.ErrnoException
+        assertEquals(android.system.OsConstants.ECANCELED, revoked.errno)
+    }
+
     @Test fun androidVoiceMetadataRejectsNetworkMissingAndUnknownInstallation() {
         fun voice(network: Boolean, features: Set<String>?) = android.speech.tts.Voice(
             "voice", java.util.Locale.US, 300, 300, network, features,

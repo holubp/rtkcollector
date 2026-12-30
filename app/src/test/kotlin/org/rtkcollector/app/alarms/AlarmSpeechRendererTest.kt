@@ -19,6 +19,8 @@ class AlarmSpeechRendererTest {
     private val engine = FakeEngine(listOf(local))
     private val calls = LinkedBlockingQueue<Call>()
     private val results = LinkedBlockingQueue<SpeechResult>()
+    private val disposed = LinkedBlockingQueue<File>()
+    private var cleanupGate: () -> Unit = {}
 
     @Test fun networkAndUninstalledVoicesExcluded() = withRenderer { renderer ->
         engine.catalog = listOf(local, voice("network", "en", false), voice("missing", "en", false),
@@ -59,6 +61,76 @@ class AlarmSpeechRendererTest {
         assertEquals(SpeechResult.Unavailable(true), results.next())
         assertNull(engine.selected)
         assertTrue(calls.isEmpty())
+    }
+
+    @Test fun savedVoiceLostDuringFinalVerificationFallsBackWithoutSendingTextToIt() = withRenderer { renderer ->
+        val saved = voice("saved", "fr-FR", true)
+        engine.catalog = listOf(saved, local)
+        engine.beforeSubmission = {
+            if (engine.selected == "saved") engine.catalog = listOf(local)
+        }
+        renderer.prepare(1, "private phrase", "saved", 1f) { results.add(it) }
+        val call = calls.next()
+        assertEquals(local.voice.id, engine.selected)
+        call.good()
+        val ready = results.next() as SpeechResult.Ready
+        assertTrue(ready.savedVoiceMissing)
+        ready.clip.close()
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun cancelWhileFinalVoiceQueryIsBlockedNeverSubmitsText() = withRenderer { renderer ->
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        engine.beforeSubmission = { entered.countDown(); release.await() }
+        try {
+            renderer.prepare(1, "private phrase", null, 1f) { results.add(it) }
+            assertTrue(entered.await(2, SECONDS))
+            renderer.cancel(1)
+            renderer.close()
+            release.countDown()
+            assertTrue(engine.closed.await(2, SECONDS))
+            assertTrue(calls.isEmpty())
+            assertTrue(results.isEmpty())
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test fun blockedCleanupDoesNotDelayEitherTypedTerminalResult() = withRenderer { renderer ->
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        cleanupGate = { entered.countDown(); release.await() }
+        try {
+            renderer.prepare(1, "bad output", null, 1f) { results.add(it) }
+            val malformed = calls.next()
+            malformed.complete(malformed.id, true)
+            assertTrue(entered.await(2, SECONDS))
+            assertEquals(SpeechResult.Failed(SpeechFailure.INVALID_AUDIO), results.next())
+            renderer.prepare(2, "pending deadline", null, 1f) { results.add(it) }
+            assertEquals(SpeechResult.Failed(SpeechFailure.TIMEOUT), results.next())
+            assertTrue(calls.isEmpty())
+            assertTrue(malformed.file.exists())
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test fun blockedRecipientDoesNotHoldTheDeadlineLane() = withRenderer { renderer ->
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        engine.catalogGate = { release.await() }
+        try {
+            renderer.prepare(1, "first", null, 1f) {
+                entered.countDown()
+                release.await()
+            }
+            assertTrue(entered.await(5, SECONDS))
+            renderer.prepare(2, "second", null, 1f) { results.add(it) }
+            assertEquals(SpeechResult.Failed(SpeechFailure.TIMEOUT), results.next())
+        } finally {
+            release.countDown()
+        }
     }
 
     @Test fun onlyLatestPendingRequestStartsAfterActiveSynthesis() = withRenderer { renderer ->
@@ -125,6 +197,7 @@ class AlarmSpeechRendererTest {
             val call = calls.next()
             assertTrue(call.file.exists())
             assertEquals(SpeechResult.Failed(SpeechFailure.TIMEOUT), results.next())
+            assertEquals(call.file, disposed.next())
             assertFalse(call.file.exists())
             renderer.close()
             call.complete(call.id, true)
@@ -160,6 +233,7 @@ class AlarmSpeechRendererTest {
         malformed.file.writeText("not audio")
         malformed.complete(malformed.id, true)
         assertEquals(SpeechResult.Failed(SpeechFailure.INVALID_AUDIO), results.next())
+        assertEquals(malformed.file, disposed.next())
         assertFalse(malformed.file.exists())
 
         renderer.prepare(2, "too big", null, 1f) { results.add(it) }
@@ -167,12 +241,14 @@ class AlarmSpeechRendererTest {
         RandomAccessFile(huge.file, "rw").use { it.setLength(4L * 1024 * 1024 + 1) }
         huge.complete(huge.id, true)
         assertEquals(SpeechResult.Failed(SpeechFailure.INVALID_AUDIO), results.next())
+        assertEquals(huge.file, disposed.next())
         assertFalse(huge.file.exists())
 
         engine.accept = false
         renderer.prepare(3, "rejected", null, 1f) { results.add(it) }
         val rejected = calls.next()
         assertEquals(SpeechResult.Failed(SpeechFailure.ENGINE), results.next())
+        assertEquals(rejected.file, disposed.next())
         assertFalse(rejected.file.exists())
     }
 
@@ -206,7 +282,12 @@ class AlarmSpeechRendererTest {
     }
 
     private fun withRenderer(block: (AlarmSpeechRenderer) -> Unit) {
-        AlarmSpeechRenderer(engine, { folder.root }, { Locale.US }, { it.script.ifEmpty { "Latn" } }).use(block)
+        AlarmSpeechRenderer(engine, { folder.root }, { Locale.US }, { it.script.ifEmpty { "Latn" } }) {
+            cleanupGate()
+            it.delete()
+            it.parentFile?.delete()
+            disposed.add(it)
+        }.use(block)
     }
 
     private fun <T> LinkedBlockingQueue<T>.next(): T = requireNotNull(poll(6, SECONDS))
@@ -229,6 +310,7 @@ class AlarmSpeechRendererTest {
         val closed = CountDownLatch(1)
         @Volatile var catalogGate = {}
         @Volatile var synthesisGate = {}
+        @Volatile var beforeSubmission = {}
         @Volatile var selected: String? = null
         @Volatile var rate = 0f
         @Volatile var verified: SpeechEngineVoice? = null
@@ -239,11 +321,17 @@ class AlarmSpeechRendererTest {
             this.rate = rate
             return verified ?: catalog.firstOrNull { it.voice.id == id }
         }
-        override fun synthesize(text: String, file: File, id: String, complete: (String, Boolean) -> Unit): Boolean {
+        override fun synthesize(
+            text: String, file: File, id: String, admission: SpeechAdmission, complete: (String, Boolean) -> Unit,
+        ): SpeechSubmission {
+            beforeSubmission()
+            if (catalog.none { it.voice.id == selected && it.installedOffline }) return SpeechSubmission.VOICE_CHANGED
+            if (!admission.trySubmit()) return SpeechSubmission.REVOKED
             calls.add(Call(text, id, file, complete))
             synthesisGate()
-            return accept
+            return if (accept) SpeechSubmission.ACCEPTED else SpeechSubmission.REJECTED
         }
+        override fun materialize(file: File) = true
         override fun stop() = true
         override fun close() = closed.countDown()
     }

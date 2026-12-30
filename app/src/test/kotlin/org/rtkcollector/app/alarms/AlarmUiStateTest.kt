@@ -5,6 +5,17 @@ import org.junit.jupiter.api.Test
 import org.rtkcollector.app.ui.alarms.AlarmUiState
 
 class AlarmUiStateTest {
+    @Test fun sameGenerationOlderRevisionIgnored() {
+        val raised = AlarmUiState(generation = 7, message = "Corrections interrupted",
+            tokens = listOf("episode"), presentationRevision = 3)
+        val recovered = AlarmUiState(generation = 7, presentationRevision = 4)
+        assertEquals(recovered, raised.accept(recovered))
+        assertEquals(recovered, recovered.accept(raised))
+        assertEquals(recovered, recovered.accept(raised.copy(generation = 6, presentationRevision = 99)))
+        val replacement = raised.copy(generation = 8, presentationRevision = 1)
+        assertEquals(replacement, recovered.accept(replacement))
+    }
+
     @Test fun `acoustic-only nonterminal alarm exposes scoped Home controls`() {
         val state = AlarmUiState(generation = 7, tokens = listOf("episode"))
         assertTrue(state.hasContent)

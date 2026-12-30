@@ -6,6 +6,27 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class AlarmStateBroadcasterTest {
+    @Test fun sameGenerationOlderOfferCannotReplacePendingClear() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val delivered = java.util.concurrent.LinkedBlockingQueue<AlarmBroadcastSnapshot>()
+        val raise = AlarmBroadcastSnapshot(1, "lost", presentationRevision = 1)
+        val clear = AlarmBroadcastSnapshot(1, presentationRevision = 3)
+        val broadcaster = AlarmStateBroadcaster { snapshot ->
+            if (snapshot == raise) { entered.countDown(); release.await() }
+            delivered.offer(snapshot)
+        }
+        try {
+            broadcaster.offer(raise)
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            broadcaster.offer(clear)
+            broadcaster.offer(raise.copy(presentationRevision = 2))
+            release.countDown()
+            assertEquals(raise, delivered.poll(10, TimeUnit.SECONDS))
+            assertEquals(clear, delivered.poll(10, TimeUnit.SECONDS))
+        } finally { release.countDown(); broadcaster.close() }
+    }
+
     @Test fun `blocked broadcast cannot delay stop acceptance and latest cleared state is delivered`() {
         val entered = CountDownLatch(1); val release = CountDownLatch(1); val cleared = CountDownLatch(1)
         val broadcaster = AlarmStateBroadcaster { snapshot ->

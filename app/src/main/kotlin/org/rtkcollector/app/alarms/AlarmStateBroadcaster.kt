@@ -9,7 +9,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 data class AlarmBroadcastSnapshot(val generation: Long = -1, val message: String? = null,
-    val terminalPending: Boolean = false, val tokens: List<String> = emptyList(), val delivery: String? = null)
+    val terminalPending: Boolean = false, val tokens: List<String> = emptyList(), val delivery: String? = null,
+    val presentationRevision: Long = 0)
 
 /** One process-owned, conflated broadcast lane. Producers never call Binder or join it. */
 class AlarmStateBroadcaster(private val deliver: (AlarmBroadcastSnapshot) -> Unit) : Closeable {

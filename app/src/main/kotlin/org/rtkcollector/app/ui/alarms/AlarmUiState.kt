@@ -7,6 +7,7 @@ data class AlarmUiState(
     val terminalPending: Boolean = false,
     val tokens: List<String> = emptyList(),
     val delivery: String? = null,
+    val presentationRevision: Long = 0,
 ) {
     val hasContent: Boolean get() = message != null || terminalPending || delivery != null || tokens.isNotEmpty()
     val hasActions: Boolean get() = tokens.isNotEmpty() || terminalPending

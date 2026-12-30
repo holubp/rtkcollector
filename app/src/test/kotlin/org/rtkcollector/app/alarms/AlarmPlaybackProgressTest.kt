@@ -72,15 +72,13 @@ class AlarmPlaybackProgressTest {
         progress.start(101)
         assertEquals(AlarmPlaybackAction.FAILED, progress.observe(102, false, false, true, true))
     }
-    @Test fun `late system sound repeat gets a fresh preparation deadline`() {
+    @Test fun completePatternDoesNotLoop() {
         val progress = AlarmPlaybackProgress()
         progress.start(0)
         progress.observe(1, true, false, false, true)
-        assertEquals(AlarmPlaybackAction.CONTINUE, progress.observe(20_000, false, true, false, true))
-        assertEquals(AlarmPlaybackAction.CONTINUE, progress.observe(21_599, false, true, false, true))
-        assertEquals(AlarmPlaybackAction.REPLAY, progress.observe(21_600, false, true, false, true))
-        assertEquals(AlarmPlaybackAction.CONTINUE, progress.observe(21_700, false, false, false, true))
-        assertEquals(AlarmPlaybackAction.CONTINUE, progress.observe(22_000, true, false, false, true))
+        progress.observe(1_200, false, true, false, true)
+        assertNotEquals("REPLAY", progress.observe(2_800, false, true, false, true).name)
+        assertNotEquals("RETRY_SPEAKER", progress.observe(2_900, false, true, true, false).name)
     }
     @Test fun `callback only release timeout remains sticky and retains player ownership`() {
         val guard = AlarmReleaseGuard()

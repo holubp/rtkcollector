@@ -367,6 +367,11 @@
       "reason": "Hosted comparison of candidate Compose and approved reference row geometry."
     },
     {
+      "pattern": "tools/compare_alarm_anchors.py",
+      "category": "tooling",
+      "reason": "Hosted source-bound comparison of RC22 warning overlay geometry."
+    },
+    {
       "pattern": "tools/check_spec_requirements.py",
       "category": "tooling",
       "reason": "Tracked repository or specification tooling."
@@ -4138,6 +4143,14 @@
         },
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/dashboard/DashboardWarningOverlay.kt",
+          "requirement_ids": [
+            "UI-DASH-006",
+            "UI-DASH-007",
+            "UI-DASH-008"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/dashboard/AlarmWarningMapping.kt",
           "requirement_ids": [
             "UI-DASH-006",
             "UI-DASH-007",

@@ -6,8 +6,34 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.rtkcollector.core.rtklib.RtklibEngineState
 import org.rtkcollector.core.session.SessionArtifactFile
+import org.rtkcollector.core.rtklib.RtklibEngineSnapshot
+import org.rtkcollector.app.alarms.*
 
 class SolutionRecordingHealthTest {
+    @Test
+    fun `solverAndLastWriterFailOnce`() {
+        val health = SolutionRecordingHealth(solutionOnly = true)
+        val solver = SolverAlarmEvidence()
+        val policy = RecordingAlarmPolicy()
+        policy.accept(AlarmCommand.Begin(1, AlarmSettingsSnapshot.defaults(), 0))
+        val path = SolutionPath(POS, writerUsable = true, producerRecoverable = true)
+        val running = RtklibEngineSnapshot(state = RtklibEngineState.RUNNING, decodedRoverEpochs = 5)
+        assertFalse(health.observe(listOf(path)).recordingFailed)
+        assertEquals(SolverTransition.NONE, solver.observe(1, running, false))
+        val loss = health.observe(listOf(path.copy(writerUsable = false, producerRecoverable = false)))
+        assertTrue(loss.newFailure)
+        assertEquals(SolverTransition.SUBSUMED, solver.observe(1, running.copy(state = RtklibEngineState.FAILED), loss.recordingFailed))
+        val interrupted = policy.accept(AlarmCommand.CauseRaised(1, RecordingAlarmEvidence.SOLUTION_SAVING,
+            "Recording failed: no positions are being saved", 1))
+        assertEquals(listOf(RecordingAlarmEvidence.SOLUTION_SAVING), interrupted.activeEpisodes.map { it.id.cause })
+        val id = requireNotNull(interrupted.audio).episodeId
+        assertFalse(health.observe(listOf(path)).newFailure)
+        assertTrue(health.hasFailed())
+        assertEquals(SolverTransition.NONE, solver.observe(1, running.copy(state = RtklibEngineState.FAILED), true))
+        val later = policy.accept(AlarmCommand.Tick(1, 2))
+        assertEquals(listOf(id), later.activeEpisodes.map { it.id })
+        assertEquals(id, later.audio?.episodeId)
+    }
     @Test
     fun `waiting for a correction owner cannot falsely latch failure in solution only mode`() {
         val health = SolutionRecordingHealth(solutionOnly = true)

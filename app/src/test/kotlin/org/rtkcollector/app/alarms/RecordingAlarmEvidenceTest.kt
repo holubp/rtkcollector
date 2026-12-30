@@ -6,8 +6,45 @@ import org.rtkcollector.core.solution.SolutionSourcePolicy
 import org.rtkcollector.core.solution.SolutionCandidate
 import org.rtkcollector.core.solution.SolutionEngine
 import org.rtkcollector.core.solution.FixClass
+import org.rtkcollector.core.rtklib.RtklibEngineSnapshot
+import org.rtkcollector.core.rtklib.RtklibEngineState
+import org.rtkcollector.core.rtklib.RtklibFixClass
+import org.rtkcollector.core.rtklib.RtklibSolutionSnapshot
 
 class RecordingAlarmEvidenceTest {
+    @Test fun `noPositionAtStart and valid downgrade`() {
+        val policy = RecordingAlarmPolicy()
+        val selector = AlarmSolutionEvidence()
+        policy.accept(AlarmCommand.Begin(1, AlarmSettingsSnapshot.defaults(), 0))
+        assertTrue(policy.accept(AlarmCommand.Tick(1, 60_000)).activeEpisodes.isEmpty())
+        val fixed = SolutionCandidate("RTKLIB", "ublox-m8t", SolutionEngine.RTKLIB_REALTIME,
+            FixClass.RTK_FIXED, 60_001, latDeg = 49.0, lonDeg = 15.0)
+        for ((sequence, fix) in listOf(FixClass.RTK_FIXED, FixClass.RTK_FLOAT, FixClass.SINGLE).withIndex()) {
+            val at = 60_001L + sequence * 4_000L
+            val fresh = requireNotNull(selector.accept(fixed.copy(fixClass = fix), sequence.toLong() + 1, at,
+                SolutionSourcePolicy.RTKLIB_ONLY))
+            assertNull(policy.accept(AlarmCommand.Position(1, fresh)).audio)
+            assertNull(policy.accept(AlarmCommand.Tick(1, at + 3_999)).audio)
+        }
+    }
+
+    @Test fun `workerRunningIsNotProgress`() {
+        val evidence = SolverAlarmEvidence()
+        val running = RtklibEngineSnapshot(state = RtklibEngineState.RUNNING, decodedRoverEpochs = 10,
+            latestSolution = RtklibSolutionSnapshot(RtklibFixClass.SINGLE, 1_000))
+        assertEquals(SolverTransition.NONE, evidence.observe(1, running, false))
+        assertEquals(SolverTransition.FAILED, evidence.observe(1, running.copy(state = RtklibEngineState.FAILED), false))
+        assertEquals(SolverTransition.NONE, evidence.observe(1, running.copy(updatedAtMillis = 2_000), false))
+        assertEquals(SolverTransition.NONE, evidence.observe(1, running.copy(updatedAtMillis = 3_000), false))
+        assertEquals(SolverTransition.RESUMED, evidence.observe(1, running.copy(decodedRoverEpochs = 11), false))
+
+        assertEquals(SolverTransition.FAILED, evidence.observe(1, running.copy(state = RtklibEngineState.FAILED, decodedRoverEpochs = 11), false))
+        val replacement = running.copy(decodedRoverEpochs = 50)
+        assertEquals(SolverTransition.NONE, evidence.observe(2, replacement, false))
+        assertEquals(SolverTransition.NONE, evidence.observe(1, running.copy(decodedRoverEpochs = 12), false))
+        assertEquals(SolverTransition.RESUMED, evidence.observe(2, replacement.copy(
+            latestSolution = RtklibSolutionSnapshot(RtklibFixClass.SINGLE, 1_001)), false))
+    }
     @Test fun `AUTO BEST RTKLIB arming and loss do not require a mock or display ticker`() {
         val selector = AlarmSolutionEvidence()
         val candidate = SolutionCandidate("RTKLIB", "ublox-m8t", SolutionEngine.RTKLIB_REALTIME,

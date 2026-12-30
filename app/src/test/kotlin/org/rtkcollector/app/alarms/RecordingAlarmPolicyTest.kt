@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.rtkcollector.core.capture.RecordingHealthEvent
 import org.rtkcollector.core.capture.RecordingHealthMonitor
+import org.rtkcollector.core.session.SessionMode
 
 class RecordingAlarmPolicyTest {
     private val connection = AlarmCauseKey(AlarmCategory.CONNECTION_LOST, "receiver", "disconnected")
@@ -27,6 +28,20 @@ class RecordingAlarmPolicyTest {
     @Test fun `initial acquisition never raises a position alarm`() {
         assertNull(started().accept(AlarmCommand.Tick(1, 600_000)).audio)
     }
+
+    @Test fun `base overrides are applied on validated start and after settings updates`() {
+        val saved = AlarmSettingsSnapshot.defaults().copy(disableBeepingInBaseMode = true)
+        for (mode in listOf(SessionMode.FIXED_BASE, SessionMode.TEMPORARY_BASE_PREPARATION, SessionMode.ROVER)) {
+            val p = RecordingAlarmPolicy()
+            p.accept(AlarmCommand.Begin(1, saved, 0, mode = mode))
+            val incident = p.accept(AlarmCommand.CauseRaised(1, connection, "Receiver disconnected", 1))
+            assertEquals(mode == SessionMode.ROVER, incident.audio != null)
+            assertEquals(1, incident.visibleEpisodes.size)
+            assertNotNull(p.accept(AlarmCommand.SettingsChanged(1,
+                saved.copy(disableBeepingInBaseMode = false), 2, 1)).audio)
+        }
+        assertTrue(saved.categories.getValue(AlarmCategory.CONNECTION_LOST).acoustic)
+    }
     @Test fun `five second boundary raises and recovery automatically clears both outputs`() {
         val p = started(); valid(p)
         assertTrue(p.accept(AlarmCommand.Tick(1, 4_999)).visibleEpisodes.isEmpty())
@@ -42,21 +57,41 @@ class RecordingAlarmPolicyTest {
         valid(p, 4_500, 1)
         assertNotNull(p.accept(AlarmCommand.Tick(1, 5_000)).audio)
     }
-    @Test fun `connection masks position but reconnection without fix reveals it`() {
+    @Test fun `receiverRecoveryStartsFreshGrace`() {
         val p = started(); valid(p)
+        val recovery = ReceiverAlarmRecovery(10_000)
+        recovery.lost()
         p.accept(AlarmCommand.CauseRaised(1, connection, "Receiver disconnected", 1_000))
         val lost = p.accept(AlarmCommand.Tick(1, 6_000))
         assertEquals(listOf(AlarmCategory.CONNECTION_LOST), lost.visibleEpisodes.map { it.id.cause.category })
         assertEquals(AlarmCategory.CONNECTION_LOST, lost.audio?.episodeId?.cause?.category)
-        val resumed = p.accept(AlarmCommand.CauseRecovered(1, connection, 6_001))
-        assertEquals(AlarmCategory.POSITION_LOST, resumed.audio?.episodeId?.cause?.category)
-        assertTrue(valid(p, 6_002, 2).visibleEpisodes.isEmpty())
+        recovery.reopened(replayedCommands = true, now = 6_000)
+        assertFalse(recovery.receiverBytes(6_001))
+        assertFalse(recovery.receiverBytes(11_001))
+        assertTrue(recovery.receiverBytes(16_001))
+        val resumed = p.accept(AlarmCommand.CauseRecovered(1, connection, 16_001))
+        assertTrue(resumed.activeEpisodes.none { it.id.cause.category == AlarmCategory.POSITION_LOST })
+        assertNull(p.accept(AlarmCommand.Tick(1, 21_000)).audio)
+        assertEquals(AlarmCategory.POSITION_LOST, p.accept(AlarmCommand.Tick(1, 21_001)).audio?.episodeId?.cause?.category)
+        assertNull(valid(p, 21_002, 2).audio)
     }
     @Test fun `connection recovery clears its sound without acknowledgement`() {
         val p = started()
         p.accept(AlarmCommand.CauseRaised(1, connection, "Receiver disconnected", 10))
         val recovered = p.accept(AlarmCommand.CauseRecovered(1, connection, 20))
         assertNull(recovered.audio); assertTrue(recovered.visibleEpisodes.isEmpty())
+    }
+
+    @Test fun `qualified RX return does not clear an already raised position alarm or arm acquisition`() {
+        val previouslyLost = started()
+        valid(previouslyLost)
+        val position = requireNotNull(previouslyLost.accept(AlarmCommand.Tick(1, 5_000)).audio)
+        previouslyLost.accept(AlarmCommand.CauseRaised(1, connection, "Receiver disconnected", 6_000))
+        assertEquals(position, previouslyLost.accept(AlarmCommand.CauseRecovered(1, connection, 8_000)).audio)
+        val acquiring = started()
+        acquiring.accept(AlarmCommand.CauseRaised(1, connection, "Receiver disconnected", 6_000))
+        acquiring.accept(AlarmCommand.CauseRecovered(1, connection, 8_000))
+        assertTrue(acquiring.accept(AlarmCommand.Tick(1, 100_000)).activeEpisodes.isEmpty())
     }
     @Test fun `old acknowledgement cannot silence a new terminal storage failure`() {
         val p = started(); valid(p)
@@ -77,6 +112,18 @@ class RecordingAlarmPolicyTest {
         assertNull(p.accept(AlarmCommand.TerminalStop(1, storage, "late failure", 2)).audio)
         valid(p, 3, 3)
         assertTrue(p.accept(AlarmCommand.Tick(1, 10_000)).visibleEpisodes.isEmpty())
+    }
+    @Test fun `manual Stop late finalization never makes second audio`() {
+        val p = started()
+        val first = p.accept(AlarmCommand.CauseRaised(1, RecordingAlarmEvidence.SOLUTION_SAVING,
+            "Recording failed: no positions are being saved", 1))
+        assertNotNull(first.audio)
+        val stopped = p.accept(AlarmCommand.UserStop(1, 2))
+        assertNull(stopped.audio)
+        val closeFailure = p.accept(AlarmCommand.TerminalStop(1, RecordingAlarmEvidence.STORAGE, "close failed", 3))
+        assertNull(closeFailure.audio)
+        assertTrue(closeFailure.activeEpisodes.isEmpty())
+        assertNull(p.accept(AlarmCommand.Tick(1, 100_000)).audio)
     }
     @Test fun `fresh start resets arming and ignores old generation events`() {
         val p = started(); valid(p)

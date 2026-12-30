@@ -170,6 +170,46 @@ class SideloadSigningTest(unittest.TestCase):
                 header = workflow.split(f"\n  {job}:\n", 1)[1].split("\n    steps:", 1)[0]
                 self.assertIn("\n    needs: kotlin-tests\n", f"\n{header}\n")
 
+    def test_sideload_snapshot_is_verified_before_play_packaging(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/release-debug-apk.yml").read_text()
+        build = workflow.split("- name: Build and verify 1.0 release candidate", 1)[1]
+        apk_step, later = build.split("- name: Package and verify unsigned Google Play release bundle", 1)
+        self.assertEqual(workflow.count('cp "$INPUT" handoff/source.apk'), 1)
+        assemble = apk_step.index("sh gradlew :app:assembleSideloadRelease")
+        snapshot = apk_step.index('cp "$INPUT" handoff/source.apk')
+        selected = apk_step.index("APK=handoff/source.apk")
+        self.assertLess(assemble, snapshot)
+        self.assertLess(snapshot, selected)
+        self.assertRegex(
+            apk_step,
+            r'sh gradlew :app:assembleSideloadRelease[^\n]*\n\s*mkdir -p handoff\n'
+            r'\s*INPUT=app/build/outputs/apk/sideload/release/app-sideload-release-unsigned\.apk\n'
+            r'\s*cp "\$INPUT" handoff/source\.apk\n\s*APK=handoff/source\.apk',
+        )
+        for check in ("--archive \"$APK\" --kind apk", 'manifest application-id "$APK"',
+                      'manifest version-code "$APK"', 'manifest version-name "$APK"',
+                      'manifest debuggable "$APK"', 'manifest permissions "$APK"',
+                      'unzip -p "$APK"'):
+            self.assertLess(selected, apk_step.index(check))
+        transfer = later.split("- name: Bind APK, native source and license to a single manifest", 1)[1]
+        transfer = transfer.split("- uses: actions/upload-artifact", 1)[0]
+        self.assertNotIn("handoff/source.apk", transfer)
+        self.assertIn("sha256sum source.apk identity.json", transfer)
+
+    def test_play_signing_uses_the_verified_staged_aab(self):
+        guide = (Path(__file__).resolve().parents[1] / "GPLAY.md").read_text()
+        stage = guide.split("## 2.", 1)[1].split("## 3.", 1)[0]
+        signing = guide.split("## 4.", 1)[1].split("## 5.", 1)[0]
+        self.assertIn('Resolve-Path ".\\rtkcollector-$ReleaseTag-googleplay-unsigned.aab"', stage)
+        self.assertIn("Get-FileHash $StagedAab -Algorithm SHA256", stage)
+        self.assertIn("Get-FileHash .\\aab-identity.json -Algorithm SHA256", stage)
+        self.assertIn("--archive $StagedAab --kind aab", stage)
+        self.assertIn("-signedjar rtkcollector-play-signed.aab $StagedAab upload", signing)
+        self.assertIn("--archive $bundle --kind aab", signing)
+        self.assertIn("jarsigner -verify", signing)
+        self.assertIn("keytool -printcert", signing)
+        self.assertNotIn("app-googlePlay-release.aab", signing)
+
     def sign(self):
         with patch.dict(os.environ, self.environment), patch("sign_sideload_apk.run_tool", self.runner):
             return sign_apk(self.source, self.output, Path("apksigner"))

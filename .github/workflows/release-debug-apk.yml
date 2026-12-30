@@ -150,7 +150,10 @@ jobs:
           python3 .identity-tooling/tools/verify_build_identity.py create --label "$RTK_BUILD_LABEL" --sha "$RTK_BUILD_SHA" --utc "$RTK_BUILD_UTC" --flavor sideload --build-type release --kind apk --output "$RUNNER_TEMP/apk-input.json"
           export RTK_IDENTITY_VARIANT=sideloadRelease RTK_IDENTITY_JSON="$(cat "$RUNNER_TEMP/apk-input.json")" RTK_EXPECTED_IDENTITY="$RUNNER_TEMP/identity.json"
           sh gradlew :app:assembleSideloadRelease --no-parallel --rerun-tasks --init-script .identity-tooling/tools/build_identity_overlay.gradle
-          APK=app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk
+          mkdir -p handoff
+          INPUT=app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk
+          cp "$INPUT" handoff/source.apk
+          APK=handoff/source.apk
           python3 .identity-tooling/tools/verify_build_identity.py verify --expected "$RUNNER_TEMP/identity.json" --archive "$APK" --kind apk --label "$RTK_BUILD_LABEL" --sha "$RTK_BUILD_SHA" --flavor sideload --build-type release
           ANALYZER="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
           test "$("$ANALYZER" manifest application-id "$APK")" = org.rtkcollector.app
@@ -197,8 +200,6 @@ jobs:
         shell: bash
         run: |
           mkdir -p handoff
-          INPUT=app/build/outputs/apk/sideload/release/app-sideload-release-unsigned.apk
-          cp "$INPUT" handoff/source.apk
           cp "$RUNNER_TEMP/identity.json" handoff/identity.json
           cp "$RUNNER_TEMP/aab-identity.json" handoff/aab-identity.json
           cp app/build/outputs/bundle/googlePlayRelease/app-googlePlay-release.aab handoff/source.aab
@@ -235,6 +236,7 @@ jobs:
           sparse-checkout: |
             tools/sign_sideload_apk.py
             tools/test_sign_sideload_apk.py
+            GPLAY.md
             tools/verify_build_identity.py
             tools/test_verify_build_identity.py
             .github/workflows/release-debug-apk.yml

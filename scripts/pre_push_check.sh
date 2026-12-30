@@ -48,7 +48,7 @@ suite = unittest.TestSuite()
 for module in sorted(required):
     directory = (Path(os.environ["RUNNER_TEMP"]) / "tools"
                  if module == "test_verify_build_identity.py" else Path("tools"))
-    tests = unittest.defaultTestLoader.discover(str(directory), pattern=module)
+    tests = unittest.TestLoader().discover(str(directory), pattern=module)
     if not tests.countTestCases():
         raise SystemExit(f"Empty or missing required suite: {module}")
     suite.addTests(tests)

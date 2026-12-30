@@ -1,5 +1,6 @@
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +9,47 @@ import check_android_test_compilation as gate
 
 
 class AndroidTestCompilationGateTest(unittest.TestCase):
+    def test_assurance_requires_both_discovery_roots(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        script = (root / "scripts/pre_push_check.sh").read_text()
+        driver = script.split("python3 -B - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        modules = (
+            "test_check_android_test_compilation.py", "test_sign_sideload_apk.py",
+            "test_generate_alarm_sounds.py", "test_alarm_manifest.py",
+            "test_spec_assurance.py", "test_spec_check.py", "test_spec_review_handoff.py",
+            "test_spec_semantic_ledger.py", "test_spec_supporting_coverage.py",
+            "test_spec_supporting_security.py",
+        )
+        passing = "import unittest\nclass Case(unittest.TestCase):\n def test_required(self): pass\n"
+        failing = "import unittest\nclass Case(unittest.TestCase):\n def test_required(self): self.fail('expected')\n"
+        for scenario in ("pass", "checkout_empty", "checkout_fail", "dispatcher_missing", "dispatcher_empty", "dispatcher_fail"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                workspace = Path(directory) / "workspace"
+                checkout = workspace / "tools"
+                trusted = Path(directory) / "runner" / "tools"
+                checkout.mkdir(parents=True)
+                trusted.mkdir(parents=True)
+                for module in modules:
+                    (checkout / module).write_text(passing)
+                target = trusted / "test_verify_build_identity.py"
+                target.write_text(passing)
+                if scenario == "checkout_empty":
+                    (checkout / modules[0]).write_text("")
+                elif scenario == "checkout_fail":
+                    (checkout / modules[0]).write_text(failing)
+                elif scenario == "dispatcher_missing":
+                    target.unlink()
+                elif scenario == "dispatcher_empty":
+                    target.write_text("")
+                elif scenario == "dispatcher_fail":
+                    target.write_text(failing)
+                result = subprocess.run(
+                    [sys.executable, "-B", "-c", driver], cwd=workspace,
+                    env={**os.environ, "RUNNER_TEMP": str(trusted.parent)},
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode == 0, scenario == "pass", result.stdout + result.stderr)
+
     def test_development_pushes_and_pr_candidates_use_the_full_hosted_gate(self) -> None:
         root = Path(__file__).resolve().parents[1]
         workflow = (root / ".github/workflows/android.yml").read_text()

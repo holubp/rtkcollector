@@ -101,23 +101,32 @@ access is enabled.
    security checks, native tests, both flavors' lint and APK checks, and
    the Google Play `:app:validateGooglePlayReleaseBundle` step. It builds
    the unsigned bundle and checks for RTKLIB on both supported ABIs.
-3. Download the `unsigned-google-play-<commit SHA>` artifact from that run.
-   Extract it into an empty directory on the trusted signing machine.
-   Compare the SHA-256 printed in the job log with the accompanying checksum
-   and with the file itself:
+3. The qualification bundle identifies itself as development and is not the
+   release bundle to sign. For an authorized release, download the release
+   staging artifact and extract it into an empty directory on the trusted
+   signing machine. Set the exact validated tag and qualified source SHA from
+   that release record. Keep the matching reviewed dispatcher revision of
+   `tools/verify_build_identity.py` on the signing machine.
 
    ```powershell
-   Get-FileHash .\app-googlePlay-release.aab -Algorithm SHA256
+   $ReleaseTag = "REPLACE_WITH_EXACT_RELEASE_TAG"
+   $QualifiedSha = "REPLACE_WITH_QUALIFIED_SOURCE_SHA"
+   $ReleaseLabel = if ($ReleaseTag -eq "development") { "development" } else { $ReleaseTag.Substring(1) }
+   $StagedAab = Resolve-Path ".\rtkcollector-$ReleaseTag-googleplay-unsigned.aab"
+   Get-Content .\googleplay.sha256
+   Get-FileHash $StagedAab -Algorithm SHA256
+   Get-FileHash .\aab-identity.json -Algorithm SHA256
    ```
 
-   Stop on mismatch. The artifact expires after seven days. If unavailable,
-   requalify the same commit using Actions. Never substitute a workstation
-   build, debug APK or artifact from another SHA.
-   This qualification bundle identifies itself as development. For an authorized
-   release, use the separately packaged unsigned Google Play AAB and
-   `aab-identity.json` from the release staging artifact, and verify
-   `googleplay.sha256` before signing. Keep the matching reviewed dispatcher
-   revision of `tools/verify_build_identity.py` on the signing machine.
+   Compare both computed hashes with their entries in `googleplay.sha256` and
+   stop on any mismatch. Verify the same staged file before signing:
+
+   ```powershell
+   python .\verify_build_identity.py verify --expected .\aab-identity.json --archive $StagedAab --kind aab --label $ReleaseLabel --sha $QualifiedSha --flavor googlePlay --build-type release
+   ```
+
+   Stop if verification fails. Never substitute a qualification bundle,
+   workstation build, debug APK or artifact from another SHA.
 4. Verify `applicationId = "org.rtkcollector.app"` in `app/build.gradle.kts`.
    Confirm the actual signed manifest separately in Step 4.
 
@@ -158,7 +167,7 @@ Keep the Play upload key out of GitHub Actions and out of the repository.
    as a separate file using the JDK, entering passwords at the prompt:
 
    ```powershell
-   jarsigner -keystore C:\Secure\play-upload.p12 -signedjar rtkcollector-play-signed.aab app-googlePlay-release.aab upload
+   jarsigner -keystore C:\Secure\play-upload.p12 -signedjar rtkcollector-play-signed.aab $StagedAab upload
    ```
 
 3. Inspect the signature and compare its certificate fingerprint with the
@@ -174,11 +183,10 @@ Keep the Play upload key out of GitHub Actions and out of the repository.
 
    After signing, without providing the upload key or its passwords to the
    verifier, compare the embedded record with the staged expected record using
-   the trusted dispatcher tool. Substitute the validated label and qualified
-   source SHA from the release record (the label omits the tag's leading `v`):
+   the trusted dispatcher tool using the same label and qualified SHA:
 
    ```powershell
-   python .\verify_build_identity.py verify --expected .\aab-identity.json --archive $bundle --kind aab --label <release-label> --sha <qualified-sha> --flavor googlePlay --build-type release
+   python .\verify_build_identity.py verify --expected .\aab-identity.json --archive $bundle --kind aab --label $ReleaseLabel --sha $QualifiedSha --flavor googlePlay --build-type release
    ```
 
    Stop if the record is missing or differs. This check is separate from

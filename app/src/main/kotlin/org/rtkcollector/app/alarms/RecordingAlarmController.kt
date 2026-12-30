@@ -56,12 +56,24 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
                     // A follow-up read error must not conflate away an explicit detach boundary.
                     is AlarmCommand.CauseRaised -> "cause:${command.key}:${command.newEpisode}"
                     is AlarmCommand.CauseRecovered -> "recovery:${command.key}"
-                    is AlarmCommand.Acknowledge -> "ack:${command.episodes.firstOrNull()?.cause?.category}"
+                    is AlarmCommand.Acknowledge -> "ack"
                     else -> command.javaClass.simpleName
                 }
-                if (old.commands.size >= 128 && key !in old.commands && command !is AlarmCommand.SettingsChanged) old else {
+                val control = command is AlarmCommand.SettingsChanged || command is AlarmCommand.Acknowledge ||
+                    command is AlarmCommand.TerminalStop
+                if (old.commands.size >= 128 && key !in old.commands && !control) old else {
                     accepted = true
-                    val entry = Entry(command, old.sequence + 1)
+                    val reduced = if (command is AlarmCommand.Acknowledge) {
+                        val previous = old.commands[key]?.command as? AlarmCommand.Acknowledge
+                        val currentIds = latest.activeEpisodes.mapTo(hashSetOf()) { it.id }
+                        val valid = (previous?.episodes.orEmpty().asSequence() + command.episodes.asSequence())
+                            .filter { it in currentIds }.toSet()
+                        // All accepted IDs have already been published. Reduce them ahead of
+                        // later recovery/replacement evidence without targeting any new episode.
+                        command.copy(episodes = valid, nowElapsedMillis =
+                            minOf(previous?.nowElapsedMillis ?: command.nowElapsedMillis, command.nowElapsedMillis))
+                    } else command
+                    val entry = Entry(reduced, old.sequence + 1)
                     val next = old.commands + (key to entry)
                     old.copy(sequence = entry.sequence,
                         terminalPendingUntil = if (command is AlarmCommand.TerminalStop)

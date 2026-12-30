@@ -8,6 +8,12 @@ import org.rtkcollector.core.correction.Rtcm3Frame
 
 enum class CorrectionHandoverPhase { PREVIOUS, CHECKING, RESTORING, DISCONNECTED }
 
+internal data class CorrectionHandoverPresentation(
+    val message: String? = null,
+    val pending: Boolean = false,
+    val phase: CorrectionHandoverPhase? = null,
+)
+
 /** Separate from receiver state, which has multiple capture and solver producers. */
 internal data class ScopedMockGpsStatus(
     val request: MockGpsRequest? = null,
@@ -87,9 +93,6 @@ data class RecordingServiceState(
     val nmeaBytes: Long = 0,
     val sessionTotalBytes: Long = 0,
     val ntripState: String = "Not configured",
-    val ntripSwitchMessage: String? = null,
-    val ntripSwitchPending: Boolean = false,
-    val ntripHandoverPhase: CorrectionHandoverPhase? = null,
     val ntripUrl: String = "n/a",
     val ntripTransferred: String = "0 B",
     val ntripRates: String = "n/a",

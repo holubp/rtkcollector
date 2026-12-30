@@ -322,7 +322,7 @@ class Rc20RecordingMatrixTest {
                         checkNotNull(owner), temporary = true)
                     service.onStartCommand(Intent(RecordingForegroundService.ACTION_UPDATE_NTRIP)
                         .putExtra(RecordingForegroundService.EXTRA_SETUP_TOKEN, token), 0, 3)
-                    await { dials.get() == 2 && state().ntripSwitchPending }
+                    await { dials.get() == 2 && service.correctionHandoverPresentation().pending }
                     val unowned = MockRoverEpochsTest.rawx(2300, 1.5)
                     val crossing = MockRoverEpochsTest.rawx(2300, 1.75)
                     val prefix = crossing.copyOf(9)
@@ -648,12 +648,12 @@ class Rc20RecordingMatrixTest {
                         editorPassword = passwordB))
                     val request = requestSource("test-change", 0, next, casterB, ownerB, passwordB)
                     if (advanceRoverDuringHandshake) {
-                        await { candidateHeadersRead.count == 0L && state().ntripSwitchPending }
+                        await { candidateHeadersRead.count == 0L && service.correctionHandoverPresentation().pending }
                         receiveRoverClock(System.currentTimeMillis())
                         candidateCanReply.countDown()
                     }
-                    await { rejectedSent.count == 0L && state().ntripSwitchPending }
-                    assertEquals(CorrectionHandoverPhase.CHECKING, state().ntripHandoverPhase)
+                    await { rejectedSent.count == 0L && service.correctionHandoverPresentation().pending }
+                    assertEquals(CorrectionHandoverPhase.CHECKING, service.correctionHandoverPresentation().phase)
                     assertFalse(state().correctionsActive)
                     assertEquals(0L, RecordingSetupBridge.current()?.revision)
                     receiveOnUsb(0x22)
@@ -743,7 +743,7 @@ class Rc20RecordingMatrixTest {
                             assertNull(store.resolveForDial(revisionA, editorPassword = passwordA))
                             releaseRejected.countDown()
                             await { RecordingSetupBridge.result(request.requestId)?.accepted == false &&
-                                state().ntripHandoverPhase == CorrectionHandoverPhase.DISCONNECTED &&
+                                service.correctionHandoverPresentation().phase == CorrectionHandoverPhase.DISCONNECTED &&
                                 ReflectionHelpers.getField<Thread?>(service, "ntripReconnectThread") == null }
                             assertFalse(state().correctionsActive)
                             assertEquals(0L, RecordingSetupBridge.current()?.revision)
@@ -751,7 +751,7 @@ class Rc20RecordingMatrixTest {
                         }
                     }
                     if (mode != Handover.STOP_WITH_PENDING_PROOF) {
-                        if (!rotate) assertNull(state().ntripHandoverPhase)
+                        if (!rotate) assertNull(service.correctionHandoverPresentation().phase)
                         receiveOnUsb(0x44)
                     }
                     val session = java.nio.file.Paths.get(requireNotNull(state().sessionPath))

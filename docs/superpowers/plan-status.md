@@ -16,8 +16,13 @@ Alarm defaults, migration and effect fences passed independent review and
 hosted Kotlin regressions on their combined development checkpoint.
 The directional NTRIP incident tracker and pure warning model passed scoped
 review and hosted tests; they are integrated on the development branch.
-Transfer and recording-health producers, alarm playback and settings, the
-live warning overlay and exact-candidate qualification remain in progress.
+Transfer and recording-health producers, managed playback, alarm settings
+and the native warning overlay are integrated on the development branch.
+Independent review found recording-status, effect isolation, caster identity,
+settings revocation and cleanup issues; repairs reached `2135f127` and
+are undergoing review and hosted qualification. The earlier native Compose
+capture and browser reference were compared; the updated full-width panel,
+software fallback and fixed recall control still need exact-candidate evidence.
 No RC22 release or Play upload.
 
 ## RC21 field fixes

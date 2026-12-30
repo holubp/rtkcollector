@@ -66,6 +66,18 @@ class RecordingAlarmPolicyTest {
         val recovered = p.accept(AlarmCommand.CauseRecovered(1, connection, 20))
         assertNull(recovered.audio); assertTrue(recovered.visibleEpisodes.isEmpty())
     }
+
+    @Test fun `qualified RX return does not clear an already raised position alarm or arm acquisition`() {
+        val previouslyLost = started()
+        valid(previouslyLost)
+        val position = requireNotNull(previouslyLost.accept(AlarmCommand.Tick(1, 5_000)).audio)
+        previouslyLost.accept(AlarmCommand.CauseRaised(1, connection, "Receiver disconnected", 6_000))
+        assertEquals(position, previouslyLost.accept(AlarmCommand.CauseRecovered(1, connection, 8_000)).audio)
+        val acquiring = started()
+        acquiring.accept(AlarmCommand.CauseRaised(1, connection, "Receiver disconnected", 6_000))
+        acquiring.accept(AlarmCommand.CauseRecovered(1, connection, 8_000))
+        assertTrue(acquiring.accept(AlarmCommand.Tick(1, 100_000)).activeEpisodes.isEmpty())
+    }
     @Test fun `old acknowledgement cannot silence a new terminal storage failure`() {
         val p = started(); valid(p)
         val a = p.accept(AlarmCommand.CauseRaised(1, corrections, "Corrections unavailable", 10))

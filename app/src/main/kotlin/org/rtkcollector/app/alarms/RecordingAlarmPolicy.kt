@@ -9,6 +9,7 @@ class RecordingAlarmPolicy {
     private var terminal = false
     private var now = 0L
     private var lastValid: Long? = null
+    private var positionGraceAfterRx: Long? = null
     private var episodeRevision = 0L
     private val sequences = mutableMapOf<String, Long>()
     private val causes = linkedMapOf<AlarmCauseKey, AlarmEpisode>()
@@ -22,6 +23,7 @@ class RecordingAlarmPolicy {
             if (command.generation <= generation) return desired
             generation = command.generation; settings = command.settings; settingsRevision = command.settingsRevision
             now = command.nowElapsedMillis; stopped = false; terminal = false; lastValid = null
+            positionGraceAfterRx = null
             causes.clear(); evidence.clear(); acknowledged.clear(); sequences.clear()
             return render()
         }
@@ -47,7 +49,12 @@ class RecordingAlarmPolicy {
                 now = maxOf(now, command.nowElapsedMillis); raise(command.key, command.detail, false)
             }
             is AlarmCommand.CauseRecovered -> if (!terminal) {
-                now = maxOf(now, command.nowElapsedMillis); remove(command.key)
+                now = maxOf(now, command.nowElapsedMillis)
+                val receiverWasLost = causes.containsKey(command.key) && command.key.category == AlarmCategory.CONNECTION_LOST
+                remove(command.key)
+                if (receiverWasLost && !receiverLost() && lastValid != null) {
+                    positionGraceAfterRx = command.nowElapsedMillis
+                }
             }
             is AlarmCommand.Tick -> now = maxOf(now, command.nowElapsedMillis)
             is AlarmCommand.Acknowledge -> acknowledged.addAll(command.episodes.intersect(causes.values.map { it.id }.toSet()))
@@ -57,7 +64,9 @@ class RecordingAlarmPolicy {
             is AlarmCommand.DeliveryChanged -> Unit
             is AlarmCommand.Begin -> Unit
         }
-        if (!stopped && !terminal && lastValid?.let { now - it >= settings.positionLossDelayMillis } == true) {
+        if (!stopped && !terminal && !receiverLost() && lastValid?.let {
+                now - maxOf(it, positionGraceAfterRx ?: it) >= settings.positionLossDelayMillis
+            } == true) {
             raise(positionKey, "No fresh valid position. Receiver recording may still be continuing.", false)
         }
         return render()
@@ -74,11 +83,11 @@ class RecordingAlarmPolicy {
     }
     fun evidence(id: AlarmEpisodeId): AlarmEpisodeEvidence? = evidence[id]
     private fun remove(key: AlarmCauseKey) { causes.remove(key)?.let { acknowledged.remove(it.id); evidence.remove(it.id) } }
+    private fun receiverLost(): Boolean = causes.keys.any { it.category == AlarmCategory.CONNECTION_LOST }
     private fun render(): AlarmDesiredState {
-        val receiverLost = causes.keys.any { it.category == AlarmCategory.CONNECTION_LOST }
         val operational = causes.values.filterNot { it.terminal && it.id in acknowledged }
             .sortedByDescending { it.id.cause.category.priority }
-        val eligible = operational.filterNot { receiverLost && it.id.cause.category == AlarmCategory.POSITION_LOST }
+        val eligible = if (receiverLost()) operational.filterNot { it.id.cause.category == AlarmCategory.POSITION_LOST } else operational
         val audio = eligible.firstOrNull { it.id !in acknowledged && settings.categories.getValue(it.id.cause.category).acoustic }
         val next = AlarmDesiredState(generation, desired.revision,
             eligible.filter {

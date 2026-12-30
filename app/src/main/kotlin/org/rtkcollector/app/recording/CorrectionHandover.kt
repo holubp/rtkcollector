@@ -125,7 +125,7 @@ internal class CorrectionHandoverDial(
                 admit(dial, result)
                 if (sessionCurrent()) onState(generation, CorrectionStatus(NtripConnectionState.STREAMING))
                 for (frame in result.admittedFrames) {
-                    if (!emit(dial, frame.bytes)) return
+                    if (!emit(dial, frame.bytes, countsAsProgress = false)) return
                     val live = checkNotNull(dial.live)
                     dial.live = live.copy(probeFrames = live.probeFrames + 1)
                 }
@@ -161,8 +161,13 @@ internal class CorrectionHandoverDial(
         dial.live = LiveCorrectionExtent(0, resume)
     }
 
-    private fun emit(dial: Dial, bytes: ByteArray): Boolean =
-        sessionCurrent() && current === dial && ingress.acceptedGeneration() == dial.generation && deliver(dial.generation, bytes)
+    private fun emit(dial: Dial, bytes: ByteArray, countsAsProgress: Boolean = true): Boolean {
+        fun accepted() = sessionCurrent() && current === dial && ingress.acceptedGeneration() == dial.generation
+        if (!accepted()) return false
+        // The ingress has accepted these bytes; USB transmit and solver delivery can fail independently.
+        if (countsAsProgress && bytes.isNotEmpty()) runCatching { onAcceptedPayload(dial.generation, elapsed()) }
+        return accepted() && deliver(dial.generation, bytes)
+    }
 
     private fun emitSuffix(dial: Dial, start: Long, end: Long, bytes: ByteArray) {
         val live = checkNotNull(dial.live)

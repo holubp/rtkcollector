@@ -475,6 +475,8 @@ interface CorrectionDialLifecycle {
     fun beginDial(): Long
     fun onStatus(generation: Long, status: CorrectionStatus) {}
     fun onPayload(generation: Long, bytes: ByteArray)
+    /** Typed physical outcome before teardown; null denotes end-of-stream, not usable progress. */
+    fun onOutcome(generation: Long, failure: NtripFailureKind?) {}
     fun endDial(generation: Long)
 }
 

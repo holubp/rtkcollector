@@ -79,12 +79,21 @@ class DashboardWarningsTest {
 
         model.hide(warning.key)
 
+        assertEquals(1, model.visible.size)
         val visible = model.visible.single()
         assertEquals(warning.title, visible.title)
         assertFalse(visible.detailsExpanded)
         assertEquals(warning.detail, visible.detail)
         assertEquals(1, model.activeCount)
         assertEquals(0, model.hiddenCount)
+
+        model.setDetailsExpanded(warning.key, expanded = true)
+
+        assertEquals(1, model.visible.size)
+        val restored = model.visible.single()
+        assertEquals(warning.title, restored.title)
+        assertTrue(restored.detailsExpanded)
+        assertEquals(warning.detail, restored.detail)
     }
 
     @Test

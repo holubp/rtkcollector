@@ -41,7 +41,7 @@ import org.rtkcollector.core.session.SessionWriterCloseReport
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33, 35], shadows = [RecordingAlarmServiceTest.StartupUsbRequestShadow::class])
 class RecordingAlarmServiceTest {
-    private enum class SolverFailureTiming { IMMEDIATE, ASYNC_BEFORE_DECISION, ASYNC_AFTER_DECISION }
+    private enum class SolverFailureTiming { IMMEDIATE, ASYNC_BEFORE_DECISION, ASYNC_AFTER_DECISION, BLOCKED_CLOSE }
 
     @Test fun tentativeImmediateSolverFailureRequiresPublishedIngress() {
         for (accept in listOf(false, true)) verifySolverFailureOwnership(SolverFailureTiming.IMMEDIATE, accept)
@@ -53,22 +53,30 @@ class RecordingAlarmServiceTest {
         }
     }
 
+    @Test fun committedSolverFailureIsVisibleWhileNativeCloseIsBlocked() {
+        verifySolverFailureOwnership(SolverFailureTiming.BLOCKED_CLOSE, accept = true)
+    }
+
     private fun verifySolverFailureOwnership(timing: SolverFailureTiming, accept: Boolean) {
         val serviceController = Robolectric.buildService(RecordingForegroundService::class.java).create()
         val service = serviceController.get()
         val label = "$timing, accept=$accept"
+        val blockedClose = timing == SolverFailureTiming.BLOCKED_CLOSE
+        val receiverBytes = byteArrayOf(1, 0, 0xd3.toByte(), 2)
         val directory = java.nio.file.Files.createTempDirectory("solver-alarm-ownership")
         val writers = PathRecordingSessionWriters.open(directory, filePlan = SessionFilePlan.raw(indexedCorrections = false))
-        val recorder = RecordingForegroundService.SessionRawRecorder(writers, false, false, 0)
+        val recorder = RecordingForegroundService.SessionRawRecorder(writers, blockedClose, false, 0)
         recorder.enableCorrectionIngress()
         val ingress = requireNotNull(recorder.correctionIngress)
-        val saving = SolutionRecordingHealth(solutionOnly = true)
+        val saving = SolutionRecordingHealth(solutionOnly = !blockedClose)
         // A rejected candidate must not assess saving viability even when it would latch.
         // An accepted candidate has a usable writer and a replaceable correction worker.
         val solutions = LiveSolutionWriters(if (accept) setOf(SessionArtifactFile.RTKLIB_SOLUTION_POS) else emptySet(),
             append = { _, _ -> }, flush = {}, close = { SessionWriterCloseReport(emptyList()) })
         val startEntered = CountDownLatch(1)
         val releaseFailure = CountDownLatch(1)
+        val closeEntered = CountDownLatch(1)
+        val releaseClose = CountDownLatch(1)
         val running = ReflectionHelpers.getField<java.util.concurrent.atomic.AtomicBoolean>(service, "running")
         val factory: () -> RtklibBackendFactory = {
             object : RtklibBackendFactory {
@@ -80,7 +88,12 @@ class RecordingAlarmServiceTest {
                     }
                     override fun feed(chunk: RtklibInputChunk) = error("Failed startup must not feed")
                     override fun snapshot() = error("Failed startup must not query the backend")
-                    override fun stop() = Unit
+                    override fun stop() {
+                        if (blockedClose) {
+                            closeEntered.countDown()
+                            check(releaseClose.await(10, TimeUnit.SECONDS)) { "Fixture did not release the native close" }
+                        }
+                    }
                 }
             }
         }
@@ -176,9 +189,24 @@ class RecordingAlarmServiceTest {
                 assertAlarmState(hasSolverAlarm = false)
                 finishAsyncFailure()
             }
+            if (blockedClose) {
+                assertAlarmState(hasSolverAlarm = false)
+                releaseFailure.countDown()
+                assertTrue("native close was not blocked", closeEntered.await(5, TimeUnit.SECONDS))
+                assertEquals(RtklibEngineState.FAILED, worker.snapshot().state)
+                recorder.appendReceiverBytes(receiverBytes)
+                val epoch = ReflectionHelpers.getField<java.util.concurrent.atomic.AtomicLong>(
+                    service, "dashboardPublicationEpoch").get()
+                ReflectionHelpers.callInstanceMethod<Unit>(service, "publishDashboard",
+                    ClassParameter.from(Long::class.javaPrimitiveType!!, epoch))
+                assertAlarmState(hasSolverAlarm = true)
+                assertEquals(1L, releaseClose.count)
+                assertEquals(receiverBytes.size.toLong(), recorder.receiverRxBytes)
+            }
             assertAlarmState(hasSolverAlarm = accept)
         } finally {
             releaseFailure.countDown()
+            releaseClose.countDown()
             try { generation?.let(dial::endDial) }
             finally {
                 running.set(false)
@@ -189,6 +217,7 @@ class RecordingAlarmServiceTest {
                 finally { serviceController.destroy(); writers.closeAll() }
             }
         }
+        if (blockedClose) assertArrayEquals(receiverBytes, directory.resolve("receiver-rx.raw").toFile().readBytes())
     }
 
     @Test fun `download recovery preserves upload snapshot error and fatal state`() {

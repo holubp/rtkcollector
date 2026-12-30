@@ -15,6 +15,27 @@ class RecordingAlarmPolicyTest {
     private fun valid(policy: RecordingAlarmPolicy, time: Long = 0, sequence: Long = 1) =
         policy.accept(AlarmCommand.Position(1, AlarmPositionEvidence("main", sequence, time, true)))
 
+    @Test fun independentUploadRejectionDuringUsbWaitOpensOnceAndRepeatsOnlyAfterRenewedGrace() {
+        val category = AlarmCategory.UPLOAD_START_FAILED
+        val defaults = AlarmSettingsSnapshot.defaults()
+        val settings = defaults.copy(categories = defaults.categories +
+            (category to defaults.categories.getValue(category).copy(repeat = true)))
+        val policy = RecordingAlarmPolicy()
+        policy.accept(AlarmCommand.Begin(1, settings, 0, managedPlayback = true))
+        fun evidence(at: Long, kind: TransferEvidenceKind, reason: TransferReason = TransferReason.NONE) =
+            policy.accept(AlarmCommand.Transfer(1, TransferDirection.UPLOAD, TransferEvidence(1, 1, at, kind, reason)))
+        evidence(0, TransferEvidenceKind.ENABLE)
+        evidence(1_000, TransferEvidenceKind.WAIT, TransferReason.MISSING_PREREQUISITE)
+        val warning = evidence(2_000, TransferEvidenceKind.REJECTION, TransferReason.AUTHENTICATION)
+        val first = warning.cues.single { it.id.phase == CuePhase.FIRST_SOUND }
+        assertTrue(warning.cues.any { it.id.phase == CuePhase.WARNING })
+        policy.accept(AlarmCommand.CueFinished(1, first.id, 1, true, 2_500, first.dueAt))
+        assertTrue(evidence(3_000, TransferEvidenceKind.ELIGIBLE).cues.none { it.id.phase == CuePhase.REPEAT })
+        assertTrue(policy.accept(AlarmCommand.Tick(1, 32_999)).cues.none { it.id.phase == CuePhase.REPEAT })
+        val repeated = policy.accept(AlarmCommand.Tick(1, 33_000)).cues.single { it.id.phase == CuePhase.REPEAT }
+        assertEquals(first.id.episode, repeated.id.episode)
+    }
+
     @Test fun independentIncidentsKeepBothOpeningPatternsAndPhrases() {
         val p = started()
         val download = AlarmCauseKey(AlarmCategory.DOWNLOAD_INTERRUPTED, "NTRIP DOWNLOAD", "1")

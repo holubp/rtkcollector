@@ -15,6 +15,22 @@ import org.rtkcollector.app.profile.SettingsSetExportOptions
 
 @RunWith(RobolectricTestRunner::class)
 class AlarmPresentationTest {
+    @Test fun noSavedPositionsNotificationNeverClaimsRecordingContinues() {
+        val context = RuntimeEnvironment.getApplication()
+        val policy = RecordingAlarmPolicy()
+        policy.accept(AlarmCommand.Begin(12, AlarmSettingsSnapshot.defaults(), 0))
+        val saving = policy.accept(AlarmCommand.CauseRaised(12, RecordingAlarmEvidence.SOLUTION_SAVING,
+            "Private storage details not for a notification", 1))
+        AlarmNotificationPublisher(context).apply(saving) { true }
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val notification = manager.activeNotifications.single {
+            it.id == AlarmNotificationPublisher.notificationId(AlarmCategory.RECORDING_INTERRUPTED)
+        }.notification
+        assertEquals("Recording failed: no positions are being saved",
+            notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString())
+        assertFalse(notification.extras.toString().contains("Private storage details"))
+    }
+
     @Test fun customPhraseNeverExportedOrPublished() {
         val context = RuntimeEnvironment.getApplication()
         val store = AlarmSettingsStore(context)

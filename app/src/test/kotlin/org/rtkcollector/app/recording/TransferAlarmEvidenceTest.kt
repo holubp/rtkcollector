@@ -35,6 +35,28 @@ import java.util.concurrent.atomic.AtomicLong
 class TransferAlarmEvidenceTest {
     private val endpoint = TransferEndpoint("caster.example", 2101, "TARGET")
 
+    @Test fun committedCasterProfileIdentityDistinguishesTheSameAddress() {
+        val producer = TransferAlarmEvidence()
+        val tracker = NtripAlarmTracker(TransferDirection.DOWNLOAD)
+        val settings = AlarmSettingsSnapshot.defaults()
+        fun reduce(events: List<TransferEvidence>) = events.flatMap { tracker.accept(it, settings) }
+        val first = endpoint.copy(casterId = "first-configured-caster")
+        val second = endpoint.copy(casterId = "other-configured-caster")
+        val enabled = producer.committed(first, worker = 1, at = 0, currentDial = 10).single()
+        reduce(listOf(enabled))
+        assertEquals(TransferChangeKind.RAISE, reduce(producer.physical(1, 10, 20, TransferEvidenceKind.REJECTION,
+            TransferReason.AUTHENTICATION)).single().kind)
+        assertTrue(reduce(producer.physical(2, 20, 21, TransferEvidenceKind.REJECTION,
+            TransferReason.AUTHENTICATION)).isEmpty())
+        val renewed = producer.committed(first, worker = 3, at = 22, currentDial = 30)
+        assertEquals(enabled.sourceGeneration, renewed.single().sourceGeneration)
+        assertTrue(reduce(renewed).isEmpty())
+        assertTrue(producer.readyIfSelected(second, 23).isEmpty())
+        val switched = producer.committed(second, worker = 4, at = 24, currentDial = 40)
+        assertNotEquals(enabled.sourceGeneration, switched.single().sourceGeneration)
+        assertEquals(TransferChangeKind.RETIRE, reduce(switched).single().kind)
+    }
+
     @Test fun queuedFlushCannotReDateAnAuditReceiptAcrossDetach() {
         val clock = AtomicLong(1_000_000L)
         val upload = UploadTransferAlarmEvidence(endpoint, clock::get)

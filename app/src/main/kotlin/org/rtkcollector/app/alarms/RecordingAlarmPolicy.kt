@@ -22,6 +22,7 @@ class RecordingAlarmPolicy {
     private val positionKey = AlarmCauseKey(AlarmCategory.POSITION_LOST, "position", "stale")
     private var transfers = TransferDirection.entries.associateWith(::NtripAlarmTracker)
     private val transferPaused = mutableSetOf<AlarmCauseKey>()
+    private val transferRepeatHeld = mutableSetOf<AlarmCauseKey>()
     private val cuePolicy = AlarmCuePolicy()
     private var lastCueAttempt = 0L
     private var managedPlayback = false
@@ -43,6 +44,7 @@ class RecordingAlarmPolicy {
             causes.clear(); evidence.clear(); acknowledged.clear(); sequences.clear()
             transfers = TransferDirection.entries.associateWith(::NtripAlarmTracker)
             transferPaused.clear()
+            transferRepeatHeld.clear()
             cuePolicy.clear()
             lastCueAttempt = 0
             return render()
@@ -150,19 +152,27 @@ class RecordingAlarmPolicy {
                         else -> if (direction == TransferDirection.DOWNLOAD) "No corrections received." else "No corrections sent."
                     }
                     raise(key, detail, false)
-                    if (change.waiting) causes[key]?.let { causes[key] = it.copy(waiting = true) }
+                    if (change.waiting) {
+                        transferRepeatHeld.add(key)
+                        causes[key]?.let { causes[key] = it.copy(waiting = true) }
+                    }
                 }
                 TransferChangeKind.PAUSE -> {
                     transferPaused.add(key)
+                    transferRepeatHeld.add(key)
                     causes[key]?.let {
                         cuePolicy.pause(it.id)
                         causes[key] = it.copy(waiting = true)
                     }
                 }
                 TransferChangeKind.WAIT_CLEARED -> causes[key]?.let { causes[key] = it.copy(waiting = false) }
-                TransferChangeKind.RESUME_REPEATS -> transferPaused.remove(key)
+                TransferChangeKind.RESUME_REPEATS -> {
+                    transferPaused.remove(key)
+                    transferRepeatHeld.remove(key)
+                }
                 TransferChangeKind.RECOVER, TransferChangeKind.RETIRE -> {
                     transferPaused.remove(key)
+                    transferRepeatHeld.remove(key)
                     remove(key, announceRecovery = change.kind == TransferChangeKind.RECOVER)
                 }
             }
@@ -204,7 +214,7 @@ class RecordingAlarmPolicy {
             audio?.let { AlarmAudioSelection(it.id, settings.categories.getValue(it.id.cause.category).sound) },
             terminal && causes.values.any { it.id !in acknowledged }, activeEpisodes = operational,
             settingsRevision = settingsRevision,
-            cues = cuePolicy.cues(eligible, settings, transferPaused, terminal),
+            cues = cuePolicy.cues(eligible, settings, transferPaused, transferRepeatHeld, terminal),
             audibleEnabled = !stopped && settings.categories.values.any { it.acoustic || it.speech },
             managedPlayback = managedPlayback)
         if (next != desired) desired = next.copy(revision = desired.revision + 1)

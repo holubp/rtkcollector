@@ -23,6 +23,7 @@ data class NtripRuntimeConfig(
     val sourceRef: String? = null,
     val expectedStationId: Int? = null,
     val withDialAuthority: ((() -> Boolean) -> Boolean)? = null,
+    val selectedCasterId: String? = null,
 )
 
 data class NtripRuntimeSnapshot(

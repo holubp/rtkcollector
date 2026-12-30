@@ -184,11 +184,10 @@ class NtripAlarmTracker(private val direction: TransferDirection) {
         if (active != null) {
             val grace = repeatGraceSince
             val down = last == null || nowMs - last >= delayMs(TransferPhase.ESTABLISHED, settings)
-            if (grace != null && down && nowMs - grace >= delayMs(active, settings)) {
+            if (grace != null && down && nowMs - grace >= delayMs(active, settings) &&
+                settings.categories.getValue(category(active)).repeat) {
                 repeatGraceSince = null
-                if (settings.categories.getValue(category(active)).repeat) {
-                    return listOf(change(active, TransferChangeKind.RESUME_REPEATS))
-                }
+                return listOf(change(active, TransferChangeKind.RESUME_REPEATS))
             }
             return emptyList()
         }

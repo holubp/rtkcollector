@@ -413,6 +413,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val worker: RtklibWorker,
         val publishCommittedSnapshot: () -> Unit,
     )
+    private data class StandaloneSolverObserver(val worker: RtklibWorker, val publish: (RtklibEngineSnapshot) -> Unit)
+    @Volatile private var standaloneSolverObserver: StandaloneSolverObserver? = null
     @Volatile private var correctionSolver: CorrectionSolver? = null
     @Volatile private var correctionSolverStart: ((Long) -> Boolean)? = null
     private val correctionCommitLock = Any()
@@ -2089,13 +2091,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 (receiverProtocolHealthEvents.firstOrNull() as? RecordingHealthEvent.ReceiverProtocolStalled)
                     ?.let { event ->
                         alarmProtocolLost.set(true)
-                        raiseAlarm(RecordingAlarmEvidence.PROTOCOL,
-                            "Receiver protocol unavailable; raw bytes continue to be stored.")
+                        if (!recorder.savesObservations) {
+                            raiseAlarm(RecordingAlarmEvidence.PROTOCOL, "No valid receiver messages.")
+                        }
                         state = state.copy(
                             lastError = receiverProtocolStallMessage(event),
                             errorCategory = RecordingErrorCategory.USB,
                             errorSeverity = RecordingErrorSeverity.DEGRADED,
-                            rawRecordingActive = false,
                         )
                     }
                 }
@@ -2459,7 +2461,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val transferEvidence = downloadTransferEvidence
         val transferWorker = downloadAlarmWorkerSequence.incrementAndGet()
         val restorationProved = AtomicBoolean(false)
-        val endpoint = config.request.let { TransferEndpoint(it.host, it.port, it.mountpoint) }
+        val endpoint = config.transferAlarmEndpoint()
         fun postTransfer(events: List<TransferEvidence>) {
             if (running.get() && !stopping.get() && alarmGeneration == recordingGeneration) {
                 alarmController?.postTransfers(recordingGeneration, TransferDirection.DOWNLOAD, events)
@@ -3260,6 +3262,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 },
             )
             rtklibWorker = worker
+            standaloneSolverObserver = if (generation == null) StandaloneSolverObserver(worker, ::observeCommittedSnapshot) else null
             correctionSolver = generation?.let { CorrectionSolver(it, worker) {
                 observeCommittedSnapshot(worker.snapshot())
             } }
@@ -3366,8 +3369,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         require(authorization()) { "The correction caster changed. Select the source again." }
         val expected = stationId?.trim()?.toIntOrNull()?.takeIf { it in 0..4095 }
         return NtripRuntimeConfig(bound, ggaLines, authorization, recorder.sourceReference(owner.key, bound.mountpoint),
-            expected, withDialAuthority = { release -> stores.ifCurrentCaster(owner.key, release) == true })
+            expected, withDialAuthority = { release -> stores.ifCurrentCaster(owner.key, release) == true },
+            selectedCasterId = owner.key.casterId)
     }
+
+    private fun NtripRuntimeConfig.transferAlarmEndpoint(): TransferEndpoint =
+        TransferEndpoint(request.host, request.port, request.mountpoint, selectedCasterId)
 
     private fun casterUploadRuntimeConfig(intent: Intent): NtripCasterUploadRuntimeConfig? {
         if (!intent.getBooleanExtra(EXTRA_BASE_CASTER_UPLOAD_ENABLED, false)) {
@@ -3532,8 +3539,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             if (current() && pauseGeneration == alarmGeneration) runCatching {
                 val at = SystemClock.elapsedRealtime()
                 val events = if (!eligible) pausedProducer.prerequisite(pausedWorker, at, eligible = false)
-                else previous?.request?.let {
-                    pausedProducer.readyIfSelected(TransferEndpoint(it.host, it.port, it.mountpoint), at)
+                else previous?.let {
+                    pausedProducer.readyIfSelected(it.transferAlarmEndpoint(), at)
                 }.orEmpty()
                 alarmController?.postTransfers(pauseGeneration, TransferDirection.DOWNLOAD, events)
             }
@@ -4521,6 +4528,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         casterUploadController = null
         boundUploadAlarm = null
         rtklibWorker = null
+        standaloneSolverObserver = null
         correctionSolver = null
         correctionSolverStart = null
         activeWorkflowUsesNtrip = false
@@ -5058,6 +5066,15 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val outputs = liveSolutionWriters?.health().orEmpty()
         val activeSolverState = rtklib?.takeIf { rtklibOwner === committedRtklib() }?.state
         updateSolutionSavingHealth(outputs, activeSolverState)
+        // The worker can record FAILED before native or output close returns.
+        // The advisory snapshot does not wait on that cleanup.
+        if (activeSolverState == RtklibEngineState.FAILED && rtklib != null) runCatching {
+            if (correctionSolverStart == null) {
+                standaloneSolverObserver?.takeIf { it.worker === rtklibOwner }?.publish?.invoke(rtklib)
+            } else {
+                correctionSolver?.takeIf { it.worker === rtklibOwner }?.publishCommittedSnapshot?.invoke()
+            }
+        }
         if (rtklib != null) synchronized(rtklibPresentationLock) {
             if (rtklibOwner !== committedRtklib()) return@synchronized
             val snapshot = rtklib

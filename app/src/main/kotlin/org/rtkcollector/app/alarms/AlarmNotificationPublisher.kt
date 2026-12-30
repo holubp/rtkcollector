@@ -61,8 +61,14 @@ class AlarmNotificationPublisher(context: Context) : AlarmEffect {
                 val text = when (category) {
                     AlarmCategory.CONNECTION_LOST -> "Receiver data unavailable. Reconnecting."
                     AlarmCategory.POSITION_LOST -> "No fresh valid position. Receiver data may still be recording."
-                    AlarmCategory.RECORDING_INTERRUPTED -> if (episodes.any { it.terminal }) "$components: recording stopped unexpectedly. Open app for details."
-                        else "$components interrupted. Receiver recording continues."
+                    AlarmCategory.RECORDING_INTERRUPTED -> when {
+                        episodes.any { it.terminal } -> "$components: recording stopped unexpectedly. Open app for details."
+                        episodes.any { it.id.cause == RecordingAlarmEvidence.SOLUTION_SAVING } ->
+                            org.rtkcollector.app.recording.NO_POSITIONS_SAVING_MESSAGE
+                        episodes.any { it.id.cause == RecordingAlarmEvidence.PROTOCOL } ->
+                            "No valid receiver messages. Open app for details."
+                        else -> "$components interrupted. Open app for details."
+                    }
                     else -> "Alarm condition active. Open app for details."
                 }
                 val icon = when (category) {

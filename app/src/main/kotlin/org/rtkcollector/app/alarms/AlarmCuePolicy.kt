@@ -71,7 +71,7 @@ internal class AlarmCuePolicy {
     }
 
     fun cues(episodes: List<AlarmEpisode>, settings: AlarmSettingsSnapshot, paused: Set<AlarmCauseKey>,
-        terminal: Boolean): List<AlarmCue> = buildList {
+        repeatHeld: Set<AlarmCauseKey>, terminal: Boolean): List<AlarmCue> = buildList {
         var bestRepeat: AlarmCue? = null
         for (episode in episodes) {
             if (episode.acknowledged || episode.id.cause in paused) continue
@@ -84,7 +84,8 @@ internal class AlarmCuePolicy {
             if (entry.warning && row.speech) {
                 add(phrase(episode.id, CuePhase.WARNING, entry.at, row.warningText, settings))
             }
-            if (bestRepeat == null && !episode.waiting && row.acoustic && row.repeat && !entry.opening) {
+            if (bestRepeat == null && !episode.waiting && episode.id.cause !in repeatHeld &&
+                row.acoustic && row.repeat && !entry.opening) {
                 entry.repeatAt?.let { due ->
                     bestRepeat = AlarmCue(AlarmCueId(episode.id, CuePhase.REPEAT), due, material = sound)
                 }

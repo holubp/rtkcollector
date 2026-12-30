@@ -10,7 +10,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
-internal data class TransferEndpoint(val host: String, val port: Int, val mountpoint: String) {
+internal data class TransferEndpoint(val host: String, val port: Int, val mountpoint: String, val casterId: String? = null) {
     fun normalized() = copy(host = host.trim().trimEnd('.').lowercase(Locale.ROOT), mountpoint = mountpoint.trimStart('/'))
 }
 

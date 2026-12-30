@@ -2316,7 +2316,7 @@ fun RtkCollectorApp(
                                                     .setAction(AlarmActions.ACK).putExtra(AlarmActions.GENERATION, alarmUiState.generation)
                                                     .putExtra(AlarmActions.TOKEN, row.token)) }
                                                     .onFailure { Toast.makeText(context, "Could not acknowledge alarm.", Toast.LENGTH_SHORT).show() }
-                                            }) { Text("Acknowledge") }
+                                            }) { Text("Ack") }
                                         }
                                     }
                                     alarmUiState.delivery?.let {
@@ -2331,7 +2331,7 @@ fun RtkCollectorApp(
                                         }
                                     }
                                     if (alarmUiState.terminalPending) Row {
-                                        if (alarmUiState.terminalPending) TextButton(onClick = {
+                                        TextButton(onClick = {
                                             runCatching { context.startService(RecordingForegroundService.stopIntent(context)
                                                 .putExtra(AlarmActions.GENERATION, alarmUiState.generation)) }
                                                 .onFailure { Toast.makeText(context, "Could not stop alarm.", Toast.LENGTH_SHORT).show() }

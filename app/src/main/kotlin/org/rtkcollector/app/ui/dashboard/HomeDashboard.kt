@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.rtkcollector.app.R
+import org.rtkcollector.app.settings.WarningAreaSettings
 import org.rtkcollector.app.ui.common.HelpOverlay
 import org.rtkcollector.app.ui.common.HelpTopic
 import org.rtkcollector.app.ui.common.TidyColors
@@ -147,6 +148,9 @@ fun HomeDashboard(
     var helpTopic by remember { mutableStateOf<HelpTopic?>(null) }
     var resetToken by remember { mutableStateOf<Long?>(null) }
     val context = LocalContext.current
+    val warningHeightPercent = remember(context) { WarningAreaSettings(context).heightPercent }
+    val warnings = remember { DashboardWarnings() }
+    var warningsRevision by remember { mutableStateOf(0) }
     val copyErrorToClipboard = {
         state.errorClipboardText()?.let { text ->
             context.getSystemService(ClipboardManager::class.java)
@@ -190,6 +194,34 @@ fun HomeDashboard(
         errorSnapshot
     } else {
         null
+    }
+
+    val warningInput = buildList {
+        displayedError?.let { error ->
+            add(DashboardWarning(WarningKey(0, "error", 1), error.category, error.message,
+                pinned = error.severity.equals("FATAL", ignoreCase = true),
+                actions = listOf(WarningAction.Copy, WarningAction.Hide)))
+        }
+        usbCompatibilityWarning?.takeUnless { it == displayedError?.message }?.let {
+            add(DashboardWarning(WarningKey(0, "usb", 1), it, actions = listOf(WarningAction.Hide)))
+        }
+        state.solutionSavingWarning()?.let {
+            add(DashboardWarning(WarningKey(0, "saving", 1), it, pinned = true, actions = listOf(WarningAction.Hide)))
+        }
+        if (state.solutionOnlyStorage) add(DashboardWarning(WarningKey(0, "solution-only", 1),
+            org.rtkcollector.app.sessions.NO_RAW_REPLAY_LABEL, actions = listOf(WarningAction.Hide)))
+        recordingReliabilityWarning?.takeIf { it.isNotBlank() }?.let {
+            add(DashboardWarning(WarningKey(0, "battery", 1), it,
+                actions = listOf(WarningAction.FixIt, WarningAction.Hide)))
+        }
+        loggingAdvisory?.let {
+            add(DashboardWarning(WarningKey(0, "logging", 1), it,
+                actions = listOf(WarningAction.FixIt, WarningAction.Hide)))
+        }
+    }
+    val visibleWarnings = remember(warningsRevision, warningInput) {
+        warnings.update(warningInput)
+        warnings.visible
     }
 
     val mockRecoveryContent: @Composable () -> Unit = {
@@ -237,6 +269,13 @@ fun HomeDashboard(
                     availableWidthDp = maxWidth.value.toInt(),
                     availableHeightDp = maxHeight.value.toInt(),
                 )
+                val density = LocalDensity.current
+                val warningClearance = with(density) {
+                    val contentHeight = maxHeight.roundToPx()
+                    val usableHeight = (maxHeight + padding.calculateTopPadding() + padding.calculateBottomPadding()).roundToPx()
+                    warningCapPx(usableHeight, (contentHeight - 3.dp.roundToPx()).coerceAtLeast(0),
+                        50.dp.roundToPx(), 50).toDp() + 3.dp
+                }
                 if (useRailLayout) {
                     RailDashboard(
                         state = state,
@@ -246,6 +285,7 @@ fun HomeDashboard(
                         satelliteMonitorThemePreference = satelliteMonitorThemePreference,
                         setupExpanded = setupExpanded,
                         setupNeedsAttention = setupNeedsAttention,
+                        warningClearance = warningClearance,
                         onToggleSetupExpanded = toggleSetupExpanded,
                         onWorkflow = onWorkflow,
                         onSettingsSet = onSettingsSet,
@@ -282,6 +322,7 @@ fun HomeDashboard(
                         satelliteMonitorThemePreference = satelliteMonitorThemePreference,
                         setupExpanded = setupExpanded,
                         setupNeedsAttention = setupNeedsAttention,
+                        warningClearance = warningClearance,
                         onToggleSetupExpanded = toggleSetupExpanded,
                         availableWidthDp = maxWidth.value.toInt(),
                         availableHeightDp = maxHeight.value.toInt(),
@@ -310,6 +351,41 @@ fun HomeDashboard(
                         onUseCurrentCoordinateAsManualBase = onUseCurrentCoordinateAsManualBase,
                         onSatelliteMonitorDetails = onSatelliteMonitorDetails,
                         onCasterUploadDetails = onCasterUploadDetails,
+                    )
+                }
+                val mockWarning = state.mockGps.cleanupPending || state.mockGps.recoveryToken != null &&
+                    state.mockGps.recoveryAction in setOf("RETRY_CLEANUP", "RESET")
+                val hasLegacyContent = mockWarning || alarmContent != null || firmwareAdvisory != null
+                if (visibleWarnings.isNotEmpty() || warnings.hiddenCount > 0 || hasLegacyContent) {
+                    val cap = with(density) {
+                        val contentHeight = maxHeight.roundToPx()
+                        val usableHeight = (maxHeight + padding.calculateTopPadding() + padding.calculateBottomPadding()).roundToPx()
+                        warningCapPx(usableHeight, (contentHeight - 3.dp.roundToPx()).coerceAtLeast(0),
+                            50.dp.roundToPx(), warningHeightPercent)
+                    }
+                    DashboardWarningOverlay(
+                        rows = visibleWarnings,
+                        activeCount = warnings.activeCount,
+                        hiddenCount = warnings.hiddenCount,
+                        onRecall = { warnings.restoreHidden(); warningsRevision++ },
+                        capPx = cap,
+                        onAction = { key, action ->
+                            when (action) {
+                                WarningAction.Hide -> { warnings.hide(key); warningsRevision++ }
+                                WarningAction.Copy -> copyErrorToClipboard()
+                                WarningAction.FixIt -> if (key.source == "battery") onOpenBatterySettings() else onOpenLoggingSettings()
+                                else -> Unit
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 6.dp, end = 6.dp, bottom = 3.dp),
+                        extraContent = if (hasLegacyContent) ({
+                            Column {
+                                if (mockWarning) mockRecoveryContent()
+                                alarmContent?.invoke()
+                                firmwareAdvisory?.invoke()
+                            }
+                        }) else null,
+                        onExpand = { key -> warnings.setDetailsExpanded(key, true); warningsRevision++ },
                     )
                 }
             }
@@ -511,14 +587,15 @@ private fun BottomActionBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .testTag("home-bottom-controls"),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Button(
                 onClick = onPrimaryAction,
                 enabled = !startInProgress,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).testTag("home-primary-action"),
             ) {
                 Text(
                     text = if (startInProgress) "Starting..." else state.primaryAction.label,
@@ -569,6 +646,7 @@ private fun CompactDashboard(
     satelliteMonitorThemePreference: SatelliteMonitorCardThemePreference,
     setupExpanded: Boolean,
     setupNeedsAttention: Boolean,
+    warningClearance: Dp,
     onToggleSetupExpanded: () -> Unit,
     availableWidthDp: Int,
     availableHeightDp: Int,
@@ -602,10 +680,10 @@ private fun CompactDashboard(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(10.dp),
+            .testTag("home-dashboard-scroll")
+            .padding(start = 10.dp, top = 10.dp, end = 10.dp, bottom = 10.dp + warningClearance),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        mockRecoveryContent()
         SetupStrip(
             status = status,
             factorySetupItems = factorySetupItems,
@@ -620,19 +698,6 @@ private fun CompactDashboard(
             onUpload = onUpload,
             onStorage = onStorage,
             onSessions = onSessions,
-        )
-        DashboardAlerts(
-            displayedError = displayedError,
-            usbCompatibilityWarning = usbCompatibilityWarning,
-            savingWarning = state.solutionSavingWarning(),
-            solutionOnlyStorage = state.solutionOnlyStorage,
-            recordingReliabilityWarning = recordingReliabilityWarning,
-            loggingAdvisory = loggingAdvisory,
-            alarmContent = alarmContent,
-            firmwareAdvisory = firmwareAdvisory,
-            onOpenLoggingSettings = onOpenLoggingSettings,
-            onOpenBatterySettings = onOpenBatterySettings,
-            onCopyError = onCopyError,
         )
         DashboardCards(
             state = state,
@@ -661,6 +726,7 @@ private fun RailDashboard(
     satelliteMonitorThemePreference: SatelliteMonitorCardThemePreference,
     setupExpanded: Boolean,
     setupNeedsAttention: Boolean,
+    warningClearance: Dp,
     onToggleSetupExpanded: () -> Unit,
     onWorkflow: () -> Unit,
     onSettingsSet: () -> Unit,
@@ -692,7 +758,8 @@ private fun RailDashboard(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(10.dp),
+            .testTag("home-dashboard-scroll")
+            .padding(start = 10.dp, top = 10.dp, end = 10.dp, bottom = 10.dp + warningClearance),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Surface(
@@ -748,20 +815,6 @@ private fun RailDashboard(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            mockRecoveryContent()
-            DashboardAlerts(
-                displayedError = displayedError,
-                usbCompatibilityWarning = usbCompatibilityWarning,
-                savingWarning = state.solutionSavingWarning(),
-                solutionOnlyStorage = state.solutionOnlyStorage,
-                recordingReliabilityWarning = recordingReliabilityWarning,
-                loggingAdvisory = loggingAdvisory,
-                alarmContent = alarmContent,
-                firmwareAdvisory = firmwareAdvisory,
-                onOpenLoggingSettings = onOpenLoggingSettings,
-                onOpenBatterySettings = onOpenBatterySettings,
-                onCopyError = onCopyError,
-            )
             DashboardCards(
                 state = state,
                 distanceUnitPreference = distanceUnitPreference,

@@ -145,12 +145,25 @@ jobs:
         run: |
           "$RUNNER_TEMP/rc20-visual/bin/python" tools/capture_rc20_visual_reference.py "$RUNNER_TEMP/rc20-reference"
 
+      - name: Capture the approved alarm reference
+        if: ${{ hashFiles('tools/capture_alarm_reference.py') != '' }}
+        run: |
+          "$RUNNER_TEMP/rc20-visual/bin/python" tools/capture_alarm_reference.py "$RUNNER_TEMP/rc22-reference"
+
       - name: Upload browser visual evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: rc20-browser-visual-${{ inputs.source_sha || github.sha }}
           path: ${{ runner.temp }}/rc20-reference/
+          if-no-files-found: error
+
+      - name: Upload alarm reference evidence
+        if: ${{ hashFiles('tools/capture_alarm_reference.py') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: rc22-browser-visual-${{ inputs.source_sha || github.sha }}
+          path: ${{ runner.temp }}/rc22-reference/
           if-no-files-found: error
 
   native:

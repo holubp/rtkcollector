@@ -2348,6 +2348,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         sendCorrectionsToReceiver: Boolean,
         startupLease: RecordingStartupLease? = null,
         firstProof: LiveCorrectionAttempt? = null,
+        restoringCommitted: Boolean = false,
     ) {
         val configAccepted = synchronized(ntripOperationLock) {
             if (!running.get() || (startupLease != null && !startupOwner.isCurrent(startupLease))) {
@@ -2361,6 +2362,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val recordingGeneration = alarmGeneration
         val transferEvidence = downloadTransferEvidence
         val transferWorker = downloadAlarmWorkerSequence.incrementAndGet()
+        val restorationProved = AtomicBoolean(false)
         val endpoint = config.request.let { TransferEndpoint(it.host, it.port, it.mountpoint) }
         fun postTransfer(events: List<TransferEvidence>) {
             if (running.get() && !stopping.get() && alarmGeneration == recordingGeneration) {
@@ -2431,7 +2433,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                 NtripConnectionState.STREAMING -> if (ingress.acceptedGeneration() == generation) {
                                     val at = SystemClock.elapsedRealtime()
                                     val commit = transferEvidence.committed(endpoint, transferWorker, at, generation)
-                                    if (commit.isNotEmpty()) postTransfer(commit +
+                                    val restored = restoringCommitted && firstProof?.accepted() == true &&
+                                        restorationProved.compareAndSet(false, true)
+                                    if (commit.isNotEmpty() || restored) postTransfer(commit +
                                         transferEvidence.prerequisite(transferWorker, at, eligible = true))
                                 }
                                 else -> Unit
@@ -2489,9 +2493,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             if (!running.get() || activeNtripRuntimeConfig != config) return
             val start = {
                 ntripController = controller
-                if (firstProof == null) runCatching {
+                if (firstProof == null || restoringCommitted) runCatching {
                     val at = SystemClock.elapsedRealtime()
-                    postTransfer(transferEvidence.committed(endpoint, transferWorker, at) +
+                    val commit = transferEvidence.committed(endpoint, transferWorker, at)
+                    postTransfer(if (restoringCommitted) commit else commit +
                         transferEvidence.prerequisite(transferWorker, at, eligible = true))
                 }
                 controller.start(config)
@@ -3395,8 +3400,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val pausedWorker = downloadAlarmWorkerSequence.get()
         fun plannedWait(eligible: Boolean) {
             if (current() && pauseGeneration == alarmGeneration) runCatching {
-                alarmController?.postTransfers(pauseGeneration, TransferDirection.DOWNLOAD,
-                    pausedProducer.prerequisite(pausedWorker, SystemClock.elapsedRealtime(), eligible))
+                val at = SystemClock.elapsedRealtime()
+                val events = if (!eligible) pausedProducer.prerequisite(pausedWorker, at, eligible = false)
+                else previous?.request?.let {
+                    pausedProducer.readyIfSelected(TransferEndpoint(it.host, it.port, it.mountpoint), at)
+                }.orEmpty()
+                alarmController?.postTransfers(pauseGeneration, TransferDirection.DOWNLOAD, events)
             }
         }
         plannedWait(eligible = false)
@@ -3450,7 +3459,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         true
                     }
                 }
-                startNtripController(previous, recorder, activeNtripSendToReceiver, firstProof = restoration)
+                startNtripController(previous, recorder, activeNtripSendToReceiver, firstProof = restoration,
+                    restoringCommitted = true)
                 if (restoration.await(CorrectionProbe.TIMEOUT_MS) || restoration.cancelAndCheckAccepted()) {
                     rejectCorrectionSwitch(pending, "New source did not prove usable; previous source restored.", restored = true)
                     return

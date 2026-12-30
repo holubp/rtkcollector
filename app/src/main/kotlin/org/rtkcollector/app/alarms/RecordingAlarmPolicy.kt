@@ -65,7 +65,8 @@ class RecordingAlarmPolicy {
             }
             is AlarmCommand.Transfer -> if (!terminal) {
                 now = maxOf(now, command.evidence.elapsedMs)
-                transferChanges(command.direction, transfers.getValue(command.direction).accept(command.evidence, settings))
+                val tracker = transfers.getValue(command.direction)
+                transferChanges(command.direction, tracker.accept(command.evidence, settings, command.continuityLost))
             }
             is AlarmCommand.Tick -> {
                 now = maxOf(now, command.nowElapsedMillis)

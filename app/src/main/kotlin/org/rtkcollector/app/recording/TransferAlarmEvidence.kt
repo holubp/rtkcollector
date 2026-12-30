@@ -78,6 +78,12 @@ internal class TransferAlarmEvidence {
     }
 
     @Synchronized
+    fun readyIfSelected(endpoint: TransferEndpoint, at: Long): List<TransferEvidence> {
+        val owner = current?.takeIf { it.endpoint == endpoint.normalized() } ?: return emptyList()
+        return listOf(owner.event(at, TransferEvidenceKind.ELIGIBLE))
+    }
+
+    @Synchronized
     fun retire(worker: Long, at: Long): List<TransferEvidence> {
         val owner = current?.takeIf { it.worker == worker } ?: return emptyList()
         current = null

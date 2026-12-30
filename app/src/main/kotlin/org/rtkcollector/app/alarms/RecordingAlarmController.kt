@@ -24,11 +24,14 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
     private val worker = Thread({
         while (!closed.get()) {
             try { ready.tryAcquire(250, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) { break }
+            // Sample before draining: no tick may overtake evidence already queued at this cutoff.
+            val cutoff = clock()
             val batch = mailbox.getAndUpdate { it.copy(commands = emptyMap(), transfers = emptyMap(), transferGaps = emptySet()) }
             if (batch.generation < 0 || mailbox.get().generation != batch.generation) continue
             val transferEntries = batch.transfers.flatMap { (direction, entries) ->
-                if (direction in batch.transferGaps) entries.filterNot { it.transfer().kind == TransferEvidenceKind.PAYLOAD }
-                else entries
+                if (direction in batch.transferGaps) entries.map {
+                    it.copy(command = (it.command as AlarmCommand.Transfer).copy(continuityLost = true))
+                } else entries
             }
             val commands = (batch.commands.values + transferEntries).distinct().sortedWith(compareBy<Entry>(
                 { if (it.command is AlarmCommand.Begin) 0 else 1 }, { elapsed(it.command) }, { it.sequence })).map { it.command }
@@ -40,12 +43,12 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
                 if (it is AlarmCommand.Begin) applyGaps()
             }
             result = policy.accept(if (stopped.get() == batch.generation)
-                AlarmCommand.UserStop(batch.generation, clock()) else AlarmCommand.Tick(batch.generation, clock()))
+                AlarmCommand.UserStop(batch.generation, cutoff) else AlarmCommand.Tick(batch.generation, cutoff))
             if (result != latest) { latest = result; runCatching { onChange(result) } }
             if (!batch.terminalReduced && commands.any { it is AlarmCommand.TerminalStop }) mailbox.updateAndGet {
                 if (it.generation == batch.generation) it.copy(terminalReduced = true) else it
             }
-            runCatching { onTick(clock()) }
+            runCatching { onTick(cutoff) }
         }
     }, "rtkcollector-alarm-policy").apply { isDaemon = true }
     init { runCatching { worker.start() }.onFailure { closed.set(true) } }
@@ -113,8 +116,11 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
 
     private fun compactTransfers(pending: List<Entry>): List<Entry> {
         val source = pending.maxOf { it.transfer().sourceGeneration }
-        val control = pending.filter { it.transfer().sourceGeneration == source && it.transfer().kind != TransferEvidenceKind.PAYLOAD }
-        if (control.size <= TRANSFER_CAPACITY) return control
+        val sameRoute = pending.filter { it.transfer().sourceGeneration == source }
+        val payload = sameRoute.filter { it.transfer().kind == TransferEvidenceKind.PAYLOAD }
+        val edges = listOfNotNull(payload.firstOrNull(), payload.lastOrNull()).distinct()
+        val control = sameRoute.filter { it.transfer().kind != TransferEvidenceKind.PAYLOAD }
+        if (control.size + edges.size <= TRANSFER_CAPACITY) return (control + edges).sortedBy { it.sequence }
         // Keep the new owner, the latest explicit prerequisite boundaries, and a
         // stamped failure even if an observer is stalled through many retries.
         val anchors = listOfNotNull(
@@ -123,12 +129,12 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
             control.lastOrNull { it.transfer().kind == TransferEvidenceKind.ELIGIBLE },
             control.firstOrNull { it.transfer().kind == TransferEvidenceKind.REJECTION },
             control.firstOrNull { it.transfer().kind == TransferEvidenceKind.DISCONNECT },
-        )
+        ) + edges
         val ownerAttempts = anchors.mapNotNull { anchor ->
             control.firstOrNull { it.transfer().kind == TransferEvidenceKind.RETRY &&
                 it.transfer().attempt == anchor.transfer().attempt }
         }
-        val kept = (anchors + ownerAttempts + control.takeLast(TRANSFER_CAPACITY - 10)).distinct()
+        val kept = (anchors + ownerAttempts + control.takeLast(TRANSFER_CAPACITY - 14)).distinct()
         return kept.sortedBy { it.sequence }
     }
     fun userStop(generation: Long) {

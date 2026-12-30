@@ -70,7 +70,7 @@ sealed interface AlarmCommand {
         val settingsRevision: Long = 0) : AlarmCommand
     data class Position(override val generation: Long, val evidence: AlarmPositionEvidence) : AlarmCommand
     data class Transfer(override val generation: Long, val direction: TransferDirection,
-        val evidence: TransferEvidence) : AlarmCommand
+        val evidence: TransferEvidence, val continuityLost: Boolean = false) : AlarmCommand
     data class CauseRaised(override val generation: Long, val key: AlarmCauseKey, val detail: String,
         val nowElapsedMillis: Long, val newEpisode: Boolean = false) : AlarmCommand
     data class CauseRecovered(override val generation: Long, val key: AlarmCauseKey, val nowElapsedMillis: Long) : AlarmCommand

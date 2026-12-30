@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.rtkcollector.app.alarms.AlarmSettingsSnapshot
 import org.rtkcollector.app.alarms.AlarmCategory
+import org.rtkcollector.app.alarms.AlarmCauseKey
 import org.rtkcollector.app.alarms.AlarmCommand
 import org.rtkcollector.app.alarms.NtripAlarmTracker
 import org.rtkcollector.app.alarms.RecordingAlarmController
@@ -17,6 +18,8 @@ import org.rtkcollector.core.correction.UploadProgress
 import org.rtkcollector.core.correction.UploadProgressKind
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 class TransferAlarmEvidenceTest {
     private val endpoint = TransferEndpoint("caster.example", 2101, "TARGET")
@@ -102,6 +105,57 @@ class TransferAlarmEvidenceTest {
             release.countDown()
             assertTrue(reduced.await(10, TimeUnit.SECONDS))
             assertEquals(AlarmCategory.DOWNLOAD_START_FAILED, controller.snapshot().activeEpisodes.single().id.cause.category)
+        } finally {
+            release.countDown()
+            controller.close()
+        }
+    }
+
+    @Test fun overflowPreservesProofOfEstablishedFlow() {
+        val tracker = NtripAlarmTracker(TransferDirection.DOWNLOAD)
+        val defaults = AlarmSettingsSnapshot.defaults()
+        val source = TransferAlarmEvidence()
+        fun apply(events: List<TransferEvidence>) =
+            events.flatMap { tracker.accept(it, defaults, continuityLost = true) }
+        assertTrue(apply(source.committed(endpoint, 1, 0, currentDial = 10)).isEmpty())
+        assertTrue(apply(source.physical(1, 10, 100, TransferEvidenceKind.PAYLOAD)).isEmpty())
+        assertTrue(apply(source.physical(1, 10, 29_000, TransferEvidenceKind.PAYLOAD)).isEmpty())
+        assertTrue(tracker.tick(31_000, defaults).isEmpty())
+        assertEquals(AlarmCategory.DOWNLOAD_INTERRUPTED, tracker.tick(44_000, defaults).single().category)
+    }
+
+    @Test fun tickCutoffDoesNotOvertakeQueuedPayload() {
+        val at = AtomicLong(0L)
+        val arm = AtomicBoolean(false)
+        val ready = CountDownLatch(1)
+        val sampling = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val cutoffCompleted = CountDownLatch(1)
+        val controller = RecordingAlarmController({
+            if (arm.getAndSet(false)) { sampling.countDown(); release.await(10, TimeUnit.SECONDS) }
+            at.get()
+        }, { desired ->
+            if (desired.activeEpisodes.any { it.id.cause.code == "ready" }) ready.countDown()
+        }, onTick = { now -> if (now == 1_001L) cutoffCompleted.countDown() })
+        val producer = TransferAlarmEvidence()
+        val direction = TransferDirection.DOWNLOAD
+        val defaults = AlarmSettingsSnapshot.defaults()
+        val settings = defaults.copy(categories = defaults.categories.mapValues {
+            if (it.key == AlarmCategory.DOWNLOAD_START_FAILED) it.value.copy(delaySeconds = 1) else it.value
+        })
+        try {
+            assertTrue(controller.post(AlarmCommand.Begin(1, settings, 0)))
+            assertTrue(controller.postTransfers(1, direction, producer.committed(endpoint, 1, 0, currentDial = 10)))
+            assertTrue(controller.post(AlarmCommand.CauseRaised(1,
+                AlarmCauseKey(AlarmCategory.RTKLIB_FAILED, "test", "ready"), "test", 0)))
+            assertTrue(ready.await(10, TimeUnit.SECONDS))
+            arm.set(true)
+            assertTrue(sampling.await(10, TimeUnit.SECONDS))
+            at.set(1_001)
+            assertTrue(controller.postTransfers(1, direction, producer.physical(1, 10, 999, TransferEvidenceKind.PAYLOAD)))
+            release.countDown()
+            assertTrue(cutoffCompleted.await(10, TimeUnit.SECONDS))
+            assertFalse(controller.snapshot().activeEpisodes.any { it.id.cause.category == AlarmCategory.DOWNLOAD_START_FAILED })
         } finally {
             release.countDown()
             controller.close()

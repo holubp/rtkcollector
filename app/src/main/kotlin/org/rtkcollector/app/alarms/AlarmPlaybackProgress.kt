@@ -1,16 +1,33 @@
 package org.rtkcollector.app.alarms
 
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
-enum class AlarmPlaybackAction { CONTINUE, RETRY_SPEAKER, REPLAY, FAILED }
+enum class AlarmPlaybackAction { CONTINUE, RETRY_SPEAKER, ENDED, FAILED }
 
 data class AlarmPlaybackAttempt(val deviceId: Int?, val speaker: Boolean)
 class AlarmPlaybackAttempts {
     private var active = AlarmPlaybackAttempt(null, false)
     fun prepare(route: AlarmRouteDecision) { active = AlarmPlaybackAttempt(route.deviceId, route.fallback) }
-    fun request(route: AlarmRouteDecision) { if (!route.failed && !route.fallback) prepare(route) }
+    fun request(route: AlarmRouteDecision) { if (!route.failed) prepare(route) }
     fun confirm(route: AlarmRouteDecision, playing: Boolean) { if (playing && route.confirmed) prepare(route) }
     fun failure(): AlarmPlaybackAttempt = active
+}
+
+/** A preference is not permission to send PCM. Hold the same buffer until its track actually routes. */
+internal class AlarmFrameGate<T : Any>(private val preferBluetooth: Boolean) {
+    private class Target<T>(val track: T, val deviceId: Int)
+    private val target = AtomicReference<Target<T>?>(null)
+
+    fun clear() { target.set(null) }
+    fun request(track: T, deviceId: Int) { target.set(Target(track, deviceId)) }
+    fun canWrite(track: T?, current: () -> Boolean, actualDeviceId: () -> Int?): Boolean {
+        if (!current()) return false
+        if (!preferBluetooth) return true
+        val requested = target.get() ?: return false
+        return requested.track === track && actualDeviceId() == requested.deviceId &&
+            target.get() === requested && current()
+    }
 }
 
 /** Source first, route next, then preparation/play; recheck cancellation across native calls. */
@@ -34,24 +51,24 @@ internal fun <T> createCurrentAlarmOutput(current: () -> Boolean, create: () -> 
     return output
 }
 
-/** Decode/start deadlines belong to each attempt, not the age of an alarm episode. */
+/** A clip is finite, including preparation and drain. Repeats belong to its caller. */
 class AlarmPlaybackProgress {
+    private var startedAt: Long? = null
     private var preparingSince: Long? = null
-    private var repeatAt: Long? = null
-    fun start(now: Long) { preparingSince = now; repeatAt = null }
-    fun observe(now: Long, playing: Boolean, ended: Boolean, error: Boolean, speaker: Boolean): AlarmPlaybackAction {
-        fun failure() = if (speaker) AlarmPlaybackAction.FAILED else AlarmPlaybackAction.RETRY_SPEAKER
+    private var terminal: AlarmPlaybackAction? = null
+    fun start(now: Long) { startedAt = now; preparingSince = now; terminal = null }
+    fun retryOnSpeaker(now: Long) { preparingSince = now }
+    fun observe(now: Long, playing: Boolean, ended: Boolean, error: Boolean, speaker: Boolean,
+        mayRetry: Boolean = true): AlarmPlaybackAction {
+        terminal?.let { return it }
+        fun finish(result: AlarmPlaybackAction): AlarmPlaybackAction = result.also { terminal = it }
+        fun failure() = if (!speaker && mayRetry) AlarmPlaybackAction.RETRY_SPEAKER
+            else finish(AlarmPlaybackAction.FAILED)
+        if (ended) return finish(AlarmPlaybackAction.ENDED)
+        if (now - (startedAt ?: now.also { startedAt = it }) >= 30_000) return finish(AlarmPlaybackAction.FAILED)
         if (error) return failure()
-        if (ended) {
-            val due = repeatAt ?: (now + 1_600).also { repeatAt = it }
-            if (now >= due) { start(now); return AlarmPlaybackAction.REPLAY }
-            return AlarmPlaybackAction.CONTINUE
-        }
         if (playing) preparingSince = null
-        else {
-            val since = preparingSince ?: now.also { preparingSince = it }
-            if (now - since >= 10_000) return failure()
-        }
+        else if (now - (preparingSince ?: now.also { preparingSince = it }) >= 10_000) return failure()
         return AlarmPlaybackAction.CONTINUE
     }
 }

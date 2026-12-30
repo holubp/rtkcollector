@@ -19,3 +19,8 @@ data class AlarmAudioReportOrigin(val desired: AlarmDesiredState, val selection:
 internal fun cleanupFailedAlarmPlayback(abandonFocus: () -> Unit, stop: () -> Unit) {
     try { abandonFocus() } finally { stop() }
 }
+
+internal fun alarmCustomSoundFallback(selection: AlarmAudioSelection): BuiltInAlarmSound? =
+    if (selection.sound is AlarmSoundChoice.SystemNotification)
+        (AlarmSettingsSnapshot.defaultSound(selection.episodeId.cause.category) as AlarmSoundChoice.BuiltIn).pattern
+    else null

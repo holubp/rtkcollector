@@ -72,15 +72,47 @@ class AlarmPlaybackProgressTest {
         progress.start(101)
         assertEquals(AlarmPlaybackAction.FAILED, progress.observe(102, false, false, true, true))
     }
-    @Test fun `late system sound repeat gets a fresh preparation deadline`() {
+    @Test fun completePatternDoesNotLoop() {
         val progress = AlarmPlaybackProgress()
         progress.start(0)
         progress.observe(1, true, false, false, true)
-        assertEquals(AlarmPlaybackAction.CONTINUE, progress.observe(20_000, false, true, false, true))
-        assertEquals(AlarmPlaybackAction.CONTINUE, progress.observe(21_599, false, true, false, true))
-        assertEquals(AlarmPlaybackAction.REPLAY, progress.observe(21_600, false, true, false, true))
-        assertEquals(AlarmPlaybackAction.CONTINUE, progress.observe(21_700, false, false, false, true))
-        assertEquals(AlarmPlaybackAction.CONTINUE, progress.observe(22_000, true, false, false, true))
+        progress.observe(1_200, false, true, false, true)
+        assertNotEquals("REPLAY", progress.observe(2_800, false, true, false, true).name)
+        assertNotEquals("RETRY_SPEAKER", progress.observe(2_900, false, true, true, false).name)
+    }
+
+    @Test fun `a native error after a submitted frame fails instead of restarting the pattern`() {
+        val progress = AlarmPlaybackProgress()
+        progress.start(0)
+        progress.observe(1, true, false, false, false)
+        assertEquals(AlarmPlaybackAction.FAILED,
+            progress.observe(2, false, false, true, false, mayRetry = false))
+    }
+
+    @Test fun `confirmed playback without a drain cannot hold the player indefinitely`() {
+        val progress = AlarmPlaybackProgress()
+        progress.start(0)
+        progress.observe(1, true, false, false, true)
+        assertEquals(AlarmPlaybackAction.FAILED, progress.observe(30_000, true, false, false, true))
+    }
+
+    @Test fun invalidCustomSoundUsesCategoryDefault() {
+        val custom = AlarmSoundChoice.SystemNotification("https://invalid.example/sound")
+        val expected = mapOf(
+            AlarmCategory.CONNECTION_LOST to BuiltInAlarmSound.TRIPLE_HIGH,
+            AlarmCategory.POSITION_LOST to BuiltInAlarmSound.SINGLE_LOW,
+            AlarmCategory.RECORDING_INTERRUPTED to BuiltInAlarmSound.TRIPLE_HIGH,
+            AlarmCategory.RTKLIB_FAILED to BuiltInAlarmSound.DOUBLE_MEDIUM,
+            AlarmCategory.DOWNLOAD_START_FAILED to BuiltInAlarmSound.DOUBLE_LOW,
+            AlarmCategory.DOWNLOAD_INTERRUPTED to BuiltInAlarmSound.DOUBLE_LOW,
+            AlarmCategory.UPLOAD_START_FAILED to BuiltInAlarmSound.DOUBLE_LOW,
+            AlarmCategory.UPLOAD_INTERRUPTED to BuiltInAlarmSound.DOUBLE_LOW
+        )
+        for ((category, pattern) in expected) {
+            val selected = AlarmAudioSelection(AlarmEpisodeId(1, AlarmCauseKey(category, "source", "failure"), 1), custom)
+            assertEquals(pattern, alarmCustomSoundFallback(selected))
+            assertNull(alarmCustomSoundFallback(selected.copy(sound = AlarmSoundChoice.BuiltIn(pattern))))
+        }
     }
     @Test fun `callback only release timeout remains sticky and retains player ownership`() {
         val guard = AlarmReleaseGuard()

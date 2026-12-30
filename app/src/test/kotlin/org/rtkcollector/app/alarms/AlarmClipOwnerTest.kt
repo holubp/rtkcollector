@@ -10,9 +10,57 @@ class AlarmClipOwnerTest {
         var played = false
         var stopped = false
         var failStop = false
+        var state = AlarmClipState.PLAYING
+        var polls = 0
         override fun play() { played = true }
-        override fun poll(now: Long) = AlarmClipStatus(AlarmClipState.PLAYING)
+        override fun poll(now: Long): AlarmClipStatus {
+            polls++
+            return AlarmClipStatus(state)
+        }
         override fun stop() { if (failStop) error("release failed"); stopped = true }
+    }
+
+    @Test fun systemClipEndsOnce() {
+        val owner = AlarmClipOwner()
+        val clip = Clip()
+        owner.install({ clip }, { true })
+        assertEquals(AlarmClipState.PLAYING, owner.poll(0)?.state)
+        clip.state = AlarmClipState.ENDED
+        assertEquals(AlarmClipState.ENDED, owner.poll(100)?.state)
+        assertTrue(clip.stopped)
+        assertNull(owner.poll(2_000))
+        assertEquals(2, clip.polls)
+    }
+
+    @Test fun disconnectAfterEndCannotReplay() {
+        val owner = AlarmClipOwner()
+        val clip = Clip().apply { state = AlarmClipState.ENDED }
+        owner.install({ clip }, { true })
+        assertEquals(AlarmClipState.ENDED, owner.poll(0)?.state)
+        clip.state = AlarmClipState.FAILED // A retired route reports an error.
+        assertNull(owner.poll(2_000))
+        assertEquals(1, clip.polls)
+    }
+
+    @Test fun `route failure is returned once and never retried by the owner`() {
+        val owner = AlarmClipOwner()
+        val clip = Clip().apply { state = AlarmClipState.FAILED }
+        owner.install({ clip }, { true })
+        assertEquals(AlarmClipState.FAILED, owner.poll(0)?.state)
+        assertNull(owner.poll(2_000))
+        assertTrue(clip.stopped)
+    }
+
+    @Test fun canceledPreparationDoesNotReportCompletionForReplacement() {
+        val owner = AlarmClipOwner()
+        val clip = Clip().apply { state = AlarmClipState.PREPARING }
+        var current = true
+        owner.install({ clip }, { current })
+        assertEquals(AlarmClipState.PREPARING, owner.poll(0)?.state)
+        current = false
+        clip.state = AlarmClipState.ENDED
+        assertNull(owner.poll(100))
+        assertTrue(clip.stopped)
     }
 
     @Test fun `cancel during blocked creation cannot play a stale alarm`() {

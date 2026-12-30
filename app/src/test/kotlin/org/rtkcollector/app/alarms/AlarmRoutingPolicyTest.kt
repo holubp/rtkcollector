@@ -81,4 +81,13 @@ class AlarmRoutingPolicyTest {
         assertTrue(result.failed)
         assertFalse(result.confirmed)
     }
+
+    @Test fun `rejected device remains rejected between clips at the same availability revision`() {
+        val policy = AlarmRoutingPolicy()
+        val outputs = listOf(bluetooth, speaker)
+        policy.decide(true, outputs, null, 0, 1, playing = false)
+        policy.reject(bluetooth.id)
+        assertEquals(speaker.id, policy.decide(true, outputs, null, 10_000, 1, playing = false).deviceId)
+        assertEquals(bluetooth.id, policy.decide(true, outputs, null, 10_001, 2, playing = false).deviceId)
+    }
 }

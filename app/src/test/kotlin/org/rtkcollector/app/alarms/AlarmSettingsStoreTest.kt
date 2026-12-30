@@ -10,6 +10,40 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26, 27, 33])
 class AlarmSettingsStoreTest {
+    @Test fun newPreferencesRoundTripAndInvalidFieldsAreIsolated() {
+        val context = RuntimeEnvironment.getApplication()
+        val prefs = context.getSharedPreferences("rtkcollector-alarms", 0)
+        prefs.edit().clear().commit()
+        val store = AlarmSettingsStore(context)
+        val original = AlarmSettingsSnapshot.defaults()
+        val download = original.categories.getValue(AlarmCategory.DOWNLOAD_START_FAILED).copy(
+            delaySeconds = 120, warningText = "Private warning", recoveryText = "Private recovery",
+            speech = false, speakOnRecovery = true, repeat = true)
+        val saved = original.copy(voiceId = "engine:voice", voiceRate = 1.7f, ntripRecoverySeconds = 1,
+            disableTtsInBaseMode = false, disableBeepingInBaseMode = true,
+            categories = original.categories + (AlarmCategory.DOWNLOAD_START_FAILED to download))
+        store.write(saved)
+        assertEquals(saved, AlarmSettingsStore(context).read())
+        val root = org.json.JSONObject(prefs.getString("snapshot", "{}")!!)
+        assertEquals(1, root.getInt("version"))
+        root.put("voiceRate", 1.55)
+        root.put("ntripRecoverySeconds", 121)
+        root.getJSONObject("DOWNLOAD_START_FAILED").put("delaySeconds", 0).put("recoveryText", " ")
+        prefs.edit().putString("snapshot", root.toString()).commit()
+        val restored = AlarmSettingsStore(context).read()
+        assertEquals(1f, restored.voiceRate, 0.0001f)
+        assertEquals(10, restored.ntripRecoverySeconds)
+        assertEquals("engine:voice", restored.voiceId)
+        assertFalse(restored.disableTtsInBaseMode)
+        assertTrue(restored.disableBeepingInBaseMode)
+        val row = restored.categories.getValue(AlarmCategory.DOWNLOAD_START_FAILED)
+        assertEquals(30, row.delaySeconds ?: -1)
+        assertEquals("Private warning", row.warningText)
+        assertEquals("NTRIP corrections are now being received.", row.recoveryText)
+        assertFalse(row.speech)
+        assertTrue(row.speakOnRecovery)
+        assertTrue(row.repeat)
+    }
     @Test fun malformedNewFieldsPreserveIndependentChoices() {
         val context = RuntimeEnvironment.getApplication()
         val store = AlarmSettingsStore(context)
@@ -41,7 +75,10 @@ class AlarmSettingsStoreTest {
              "POSITION_LOST":{"visual":false,"acoustic":true,"builtin":"TRIPLE_HIGH"}}
         """.trimIndent()).commit()
         val firstRead = AlarmSettingsStore(context).read()
+        val upgraded = context.getSharedPreferences("rtkcollector-alarms", 0).getString("snapshot", null)
         val secondRead = AlarmSettingsStore(context).read()
+        assertEquals(upgraded, context.getSharedPreferences("rtkcollector-alarms", 0).getString("snapshot", null))
+        assertEquals(1, org.json.JSONObject(upgraded!!).getInt("version"))
         assertEquals(firstRead, secondRead)
         assertEquals(9_000L, secondRead.positionLossDelayMillis)
         assertTrue(secondRead.preferBluetoothAudio)

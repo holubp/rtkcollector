@@ -92,7 +92,7 @@ fun AlarmSettingsScreen(onBack: () -> Unit) {
                 Switch(checked = settings.preferBluetoothAudio,
                     onCheckedChange = { save(AlarmSettingsUiModel(settings).bluetooth(it)) })
             }
-            AlarmCategory.entries.forEach { category ->
+            AlarmCategory.entries.sortedByDescending { it.priority }.forEach { category ->
                 val value = settings.categories.getValue(category)
                 Text(category.title, style = MaterialTheme.typography.titleMedium)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

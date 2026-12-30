@@ -7,12 +7,15 @@ enum class AlarmCategory(val title: String, val priority: Int) {
     POSITION_LOST("Position lost", 1),
     RECORDING_INTERRUPTED("Recording interrupted", 3),
     RTKLIB_FAILED("RTKLIB processing failed", 0),
-    DOWNLOAD_START_FAILED("NTRIP download failed to start", 0),
-    DOWNLOAD_INTERRUPTED("NTRIP download interrupted", 0),
-    UPLOAD_START_FAILED("NTRIP upload failed to start", 0),
-    UPLOAD_INTERRUPTED("NTRIP upload interrupted", 0),
+    DOWNLOAD_START_FAILED("NTRIP download failed to start", -1),
+    DOWNLOAD_INTERRUPTED("NTRIP download interrupted", -2),
+    UPLOAD_START_FAILED("NTRIP upload failed to start", -3),
+    UPLOAD_INTERRUPTED("NTRIP upload interrupted", -4),
 }
-enum class BuiltInAlarmSound(val label: String) { SINGLE_LOW("Low single beep"), TRIPLE_HIGH("High triple beep") }
+enum class BuiltInAlarmSound(val label: String) {
+    SINGLE_LOW("Low single beep"), TRIPLE_HIGH("High triple beep"),
+    DOUBLE_LOW("Low double beep"), DOUBLE_MEDIUM("Medium double beep")
+}
 sealed interface AlarmSoundChoice {
     data class BuiltIn(val pattern: BuiltInAlarmSound) : AlarmSoundChoice
     data class SystemNotification(val uri: String) : AlarmSoundChoice
@@ -22,23 +25,29 @@ data class AlarmCategorySettings(val visual: Boolean, val acoustic: Boolean, val
     val warningText: String = "", val recoveryText: String = "", val delaySeconds: Int? = null)
 data class AlarmSettingsSnapshot(val categories: Map<AlarmCategory, AlarmCategorySettings>, val positionLossDelayMillis: Long = 5_000,
     val preferBluetoothAudio: Boolean = false, val voiceRate: Float = 1f,
-    val ntripRecoverySeconds: Int = 0, val disableTtsInBaseMode: Boolean = false,
-    val disableBeepingInBaseMode: Boolean = false) {
+    val ntripRecoverySeconds: Int = 10, val disableTtsInBaseMode: Boolean = true,
+    val disableBeepingInBaseMode: Boolean = false, val voiceId: String? = null) {
     init {
         require(positionLossDelayMillis in 1_000..60_000)
         require(categories.keys.containsAll(AlarmCategory.entries))
+        require(isValidAlarmVoiceRate(voiceRate))
+        require(ntripRecoverySeconds in 1..120)
     }
-    // Placeholder until the settings projection is implemented.
-    @Suppress("UNUSED_PARAMETER")
-    fun effective(mode: SessionMode): AlarmSettingsSnapshot = this
-    companion object {
-        fun defaultSound(category: AlarmCategory) = AlarmSoundChoice.BuiltIn(
-            if (category == AlarmCategory.POSITION_LOST) BuiltInAlarmSound.SINGLE_LOW else BuiltInAlarmSound.TRIPLE_HIGH)
-        fun defaults() = AlarmSettingsSnapshot(AlarmCategory.entries.associateWith {
-            AlarmCategorySettings(true, true, defaultSound(it))
+    fun effective(mode: SessionMode): AlarmSettingsSnapshot {
+        val base = mode == SessionMode.TEMPORARY_BASE_PREPARATION || mode == SessionMode.FIXED_BASE
+        return copy(categories = categories.mapValues { (_, value) ->
+            value.copy(acoustic = value.acoustic && !(base && disableBeepingInBaseMode),
+                speech = value.speech && !(base && disableTtsInBaseMode),
+                speakOnRecovery = value.speakOnRecovery && value.speech && !(base && disableTtsInBaseMode))
         })
     }
+    companion object {
+        fun defaultSound(category: AlarmCategory) = AlarmDefaults.category(category).sound
+        fun defaults() = AlarmSettingsSnapshot(AlarmCategory.entries.associateWith(AlarmDefaults::category))
+    }
 }
+fun isValidAlarmVoiceRate(rate: Float): Boolean = rate.isFinite() && rate in 0.5f..2f &&
+    kotlin.math.abs(rate * 10 - kotlin.math.round(rate * 10)) < 0.0001f
 data class AlarmCauseKey(val category: AlarmCategory, val component: String, val code: String)
 data class AlarmEpisodeId(val generation: Long, val cause: AlarmCauseKey, val revision: Long)
 data class AlarmPositionEvidence(val sourceId: String, val sequence: Long, val receivedElapsedMillis: Long, val valid: Boolean)

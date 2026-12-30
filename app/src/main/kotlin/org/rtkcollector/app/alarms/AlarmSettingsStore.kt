@@ -7,25 +7,64 @@ import java.io.Closeable
 
 class AlarmSettingsStore(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences("rtkcollector-alarms", Context.MODE_PRIVATE)
-    fun read(): AlarmSettingsSnapshot = runCatching {
-        val root = JSONObject(preferences.getString("snapshot", "{}") ?: "{}")
+    fun read(): AlarmSettingsSnapshot = synchronized(lock) {
+        val raw = runCatching { preferences.getString("snapshot", null) }.getOrNull()
+            ?: return@synchronized AlarmSettingsSnapshot.defaults()
+        val root = runCatching { JSONObject(raw) }.getOrNull()
+            ?: return@synchronized AlarmSettingsSnapshot.defaults()
+        val legacy = !root.has("version")
         val defaults = AlarmSettingsSnapshot.defaults()
-        defaults.copy(positionLossDelayMillis = root.optLong("delay", 5_000).takeIf { it in 1_000..60_000 } ?: 5_000,
-            preferBluetoothAudio = root.optBoolean("preferBluetoothAudio", false),
-            categories = AlarmCategory.entries.associateWith { category ->
-                val item = root.optJSONObject(category.name) ?: JSONObject()
-                val choice = item.optString("uri").takeIf(::isAlarmSoundUri)?.let(AlarmSoundChoice::SystemNotification)
-                    ?: runCatching { AlarmSoundChoice.BuiltIn(BuiltInAlarmSound.valueOf(item.getString("builtin"))) }.getOrNull()
-                    ?: AlarmSettingsSnapshot.defaultSound(category)
-                AlarmCategorySettings(item.optBoolean("visual", true), item.optBoolean("acoustic", true), choice)
-            })
-    }.getOrElse { AlarmSettingsSnapshot.defaults() }
+        val legacyInterruption = root.optJSONObject(AlarmCategory.RECORDING_INTERRUPTED.name) ?: JSONObject()
+        val inheritedVisual = legacyInterruption.boolean("visual", true)
+        val inheritedAcoustic = legacyInterruption.boolean("acoustic", true)
+        val categories = AlarmCategory.entries.associateWith { category ->
+            val item = root.optJSONObject(category.name) ?: JSONObject()
+            val default = defaults.categories.getValue(category)
+            val split = category !in legacyCategories
+            val visual = if (legacy && split) inheritedVisual else item.boolean("visual", default.visual)
+            val acoustic = if (legacy && split) inheritedAcoustic else item.boolean("acoustic", default.acoustic)
+            val sound = (item.opt("uri") as? String)?.takeIf(::isAlarmSoundUri)?.let(AlarmSoundChoice::SystemNotification)
+                ?: (item.opt("builtin") as? String)?.let { name ->
+                    runCatching { AlarmSoundChoice.BuiltIn(BuiltInAlarmSound.valueOf(name)) }.getOrNull()
+                } ?: default.sound
+            default.copy(visual = visual, acoustic = acoustic, sound = sound,
+                repeat = item.boolean("repeat", default.repeat),
+                speech = if (legacy) acoustic else item.boolean("speech", default.speech),
+                speakOnRecovery = item.boolean("speakOnRecovery", default.speakOnRecovery),
+                warningText = item.phrase("warningText", default.warningText),
+                recoveryText = item.phrase("recoveryText", default.recoveryText),
+                delaySeconds = default.delaySeconds?.let { item.integer("delaySeconds", 1..120) ?: it })
+        }
+        val rate = (root.opt("voiceRate") as? Number)?.toFloat()?.takeIf(::isValidAlarmVoiceRate) ?: 1f
+        val result = defaults.copy(categories = categories,
+            positionLossDelayMillis = (root.integer("delay", 1_000..60_000) ?: 5_000).toLong(),
+            preferBluetoothAudio = root.boolean("preferBluetoothAudio", false), voiceRate = rate,
+            ntripRecoverySeconds = root.integer("ntripRecoverySeconds", 1..120) ?: 10,
+            disableTtsInBaseMode = root.boolean("disableTtsInBaseMode", true),
+            disableBeepingInBaseMode = root.boolean("disableBeepingInBaseMode", false),
+            voiceId = (root.opt("voiceId") as? String)?.takeIf { it.isNotBlank() && it.length <= 512 })
+        if (legacy) writeLocked(result)
+        result
+    }
 
-    fun write(snapshot: AlarmSettingsSnapshot) {
+    fun write(snapshot: AlarmSettingsSnapshot) = synchronized(lock) { writeLocked(snapshot) }
+
+    private fun writeLocked(snapshot: AlarmSettingsSnapshot) {
         val root = JSONObject().put("delay", snapshot.positionLossDelayMillis)
             .put("preferBluetoothAudio", snapshot.preferBluetoothAudio)
+            .put("version", 1).put("voiceRate", snapshot.voiceRate.toDouble())
+            .put("ntripRecoverySeconds", snapshot.ntripRecoverySeconds)
+            .put("disableTtsInBaseMode", snapshot.disableTtsInBaseMode)
+            .put("disableBeepingInBaseMode", snapshot.disableBeepingInBaseMode)
+        snapshot.voiceId?.let { require(it.isNotBlank() && it.length <= 512); root.put("voiceId", it) }
         snapshot.categories.forEach { (category, value) ->
             val item = JSONObject().put("visual", value.visual).put("acoustic", value.acoustic)
+                .put("repeat", value.repeat).put("speech", value.speech).put("speakOnRecovery", value.speakOnRecovery)
+                .put("warningText", value.warningText).put("recoveryText", value.recoveryText)
+            require(value.warningText.length <= 180 && value.recoveryText.length <= 180)
+            val expectsDelay = AlarmDefaults.category(category).delaySeconds != null
+            require(if (expectsDelay) value.delaySeconds?.let { it in 1..120 } == true else value.delaySeconds == null)
+            value.delaySeconds?.let { item.put("delaySeconds", it) }
             when (val sound = value.sound) {
                 is AlarmSoundChoice.BuiltIn -> item.put("builtin", sound.pattern.name)
                 is AlarmSoundChoice.SystemNotification -> { require(isAlarmSoundUri(sound.uri)); item.put("uri", sound.uri) }
@@ -34,12 +73,25 @@ class AlarmSettingsStore(context: Context) {
         }
         preferences.edit().putString("snapshot", root.toString()).apply()
     }
+    companion object {
+        private val lock = Any()
+        private val legacyCategories = setOf(AlarmCategory.CONNECTION_LOST, AlarmCategory.POSITION_LOST, AlarmCategory.RECORDING_INTERRUPTED)
+    }
     fun observeChanges(listener: () -> Unit): Closeable {
         val observer = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> listener() }
         preferences.registerOnSharedPreferenceChangeListener(observer)
         return Closeable { preferences.unregisterOnSharedPreferenceChangeListener(observer) }
     }
 }
+
+private fun JSONObject.boolean(key: String, default: Boolean): Boolean = (opt(key) as? Boolean) ?: default
+private fun JSONObject.integer(key: String, range: IntRange): Int? {
+    val number = opt(key) as? Number ?: return null
+    val value = number.toDouble()
+    return if (value.isFinite() && value >= range.first && value <= range.last && value % 1.0 == 0.0) value.toInt() else null
+}
+private fun JSONObject.phrase(key: String, default: String): String =
+    (opt(key) as? String)?.takeIf { it.isNotBlank() && it.length <= 180 } ?: default
 
 fun isAlarmSoundUri(value: String): Boolean = runCatching {
     val uri = java.net.URI(value)

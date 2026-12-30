@@ -246,6 +246,11 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Alarm
             instance ?: AlarmAudioPlayer(context.applicationContext).also { instance = it }
         }
         fun builtinUri(context: Context, sound: BuiltInAlarmSound): Uri = Uri.parse("android.resource://${context.packageName}/" +
-            if (sound == BuiltInAlarmSound.SINGLE_LOW) R.raw.alarm_single_low else R.raw.alarm_triple_high)
+            when (sound) {
+                BuiltInAlarmSound.SINGLE_LOW -> R.raw.alarm_single_low
+                BuiltInAlarmSound.TRIPLE_HIGH -> R.raw.alarm_triple_high
+                BuiltInAlarmSound.DOUBLE_LOW -> R.raw.alarm_double_low
+                BuiltInAlarmSound.DOUBLE_MEDIUM -> R.raw.alarm_double_medium
+            })
     }
 }

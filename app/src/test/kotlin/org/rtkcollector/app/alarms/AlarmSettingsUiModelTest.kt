@@ -18,9 +18,17 @@ class AlarmSettingsUiModelTest {
         assertFalse(defaults.disableBeepingInBaseMode)
         assertEquals(0.5f, defaults.copy(voiceRate = 0.5f).voiceRate)
         assertEquals(2.0f, defaults.copy(voiceRate = 2.0f).voiceRate)
-        for (invalid in listOf(0.4f, 2.1f, Float.NaN, Float.POSITIVE_INFINITY)) {
+        for (invalid in listOf(0.4f, 0.55f, 2.1f, Float.NaN, Float.POSITIVE_INFINITY)) {
             assertThrows(IllegalArgumentException::class.java) { defaults.copy(voiceRate = invalid) }
         }
+    }
+
+    @Test fun recoveryDependsOnSpeechWithoutChangingSavedChoice() {
+        val defaults = AlarmSettingsSnapshot.defaults()
+        val position = defaults.categories.getValue(AlarmCategory.POSITION_LOST).copy(speech = false, speakOnRecovery = true)
+        val saved = defaults.copy(categories = defaults.categories + (AlarmCategory.POSITION_LOST to position))
+        assertFalse(saved.effective(SessionMode.ROVER).categories.getValue(AlarmCategory.POSITION_LOST).speakOnRecovery)
+        assertTrue(saved.categories.getValue(AlarmCategory.POSITION_LOST).speakOnRecovery)
     }
 
     @Test fun baseSwitchesAreIndependentAndPreserveSavedChoices() {

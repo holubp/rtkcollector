@@ -4,13 +4,14 @@ Last reviewed: 2026-12-30
 
 ## Post-RC21 alarms and warnings
 
-**Open.** The owner approved the [design](specs/2026-12-30-post-rc21-alarms-design.md)
+**In progress.** The owner approved the [design](specs/2026-12-30-post-rc21-alarms-design.md)
 at `d0883b1`, including beep-first playback and both base modes.
 The [16-task implementation plan](plans/2026-12-30-post-rc21-alarms.md)
-is ready for review (0/16 executed). See the [interactive visual reference](specs/references/post-rc21-alarms.html).
+is in execution (1/16 tasks complete). See the [interactive visual reference](specs/references/post-rc21-alarms.html).
 Task 1's formal contract and draft capability inventory are owner-approved.
-The RC22 GitHub release goal is active. Hosted assurance reconciliation is
-pending; no application implementation or feature validation has started.
+Hosted structural checks are clean on the approved contract checkpoint.
+Build identity tests are being drafted. Full qualification and device
+validation remain pending.
 
 ## RC21 field fixes
 

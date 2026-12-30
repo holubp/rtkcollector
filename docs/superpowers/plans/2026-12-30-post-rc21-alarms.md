@@ -30,7 +30,7 @@
 
 ## Execution and checkpoints
 
-At handoff: **0/16** tasks executed. This is a planning baseline, not qualification evidence. The owner has approved the design only. A RED or GREEN label in an unchecked step identifies an expected result.
+Checkpoint: **1/16** tasks complete. The owner approved the formal contract and draft capability map. [Hosted run 52725503517](https://github.com/holubp/rtkcollector/actions/runs/52725503517) at `df4ee91` reported no structural findings in its review context. Full qualification is still pending. A RED or GREEN label in an unchecked step identifies an expected result.
 
 One ordered checklist, three reviewable slices: **build identity** (2), **incident management and playback** (3-12), **monitoring** (13-14). Task 1 gates product work. Task 2 is behaviorally independent of 3-12, but serialize workflow edits in 2, 3 and 14; 13 consumes 8 and 12; 14 consumes 13; 15-16 qualify the combined candidate. One writer for shared files. Do not run competing edits to the service, alarm models or CI YAML.
 
@@ -69,10 +69,10 @@ gh run download <matching-run-id> -n android-test-reports -D <unique-report-dire
 
 **Interfaces:** approved design -> exact normative digests, owner decision and mapped evidence obligations. This is a documentation gate, not a Kotlin cycle.
 
-- [ ] Reconcile ANDROID-ALARM-001..009 with the table, recovery, deadlines and effective settings. Assign ANDROID-ALARM-010 to directional evidence and -011 to offline speech, cancellation and privacy. Update UI-DASH-006/007 for placement, hidden vs acknowledged, recall and persistent exceptions. Add UI-DASH-008 for the height/anchor contract and ANDROID-DIAGNOSTICS-006 for App information.
-- [ ] Cross-check ARCH-RAW-001, ANDROID-RECORDING-001, ANDROID-CONFIG-001, ANDROID-UPLOAD-001..005, UI-DASH-001..005, UI-FIRMWARE-001, UI-UPLOAD-001/002, SEC-DIAGNOSTICS-001 and PLAY-BUILD-001/002. Keep intact protections; revise only contradictory text, record provenance, expected auto/manual/review evidence and map all changed paths including the visual reference.
-- [ ] Commit by path as `docs: define post-RC21 alarm and build evidence contracts`. Use the hosted assurance output and `specification-review-context` artifact to identify stale/missing bindings. No manufactured receipts or automatic approval carry-forward.
-- [ ] Present the exact changed requirement and capability inventory digests in one batch to `human:holubp`. Record only authorized decisions, keep missing evidence Needs review, and confirm the hosted checker recognizes the bindings. Stop before product work without approval. Rebind a changed final inventory only with applicable authorization.
+- [x] Reconcile ANDROID-ALARM-001..009 with the table, recovery, deadlines and effective settings. Assign ANDROID-ALARM-010 to directional evidence and -011 to offline speech, cancellation and privacy. Update UI-DASH-006/007 for placement, hidden vs acknowledged, recall and persistent exceptions. Add UI-DASH-008 for the height/anchor contract and ANDROID-DIAGNOSTICS-006 for App information.
+- [x] Cross-check ARCH-RAW-001, ANDROID-RECORDING-001, ANDROID-CONFIG-001, ANDROID-UPLOAD-001..005, UI-DASH-001..005, UI-FIRMWARE-001, UI-UPLOAD-001/002, SEC-DIAGNOSTICS-001 and PLAY-BUILD-001/002. Keep intact protections; revise only contradictory text, record provenance, expected auto/manual/review evidence and map all changed paths including the visual reference.
+- [x] Commit by path as `docs: define post-RC21 alarm and build evidence contracts`. Use the hosted assurance output and `specification-review-context` artifact to identify stale/missing bindings. No manufactured receipts or automatic approval carry-forward.
+- [x] Present the exact changed requirement and capability inventory digests in one batch to `human:holubp`. Record only authorized decisions, keep missing evidence Needs review, and confirm the hosted checker recognizes the bindings. Stop before product work without approval. Rebind a changed final inventory only with applicable authorization.
 
 #### Task 1 checkpoint: contract approved
 

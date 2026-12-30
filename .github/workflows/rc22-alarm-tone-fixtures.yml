@@ -1,0 +1,31 @@
+name: RC22 alarm tone fixtures
+
+on:
+  push:
+    branches:
+      - codex/rc22-alarm-settings-tests
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Generate tones in runner temp
+        shell: bash
+        run: |
+          python3 tools/generate_alarm_sounds.py --output "$RUNNER_TEMP/rc22-alarm-tones"
+          for name in alarm_single_low alarm_triple_high; do
+            cmp "app/src/main/res/raw/$name.wav" "$RUNNER_TEMP/rc22-alarm-tones/$name.wav"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rc22-alarm-double-tones
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/rc22-alarm-tones/alarm_double_low.wav
+            ${{ runner.temp }}/rc22-alarm-tones/alarm_double_medium.wav

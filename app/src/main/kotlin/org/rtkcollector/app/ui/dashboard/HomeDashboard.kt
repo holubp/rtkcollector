@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.rtkcollector.app.R
+import org.rtkcollector.app.alarms.TransferIncident
 import org.rtkcollector.app.settings.WarningAreaSettings
 import org.rtkcollector.app.ui.common.HelpOverlay
 import org.rtkcollector.app.ui.common.HelpTopic
@@ -129,6 +130,7 @@ fun HomeDashboard(
     recordingReliabilityWarning: String? = null,
     loggingAdvisory: String? = null,
     externalWarnings: List<DashboardWarning> = emptyList(),
+    retiredTransferIncidents: List<TransferIncident> = emptyList(),
     onExternalWarningAction: (DashboardWarning, WarningAction) -> Unit = { _, _ -> },
     onOpenLoggingSettings: () -> Unit = {},
     onOpenBatterySettings: () -> Unit = {},
@@ -252,7 +254,9 @@ fun HomeDashboard(
         }
         addAll(mergeSolutionSavingWarning(externalWarnings, state.solutionSavingGeneration,
             state.solutionSavingFailed, state.failedSolutionFiles))
-    }.let { mergeTransferErrorWarning(it, errorSnapshot, displayedError != null, state.errorTransferIncident) }
+    }.let {
+        mergeTransferErrorWarning(it, errorSnapshot, displayedError != null, state.errorTransferIncident, retiredTransferIncidents)
+    }
     val visibleWarnings = remember(warningsRevision, warningInput) {
         warnings.update(warningInput)
         warnings.visible

@@ -10,7 +10,10 @@ import java.util.concurrent.atomic.AtomicReference
 
 data class AlarmBroadcastSnapshot(val generation: Long = -1, val message: String? = null,
     val terminalPending: Boolean = false, val tokens: List<String> = emptyList(), val delivery: String? = null,
-    val presentationRevision: Long = 0, val rows: List<AlarmRow> = emptyList(), val audibleEnabled: Boolean = false)
+    val presentationRevision: Long = 0, val rows: List<AlarmRow> = emptyList(), val audibleEnabled: Boolean = false,
+    val retiredTransferIncidents: List<TransferIncident> = emptyList())
+
+private const val RETIRED_TRANSFER_LIMIT = 32
 
 /** Snapshot revisions and confirmed Stop share a fence for both live and replay delivery. */
 internal class AlarmPresentationStore {
@@ -29,7 +32,7 @@ internal class AlarmPresentationStore {
         current.updateAndGet {
             if (generation <= it.retiredThrough) it else State(
                 if (generation < it.snapshot.generation) it.snapshot else
-                    AlarmBroadcastSnapshot(generation = generation, presentationRevision = it.snapshot.presentationRevision + 1),
+                    AlarmBroadcastSnapshot(generation = generation).after(it.snapshot),
                 retiredThrough = generation,
             )
         }
@@ -43,9 +46,19 @@ internal class AlarmPresentationStore {
             if (generation <= old.retiredThrough || generation < previous.generation ||
                 !allowReplacement && generation != previous.generation
             ) return null
-            val next = transform(previous).copy(generation = generation, presentationRevision = previous.presentationRevision + 1)
+            val next = transform(previous).copy(generation = generation).after(previous)
             if (current.compareAndSet(old, old.copy(snapshot = next))) return next
         }
+    }
+
+    private fun AlarmBroadcastSnapshot.after(previous: AlarmBroadcastSnapshot): AlarmBroadcastSnapshot {
+        val active = rows.mapNotNull { it.exactTransferIncident(generation) }.toSet()
+        val retired = previous.rows.mapNotNull { it.exactTransferIncident(previous.generation) }.filterNot { it in active }
+        // A conflated receiver may see the clear without the active row. Replay
+        // recent exact retirement proofs, never an attempt watermark that would
+        // also mark unrelated errors as retired.
+        return copy(presentationRevision = previous.presentationRevision + 1,
+            retiredTransferIncidents = (previous.retiredTransferIncidents + retired).distinct().takeLast(RETIRED_TRANSFER_LIMIT))
     }
 }
 
@@ -53,6 +66,7 @@ private const val REVISION = "alarmPresentationRevision"
 private const val ROW_TOKENS = "alarmRowTokens"
 private const val ROW_FLAGS = "alarmRowFlags"
 private const val ROW_FAILURE_ATTEMPTS = "alarmRowFailureAttempts"
+private const val RETIRED_TRANSFER_INCIDENTS = "alarmRetiredTransferIncidents"
 private const val AUDIBLE_ENABLED = "alarmAudibleEnabled"
 
 fun Intent.putAlarmSnapshot(snapshot: AlarmBroadcastSnapshot): Intent {
@@ -63,11 +77,10 @@ fun Intent.putAlarmSnapshot(snapshot: AlarmBroadcastSnapshot): Intent {
         .putExtra(RecordingForegroundService.EXTRA_STATE_ALARM_TERMINAL_PENDING, snapshot.terminalPending)
         .putExtra(RecordingForegroundService.EXTRA_STATE_ALARM_DELIVERY, snapshot.delivery)
         .putStringArrayListExtra(ROW_TOKENS, ArrayList(rows.map { it.token }))
-        .putExtra(ROW_FAILURE_ATTEMPTS, rows.map { row ->
-            row.failureIncident?.takeIf {
-                !row.terminal && it.generation == snapshot.generation && it.direction == row.category.transferDirection()
-            }?.physicalAttempt ?: 0L
-        }.toLongArray())
+        .putExtra(ROW_FAILURE_ATTEMPTS, rows.map { it.exactTransferIncident(snapshot.generation)?.physicalAttempt ?: 0L }
+            .toLongArray())
+        .putExtra(RETIRED_TRANSFER_INCIDENTS, snapshot.retiredTransferIncidents.takeLast(RETIRED_TRANSFER_LIMIT)
+            .flatMap { it.toWire().asIterable() }.toLongArray())
         .putExtra(ROW_FLAGS, rows.map { (if (it.acknowledged) 1 else 0) or
             (if (it.waiting) 2 else 0) or (if (it.terminal) 4 else 0) or (if (it.solutionSaving) 8 else 0) }.toIntArray())
 }
@@ -77,6 +90,9 @@ fun Intent.readAlarmSnapshot(): AlarmBroadcastSnapshot {
     val flags = getIntArrayExtra(ROW_FLAGS) ?: intArrayOf()
     val generation = getLongExtra(AlarmActions.GENERATION, -1)
     val failureAttempts = getLongArrayExtra(ROW_FAILURE_ATTEMPTS)
+    val retired = getLongArrayExtra(RETIRED_TRANSFER_INCIDENTS)?.take(RETIRED_TRANSFER_LIMIT * 3)?.chunked(3)
+        ?.mapNotNull { TransferIncident.fromWire(it.toLongArray())?.takeIf { incident -> incident.generation <= generation } }
+        .orEmpty()
     val rows = tokens.mapIndexedNotNull { index, token ->
         val parts = token.split('|')
         val category = parts.firstOrNull()?.let { name -> AlarmCategory.entries.firstOrNull { it.name == name } }
@@ -93,7 +109,7 @@ fun Intent.readAlarmSnapshot(): AlarmBroadcastSnapshot {
         tokens = rows.filterNot { it.acknowledged }.map { it.token },
         delivery = getStringExtra(RecordingForegroundService.EXTRA_STATE_ALARM_DELIVERY),
         presentationRevision = getLongExtra(REVISION, 0), rows = rows,
-        audibleEnabled = getBooleanExtra(AUDIBLE_ENABLED, false))
+        audibleEnabled = getBooleanExtra(AUDIBLE_ENABLED, false), retiredTransferIncidents = retired)
 }
 
 /** One process-owned, conflated broadcast lane. Producers never call Binder or join it. */

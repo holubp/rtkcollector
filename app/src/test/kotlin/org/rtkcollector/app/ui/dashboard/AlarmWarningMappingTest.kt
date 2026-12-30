@@ -3,6 +3,8 @@ package org.rtkcollector.app.ui.dashboard
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.rtkcollector.app.alarms.AlarmCategory
+import org.rtkcollector.app.alarms.AlarmBroadcastSnapshot
+import org.rtkcollector.app.alarms.AlarmPresentationStore
 import org.rtkcollector.app.alarms.AlarmRow
 import org.rtkcollector.app.alarms.AlarmCommand
 import org.rtkcollector.app.alarms.AlarmEpisode
@@ -21,6 +23,63 @@ import org.rtkcollector.core.correction.UploadProgress
 import org.rtkcollector.core.correction.UploadProgressKind
 
 class AlarmWarningMappingTest {
+    @Test fun exactRejectionStaysRetiredAfterQualifiedRecoveryInEitherDirection() {
+        val error = DashboardErrorSnapshot("NTRIP", "DEGRADED", "Caster rejected the connection.")
+        for (direction in TransferDirection.entries) {
+            val generation = 12L
+            val proof = TransferIncident(generation, direction, 7)
+            val policy = RecordingAlarmPolicy()
+            val store = AlarmPresentationStore()
+            val warnings = DashboardWarnings()
+            val settings = AlarmSettingsSnapshot.defaults().copy(ntripRecoverySeconds = 1)
+            policy.accept(AlarmCommand.Begin(generation, settings, 0))
+            fun submit(attempt: Long, at: Long, kind: TransferEvidenceKind, reason: TransferReason = TransferReason.NONE,
+                incident: TransferIncident? = null): AlarmBroadcastSnapshot {
+                val desired = policy.accept(AlarmCommand.Transfer(generation, direction,
+                    TransferEvidence(1, attempt, at, kind, reason, incident)))
+                return requireNotNull(store.publish(AlarmBroadcastSnapshot(generation,
+                    rows = desired.activeEpisodes.map(AlarmRow::fromEpisode))))
+            }
+            fun resolve(snapshot: AlarmBroadcastSnapshot, diagnostic: TransferIncident?) = mergeTransferErrorWarning(
+                alarmWarningRows(snapshot.generation, snapshot.rows, false), error, true, diagnostic,
+                snapshot.retiredTransferIncidents)
+
+            val before = submit(1, 0, TransferEvidenceKind.ENABLE)
+            val diagnosticFirst = resolve(before, proof).single()
+            val raised = submit(1, 100, TransferEvidenceKind.REJECTION, TransferReason.AUTHORIZATION, proof)
+            val matched = resolve(raised, proof).single()
+            assertEquals(diagnosticFirst.key, matched.key)
+            assertNotNull(matched.ackToken)
+            assertTrue(WarningAction.Copy in matched.actions)
+            warnings.update(listOf(matched))
+            warnings.hide(matched.key)
+
+            submit(2, 200, TransferEvidenceKind.RETRY)
+            submit(2, 300, TransferEvidenceKind.PAYLOAD)
+            val justBeforeRecovery = submit(2, 1_299, TransferEvidenceKind.PAYLOAD)
+            assertEquals(matched, resolve(justBeforeRecovery, proof).single())
+            assertTrue(justBeforeRecovery.retiredTransferIncidents.isEmpty())
+            val recovered = submit(2, 1_300, TransferEvidenceKind.PAYLOAD)
+            assertEquals(listOf(proof), recovered.retiredTransferIncidents)
+            assertTrue(resolve(recovered, proof).isEmpty())
+            warnings.update(resolve(recovered, proof))
+            warnings.restoreHidden()
+            assertEquals(0, warnings.activeCount)
+            assertEquals(0, warnings.hiddenCount)
+            // The late diagnostic can arrive after this snapshot even if Home never saw the raised row.
+            val replay = requireNotNull(store.update(generation) { it.copy(delivery = "Audio unavailable.") })
+            assertTrue(resolve(replay, proof).isEmpty())
+            val otherDirection = if (direction == TransferDirection.DOWNLOAD) TransferDirection.UPLOAD else TransferDirection.DOWNLOAD
+            for (other in listOf(null, proof.copy(physicalAttempt = 8), proof.copy(physicalAttempt = 6),
+                proof.copy(generation = 11), proof.copy(direction = otherDirection))) {
+                val standalone = resolve(replay, other).single()
+                assertEquals(error.message, standalone.detail)
+                assertNull(standalone.ackToken)
+                assertTrue(WarningAction.Copy in standalone.actions)
+            }
+        }
+    }
+
     @Test fun exactPhysicalRejectionKeepsOneOccurrenceWithDiagnosticCopyAndExactAck() {
         val endpoint = TransferEndpoint("private-caster.example", 2101, "PRIVATE")
         val error = DashboardErrorSnapshot("NTRIP", "DEGRADED", "HTTP 403 Forbidden: " + "diagnostic evidence ".repeat(20))

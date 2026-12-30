@@ -2314,6 +2314,7 @@ fun RtkCollectorApp(
                             recordingReliabilityWarning = batteryWarning.message.takeIf { batteryWarning.show },
                             loggingAdvisory = diagnosticLevel.advisory,
                             externalWarnings = homeWarnings,
+                            retiredTransferIncidents = alarmUiState.retiredTransferIncidents,
                             onExternalWarningAction = { warning, action ->
                                 when (action) {
                                     WarningAction.Ack -> warning.ackToken?.let { token ->

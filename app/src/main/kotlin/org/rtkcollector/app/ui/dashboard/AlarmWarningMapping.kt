@@ -2,7 +2,6 @@ package org.rtkcollector.app.ui.dashboard
 
 import org.rtkcollector.app.alarms.AlarmRow
 import org.rtkcollector.app.alarms.TransferIncident
-import org.rtkcollector.app.alarms.transferDirection
 import org.rtkcollector.app.recording.NO_POSITIONS_SAVING_MESSAGE
 
 private fun savingWarningKey(generation: Long) = WarningKey(generation, "solution-saving", 0)
@@ -11,10 +10,7 @@ private fun TransferIncident.warningKey() = WarningKey(generation, "transfer:${d
 
 fun alarmWarningRows(generation: Long, rows: List<AlarmRow>, terminalPending: Boolean): List<DashboardWarning> =
     rows.map { row ->
-        val incident = row.failureIncident?.takeIf {
-            !row.terminal && it.generation == generation && it.direction == row.category.transferDirection() &&
-                it.physicalAttempt > 0
-        }
+        val incident = row.exactTransferIncident(generation)
         DashboardWarning(
             key = if (row.solutionSaving) savingWarningKey(generation)
                 else incident?.warningKey() ?: WarningKey(generation, "alarm:${row.token}", 0),
@@ -37,6 +33,7 @@ internal fun mergeTransferErrorWarning(
     error: DashboardErrorSnapshot,
     errorVisible: Boolean,
     failureIncident: TransferIncident?,
+    retiredTransferIncidents: List<TransferIncident> = emptyList(),
 ): List<DashboardWarning> {
     val reason = error.message?.takeUnless { it.isBlank() } ?: return warnings
     val incident = failureIncident?.takeIf { error.category == "NTRIP" && error.severity == "DEGRADED" }
@@ -49,6 +46,7 @@ internal fun mergeTransferErrorWarning(
                 actions = (warning.actions + WarningAction.Copy).distinct(),
             )
         }
+        incident != null && incident in retiredTransferIncidents -> warnings
         errorVisible -> listOf(DashboardWarning(incident?.warningKey() ?: WarningKey(0, "error", 1),
             error.category, reason, pinned = error.severity.equals("FATAL", ignoreCase = true),
             actions = listOf(WarningAction.Copy, WarningAction.Hide))) + warnings

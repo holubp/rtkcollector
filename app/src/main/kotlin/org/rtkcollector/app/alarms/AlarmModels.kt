@@ -56,6 +56,11 @@ data class AlarmEpisode(val id: AlarmEpisodeId, val detail: String, val terminal
 data class AlarmRow(val token: String, val category: AlarmCategory, val detail: String,
     val acknowledged: Boolean, val waiting: Boolean, val terminal: Boolean, val solutionSaving: Boolean = false,
     val failureIncident: TransferIncident? = null) {
+    internal fun exactTransferIncident(generation: Long): TransferIncident? = failureIncident?.takeIf {
+        !terminal && generation >= 0 && it.generation == generation && it.direction == category.transferDirection() &&
+            it.physicalAttempt > 0
+    }
+
     companion object {
         fun fromEpisode(episode: AlarmEpisode) = AlarmRow(AlarmActions.token(episode.id),
             episode.id.cause.category, episode.id.cause.category.title,

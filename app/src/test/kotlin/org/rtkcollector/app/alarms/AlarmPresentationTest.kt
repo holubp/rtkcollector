@@ -133,6 +133,35 @@ class AlarmPresentationTest {
         assertEquals(newer, newer.accept(AlarmUiState(generation = 2, presentationRevision = 4)))
     }
 
+    @Test fun replayOfRetirementIsSufficientAndAnOlderRaiseCannotUndoIt() {
+        val store = AlarmPresentationStore()
+        val generation = 7L
+        val down = TransferIncident(generation, TransferDirection.DOWNLOAD, 23)
+        val up = TransferIncident(generation, TransferDirection.UPLOAD, 23)
+        val rows = listOf(
+            AlarmRow("DOWNLOAD_START_FAILED|1", AlarmCategory.DOWNLOAD_START_FAILED, "secret download detail",
+                false, false, false, failureIncident = down),
+            AlarmRow("UPLOAD_START_FAILED|2", AlarmCategory.UPLOAD_START_FAILED, "secret upload detail",
+                false, false, false, failureIncident = up),
+        )
+        val raised = requireNotNull(store.publish(AlarmBroadcastSnapshot(generation, rows = rows)))
+        val partial = requireNotNull(store.publish(AlarmBroadcastSnapshot(generation, rows = rows.drop(1))))
+        assertEquals(listOf(down), partial.retiredTransferIncidents)
+        val error = DashboardErrorSnapshot("NTRIP", "DEGRADED", "Delayed download rejection")
+        val remaining = mergeTransferErrorWarning(alarmWarningRows(generation, partial.rows, false), error, true,
+            down, partial.retiredTransferIncidents).single()
+        assertEquals(up, remaining.failureIncident)
+        assertFalse(WarningAction.Copy in remaining.actions)
+        val acknowledged = requireNotNull(store.publish(partial.copy(rows = partial.rows.map { it.copy(acknowledged = true) })))
+        assertEquals(listOf(down), acknowledged.retiredTransferIncidents)
+        store.retire(generation)
+        val replay = Intent().putAlarmSnapshot(store.snapshot())
+        val ui = AlarmUiState.fromIntent(replay)
+        assertEquals(listOf(down, up), ui.retiredTransferIncidents)
+        assertEquals(ui, ui.accept(AlarmUiState.fromIntent(Intent().putAlarmSnapshot(raised))))
+        assertFalse(replay.extras.toString().contains("secret"))
+    }
+
     @Test fun stalePendingIntentCannotCancelReplacement() {
         val context = RuntimeEnvironment.getApplication()
         val publisher = AlarmNotificationPublisher(context)

@@ -14,15 +14,99 @@ import org.rtkcollector.app.alarms.TransferDirection
 import org.rtkcollector.app.alarms.TransferEvidence
 import org.rtkcollector.app.alarms.TransferEvidenceKind
 import org.rtkcollector.app.alarms.TransferReason
+import org.rtkcollector.core.correction.NtripCasterUploadController
+import org.rtkcollector.core.correction.NtripCasterUploadRequest
+import org.rtkcollector.core.correction.NtripCasterUploadResult
+import org.rtkcollector.core.correction.NtripCasterUploadRuntimeConfig
+import org.rtkcollector.core.correction.NtripConnectionState
+import org.rtkcollector.core.correction.NtripEndpointSecurityPolicy
+import org.rtkcollector.core.correction.Rtcm3Extractor
 import org.rtkcollector.core.correction.UploadProgress
 import org.rtkcollector.core.correction.UploadProgressKind
+import org.rtkcollector.core.session.SessionArtifactFile
+import org.rtkcollector.core.session.SessionWriterCloseReport
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 class TransferAlarmEvidenceTest {
     private val endpoint = TransferEndpoint("caster.example", 2101, "TARGET")
+
+    @Test fun queuedFlushCannotReDateAnAuditReceiptAcrossDetach() {
+        val clock = AtomicLong(1_000_000L)
+        val upload = UploadTransferAlarmEvidence(endpoint, clock::get)
+        val observer = LinkedBlockingQueue<UploadProgress>()
+        val admissions = LinkedBlockingQueue<List<TransferEvidence>>()
+        val receiptTaken = CountDownLatch(1)
+        val resumeOffer = CountDownLatch(1)
+        val output = ByteArrayOutputStream()
+        val controller = NtripCasterUploadController(
+            uploadOnce = { _, state, drain ->
+                state(NtripConnectionState.STREAMING)
+                drain(output)
+                NtripCasterUploadResult.Completed(output.size().toLong())
+            },
+            progressObserver = { observer.add(it) },
+            monotonicNanos = clock::get,
+        )
+        val auditFile = SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3
+        val audit = ByteArrayOutputStream()
+        val writers = LiveSolutionWriters(setOf(auditFile), append = { _, _ -> error("Expected binary audit") },
+            flush = {}, close = { SessionWriterCloseReport(emptyList()) }, appendBytes = { _, bytes -> audit.write(bytes) })
+        val frame = byteArrayOf(0xd3.toByte(), 0, 2, 0x3e, 0xd0.toByte(), 0, 0, 0)
+        val crc = Rtcm3Extractor.crc24q(frame, frame.size - 3)
+        for (i in 0..2) frame[5 + i] = (crc shr (16 - 8 * i)).toByte()
+        fun next(kind: UploadProgressKind): UploadProgress =
+            requireNotNull(observer.poll(5, TimeUnit.SECONDS)) { "Missing $kind" }.also { assertEquals(kind, it.kind) }
+        fun enqueue(pause: Boolean) = writers.offerBytes(auditFile, frame) { audited ->
+            val receipt = clock.get()
+            // Model a successful receiver-ownership check immediately before detach.
+            if (pause) {
+                receiptTaken.countDown()
+                check(resumeOffer.await(5, TimeUnit.SECONDS))
+            }
+            check(controller.offer(audited, 1005, receipt))
+            admissions.add(upload.frameAdmitted(receipt))
+        }
+        try {
+            upload.started()
+            controller.start(NtripCasterUploadRuntimeConfig(NtripCasterUploadRequest(
+                policy = NtripEndpointSecurityPolicy.systemTrust(endpoint.host, endpoint.port),
+                mountpoint = endpoint.mountpoint, credentials = null)))
+            upload.observe(next(UploadProgressKind.DIALING))
+            clock.set(2_000_000L)
+            assertTrue(enqueue(pause = true))
+            assertTrue(receiptTaken.await(5, TimeUnit.SECONDS))
+            assertArrayEquals(frame, audit.toByteArray())
+            clock.set(3_000_000L)
+            upload.receiverLost()
+            clock.set(4_000_000L)
+            resumeOffer.countDown()
+            assertTrue(requireNotNull(admissions.poll(5, TimeUnit.SECONDS)).isEmpty())
+            assertTrue(upload.observe(next(UploadProgressKind.ELIGIBLE)).isEmpty())
+            val lateFlush = next(UploadProgressKind.PAYLOAD_FLUSHED)
+            assertEquals(2_000_000L, lateFlush.admittedNanos)
+            assertEquals(4_000_000L, lateFlush.monotonicNanos)
+            assertTrue(upload.observe(lateFlush).isEmpty())
+            assertArrayEquals(frame, output.toByteArray())
+
+            clock.set(5_000_000L)
+            assertTrue(enqueue(pause = false))
+            assertEquals(listOf(TransferEvidenceKind.ELIGIBLE),
+                requireNotNull(admissions.poll(5, TimeUnit.SECONDS)).map { it.kind })
+            assertEquals(listOf(TransferEvidenceKind.ELIGIBLE, TransferEvidenceKind.PAYLOAD),
+                upload.observe(next(UploadProgressKind.PAYLOAD_FLUSHED)).map { it.kind })
+            assertArrayEquals(frame + frame, output.toByteArray())
+        } finally {
+            resumeOffer.countDown()
+            writers.beginFinish()
+            try { assertTrue(writers.awaitFinish(5_000).pending.isEmpty()) }
+            finally { assertTrue(controller.stop(5_000)) }
+        }
+    }
 
     @Test fun failedProbeAndSameEndpointRetryCannotReplaceAnEpisode() {
         val producer = TransferAlarmEvidence()

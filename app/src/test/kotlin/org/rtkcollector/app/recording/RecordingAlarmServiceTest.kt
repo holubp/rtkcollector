@@ -24,10 +24,173 @@ import org.robolectric.annotation.Config
 import org.rtkcollector.app.alarms.*
 import org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry
 import org.rtkcollector.app.sessions.SessionWriterLease
+import org.rtkcollector.core.correction.CorrectionStatus
+import org.rtkcollector.core.correction.NtripConnectionState
+import org.rtkcollector.core.rtklib.RtklibBackend
+import org.rtkcollector.core.rtklib.RtklibBackendFactory
+import org.rtkcollector.core.rtklib.RtklibConfig
+import org.rtkcollector.core.rtklib.RtklibEngineState
+import org.rtkcollector.core.rtklib.RtklibInputChunk
+import org.rtkcollector.core.rtklib.RtklibStartResult
+import org.rtkcollector.core.rtklib.RtklibWorker
+import org.rtkcollector.core.session.SessionArtifactFile
+import org.rtkcollector.core.session.SessionFilePlan
+import org.rtkcollector.core.session.SessionMode
+import org.rtkcollector.core.session.SessionWriterCloseReport
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33, 35], shadows = [RecordingAlarmServiceTest.StartupUsbRequestShadow::class])
 class RecordingAlarmServiceTest {
+    private enum class SolverFailureTiming { IMMEDIATE, ASYNC_BEFORE_DECISION, ASYNC_AFTER_DECISION }
+
+    @Test fun tentativeImmediateSolverFailureRequiresPublishedIngress() {
+        for (accept in listOf(false, true)) verifySolverFailureOwnership(SolverFailureTiming.IMMEDIATE, accept)
+    }
+
+    @Test fun tentativeAsyncSolverFailureRequiresPublishedIngress() {
+        for (timing in listOf(SolverFailureTiming.ASYNC_BEFORE_DECISION, SolverFailureTiming.ASYNC_AFTER_DECISION)) {
+            for (accept in listOf(false, true)) verifySolverFailureOwnership(timing, accept)
+        }
+    }
+
+    private fun verifySolverFailureOwnership(timing: SolverFailureTiming, accept: Boolean) {
+        val serviceController = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = serviceController.get()
+        val label = "$timing, accept=$accept"
+        val directory = java.nio.file.Files.createTempDirectory("solver-alarm-ownership")
+        val writers = PathRecordingSessionWriters.open(directory, filePlan = SessionFilePlan.raw(indexedCorrections = false))
+        val recorder = RecordingForegroundService.SessionRawRecorder(writers, false, false, 0)
+        recorder.enableCorrectionIngress()
+        val ingress = requireNotNull(recorder.correctionIngress)
+        val saving = SolutionRecordingHealth(solutionOnly = true)
+        // A rejected candidate must not assess saving viability even when it would latch.
+        // An accepted candidate has a usable writer and a replaceable correction worker.
+        val solutions = LiveSolutionWriters(if (accept) setOf(SessionArtifactFile.RTKLIB_SOLUTION_POS) else emptySet(),
+            append = { _, _ -> }, flush = {}, close = { SessionWriterCloseReport(emptyList()) })
+        val startEntered = CountDownLatch(1)
+        val releaseFailure = CountDownLatch(1)
+        val running = ReflectionHelpers.getField<java.util.concurrent.atomic.AtomicBoolean>(service, "running")
+        val factory: () -> RtklibBackendFactory = {
+            object : RtklibBackendFactory {
+                override fun create(): RtklibBackend = object : RtklibBackend {
+                    override fun start(config: RtklibConfig): RtklibStartResult {
+                        startEntered.countDown()
+                        check(releaseFailure.await(10, TimeUnit.SECONDS))
+                        return RtklibStartResult.failed("Injected asynchronous startup failure")
+                    }
+                    override fun feed(chunk: RtklibInputChunk) = error("Failed startup must not feed")
+                    override fun snapshot() = error("Failed startup must not query the backend")
+                    override fun stop() = Unit
+                }
+            }
+        }
+        ReflectionHelpers.setField(service, "rtklibBackendFactory", factory)
+        ReflectionHelpers.setField(service, "activeRecorder", recorder)
+        ReflectionHelpers.setField(service, "liveSolutionWriters", solutions)
+        ReflectionHelpers.setField(service, "solutionRecordingHealth", saving)
+        // Keep the real mailbox and policy without delivering fixtures to the audio/UI lanes.
+        val alarms = RecordingAlarmController(android.os.SystemClock::elapsedRealtime, {})
+        ReflectionHelpers.getField<RecordingAlarmController>(service, "alarmController").close()
+        ReflectionHelpers.setField(service, "alarmController", alarms)
+        running.set(true)
+        ReflectionHelpers.callInstanceMethod<Unit>(service, "beginAlarms", ClassParameter.from(SessionMode::class.java, SessionMode.ROVER))
+        val alarmGeneration = ReflectionHelpers.getField<Long>(service, "alarmGeneration")
+        lateinit var worker: RtklibWorker
+        var observedCommits = 0
+        var phase = 0
+        fun assertAlarmState(hasSolverAlarm: Boolean) {
+            // A marker posted after the direct call or worker join drains preceding alarm commands.
+            val marker = AlarmCauseKey(AlarmCategory.POSITION_LOST, "test-barrier", "phase-${++phase}")
+            assertTrue(label, alarms.post(AlarmCommand.CauseRaised(alarmGeneration, marker, label,
+                android.os.SystemClock.elapsedRealtime())))
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (alarms.snapshot().activeEpisodes.none { it.id.cause == marker } && System.nanoTime() < deadline) {
+                Thread.sleep(1)
+            }
+            val causes = alarms.snapshot().activeEpisodes.map { it.id.cause }
+            assertTrue("$label: mailbox did not reduce $marker", marker in causes)
+            assertEquals(label, hasSolverAlarm, RecordingAlarmEvidence.RTKLIB in causes)
+            assertFalse(label, RecordingAlarmEvidence.SOLUTION_SAVING in causes)
+            assertFalse(label, saving.hasFailed())
+        }
+        fun finishAsyncFailure() {
+            val owner = ReflectionHelpers.getField<Thread>(worker, "workerThread")
+            releaseFailure.countDown()
+            owner.join(5_000)
+            assertFalse("$label: worker must finish its final FAILED status callback", owner.isAlive)
+            assertEquals(label, RtklibEngineState.FAILED, worker.snapshot().state)
+        }
+
+        val streaming = CorrectionStatus(NtripConnectionState.STREAMING)
+        val dial = CorrectionHandoverDial(
+            "solver-alarm-test", ingress, { 0L }, { 0L }, { null }, { true }, running::get,
+            probeRequired = { false }, maxCorrectionAgeMs = 15_000,
+            commit = { generation, _ ->
+                assertTrue(ReflectionHelpers.callInstanceMethod<Boolean>(service, "startCorrectionSolver",
+                    ClassParameter.from(Long::class.javaPrimitiveType!!, generation)))
+                worker = ReflectionHelpers.getField(service, "rtklibWorker")
+                if (timing == SolverFailureTiming.IMMEDIATE) {
+                    assertEquals(label, RtklibEngineState.FAILED, worker.snapshot().state)
+                    assertEquals(label, 1L, startEntered.count)
+                } else {
+                    assertTrue(label, startEntered.await(5, TimeUnit.SECONDS))
+                    if (timing == SolverFailureTiming.ASYNC_BEFORE_DECISION) finishAsyncFailure()
+                }
+                assertNull(label, ingress.acceptedGeneration())
+                assertAlarmState(hasSolverAlarm = false)
+                accept
+            },
+            retire = { generation ->
+                ReflectionHelpers.callInstanceMethod<Unit>(service, "retireCorrectionGeneration",
+                    ClassParameter.from(Long::class.javaPrimitiveType!!, generation))
+            },
+            deliver = { _, _ -> true },
+            onState = { _, _ -> },
+            onCommitted = { generation ->
+                assertEquals(generation, ingress.acceptedGeneration())
+                observedCommits++
+                val owner = ReflectionHelpers.getField<Any>(service, "correctionSolver")
+                ReflectionHelpers.getField<() -> Unit>(owner, "publishCommittedSnapshot").invoke()
+            },
+        )
+        var generation: Long? = null
+        try {
+            val intent = Intent().putExtra(RecordingForegroundService.EXTRA_NTRIP_ENABLED, true)
+                .putExtra(RecordingForegroundService.EXTRA_RTKLIB_ENABLED, true)
+                .putExtra(RecordingForegroundService.EXTRA_RTKLIB_OUTPUT_POS, true)
+                .putExtra(RecordingForegroundService.EXTRA_RTKLIB_ROUTE_PLAN, "input_ubx")
+                .putExtra(RecordingForegroundService.EXTRA_RECEIVER_PROFILE_ID,
+                    if (timing == SolverFailureTiming.IMMEDIATE) "" else "test-receiver")
+            ReflectionHelpers.callInstanceMethod<Unit>(service, "startRtklibWorkerIfEnabled",
+                ClassParameter.from(Intent::class.java, intent), ClassParameter.from(LiveSolutionWriters::class.java, solutions))
+            val dialGeneration = dial.beginDial()
+            generation = dialGeneration
+            if (accept) dial.onStatus(dialGeneration, streaming)
+            else {
+                val rejected = runCatching { dial.onStatus(dialGeneration, streaming) }.exceptionOrNull()
+                assertEquals(label, "Correction admission expired or was cancelled.", rejected?.message)
+            }
+            assertEquals(label, dialGeneration.takeIf { accept }, ingress.acceptedGeneration())
+            assertEquals(label, if (accept) 1 else 0, observedCommits)
+            if (timing == SolverFailureTiming.ASYNC_AFTER_DECISION) {
+                assertAlarmState(hasSolverAlarm = false)
+                finishAsyncFailure()
+            }
+            assertAlarmState(hasSolverAlarm = accept)
+        } finally {
+            releaseFailure.countDown()
+            try { generation?.let(dial::endDial) }
+            finally {
+                running.set(false)
+                ReflectionHelpers.setField(service, "activeRecorder", null)
+                ReflectionHelpers.setField(service, "liveSolutionWriters", null)
+                solutions.beginFinish()
+                try { assertTrue(solutions.awaitFinish(5_000).pending.isEmpty()) }
+                finally { serviceController.destroy(); writers.closeAll() }
+            }
+        }
+    }
+
     @Test
     @Config(qualifiers = "w600dp-h1000dp-mdpi")
     fun `Stop dialog is centered and action backgrounds remain filled in both phases`() {

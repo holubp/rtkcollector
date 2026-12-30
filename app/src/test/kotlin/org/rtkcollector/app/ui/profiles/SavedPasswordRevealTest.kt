@@ -39,7 +39,18 @@ class SavedPasswordRevealTest {
         assertEquals(0, reads.get())
 
         compose.onNodeWithText("Show saved password").performClick()
-        compose.waitUntil(5_000) { compose.onAllNodesWithText(demo).fetchSemanticsNodes().isNotEmpty() }
+        try {
+            compose.waitUntil(5_000) { compose.onAllNodesWithText(demo).fetchSemanticsNodes().isNotEmpty() }
+        } catch (failure: androidx.compose.ui.test.ComposeTimeoutException) {
+            fun has(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+            throw AssertionError(
+                "Reveal fixture: reads=${reads.get()}, test clock=${compose.mainClock.currentTime}, " +
+                    "lifecycle=${compose.activity.lifecycle.currentState}, " +
+                    "dialog=${has("Saved password")}, reading=${has("Reading saved password...")}, " +
+                    "unreadable=${has("The saved password cannot be read. Enter a replacement to repair it.")}",
+                failure,
+            )
+        }
         compose.onNodeWithText(demo).assertIsDisplayed()
         assertEquals(1, reads.get())
         compose.onNodeWithText("Hide").performClick()

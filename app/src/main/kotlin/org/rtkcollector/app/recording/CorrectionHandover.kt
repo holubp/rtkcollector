@@ -76,6 +76,7 @@ internal class CorrectionHandoverDial(
     private val onState: (Long, CorrectionStatus) -> Unit,
     private val expectedStationId: Int? = null,
     private val withDialAuthority: ((() -> Boolean) -> Boolean)? = null,
+    private val onAcceptedPayload: (generation: Long, elapsedMillis: Long) -> Unit = { _, _ -> },
 ) : CorrectionDialLifecycle {
     private class Dial(val generation: Long, val probe: CorrectionProbe?, var live: LiveCorrectionExtent? = null)
 

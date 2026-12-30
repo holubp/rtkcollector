@@ -20,6 +20,35 @@ class CorrectionHandoverDialTest {
     private val streaming = CorrectionStatus(NtripConnectionState.STREAMING)
 
     @Test
+    fun downloadProofIsNotUsbTx() {
+        val raw = ByteArrayOutputStream()
+        val proof = mutableListOf<Pair<Long, Long>>()
+        val ingress = IndexedCorrectionIngress(RoverAdmission(), true, { raw.write(it) }, {})
+        val packet = msm(epoch)
+        val dial = CorrectionHandoverDial(
+            "base-a", ingress, { 10L }, { now }, { null }, { true }, { true }, { false }, 15_000L,
+            commit = { _, _ -> true }, retire = {},
+            deliver = { generation, _ ->
+                assertEquals(listOf(generation to 10L), proof)
+                false // Simulate a downstream delivery failure after authoritative receipt.
+            },
+            onState = { _, _ -> },
+            onAcceptedPayload = { generation, at ->
+                assertEquals(generation, ingress.acceptedGeneration())
+                assertArrayEquals(packet, raw.toByteArray())
+                proof += generation to at
+            },
+        )
+        val generation = dial.beginDial()
+        dial.onStatus(generation, streaming)
+        assertTrue(proof.isEmpty())
+        dial.onPayload(generation, packet)
+        dial.endDial(generation)
+        dial.onPayload(generation, packet)
+        assertEquals(listOf(generation to 10L), proof)
+    }
+
+    @Test
     fun stopAfterRawCorrectionAppendDoesNotExtendLiveReplay() {
         var running = true
         val raw = ByteArrayOutputStream()
@@ -100,6 +129,7 @@ class CorrectionHandoverDialTest {
         val rover = RoverAdmission()
         val ingress = IndexedCorrectionIngress(rover, true, { raw.write(it) }, {})
         val retired = mutableListOf<Long>()
+        val streamed = mutableListOf<Long>()
         var savedGeneration: Long? = null
         val dial = CorrectionHandoverDial(
             "base-b", ingress, { 10L }, { now }, { null }, { true }, { true }, { true }, 15_000L,
@@ -114,6 +144,7 @@ class CorrectionHandoverDialTest {
                 delivered.write(bytes)
                 true
             }, onState = { _, status -> if (status == streaming) assertNotNull(savedGeneration) },
+            onAcceptedPayload = { generation, _ -> streamed += generation },
         )
         val generation = dial.beginDial()
         dial.onStatus(generation, streaming)
@@ -122,6 +153,7 @@ class CorrectionHandoverDialTest {
         val tail = msm(epoch + 100)
         dial.onPayload(generation, excluded + proof.copyOf(10))
         assertEquals(0, delivered.size())
+        assertTrue(streamed.isEmpty())
         dial.onPayload(generation, proof.copyOfRange(10, proof.size) + tail.copyOf(8))
         dial.onPayload(generation, tail.copyOfRange(8, tail.size))
         dial.endDial(generation)
@@ -129,6 +161,7 @@ class CorrectionHandoverDialTest {
         assertEquals(listOf(generation), retired)
         assertArrayEquals(excluded + proof + tail, raw.toByteArray())
         assertArrayEquals(proof + tail, delivered.toByteArray())
+        assertEquals(listOf(generation, generation), streamed)
     }
 
     @Test

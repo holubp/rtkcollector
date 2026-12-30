@@ -191,6 +191,52 @@ class RecordingAlarmServiceTest {
         }
     }
 
+    @Test fun `download recovery preserves upload snapshot error and fatal state`() {
+        val owner = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        try {
+            val service = owner.get()
+            val snapshot = org.rtkcollector.core.correction.NtripCasterUploadSnapshot(
+                state = "RECONNECT_WAIT", bytesUploaded = 0, bytesDropped = 0, lastError = "upload failed",
+                mountpointUrl = "", bitrateKbps = 0.0, totalRtcmHz = 0.0, messageRates = emptyList(),
+                currentRetryDelayMillis = null, consecutiveFailures = 1, stopReason = null,
+                safetyEnabled = false, safetyForced = false)
+            val method = RecordingForegroundService::class.java.getDeclaredMethod("withCasterUploadSnapshot",
+                RecordingServiceState::class.java, org.rtkcollector.core.correction.NtripCasterUploadSnapshot::class.java)
+                .apply { isAccessible = true }
+            fun apply(state: RecordingServiceState) = method.invoke(service, state, snapshot) as RecordingServiceState
+            val uploaded = apply(RecordingServiceState())
+            assertEquals(TransferDirection.UPLOAD, uploaded.errorTransferDirection)
+            assertEquals("upload failed", uploaded.afterCorrectionsRecovered().lastError)
+            val fatal = RecordingServiceState(lastError = "storage failure", errorCategory = RecordingErrorCategory.STORAGE,
+                errorSeverity = RecordingErrorSeverity.FATAL)
+            assertEquals(fatal.recordingErrorSnapshot(), apply(fatal).recordingErrorSnapshot())
+        } finally { owner.destroy() }
+    }
+    @Test fun `download snapshot without detail cannot relabel upload error and never overwrites fatal`() {
+        val owner = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        try {
+            val service = owner.get()
+            val field = RecordingForegroundService::class.java.getDeclaredField("state").apply { isAccessible = true }
+            val method = RecordingForegroundService::class.java.getDeclaredMethod("handleNtripSnapshot",
+                org.rtkcollector.core.correction.NtripRuntimeSnapshot::class.java).apply { isAccessible = true }
+            val withoutDetail = org.rtkcollector.core.correction.NtripRuntimeSnapshot(
+                org.rtkcollector.core.correction.NtripRuntimeState.NETWORK_ERROR, true, false)
+            val upload = RecordingServiceState(lastError = "upload failed", errorCategory = RecordingErrorCategory.NTRIP,
+                errorSeverity = RecordingErrorSeverity.DEGRADED, errorTransferDirection = TransferDirection.UPLOAD)
+            field.set(service, upload)
+            method.invoke(service, withoutDetail)
+            val preserved = field.get(service) as RecordingServiceState
+            assertEquals("upload failed", preserved.lastError)
+            assertEquals(TransferDirection.UPLOAD, preserved.errorTransferDirection)
+            assertEquals("upload failed", preserved.afterCorrectionsRecovered().lastError)
+            val fatal = RecordingServiceState(lastError = "storage failure", errorCategory = RecordingErrorCategory.STORAGE,
+                errorSeverity = RecordingErrorSeverity.FATAL)
+            field.set(service, fatal)
+            method.invoke(service, withoutDetail.copy(message = "download failed"))
+            assertEquals(fatal.recordingErrorSnapshot(), (field.get(service) as RecordingServiceState).recordingErrorSnapshot())
+        } finally { owner.destroy() }
+    }
+
     @Test
     @Config(qualifiers = "w600dp-h1000dp-mdpi")
     fun `Stop dialog is centered and action backgrounds remain filled in both phases`() {

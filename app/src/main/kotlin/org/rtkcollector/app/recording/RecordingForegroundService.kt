@@ -1353,6 +1353,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         state = state.copy(
             lifecycle = RecordingLifecycleState.STARTING,
             solutionSavingFailed = false,
+            errorTransferDirection = null,
+            correctionStallError = false,
             failedSolutionFiles = emptyList(),
             errorCategory = RecordingErrorCategory.NONE,
             errorSeverity = RecordingErrorSeverity.NONE,
@@ -1938,6 +1940,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 lastError = error.message,
                 errorCategory = startErrorCategory,
                 errorSeverity = RecordingErrorSeverity.FATAL,
+                errorTransferDirection = null,
+                correctionStallError = false,
                 rawRecordingActive = false,
                 correctionsActive = false,
             )
@@ -2973,8 +2977,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             lastError = message,
             errorCategory = RecordingErrorCategory.NTRIP,
             errorSeverity = RecordingErrorSeverity.DEGRADED,
+            errorTransferDirection = TransferDirection.DOWNLOAD,
+            correctionStallError = false,
             correctionsActive = false,
-        )
+        ).preservingFatalError(state)
         runCatching { broadcastState() }
         runCatching { updateForegroundNotification(force = true) }
     }
@@ -3069,8 +3075,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         lastError = message,
                         errorCategory = RecordingErrorCategory.NTRIP,
                         errorSeverity = RecordingErrorSeverity.DEGRADED,
+                        errorTransferDirection = TransferDirection.DOWNLOAD,
+                        correctionStallError = true,
                         correctionsActive = false,
-                    )
+                    ).preservingFatalError(state)
                     recordSessionEvent("ntrip-corrections-stalled", message)
                     recordRuntimeDiagnostic(
                         category = DiagnosticCategory.NTRIP,
@@ -3085,18 +3093,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 RecordingHealthEvent.CorrectionsRecovered -> {
                     val message = "NTRIP correction bytes resumed."
                     recordSessionEvent("ntrip-corrections-recovered", message)
-                    if (state.errorCategory == RecordingErrorCategory.NTRIP &&
-                        state.errorSeverity == RecordingErrorSeverity.DEGRADED
-                    ) {
-                        state = state.copy(
-                            lastError = null,
-                            errorCategory = RecordingErrorCategory.NONE,
-                            errorSeverity = RecordingErrorSeverity.NONE,
-                            correctionsActive = true,
-                        )
-                    } else {
-                        state = state.copy(correctionsActive = true)
-                    }
+                    state = state.afterCorrectionsRecovered()
                     broadcastState()
                     updateForegroundNotification(force = true)
                 }
@@ -3148,16 +3145,22 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
         val ntripProblem = snapshot.state == NtripRuntimeState.AUTH_ERROR ||
             snapshot.state == NtripRuntimeState.TLS_ERROR || snapshot.state == NtripRuntimeState.NETWORK_ERROR
-        state = state.copy(
+        val previous = state
+        val error = snapshot.message?.takeIf {
+            (ntripProblem || snapshot.state == NtripRuntimeState.RECONNECT_WAIT) && it.isNotBlank()
+        }
+        state = previous.copy(
             ntripState = snapshot.state.name,
             ntripTransferred = bytesDisplay(activeRecorder?.correctionBytesReceived ?: 0L),
-            lastError = snapshot.message ?: state.lastError,
-            errorCategory = if (ntripProblem) RecordingErrorCategory.NTRIP else state.errorCategory,
-            errorSeverity = if (ntripProblem) RecordingErrorSeverity.DEGRADED else state.errorSeverity,
+            lastError = error ?: previous.lastError,
+            errorCategory = if (error != null) RecordingErrorCategory.NTRIP else previous.errorCategory,
+            errorSeverity = if (error != null) RecordingErrorSeverity.DEGRADED else previous.errorSeverity,
+            errorTransferDirection = if (error != null) TransferDirection.DOWNLOAD else previous.errorTransferDirection,
+            correctionStallError = error == null && previous.correctionStallError,
             correctionsActive = snapshot.correctionsActive,
             ntripHandoverPhase = if (snapshot.correctionsActive &&
-                state.ntripHandoverPhase == CorrectionHandoverPhase.DISCONNECTED) null else state.ntripHandoverPhase,
-        )
+                previous.ntripHandoverPhase == CorrectionHandoverPhase.DISCONNECTED) null else previous.ntripHandoverPhase,
+        ).preservingFatalError(previous)
         if (ntripProblem) {
             recordRuntimeDiagnostic(
                 category = DiagnosticCategory.NTRIP,
@@ -3346,7 +3349,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 lastError = "NTRIP endpoint is invalid: ${it.message ?: it.javaClass.simpleName}",
                 errorCategory = RecordingErrorCategory.NTRIP,
                 errorSeverity = RecordingErrorSeverity.DEGRADED,
-            )
+                errorTransferDirection = TransferDirection.DOWNLOAD,
+                correctionStallError = false,
+            ).preservingFatalError(state)
             broadcastState()
             null
         }
@@ -3425,7 +3430,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 lastError = it.message ?: "NTRIP caster upload request is invalid.",
                 errorCategory = RecordingErrorCategory.NTRIP,
                 errorSeverity = RecordingErrorSeverity.DEGRADED,
-            )
+                errorTransferDirection = TransferDirection.UPLOAD,
+                correctionStallError = false,
+            ).preservingFatalError(state)
             broadcastState()
             return null
         }
@@ -6139,6 +6146,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             lastError = if (uploadHasProblem) snapshot.lastError else lastError,
             errorCategory = if (uploadHasProblem) RecordingErrorCategory.NTRIP else errorCategory,
             errorSeverity = if (uploadHasProblem) RecordingErrorSeverity.DEGRADED else errorSeverity,
+            errorTransferDirection = if (uploadHasProblem) TransferDirection.UPLOAD else errorTransferDirection,
+            correctionStallError = if (uploadHasProblem) false else correctionStallError,
         ).preservingFatalError(this)
     }
 

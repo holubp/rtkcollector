@@ -7,8 +7,39 @@ import org.rtkcollector.core.correction.Rtcm3Frame
 import org.rtkcollector.core.solution.FixClass
 import org.rtkcollector.core.solution.SolutionCandidate
 import org.rtkcollector.core.solution.SolutionEngine
+import org.rtkcollector.app.alarms.TransferDirection
 
 class RecordingServiceStateTest {
+    @Test fun `download recovery clears only a download owned degraded error`() {
+        val download = RecordingServiceState(lastError = "download", errorCategory = RecordingErrorCategory.NTRIP,
+            errorSeverity = RecordingErrorSeverity.DEGRADED, errorTransferDirection = TransferDirection.DOWNLOAD,
+            correctionStallError = true)
+        val recovered = download.afterCorrectionsRecovered()
+        assertNull(recovered.lastError)
+        assertNull(recovered.errorTransferDirection)
+        assertEquals(true, recovered.correctionsActive)
+        for (direction in listOf(TransferDirection.UPLOAD, null)) {
+            val other = download.copy(lastError = "other", errorTransferDirection = direction)
+            assertEquals(other.copy(correctionsActive = true), other.afterCorrectionsRecovered())
+        }
+        val provisional = download.copy(correctionStallError = false)
+        assertEquals(provisional.copy(correctionsActive = true), provisional.afterCorrectionsRecovered())
+        val fatal = download.copy(errorSeverity = RecordingErrorSeverity.FATAL)
+        assertEquals(fatal.copy(correctionsActive = true), fatal.afterCorrectionsRecovered())
+    }
+
+    @Test fun `fatal preservation and deferred finalization retain transfer ownership`() {
+        val original = RecordingServiceState(lastError = "upload", errorCategory = RecordingErrorCategory.NTRIP,
+            errorSeverity = RecordingErrorSeverity.FATAL, errorTransferDirection = TransferDirection.UPLOAD)
+        val changed = original.copy(lastError = "download", errorSeverity = RecordingErrorSeverity.DEGRADED,
+            errorTransferDirection = TransferDirection.DOWNLOAD).preservingFatalError(original)
+        assertEquals(original.recordingErrorSnapshot(), changed.recordingErrorSnapshot())
+        val before = original.copy(errorSeverity = RecordingErrorSeverity.DEGRADED).recordingErrorSnapshot()
+        val waiting = RecordingServiceState(lifecycle = RecordingLifecycleState.STOPPING,
+            lastError = "Stopping: waiting for writers to release session writers.",
+            errorCategory = RecordingErrorCategory.SERVICE_LIFECYCLE, errorSeverity = RecordingErrorSeverity.DEGRADED)
+        assertEquals(before, waiting.restoreErrorAfterCompletedFinalization(before).recordingErrorSnapshot())
+    }
     @Test fun `only CRC valid correction frames refresh the monitor`() {
         val state = RecordingServiceState(rtcmFrames = 3, correctionInputRtcmAtMillis = 100L,
             correctionLastUpdatedAtMillis = 1_000L)

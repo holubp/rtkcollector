@@ -1,5 +1,12 @@
 # Security And Privacy Requirements
 
+The post-RC21 alarm and build-information boundaries are specified in
+[ANDROID-ALARM-003](android-runtime.md#android-alarm-003-distinct-and-private-outputs),
+[ANDROID-ALARM-011](android-runtime.md#android-alarm-011-private-offline-speech-and-cancellation)
+and [ANDROID-DIAGNOSTICS-006](android-runtime.md#android-diagnostics-006-immutable-installed-build-information).
+Neither feature expands the data permitted by SEC-DIAGNOSTICS-001 or
+authorizes a new export of preferences, runtime data or credentials.
+
 ## Secrets
 
 ### SEC-NTRIP-TLS-001: Explicit Transport And Legacy Unsafe Migration

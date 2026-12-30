@@ -4,6 +4,11 @@ This file contains requirements for Google Play and similar public Android
 release channels. These requirements complement the runtime, security and
 workflow specifications; they do not weaken recording architecture rules.
 
+Installed build identity and evidence for the stamped APK/AAB record are
+specified in [ANDROID-DIAGNOSTICS-006](android-runtime.md#android-diagnostics-006-immutable-installed-build-information).
+That record is additional to native-library qualification, exact-candidate CI
+and signing evidence; it does not authorize promotion or replace those gates.
+
 ### RELEASE-SIGN-001: Stable Sideload Update Identity
 
 Status: Normative

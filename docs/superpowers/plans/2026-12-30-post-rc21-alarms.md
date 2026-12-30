@@ -74,6 +74,34 @@ gh run download <matching-run-id> -n android-test-reports -D <unique-report-dire
 - [ ] Commit by path as `docs: define post-RC21 alarm and build evidence contracts`. Use the hosted assurance output and `specification-review-context` artifact to identify stale/missing bindings. No manufactured receipts or automatic approval carry-forward.
 - [ ] Present the exact changed requirement and capability inventory digests in one batch to `human:holubp`. Record only authorized decisions, keep missing evidence Needs review, and confirm the hosted checker recognizes the bindings. Stop before product work without approval. Rebind a changed final inventory only with applicable authorization.
 
+#### Task 1 checkpoint: contract approval pending
+
+Decision requested: `2026-12-30-post-rc21-alarm-contracts` from `human:holubp`.
+These are the changed normative digests and the draft capability inventory.
+Computed with the repository's parser and canonical digest routines; this
+is identity extraction, not checker qualification. Implementation paths
+added later must be mapped and the final inventory bound to an authorized
+decision. Unexecuted evidence stays Needs review.
+
+| Scope | Exact digest |
+| --- | --- |
+| ANDROID-ALARM-001 | `sha256:8edfae3093582ffedced184f99d94b34a905570fcb05973761b1252c1a5a80e9` |
+| ANDROID-ALARM-002 | `sha256:2e1525f7e9d046d1e8d7e7a495c4d845f7a65d9c41a519e133d2b60ff9abbc10` |
+| ANDROID-ALARM-003 | `sha256:c62b2e96a5541e68209085409799c92734dda159dc64c6b0ed975c6ef16e4b84` |
+| ANDROID-ALARM-004 | `sha256:656dc86fd7f66adcb65e05177aa267e77262707010ea64803fd8f2ab447db481` |
+| ANDROID-ALARM-005 | `sha256:4fb20d61a0e1a73ec8b733bd769494a0127c663f995fdaa5100d77272fb055d9` |
+| ANDROID-ALARM-006 | `sha256:77d99a4587fd218c2b3c08b9c23013953ef10c66908bdef5857ed7c22a084d52` |
+| ANDROID-ALARM-007 | `sha256:30c5b65d06855b8d395004d6d5c8f9b115197c774e3342b2b0cba4337531b0db` |
+| ANDROID-ALARM-008 | `sha256:4dbc32795d665653ff5e53a3755c91110855fd732cb6d642b35729aed78f0cae` |
+| ANDROID-ALARM-009 | `sha256:d63cf2e41a73d66ae5cfc470226fd7e41d64ae79242cf2f91006dc4d7164dfaa` |
+| ANDROID-ALARM-010 | `sha256:12ce2826825008ddcaa415ad79e172a1d8cd6d55406008afcec7446f1d237445` |
+| ANDROID-ALARM-011 | `sha256:9cda66201db2f753855f648c82aed721c011c21992681dc654abeb2d38261943` |
+| ANDROID-DIAGNOSTICS-006 | `sha256:8c74e13fbf38f6c3f652971cede00cce797f7aeaf0b013fcbc72627dbd93e56a` |
+| Capability inventory | `sha256:2e40403139f4953f38e321127f8149d4cda184ad3b137c3687819f05795b63c6` |
+| UI-DASH-006 | `sha256:57c49510808ae236b160a5618183171449cf41da09d3de571c68c504b4bf8fe8` |
+| UI-DASH-007 | `sha256:7409d7a67348790144211fea67a4276cff312fc6eea0a2c2d41bacb8e2ed07fe` |
+| UI-DASH-008 | `sha256:b51212ced08e428417ffed8e442494cf94dcfd93712632fff3fa222b97fd5103` |
+
 ### Task 2: Immutable build information
 
 **Files:** modify `app/build.gradle.kts`, `.github/workflows/android.yml`, `.github/workflows/release-debug-apk.yml`, `scripts/pre_push_check.sh`, U:`diagnostics/AppDiagnosticsScreen.kt`; create `tools/verify_build_identity.py`, `tools/test_verify_build_identity.py`, U:`diagnostics/AppBuildInfo.kt`, UT:`diagnostics/AppBuildInfoTest.kt`.

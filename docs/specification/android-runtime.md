@@ -6,8 +6,8 @@
 
 Status: Normative
 
-While recording and any acoustic alarm is enabled (including connection or
-position loss), Home MUST warn that no audible alarm will be heard when the
+While recording and an effective sound or speech output is enabled, Home MUST
+warn that no audible alarm will be heard when the
 alarm stream volume is known to be zero, the alarm stream is known muted, or
 Android reports the total-silence interruption filter. The advisory MUST clear
 when those conditions end and update on live settings/volume/filter changes.
@@ -16,26 +16,26 @@ ringer mode alone MUST NOT be interpreted as muted alarms. Other DND modes
 retain the weaker ANDROID-ALARM-008 advisory rather than assuming total silence.
 The stronger confirmed-silence warning MAY replace the weaker DND warning.
 Platform reads MUST be isolated from capture and run only while Home is visible
-and recording with acoustic alarms enabled. No sound, mute, DND, permission,
+and recording with effective sound or speech enabled. No sound, mute, DND, permission,
 recording state or alarm-episode changes may be made by the advisory.
 
-Verification: recording/acoustic/volume/mute/filter truth tables, unknown and
+Verification: recording/effective sound and speech/volume/mute/filter truth tables, unknown and
 recovery cases, host Android stream reads, and manual phone/headset checks.
 Sources: Android AudioManager getStreamVolume/isStreamMute and NotificationManager
 INTERRUPTION_FILTER_NONE API contracts.
 
-Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md
+Provenance: AGENTS.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md
 
-Evidence obligations: EV-ANDROID-ALARM-009-REVIEW
+Evidence obligations: EV-ANDROID-ALARM-009-REVIEW, EV-ANDROID-ALARM-009-AUTO, EV-ANDROID-ALARM-009-MANUAL
 
 ### ANDROID-ALARM-008: Do Not Disturb Advisory
 
 Status: Normative
 
-While recording is active and at least one acoustic alarm category is enabled,
+While recording is active and at least one effective sound or speech output is enabled,
 the monitoring screen MUST show a persistent nonmodal advisory when Android Do
 Not Disturb is enabled: audible alarms may not work. The advisory MUST update
-when recording, acoustic settings or DND changes and disappear when any required
+when recording, effective settings or DND changes and disappear when any required
 condition no longer holds. Visual-only alarm settings MUST NOT produce this
 audible-alarm advisory. Unknown DND state MUST NOT be represented as confirmed
 on or off. This is an environment advisory, not a recording or connection error.
@@ -43,117 +43,236 @@ Checking/displaying it MUST NOT alter DND, volume, recording or alarm episodes,
 request DND-bypass permission, or perform platform queries on capture workers.
 The confirmed-silence advisory in ANDROID-ALARM-009 may replace this weaker text.
 
-Verification: complete recording/acoustic/DND truth table, live monitoring
+Verification: complete recording/effective sound and speech/DND truth table, live monitoring
 integration and manual DND changes during a recording.
 
-Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md
+Provenance: AGENTS.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md
 
-Evidence obligations: EV-ANDROID-ALARM-008-REVIEW
+Evidence obligations: EV-ANDROID-ALARM-008-REVIEW, EV-ANDROID-ALARM-008-AUTO, EV-ANDROID-ALARM-008-MANUAL
 
 ### ANDROID-ALARM-001: Trustworthy Loss Detection
 
 Status: Normative
 
-Recording alarms MUST distinguish receiver connection/data loss, position loss
-and other actionable recording/workflow interruption. Position loss MUST arm
-only after a fresh valid main-engine position in that recording and default to
-5 seconds without a fresh valid position. RTK fixed/float/standalone are all
-valid. Cached positions, unrelated telemetry and previous recordings MUST NOT
-refresh or arm it. Confirmed connection failures alert immediately; existing
-receiver-silence detection remains unchanged.
+The service MUST classify the eight categories in ANDROID-ALARM-002 from
+typed current-session evidence and elapsed monotonic time, not UI strings
+or wall-clock timestamps.
 
-Verification: `RecordingAlarmPolicyTest`, `RecordingAlarmEvidenceTest`; manual
-initial acquisition, main-engine and receiver-disconnection tests.
+- Recording interruption means actual unexpected recorder interruption,
+  including terminal service or authoritative raw-writer failure. Individual
+  sidecar or solution-output failures remain named diagnostics while capture
+  or a viable solution-only path remains. Only verified resumption in the
+  same recording clears a recoverable interruption. Decide viability before
+  dispatching solver failure: under ANDROID-RECORDING-001 only permanent loss
+  of the last viable output in solution-only mode raises one latched recording
+  alarm; causal solver failure is detail, not a second audible alarm.
+- Receiver loss means confirmed USB loss (immediate) or the existing RX
+  stall detector. Retain qualified post-reopen RX and buffered-reply
+  protection. Enumeration, correction bytes and TX cannot clear it.
+  Local write/protocol failure with healthy RX remains a specific local
+  diagnostic, not inferred USB or network loss.
+- Position loss arms only after a fresh valid selected-engine position in
+  this recording. Report loss after 5 seconds without fresh valid position
+  by default (1-60 seconds); only a new valid position clears it. Fixed,
+  float and standalone count. Initial acquisition, stale polling, mock,
+  phone and previous-session data MUST NOT arm or refresh it. Suppress
+  dependent position loss while receiver loss is active. Start a fresh normal
+  position-loss grace period on qualified RX return; RX return alone is not a valid fix
+  and does not arm a never-acquired position alarm or clear a raised one.
+- RTKLIB failure requires explicit failure or unexpected termination of
+  an enabled live worker. Recovery requires the running current worker
+  to advance its decoded rover epoch count or provide a new live solution
+  epoch since failure, with its own baseline on replacement. RUNNING alone
+  is not recovery; convergence, ordinary correction loss and offline
+  regeneration are not failure. Monitoring MUST NOT start a solver.
+- Directional NTRIP evidence is governed by ANDROID-ALARM-010. Keep
+  independent faults visible together. Suppress only known downstream
+  consequences, not independently observed network errors or rejections.
 
-Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md
+Verification: fake-clock policy and service evidence tests for first fix,
+stale and downgraded fixes, qualified RX return and renewed position grace,
+simultaneous independent/dependent faults, partial versus permanent last
+output loss, and live solver failure/recovery. Review evidence ownership and viability order;
+manually exercise acquisition, engine selection and USB reconnect.
 
-Evidence obligations: EV-ANDROID-ALARM-001-REVIEW
+Provenance: AGENTS.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md
+
+Evidence obligations: EV-ANDROID-ALARM-001-REVIEW, EV-ANDROID-ALARM-001-AUTO, EV-ANDROID-ALARM-001-MANUAL
 
 ### ANDROID-ALARM-002: Independent Persistent Configuration
 
 Status: Normative
 
-Menu -> Alarms MUST independently persist visual/acoustic enablement and sound
-for each category, initially enabled. Position defaults to a low repeating
-single beep/pause; other categories default to a high repeating triple beep/pause.
-Built-in and Android notification sounds with preview MUST be available. Delay
-MUST be selectable from 1-60 seconds. Profile changes MUST NOT reset alarms.
+Menu -> Alarms MUST persist independently of profiles, per category,
+Visual notification, Acoustic alarm, Spoken notification and Speak on
+recovery, all on for new installs. Recovery depends on speech without
+overwriting its saved choice. Retain built-in patterns and the Android sound
+picker with preview and Once/Repeat. Use exactly these ordered factory
+categories and defaults (English text):
 
-Verification: policy/store/UI tests; manual sound selection and restart.
+| Priority and category | Pattern | Warning | Recovery |
+| --- | --- | --- | --- |
+| 1. Recording interrupted | High triple, repeat | Recording interrupted. Check the recorder. | Recording has resumed. |
+| 2. Receiver disconnected | High triple, repeat | GPS receiver disconnected. | GPS receiver reconnected. |
+| 3. Position lost | Low single, repeat | Position lost. | Position acquired again. |
+| 4. RTKLIB processing failed | Medium double, once | RTKLIB processing interrupted. | RTKLIB processing resumed. |
+| 5. NTRIP download failed to start | Low double, once | Cannot connect to the NTRIP caster. | NTRIP corrections are now being received. |
+| 6. NTRIP download interrupted | Low double, once | NTRIP corrections lost. | NTRIP corrections restored. |
+| 7. NTRIP upload failed to start | Low double, once | Cannot start NTRIP upload. | NTRIP upload started successfully. |
+| 8. NTRIP upload interrupted | Low double, once | NTRIP upload interrupted. | NTRIP upload resumed. |
 
-Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md
+Use compact collapsible rows with Expand all/Collapse all and effective
+output/suppression summaries when collapsed. All controls MUST remain
+reachable at enlarged font sizes. Expose the position delay, four separate
+NTRIP delays, one shared NTRIP recovery interval and shared speech controls
+(ANDROID-ALARM-001/010/011). Both base modes MUST independently suppress
+warning and recovery speech by default (Disable TTS in base mode, on) and
+optionally suppress all alarm sounds including system clips (Disable beeping
+in base mode, off). Apply suppression from the validated running workflow,
+including its terminal alert, never next-Start setup. Do not change saved
+category choices, rover outputs or visual presentation. Previews are explicit
+tests, not incidents, and cannot displace real alarms.
 
-Evidence obligations: EV-ANDROID-ALARM-002-REVIEW
+Live alarm edits MUST NOT restart recording or patch runtime workflow
+configuration (ANDROID-CONFIG-001). Disable fences its output immediately;
+editing a delay, phrase or sound MUST NOT create another episode or replay a
+one-shot. Persist no live queues or Ack across sessions.
+
+Migrate once off the capture path: preserve the original three IDs, visual
+and acoustic choices, chosen sounds, position delay and Bluetooth preference.
+Seed all five split categories from legacy interruption visual/acoustic flags
+with their new sounds and Once. Start speech off for a legacy acoustic
+opt-out for that category and its descendants; otherwise use new speech
+defaults. Missing or invalid fields fall back independently without losing
+valid choices. Do not emit provisional enabled outputs before settings load.
+
+Verification: both-distribution factory and upgrade fixtures, repeated
+read/restart, legacy mute before settings readiness, live edits, profiles,
+both base modes and compact/large-text settings UI tests. Review migration
+and isolation; manually exercise sound selection, previews and restart.
+
+Provenance: AGENTS.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md
+
+Evidence obligations: EV-ANDROID-ALARM-002-REVIEW, EV-ANDROID-ALARM-002-AUTO, EV-ANDROID-ALARM-002-MANUAL
 
 ### ANDROID-ALARM-003: Distinct And Private Outputs
 
 Status: Normative
 
-Notifications MUST identify the affected category/cause without private paths,
-credentials or coordinates, be eligible for normal lock-screen/watch delivery,
-and use separate channels from quiet recording status. Visual and acoustic
-choices MUST operate independently subject to OS permissions/settings. Only one
-sound plays: interruption outranks connection loss, which outranks position loss.
-No volume/DND bypass, full-screen or exact-alarm permissions may be added.
-Home condition text and episode-scoped acknowledgement MUST remain available
-independently of notification filtering and acoustic arbitration.
+Each category MUST have distinct Android notification and notification channel
+IDs, separate from quiet persistent recording status. Preserve the three
+existing alarm channel IDs for their original categories. The notification
+MUST be identifiable and silent, with its own episode-scoped Ack action.
+Use static private-safe messages/icons (ANDROID-ALARM-011). Visual
+notifications, sound and speech choices MUST operate independently subject
+to OS permissions/settings, including normal lock-screen/watch delivery.
+Missing permission or notification failure MUST NOT suppress audio. Home
+condition text and Ack remain independent of filtering and audio arbitration
+(UI-DASH-007). No duplicate channel audio or volume/DND bypass, full-screen
+or exact-alarm permission.
 
-Verification: notification/audio tests; manual locked-screen/watch/settings tests.
+One coordinator MUST serialize sound and speech. Play one full selected
+pattern or clip first, then the warning phrase once, then sound-only repeats
+if configured, using either directly if it is the only output. At pattern or
+phrase boundaries choose the highest-priority ready warning from
+ANDROID-ALARM-002; other warnings precede recovery phrases and both precede
+routine repeats. Loop only the highest-priority eligible unacknowledged
+repeating pattern, with a pause between complete patterns, never during
+speech. Terminal interruption cancels obsolete effects immediately. A
+preview MUST NOT delay a real alert. An unavailable or unplayable custom
+clip falls back to the category default; if sound still fails, speech remains
+eligible. Failed speech-only requests MUST NOT substitute a beep.
 
-Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md
+Verification: stable existing channel IDs, distinct per-category IDs, and
+notification and ordered audio traces for simultaneous
+one-shots, repeat priority, independent output failures, custom defaults,
+previews and both Ack targets. Review permissions and public payloads;
+manually check locked-screen/watch/settings delivery.
 
-Evidence obligations: EV-ANDROID-ALARM-003-REVIEW
+Provenance: AGENTS.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md
+
+Evidence obligations: EV-ANDROID-ALARM-003-REVIEW, EV-ANDROID-ALARM-003-AUTO, EV-ANDROID-ALARM-003-MANUAL
 
 ### ANDROID-ALARM-004: Recovery And Stop Semantics
 
 Status: Normative
 
-Verified recovery MUST automatically stop that alarm's sound and remove its
-visual warning without acknowledgement. Other unresolved causes remain active.
-Deliberate Stop MUST fence all old effects before finalization waits. Acknowledge
-MUST silence only the displayed episode(s), never a later fatal failure. Terminal
-failure subsumes obsolete alarms; its alert remains until acknowledgement, Stop
-or a new accepted recording. Initial acquisition remains silent.
+Bind actions to session generation, cause, episode revision and logical
+source generation where applicable. Ack on Home or in Android MUST silence
+only that episode, cancel its pending warning and repeats, persist through
+automatic retries and leave the condition identifiable until clear. Ignore
+stale actions. Ack never silences another direction, later episode or terminal
+escalation, and does not clear a persistent latch.
 
-Verification: policy/controller and service tests, including delayed callbacks.
+Verified recovery MUST stop that episode's sound, dismiss its notification
+and remove its Home occurrence without requiring Ack. Leave other incidents
+active. Permit one recovery phrase only if effective speech and recovery are
+enabled, the warning was spoken or the episode was acknowledged, and no
+newer failure invalidates it. No speech for ordinary first success or
+unraised consequences. Stop, retirement, new Start and recreation are not
+recovery.
 
-Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md
+Confirmed Stop MUST fence all effects before waiting for finalization; report
+subsequent close failure in stop result and integrity evidence without another
+alarm. Opening, timing out or cancelling confirmation MUST NOT silence
+anything. Terminal failure supersedes obsolete incidents, survives their Ack
+and never recovers on a later Start. Retain the terminal alert lifetime
+(ANDROID-ALARM-006) without weakening persistent failure visibility.
 
-Evidence obligations: EV-ANDROID-ALARM-004-REVIEW
+Verification: policy/controller and service tests for targeted concurrent Ack,
+stale callbacks/actions, recovery eligibility, two outages, terminal escalation,
+Stop confirmation and post-Stop close failure. Review token ownership and fences.
+
+Provenance: AGENTS.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md
+
+Evidence obligations: EV-ANDROID-ALARM-004-REVIEW, EV-ANDROID-ALARM-004-AUTO
 
 ### ANDROID-ALARM-005: Alarm Isolation
 
 Status: Normative
 
 Alarm detection MUST consume bounded advisory evidence after raw append or, for
-ARCH-RAW-001's explicit omission only, after receiver receipt accounting. Audio,
-notifications, provider/preferences IO and serialization MUST NOT run on capture,
-correction routing, receiver-command or finalization paths. Independent bounded
-effect lanes MUST isolate blocked/rejected/throwing platform calls. Alarms MUST
-NOT stop/restart recording, mutate raw artifacts or retain session writers.
+ARCH-RAW-001's explicit omission only, after receiver receipt accounting.
+A single service-owned policy MUST consume bounded typed evidence without
+producer waits. Isolate notification, audio, synthesis, Binder, storage,
+provider/preferences and serialization work from capture, correction
+routing, receiver commands, solver, service control and finalization.
+Separate bounded effect workers MUST tolerate blocking, rejection, exceptions
+and missing callbacks. Notification state may conflate; audio MUST preserve
+distinct eligible one-shots, coalesce duplicates, discard stale work first
+and retain critical state under saturation. No unbounded queue or history.
+Alarms MUST NOT issue commands, change retry, routing, USB recovery,
+positioning or mock policy, stop/restart recording, alter RX/TX/correction
+artifacts or retain session writers.
 
-Verification: blocked-effect, saturation, raw byte-exactness and shutdown tests.
+Verification: review hot-path and writer ownership; hosted blocked-effect,
+saturation, byte equality, route/solver progress and bounded shutdown tests;
+manual sustained recording with USB/network loss and alarm delivery.
 
-Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/plans/2026-12-27-rc20.md
+Provenance: AGENTS.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/plans/2026-12-27-rc20.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md
 
-Evidence obligations: EV-ANDROID-ALARM-005-REVIEW
+Evidence obligations: EV-ANDROID-ALARM-005-REVIEW, EV-ANDROID-ALARM-005-AUTO, EV-ANDROID-ALARM-005-MANUAL
 
 ### ANDROID-ALARM-006: Explicit Playback Lifetime
 
 Status: Normative
 
-Terminal acoustic alerts MAY retain only a foreground/audio shell after capture
-resources close; it MUST truthfully report recording stopped. Playback ownership
-MUST respect SDK foreground/focus restrictions and end on Stop, acknowledgement,
-disabling sound or permanent delivery failure. Pending focus recovery/retries
-MUST be bounded to 30 seconds. No alarm replay/resurrection after process death
-or guaranteed post-kill delivery may be claimed.
+Terminal audio MAY retain only a foreground/audio shell after capture
+resources close; it MUST truthfully report recording stopped. Respect Android
+foreground/focus restrictions; release when no eligible terminal audio work
+remains. Ack, confirmed Stop, new accepted Start and permanent delivery
+failure fence affected work; disabling sound or speech fences that output.
+Pending focus recovery MUST have a 30-second ceiling, not a 30-second wait
+before the next beep. Bound prepare, play, drain and release despite missing
+callbacks; no indefinite pause, unbounded retry, resurrection after process
+death or guaranteed delivery after a kill.
 
-Verification: foreground policy and service/audio tests; Android device validation.
+Verification: foreground/focus, callback/deadline, readiness and service
+teardown tests; review resource ownership; manual Android device validation.
 
-Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md
+Provenance: AGENTS.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md
 
-Evidence obligations: EV-ANDROID-ALARM-006-REVIEW
+Evidence obligations: EV-ANDROID-ALARM-006-REVIEW, EV-ANDROID-ALARM-006-AUTO, EV-ANDROID-ALARM-006-MANUAL
 
 ### ANDROID-ALARM-007: Opt-In Bluetooth Routing And Speaker Fallback
 
@@ -162,16 +281,17 @@ Status: Normative
 Alarms MUST provide an app-wide persistent Bluetooth-audio toggle, initially
 off and defaulting off for older saved settings. Off MUST preserve normal
 Android routing. On MUST request a connected usable Bluetooth audio output for
-all acoustic categories and previews, verify actual rather than merely preferred
+all sounds, speech and previews, verify actual rather than merely preferred
 routing, and immediately request the phone speaker when Bluetooth disconnects
 or cannot play. A failed/unavailable speaker MUST be an explicit audio delivery
 failure, never silent success. A connected notification-only watch is not an
 audio output; notification mirroring remains independent.
 
 Bluetooth becoming usable again MUST permit automatic return without a new alarm
-episode or duplicate playback. Rejected devices MUST NOT be retried on every
-tick: retry requires a device-availability change, new alarm or explicit user
-action. Multiple eligible devices MUST be selected deterministically and the
+episode or duplicate playback, preserving first and last tones. Rejected
+devices MUST NOT be retried on every tick or solely for another episode:
+require a real device-availability change or explicit routing preference
+change. Multiple eligible devices MUST be selected deterministically and the
 current usable choice retained. Actual-route/fallback metadata MUST be separate
 from generic errors; absence of connected Bluetooth alone is not a playback error.
 
@@ -185,9 +305,106 @@ and rejected routes; physical delivery is not proved by a preference setter.
 Verification: settings/route-policy/playback/isolation tests; SDK 26/27 and current
 host checks; manual Bluetooth disconnect/reconnect, speaker fallback and routing.
 
-Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md
+Provenance: AGENTS.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md
 
-Evidence obligations: EV-ANDROID-ALARM-007-REVIEW
+Evidence obligations: EV-ANDROID-ALARM-007-REVIEW, EV-ANDROID-ALARM-007-AUTO, EV-ANDROID-ALARM-007-MANUAL
+
+### ANDROID-ALARM-010: Directional NTRIP Transfer Evidence
+
+Status: Normative
+
+Track download and upload independently by session, logical endpoint
+generation and current connection attempt. Use monotonic time. The first
+activation of correction intake or first eligible upload attempt starts the
+initial timer; automatic retries MUST NOT restart it. Disabled routes,
+sourcetable lookup, planned pause, base preparation and upload awaiting
+eligible RTCM MUST NOT raise a transfer alarm while intentionally waiting.
+
+Qualifying progress is current-stream correction payload accepted by intake
+or eligible RTCM after both successful write and flush on the accepted upload
+connection. Upload success
+does not prove rover delivery. A socket, header, GGA, heartbeat, queued frame
+or reconnect alone does not count. After any qualifying progress, use the
+established phase even across reconnects; measure sustained loss from the
+last qualifying transfer while eligible, subject to the wait grace below.
+Default initial and established delays are 30 and 15 seconds respectively,
+configurable separately for each direction (1-120 seconds each).
+Authentication, authorization, TLS validation or nonretryable connection
+rejection MUST raise immediately in the applicable phase when a route is
+expected to operate. Keep specific redacted configuration, safety and denial
+reasons independently visible. Never alter retry, GGA, safety or TLS policy.
+
+Keep the category of an already raised incident until it clears; at most
+one phase is active per direction. Require a later qualifying transfer at
+or after the shared stable recovery interval (default 10 seconds, 1-120),
+with positive progress and no intervening failure or stale gap by existing
+freshness/loss evidence. A flap restarts recovery qualification, not episode
+identity, Ack or one-shots. Do not recover on a single payload then silence.
+
+Suppress silence only for an explicitly known missing prerequisite or safety
+suspension, not an independently observed protocol rejection or network
+error. While waiting, show an existing incident as waiting, preserve Ack,
+pause its sound and count neither loss nor recovery time. On eligibility,
+give pending or repeat work the normal applicable delay anew. Only eligible
+unacknowledged repeats may resume after that grace if still down; never
+replay one-shots or warning speech. Restart recovery qualification from real
+transfers. Re-evaluate other dependent causes with normal delay.
+
+A committed source/destination or host/port/mountpoint change retires the
+old generation, timers, Ack and work without recovery. A cancelled or failed
+candidate probe does not replace it. Reauth or transport change on the same
+endpoint, if already supported live, replaces the attempt but preserves
+logical generation and Ack. Ignore obsolete attempt callbacks. Edits for next
+Start have no live effect; this grants no new live patch or security authority.
+
+Verification: hosted both-direction fake-clock phase/boundary tests, transfer
+and attempt attribution including write success followed by flush failure,
+stable/flapping recovery, waits and independent
+failures, retirement and Ack across retries. Review RX/TX evidence and
+handover isolation; manually exercise upload/download loss and recovery.
+
+Provenance: docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md; docs/superpowers/plans/2026-12-30-post-rc21-alarms.md
+
+Evidence obligations: EV-ANDROID-ALARM-010-AUTO, EV-ANDROID-ALARM-010-REVIEW, EV-ANDROID-ALARM-010-MANUAL
+
+### ANDROID-ALARM-011: Private Offline Speech And Cancellation
+
+Status: Normative
+
+Offer one shared installed offline voice selector, voice preview and rate
+from 0.5 to 2.0 in 0.1 steps (default 1.0). Default to a compatible local
+voice for the app language. If a selected voice disappears, show this and
+allow reselection; use a compatible local fallback if available, otherwise
+report speech unavailable. No automatic voice downloads or online synthesis.
+Use the standard app text editor for independent warning and recovery
+phrases, each plain text up to 180 characters with separate preview and
+reset; blank restores the corresponding default. Never interpolate errors,
+execute commands or evaluate templates.
+
+Synthesize off critical paths into bounded private temporary audio; play
+only through the shared controlled player, not independent engine speech.
+Dispose temporary audio on all outcomes including cancellation and stale
+completion. Carry revocable cue identity through admission, deadline,
+playback and completion (not sound URI); recheck session, episode, relevance,
+Ack and effective settings at dispatch and completion. Bound synthesis time
+and output size; unavailable, slow or failed TTS MUST NOT delay the first
+pattern or indefinitely postpone repeats/other alerts. Drop stale results
+and report delivery failure separately without private material.
+
+No coordinates, private paths, credentials, raw errors or custom phrases in
+public alarm notifications, diagnostics, broadcast identifiers or App
+information copies. Keep private phrases out of session artifacts and
+settings exports; do not broaden backup scope. SEC-DIAGNOSTICS-001 still
+applies to any diagnostic output.
+
+Verification: hosted offline selection, phrase/rate validation, bounded
+private synthesis and cleanup, callback cancellation, mute/preview/base
+races and privacy failure injection; review platform and export boundaries;
+manually verify offline/unavailable speech and Bluetooth/speaker delivery.
+
+Provenance: docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md; docs/superpowers/plans/2026-12-30-post-rc21-alarms.md
+
+Evidence obligations: EV-ANDROID-ALARM-011-AUTO, EV-ANDROID-ALARM-011-REVIEW, EV-ANDROID-ALARM-011-MANUAL
 
 ### ANDROID-SERVICE-001: Foreground Service Owns Recording
 
@@ -357,6 +574,42 @@ Verification:
 Provenance: docs/superpowers/specs/2026-11-01-p30pro-recording-safety-design.md; docs/superpowers/plans/2026-11-01-p30pro-recording-safety.md
 
 Evidence obligations: EV-ANDROID-DIAGNOSTICS-005-AUTO, EV-ANDROID-DIAGNOSTICS-005-REVIEW, EV-ANDROID-DIAGNOSTICS-005-MANUAL
+
+### ANDROID-DIAGNOSTICS-006: Immutable Installed Build Information
+
+Status: Normative
+
+Menu -> Advanced settings -> App information MUST display and copy together
+exactly the full installed release label, installed version code, final
+packaging date and time in UTC, short source revision and distribution
+(Sideload or Google Play). Copy MUST exclude paths, identities, settings,
+credentials and other diagnostics. Read installed metadata offline, without
+accessing runtime diagnostics or recording state.
+
+The final candidate packaging job MUST stamp a single UTC time for the
+artifact and embed it with the validated release label and actual checked-out
+source revision. Preserve it across signing and publication. Do not derive
+the release label from version code or substitute commit, signing, upload,
+installation or device time. Untagged development or qualification artifacts
+MUST identify themselves as development; unavailable or invalid metadata MUST
+be shown honestly as unknown, not as a fabricated release identity.
+
+Verify embedded identity against packaging inputs in the APK and AAB layouts
+for their respective distributions before handoff; ensure signed artifacts
+retain it without running candidate code with signing secrets. This changes
+neither historic releases nor application identity, version-code progression,
+ABI/SDK support, native provisioning, signing or release authorization
+(PLAY-BUILD-001/002 and RELEASE-SIGN-001).
+
+Verification: hosted both-distribution identity/copy tests, same code with
+distinct labels, missing/malformed development metadata and synthetic invalid
+APK/AAB fixtures; inspect actual candidate packages and signed preservation
+when authorized. Review provenance and allowlist; manually compare installed
+display and Copy to the artifact identity.
+
+Provenance: docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md; docs/superpowers/plans/2026-12-30-post-rc21-alarms.md
+
+Evidence obligations: EV-ANDROID-DIAGNOSTICS-006-AUTO, EV-ANDROID-DIAGNOSTICS-006-REVIEW, EV-ANDROID-DIAGNOSTICS-006-MANUAL
 
 ### ANDROID-JNI-001: JNI And Native Boundaries Are Explicitly Sanitized
 

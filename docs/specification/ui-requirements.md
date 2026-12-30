@@ -236,11 +236,16 @@ Evidence obligations: EV-UI-DASH-005-AUTO, EV-UI-DASH-005-MANUAL
 
 Status: Normative
 
-Battery-optimisation and similar recording-reliability warnings MUST be shown
-inside the Home dashboard content, after the setup controls and before the
-monitoring cards in compact layouts. In rail layouts they MUST share the alert
-area directly above the monitoring cards. Such warnings MUST NOT be rendered
-above or displace the app title and icon.
+Home MUST present active alarms, reliability warnings (including battery
+optimisation), and actionable errors in one floating warning overlay at the
+bottom of the monitoring area above fixed controls, in compact and rail
+layouts. Keep normal configuration and transport metadata in their existing
+surfaces. Preserve battery, firmware, logging, DND/mute, USB, mock, NTRIP,
+storage, terminal and other existing actions, including copy/details and
+explicit suppression. Combine duplicates by typed cause without dropping
+actions or diagnostic reasons. Do not displace or obscure the title, app
+icon, Menu, Start/Stop or other fixed actions. Setup locks and Stop
+confirmation retain their existing semantics.
 
 When the battery-optimisation warning is visible, its strip MUST provide a
 `Fix it` action that opens Android's battery-optimisation settings, falling back
@@ -253,15 +258,16 @@ start/stop recording. Manufacturer-specific restrictions remain outside the
 standard exemption check.
 
 Verification:
-- Review: `HomeDashboard` owns reliability-warning placement in both compact
-  and rail layouts.
+- Review: both layouts keep the overlay separate from scrolling dashboard
+  content, preserve existing warning actions and leave fixed actions reachable.
 - Automated: `RecordingPermissionModelTest` verifies the pure launch-order and
   fallback policy with simulated successful/unavailable settings destinations.
+  Hosted overlay renders verify both layouts and action geometry.
 - Manual: while idle with battery optimisation enabled, inspect phone portrait
   and landscape layouts, use `Fix it`, change exemption and return; confirm the
   warning refreshes and settings navigation does not change recording state.
 
-Provenance: AGENTS.md; docs/user-workflows.md; docs/superpowers/specs/2026-06-08-compose-dashboard-ui-design.md; docs/superpowers/specs/2026-06-10-app-wide-ui-tidy-design.md
+Provenance: AGENTS.md; docs/user-workflows.md; docs/superpowers/specs/2026-06-08-compose-dashboard-ui-design.md; docs/superpowers/specs/2026-06-10-app-wide-ui-tidy-design.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md
 
 Evidence obligations: EV-UI-DASH-006-REVIEW, EV-UI-DASH-006-MANUAL, EV-UI-DASH-006-AUTO
 
@@ -876,22 +882,75 @@ Provenance: AGENTS.md; docs/user-workflows.md; docs/superpowers/specs/2026-06-08
 
 Evidence obligations: EV-UI-DOCS-001-REVIEW
 
-### UI-DASH-007: Transient Error Presentation Does Not Alter Recording
+### UI-DASH-007: Warning Occurrences, Hide, Recall And Acknowledgement
 
 Status: Normative
 
-Empty or explicitly absent errors MUST NOT appear as dashboard alerts. Nonfatal
-error snapshots MUST expire after the configured presentation interval (15
-seconds by default); fatal snapshots MUST remain visible while current.
-Presentation expiry MUST NOT clear the underlying runtime failure, change
-recording state or acknowledge a still-active alarm.
+Empty or explicitly absent errors MUST NOT appear. Key messages by stable
+occurrence, not mutable text, refresh ticks or retry number. Transient nonfatal
+errors expire after the configured presentation interval (15 seconds default);
+active alarms and current persistent advisories do not expire. When the
+underlying condition clears, remove both visible and hidden instances.
+
+End alarm rows with separate accessible right-side Ack then X targets; non-alarm
+or acknowledged rows have X only for these actions. Ack targets the episode
+and leaves its condition identifiable (ANDROID-ALARM-004). X hides only this
+occurrence; it MUST NOT acknowledge, silence, dismiss an Android notification,
+alter settings or cancel an operation. Expiry is likewise presentation only.
+Keep hidden occurrences hidden across routine updates. A new occurrence is
+visible. The bell shows the active count including hidden rows, and can restore
+them. Current persistent advisories (including DND/mute) remain active and
+recallable even if hidden, without changing their predicates or actions.
+X on current fatal or solution-only latched messages can close details only:
+keep a named compact indication visible, with Ack when applicable. Ack does
+not remove the solution-only latch.
 
 Verification:
-- Automated: DashboardErrorVisibilityTest covers expiry boundaries and fatal persistence.
+- Automated: occurrence identity across updates and same-text replacements,
+  expiry boundaries, hide vs Ack, bell count/recall, recovery and pinned state.
+- Review: verify separation from runtime actions and stale token rejection.
+- Manual: Ack and hide independently, recall a persistent advisory and check
+  fatal indication, notification independence and recovery.
 
-Provenance: existing DashboardErrorVisibility implementation and tests; docs/android-background-operation.md; RC10 source-coverage reconciliation.
+Provenance: existing DashboardErrorVisibility implementation and tests; docs/android-background-operation.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md
 
-Evidence obligations: EV-UI-DASH-007-AUTO
+Evidence obligations: EV-UI-DASH-007-AUTO, EV-UI-DASH-007-REVIEW, EV-UI-DASH-007-MANUAL
+
+### UI-DASH-008: Stable Dashboard And Warning Scroll Anchors
+
+Status: Normative
+
+Persist Warning area height in Advanced settings at 10-50% in five-point
+steps, default 20%. Cap the overlay against inset-safe usable app height and
+available monitoring space above fixed controls. In short landscape allow a
+minimum usable row only within that free space. Grow only to contents;
+overflow scrolls within the overlay. Use local background blur with a light
+translucent tint (roughly 50% white), a legible dark equivalent and a
+higher-opacity non-blur fallback. Do not blur text or the whole dashboard,
+or use color alone to convey severity, Ack or recovery.
+
+Message changes MUST NOT remeasure or re-key the dashboard viewport or change
+its visible item and offset. Provide stable end clearance independent of
+warning count so the last card can be revealed without moving fixed controls.
+Append new messages at the bottom, following the newest only when already
+there. Preserve the visible warning anchor when reading earlier messages
+across unrelated changes, with a count and jump-to-latest action. Inside
+drags scroll messages; outside drags scroll cards. Overlay gestures MUST
+NOT tap through.
+
+Verification:
+- Automated: persisted bounds/defaults, short-landscape cap, independent
+  anchors/gestures, last-card reach and fixed control geometry across compact,
+  tall and wide screens, insets, themes and large fonts. Compare paired
+  deterministic reference and actual Compose renders on hosted CI per SHA.
+- Review: check anchor identity and preserved RC20 visual gates; the simulator
+  is a target, not Android execution evidence.
+- Manual: inspect both orientations, keyboard/insets, enlarged text, fallback
+  legibility and independent scrolling during warning bursts.
+
+Provenance: docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md; docs/superpowers/specs/references/post-rc21-alarms.html
+
+Evidence obligations: EV-UI-DASH-008-AUTO, EV-UI-DASH-008-REVIEW, EV-UI-DASH-008-MANUAL
 
 ### UI-ORDER-001: Independent Profile And Workflow Display Order
 

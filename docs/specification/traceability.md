@@ -6,6 +6,7 @@ requirements live under `docs/specification/`.
 
 | Source | Formal spec destination | Notes |
 | --- | --- | --- |
+| [Post-RC21 design](../superpowers/specs/2026-12-30-post-rc21-alarms-design.md), [Task 1 plan](../superpowers/plans/2026-12-30-post-rc21-alarms.md), [visual reference](../superpowers/specs/references/post-rc21-alarms.html) | ANDROID-ALARM-001..011, UI-DASH-006..008, ANDROID-DIAGNOSTICS-006 | Draft only. See bindings and pending approval below. |
 | `docs/superpowers/specs/2026-11-01-recording-stop-confirmation-design.md`, `docs/superpowers/plans/2026-11-01-recording-stop-confirmation.md` | `ui-requirements.md` (`UI-STOP-001`), verification matrix | Approved two-phase configurable Stop confirmation, service-bound one-use authorization and essential origin evidence. |
 | `docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md` | all formal specification files and assurance records | Reconcile the September framework with current RC10 without waivers or stale approvals; retain exact digest-matching approvals only. |
 | `docs/superpowers/specs/2026-12-26-mock-gps-lifecycle-design.md`, `docs/superpowers/plans/2026-12-26-mock-gps-lifecycle.md` | `android-runtime.md`, `ui-requirements.md`, `verification-matrix.md` | The design and plan are source material. The owner separately approved the translated requirements and updated capability inventory. Mock GPS lifecycle and dashboard changes are implemented; consult the verification matrix for pending evidence. |
@@ -70,3 +71,48 @@ by this draft. T21 must update operator, privacy, session-format and Play
 guidance with implementation. PLAY-DISCLOSURE-001 and the independent
 PLAY-DATA-001 publication blocker remain in effect. T22 requires the final
 independent audit and separate device evidence.
+## Post-RC21 Draft Bindings
+
+| Design slice | Requirement IDs | Expected evidence and owner |
+| --- | --- | --- |
+| Cause, live snapshot, defaults and migration | ANDROID-ALARM-001/002/010 | Alarm policy/evidence and settings/store, service integration; hosted fresh/stale fixes, solver progress, last writer, per-direction phase/recovery/attempt/wait, both flavors and legacy mute readiness; operator checks with both base modes. |
+| Episode effects, timing, isolation and privacy | ANDROID-ALARM-003..009/011 | Alarm controller, dispatch, player/platform, UI and foreground service; hosted cancellation/priority/privacy/byte equality/failure injection, exact-source review, device checks including offline speech, watchdogs, lock-screen/watch, DND/mute and Bluetooth. |
+| Home overlay | UI-DASH-006..008 | Home dashboard, error visibility, preferences and Advanced settings owners; hosted paired reference and Compose renders and numeric anchors, physical actions/insets/large text, independent scroll and pinned occurrence review. |
+| Build identity | ANDROID-DIAGNOSTICS-006 | App Gradle and Advanced settings; hosted candidate APK/AAB contents and Copy allowlist, trusted signing preservation when authorized, installed UI/copy comparison. |
+
+Neighboring clauses checked and retained: ARCH-RAW-001,
+ANDROID-RECORDING-001, ANDROID-CONFIG-001, ANDROID-UPLOAD-001..005,
+UI-DASH-001..005, UI-FIRMWARE-001, UI-UPLOAD-001/002,
+SEC-DIAGNOSTICS-001 and PLAY-BUILD-001/002. The presentation move does not
+change firmware suppression or upload telemetry; alarm settings are not
+workflow patches, and no diagnostic, artifact, signing or CI gate is relaxed.
+
+The capability map attaches new obligations to existing owners only. This
+is future test/review scope, not a claim that those paths implement the draft.
+The plan, design and visual target are classified as documentation; the
+simulator provides comparison input, not runtime realization or a receipt.
+Workflows and gate scripts retain their existing classifications and are
+packaging/qualification evidence targets, not runtime mappings.
+
+When product files arrive, add exact implementation mappings for the new
+build-info reader, alarm defaults/tracker/evidence/cue/speech/editor,
+warning settings/model/overlay and the integrating owners. Classify any
+new tools/resources under the correct categories (including the identity
+verifier and visual capture/comparison tools). Enroll actual hosted test,
+manual and independent review artifacts against current digests; no approval
+or receipt is carried forward by implication. Keep unrelated pending checks.
+
+Approval checkpoint: present `human:holubp` with ANDROID-ALARM-001..011,
+UI-DASH-006..008 and ANDROID-DIAGNOSTICS-006 (15 requirement digests) and the
+single capability inventory digest. On an authorized GitHub-hosted run
+for the exact draft, use `specification-review-context/review-context.json`
+from Android CI, or run `python3 tools/specification/spec_check.py --root . --full --review-context`
+on the hosted runner. Extract the listed IDs from `requirement_digests` and
+`capability_inventory_digest` and retain the candidate SHA. Treat
+`structural_findings` as blockers, not approvals. After an authorized
+decision record only the exact bindings it covers; regenerate context for
+final source mappings and obtain approval for any changed inventory as required.
+The checker may compute `stale` for pre-draft receipts bound to old text or
+sources and report missing receipts for new obligations. The draft keeps
+`not-run` as the pending assessment and does not update receipt or semantic
+review records to make qualification pass.

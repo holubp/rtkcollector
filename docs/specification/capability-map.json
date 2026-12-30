@@ -1265,6 +1265,21 @@
       "pattern": "docs/superpowers/specs/references/rc20-ntrip-switching.html",
       "category": "documentation",
       "reason": "RC20 planning or reference material; not implementation or verification evidence."
+    },
+    {
+      "pattern": "docs/superpowers/plans/2026-12-30-post-rc21-alarms.md",
+      "category": "documentation",
+      "reason": "Post-RC21 plan and contract provenance; not implementation or verification evidence."
+    },
+    {
+      "pattern": "docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md",
+      "category": "documentation",
+      "reason": "Post-RC21 design provenance; not formal approval or implementation evidence."
+    },
+    {
+      "pattern": "docs/superpowers/specs/references/post-rc21-alarms.html",
+      "category": "documentation",
+      "reason": "UI-DASH-006 through UI-DASH-008 visual comparison input; not Android execution evidence."
     }
   ],
   "capabilities": [
@@ -1492,6 +1507,8 @@
         "ANDROID-ALARM-007",
         "ANDROID-ALARM-008",
         "ANDROID-ALARM-009",
+        "ANDROID-ALARM-010",
+        "ANDROID-ALARM-011",
         "ANDROID-CAPTURE-001",
         "ANDROID-CONFIG-001",
         "ANDROID-JNI-001",
@@ -1522,6 +1539,7 @@
         {
           "pattern": "app/src/main/AndroidManifest.xml",
           "requirement_ids": [
+            "ANDROID-ALARM-011",
             "ANDROID-SERVICE-001"
           ]
         },
@@ -1540,6 +1558,7 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/alarms/AlarmAudioPlayer.kt",
           "requirement_ids": [
+            "ANDROID-ALARM-011",
             "ANDROID-ALARM-006"
           ]
         },
@@ -1572,7 +1591,9 @@
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/alarms/AlarmEffectDispatcher.kt",
           "requirement_ids": [
             "ANDROID-ALARM-003",
-            "ANDROID-ALARM-005"
+            "ANDROID-ALARM-004",
+            "ANDROID-ALARM-005",
+            "ANDROID-ALARM-011"
           ]
         },
         {
@@ -1598,6 +1619,8 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/alarms/AlarmNotificationPublisher.kt",
           "requirement_ids": [
+            "ANDROID-ALARM-004",
+            "ANDROID-ALARM-011",
             "ANDROID-ALARM-003"
           ]
         },
@@ -1622,6 +1645,7 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/alarms/AlarmSettingsStore.kt",
           "requirement_ids": [
+            "ANDROID-ALARM-011",
             "ANDROID-ALARM-002"
           ]
         },
@@ -1649,6 +1673,7 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/alarms/RecordingAlarmEvidence.kt",
           "requirement_ids": [
+            "ANDROID-ALARM-010",
             "ANDROID-ALARM-001",
             "ANDROID-ALARM-005"
           ]
@@ -1656,6 +1681,7 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/alarms/RecordingAlarmPolicy.kt",
           "requirement_ids": [
+            "ANDROID-ALARM-010",
             "ANDROID-ALARM-001",
             "ANDROID-ALARM-004"
           ]
@@ -1700,6 +1726,10 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/RecordingForegroundService.kt",
           "requirement_ids": [
+            "ANDROID-ALARM-001",
+            "ANDROID-ALARM-004",
+            "ANDROID-ALARM-005",
+            "ANDROID-ALARM-006",
             "ANDROID-CAPTURE-001",
             "ANDROID-CONFIG-001",
             "ANDROID-SERVICE-001",
@@ -1807,12 +1837,15 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/alarms/AlarmAudibilityWarningState.kt",
           "requirement_ids": [
+            "ANDROID-ALARM-008",
             "ANDROID-ALARM-009"
           ]
         },
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/alarms/AlarmSettingsScreen.kt",
           "requirement_ids": [
+            "ANDROID-ALARM-010",
+            "ANDROID-ALARM-011",
             "ANDROID-ALARM-002"
           ]
         },
@@ -1976,6 +2009,7 @@
       "name": "NTRIP correction intake and caster source upload",
       "status": "active",
       "requirement_ids": [
+        "ANDROID-ALARM-010",
         "ANDROID-CORRECTION-005",
         "ANDROID-DISCOVERY-002",
         "ANDROID-CORRECTION-001",
@@ -2086,6 +2120,7 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/RecordingForegroundService.kt",
           "requirement_ids": [
+            "ANDROID-ALARM-010",
             "ANDROID-CORRECTION-001",
             "ANDROID-CORRECTION-002",
             "ANDROID-CORRECTION-003",
@@ -2170,6 +2205,7 @@
         {
           "pattern": "core/correction/src/main/kotlin/org/rtkcollector/core/correction/NtripCasterUploadController.kt",
           "requirement_ids": [
+            "ANDROID-ALARM-010",
             "ANDROID-UPLOAD-001",
             "ANDROID-UPLOAD-002",
             "ANDROID-UPLOAD-003",
@@ -3935,6 +3971,7 @@
         "UI-DASH-005",
         "UI-DASH-006",
         "UI-DASH-007",
+        "UI-DASH-008",
         "UI-DOCS-001",
         "UI-KEYBOARD-001",
         "UI-KEYBOARD-002",
@@ -4142,7 +4179,8 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/dashboard/DashboardErrorVisibility.kt",
           "requirement_ids": [
-            "UI-DASH-007"
+            "UI-DASH-007",
+            "UI-DASH-008"
           ]
         },
         {
@@ -4186,6 +4224,7 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/dashboard/DashboardUiPreferences.kt",
           "requirement_ids": [
+            "UI-DASH-008",
             "UI-SETUP-008"
           ]
         },
@@ -4200,6 +4239,7 @@
             "UI-DASH-005",
             "UI-DASH-006",
             "UI-DASH-007",
+            "UI-DASH-008",
             "UI-NTRIP-001",
             "UI-SATMON-001",
             "UI-SATMON-002",
@@ -4361,6 +4401,7 @@
       "name": "Release build, permissions, disclosures and licensing",
       "status": "active",
       "requirement_ids": [
+        "ANDROID-DIAGNOSTICS-006",
         "PLAY-BUILD-001",
         "PLAY-BUILD-002",
         "PLAY-DATA-001",
@@ -4378,6 +4419,12 @@
       ],
       "implementation_mappings": [
         {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/diagnostics/AppDiagnosticsScreen.kt",
+          "requirement_ids": [
+            "ANDROID-DIAGNOSTICS-006"
+          ]
+        },
+        {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/ntrip/DiscoveryPosition.kt",
           "requirement_ids": [
             "PLAY-PERM-001"
@@ -4386,6 +4433,7 @@
         {
           "pattern": "app/build.gradle.kts",
           "requirement_ids": [
+            "ANDROID-DIAGNOSTICS-006",
             "PLAY-BUILD-001",
             "PLAY-BUILD-002",
             "PLAY-FGS-001",

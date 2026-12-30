@@ -102,7 +102,8 @@ fun DashboardWarningOverlay(
     val currentOnMetrics by rememberUpdatedState(onMetrics)
     var previousKeys by remember { mutableStateOf(emptySet<WarningKey>()) }
     var beforeRecall by remember { mutableStateOf<Set<WarningKey>?>(null) }
-    var unread by remember { mutableIntStateOf(0) }
+    var unreadKeys by remember { mutableStateOf(emptySet<WarningKey>()) }
+    val unread = unreadKeys.size
     val keys = rows.map { it.key }
     val headerCount = if (extraContent != null) 1 else 0
     // Sample the old layout before applying the new rows, even if its tail is being removed.
@@ -114,18 +115,18 @@ fun DashboardWarningOverlay(
             beforeRecall = null
             keys.indexOfLast { it !in visibleBefore }.takeIf { it >= 0 }
         }
-        val added = keys.count { it !in previousKeys }
+        val currentKeys = keys.toSet()
         if (recalledIndex != null) {
             // An explicit bell press may move the viewport; background arrivals still preserve it.
             listState.scrollToItem(recalledIndex + headerCount)
-            unread = 0
+            unreadKeys = emptySet()
         } else if (rows.isEmpty()) {
-            unread = 0
-        } else if (wasFollowing) {
+            unreadKeys = emptySet()
+        } else if (currentKeys != previousKeys && wasFollowing) {
             listState.scrollToItem(rows.lastIndex + headerCount)
-            unread = 0
-        } else unread += added
-        previousKeys = keys.toSet()
+            unreadKeys = emptySet()
+        } else unreadKeys = (unreadKeys intersect currentKeys) + (currentKeys - previousKeys)
+        previousKeys = currentKeys
     }
     LaunchedEffect(keys, headerCount) {
         snapshotFlow {
@@ -144,7 +145,7 @@ fun DashboardWarningOverlay(
             val last = info.visibleItemsInfo.lastOrNull()
             last != null && last.index == info.totalItemsCount - 1 &&
                 last.offset + last.size <= info.viewportEndOffset
-        }.collect { atEnd -> if (atEnd) unread = 0 }
+        }.collect { atEnd -> if (atEnd) unreadKeys = emptySet() }
     }
     val cap = with(LocalDensity.current) { capPx.coerceAtLeast(0).toDp() }
     var panelOrigin by remember { mutableStateOf(Offset.Zero) }
@@ -155,7 +156,7 @@ fun DashboardWarningOverlay(
         if (unread > 0) {
             scope.launch {
                 if (rows.isNotEmpty()) listState.animateScrollToItem(rows.lastIndex + headerCount)
-                unread = 0
+                unreadKeys = emptySet()
             }
         } else {
             if (hiddenCount > 0) beforeRecall = keys.toSet()

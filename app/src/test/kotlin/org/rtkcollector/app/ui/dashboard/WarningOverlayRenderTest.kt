@@ -151,20 +151,29 @@ class WarningOverlayRenderTest {
         }
         val primary = compose.onNodeWithTag("home-primary-action").fetchSemanticsNode().boundsInRoot
         compose.onNodeWithText("History 10").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Hide History 10").performClick()
+        compose.onNodeWithContentDescription("10 active warnings, 1 hidden. Restore hidden warnings").assertIsDisplayed()
         compose.onNodeWithTag("warning-list").performScrollToIndex(2)
         val historyTop = compose.onNodeWithText("History 3").fetchSemanticsNode().boundsInRoot.top
+        compose.runOnIdle { rows.value = rows.value.dropLast(1) }
+        compose.onNodeWithContentDescription("9 active warnings, 0 hidden. Restore hidden warnings").assertIsDisplayed()
+        assertEquals(historyTop, compose.onNodeWithText("History 3").fetchSemanticsNode().boundsInRoot.top, 1f)
         compose.runOnIdle { rows.value = rows.value + warning(11) }
         assertEquals(historyTop, compose.onNodeWithText("History 3").fetchSemanticsNode().boundsInRoot.top, 1f)
         compose.onNodeWithContentDescription("1 new warnings. Show latest").assertIsDisplayed()
         compose.runOnIdle { rows.value = rows.value.dropLast(1) + (12..14).map(::warning) }
         assertEquals(historyTop, compose.onNodeWithText("History 3").fetchSemanticsNode().boundsInRoot.top, 1f)
-        compose.onNodeWithContentDescription("4 new warnings. Show latest").performClick()
+        compose.onNodeWithContentDescription("3 new warnings. Show latest").performClick()
         compose.onNodeWithText("History 14").assertIsDisplayed()
         compose.runOnIdle { rows.value = rows.value.dropLast(1) + (15..17).map(::warning) }
         compose.onNodeWithText("History 17").assertIsDisplayed()
         compose.onNodeWithContentDescription("3 new warnings. Show latest").assertDoesNotExist()
         compose.onNodeWithTag("warning-list").performScrollToIndex(2)
         compose.runOnIdle { rows.value = rows.value + warning(18) }
+        compose.onNodeWithContentDescription("1 new warnings. Show latest").assertIsDisplayed()
+        compose.runOnIdle { rows.value = rows.value.dropLast(1) }
+        compose.onNodeWithContentDescription("1 new warnings. Show latest").assertDoesNotExist()
+        compose.runOnIdle { rows.value = rows.value + warning(19) }
         compose.onNodeWithContentDescription("1 new warnings. Show latest").assertIsDisplayed()
         compose.runOnIdle { rows.value = emptyList() }
         compose.onNodeWithTag("warning-recall").assertDoesNotExist()

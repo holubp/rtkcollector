@@ -279,10 +279,12 @@ fun HomeDashboard(
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val availableWidthDp = maxWidth.value.toInt()
+                val availableHeightDp = maxHeight.value.toInt()
                 val useRailLayout = shouldUseRailDashboard(
                     layoutPreference = layoutPreference,
-                    availableWidthDp = maxWidth.value.toInt(),
-                    availableHeightDp = maxHeight.value.toInt(),
+                    availableWidthDp = availableWidthDp,
+                    availableHeightDp = availableHeightDp,
                 )
                 val density = LocalDensity.current
                 val warningClearance = with(density) {
@@ -343,8 +345,8 @@ fun HomeDashboard(
                         setupNeedsAttention = setupNeedsAttention,
                         warningClearance = warningClearance,
                         onToggleSetupExpanded = toggleSetupExpanded,
-                        availableWidthDp = maxWidth.value.toInt(),
-                        availableHeightDp = maxHeight.value.toInt(),
+                        availableWidthDp = availableWidthDp,
+                        availableHeightDp = availableHeightDp,
                         onWorkflow = onWorkflow,
                         onSettingsSet = onSettingsSet,
                         onDevice = onDevice,

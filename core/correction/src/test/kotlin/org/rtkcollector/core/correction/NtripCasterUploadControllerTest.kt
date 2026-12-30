@@ -18,38 +18,53 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class NtripCasterUploadControllerTest {
     @Test
-    fun `http 503 is retryable outage rather than definitive rejection`() {
-        val events = Collections.synchronizedList(mutableListOf<UploadProgress>())
-        val done = CountDownLatch(1)
-        val connector = object : NtripSocketConnector {
-            override fun connect(policy: NtripEndpointSecurityPolicy): NtripSocket = object : NtripSocket {
-                override val input = ByteArrayInputStream("HTTP/1.1 503 Service Unavailable\r\n\r\n".toByteArray())
-                override val output = ByteArrayOutputStream()
-                override fun close() = Unit
-            }
-        }
-        val controller = NtripCasterUploadController(
-            sessionFactory = { config ->
-                val client = NtripCasterUploadClient(config.request, connector)
-                object : CasterUploadSession {
-                    override fun connectOnce(onState: (NtripConnectionState) -> Unit, writeRtcmBytes: (OutputStream) -> Unit) =
-                        client.connectOnce(onState, writeRtcmBytes)
-                    override fun cancel() = client.cancel()
-                }
-            },
-            eventSink = { if (it.kind == "final_summary") done.countDown() },
-            progressObserver = { events += it },
+    fun `http 405 and 503 retain retry behavior but have distinct evidence`() {
+        val cases = listOf(
+            Triple("HTTP/1.1 405 Method Not Allowed", UploadProgressKind.REJECTION, NtripCasterUploadAlarmHint.SOURCE_METHOD_NOT_ALLOWED),
+            Triple("HTTP/1.1 503 Service Unavailable", UploadProgressKind.OUTAGE, null),
+            Triple("HTTP/1.1 503 405 Method Not Allowed", UploadProgressKind.OUTAGE, null),
+            Triple("HTTP/1.1 4050 Method Not Allowed", UploadProgressKind.OUTAGE, null),
         )
-        try {
-            controller.start(runtimeConfig(policy = NtripCasterUploadPolicy(
-                retry = NtripCasterUploadRetryPolicy(stopAfterConsecutiveFailures = 1),
-            )))
-            assertTrue(done.await(2, TimeUnit.SECONDS))
-            val frozen = synchronized(events) { events.toList() }
-            assertEquals(NtripCasterUploadFailureKind.UNSUPPORTED_RESPONSE, frozen.single { it.kind == UploadProgressKind.OUTAGE }.failureKind)
-            assertTrue(frozen.none { it.kind == UploadProgressKind.REJECTION || it.kind == UploadProgressKind.WAITING })
-            assertEquals(NtripCasterUploadStopReason.RETRY_LIMIT.name, controller.snapshot().stopReason)
-        } finally { controller.stop(2_000) }
+        for ((status, expected, hint) in cases) {
+            val events = Collections.synchronizedList(mutableListOf<UploadProgress>())
+            val done = CountDownLatch(1)
+            val attempts = AtomicInteger()
+            val connector = object : NtripSocketConnector {
+                override fun connect(policy: NtripEndpointSecurityPolicy): NtripSocket = object : NtripSocket {
+                    override val input = ByteArrayInputStream("$status\r\n\r\n".toByteArray())
+                    override val output = ByteArrayOutputStream()
+                    override fun close() = Unit
+                }
+            }
+            val controller = NtripCasterUploadController(
+                sessionFactory = { config ->
+                    attempts.incrementAndGet()
+                    val client = NtripCasterUploadClient(config.request, connector)
+                    object : CasterUploadSession {
+                        override fun connectOnce(onState: (NtripConnectionState) -> Unit, writeRtcmBytes: (OutputStream) -> Unit) =
+                            client.connectOnce(onState, writeRtcmBytes)
+                        override fun cancel() = client.cancel()
+                    }
+                },
+                eventSink = { if (it.kind == "final_summary") done.countDown() },
+                progressObserver = { events += it },
+                delay = {},
+            )
+            try {
+                controller.start(runtimeConfig(policy = NtripCasterUploadPolicy(
+                    retry = NtripCasterUploadRetryPolicy(stopAfterConsecutiveFailures = 2),
+                )))
+                assertTrue(done.await(2, TimeUnit.SECONDS))
+                val frozen = synchronized(events) { events.toList() }
+                val outcomes = frozen.filter { it.kind == expected }
+                assertEquals(2, attempts.get(), status)
+                assertEquals(2, outcomes.size, status)
+                assertTrue(outcomes.all { it.failureKind == NtripCasterUploadFailureKind.UNSUPPORTED_RESPONSE && it.alarmHint == hint }, status)
+                assertTrue(frozen.none { it.kind == UploadProgressKind.WAITING || (it.kind == UploadProgressKind.REJECTION && expected != UploadProgressKind.REJECTION) }, status)
+                assertEquals(NtripCasterUploadStopReason.RETRY_LIMIT.name, controller.snapshot().stopReason)
+                assertEquals(2, controller.snapshot().consecutiveFailures)
+            } finally { controller.stop(2_000) }
+        }
     }
 
     @Test
@@ -872,6 +887,7 @@ class NtripCasterUploadControllerTest {
     fun `connected upload with no RTCM for watchdog interval stops upload`() {
         val attempts = AtomicInteger()
         val eventKinds = Collections.synchronizedList(mutableListOf<String>())
+        val progress = Collections.synchronizedList(mutableListOf<UploadProgress>())
         val clockStartedAtNanos = System.nanoTime()
         val enteredStreaming = CountDownLatch(1)
         val controller = NtripCasterUploadController(
@@ -887,6 +903,7 @@ class NtripCasterUploadControllerTest {
                 TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - clockStartedAtNanos) * 100L
             },
             eventSink = { eventKinds += it.kind },
+            progressObserver = { progress += it },
         )
 
         controller.start(
@@ -910,6 +927,9 @@ class NtripCasterUploadControllerTest {
         assertTrue(eventKinds.contains("no_data"))
         assertTrue(eventKinds.contains("safety_stop"))
         assertFalse(eventKinds.contains("retry_scheduled"))
+        val evidence = synchronized(progress) { progress.toList() }
+        assertEquals(NtripCasterUploadFailureKind.NO_RTCM_DATA, evidence.single { it.kind == UploadProgressKind.NO_DATA_WATCHDOG }.failureKind)
+        assertTrue(evidence.none { it.kind == UploadProgressKind.WAITING || it.kind == UploadProgressKind.PAYLOAD_FLUSHED })
         controller.stop()
     }
 

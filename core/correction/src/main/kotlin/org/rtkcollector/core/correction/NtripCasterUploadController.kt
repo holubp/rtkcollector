@@ -67,6 +67,7 @@ data class UploadProgress(
     val monotonicNanos: Long = System.nanoTime(),
     val failureKind: NtripCasterUploadFailureKind? = null,
     val stopReason: NtripCasterUploadStopReason? = null,
+    val alarmHint: NtripCasterUploadAlarmHint? = null,
 )
 
 class NtripCasterUploadController(
@@ -311,12 +312,18 @@ class NtripCasterUploadController(
                                 NtripCasterUploadFailureKind.AUTHENTICATION_FAILED,
                                 NtripCasterUploadFailureKind.AUTHORIZATION_FAILED,
                                 NtripCasterUploadFailureKind.TLS_FAILED -> UploadProgressKind.REJECTION
+                                NtripCasterUploadFailureKind.UNSUPPORTED_RESPONSE ->
+                                    if (failure.alarmHint == NtripCasterUploadAlarmHint.SOURCE_METHOD_NOT_ALLOWED) {
+                                        UploadProgressKind.REJECTION
+                                    } else {
+                                        UploadProgressKind.OUTAGE
+                                    }
                                 NtripCasterUploadFailureKind.NO_RTCM_DATA -> UploadProgressKind.NO_DATA_WATCHDOG
                                 NtripCasterUploadFailureKind.SAFETY_STOP -> UploadProgressKind.WAITING
                                 NtripCasterUploadFailureKind.CANCELLED -> UploadProgressKind.RETIRED
                                 else -> UploadProgressKind.OUTAGE
                             }
-                            publishProgress(UploadProgress(attempt, kind, monotonicNanos(), failure.kind, failure.stopReason))
+                            publishProgress(UploadProgress(attempt, kind, monotonicNanos(), failure.kind, failure.stopReason, failure.alarmHint))
                             retired = kind == UploadProgressKind.RETIRED
                         }
                     }

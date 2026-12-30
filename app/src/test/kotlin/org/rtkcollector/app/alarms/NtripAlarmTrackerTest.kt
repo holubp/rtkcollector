@@ -312,4 +312,60 @@ class NtripAlarmTrackerTest {
             assertTrue(retired.tick(60_000).isEmpty())
         }
     }
+
+    @Test fun payloadAtIndependentFailureDeadlineCannotEraseIt() {
+        for (direction in TransferDirection.entries) {
+            fun fixture(): Fixture {
+                val f = Fixture(direction, defaults)
+                f.event(0, TransferEvidenceKind.ENABLE)
+                f.event(1_000, TransferEvidenceKind.WAIT, reason = TransferReason.MISSING_PREREQUISITE)
+                f.event(2_000, TransferEvidenceKind.DISCONNECT, reason = TransferReason.NETWORK_FAILURE)
+                f.event(10_000, TransferEvidenceKind.ELIGIBLE)
+                f.event(11_000, TransferEvidenceKind.RETRY, attempt = 2)
+                return f
+            }
+            val before = fixture()
+            assertTrue(before.event(31_999, TransferEvidenceKind.PAYLOAD, attempt = 2).isEmpty())
+            assertTrue(before.tick(32_000).isEmpty())
+
+            for (time in listOf(32_000L, 32_001L)) {
+                val payloadFirst = fixture()
+                val raised = payloadFirst.event(time, TransferEvidenceKind.PAYLOAD, attempt = 2)
+                assertChange(raised, direction, TransferPhase.INITIAL, TransferChangeKind.RAISE)
+                assertEquals(TransferReason.NETWORK_FAILURE, raised.single().reason)
+                assertTrue(payloadFirst.tick(time).isEmpty())
+                for (second in 1..9) assertTrue(payloadFirst.event(time + second * 1_000L, TransferEvidenceKind.PAYLOAD, attempt = 2).isEmpty())
+                assertChange(payloadFirst.event(time + 10_000, TransferEvidenceKind.PAYLOAD, attempt = 2),
+                    direction, TransferPhase.INITIAL, TransferChangeKind.RECOVER)
+
+                val tickFirst = fixture()
+                val tickRaised = tickFirst.tick(time)
+                assertChange(tickRaised, direction, TransferPhase.INITIAL, TransferChangeKind.RAISE)
+                assertEquals(TransferReason.NETWORK_FAILURE, tickRaised.single().reason)
+                assertTrue(tickFirst.event(time, TransferEvidenceKind.PAYLOAD, attempt = 2).isEmpty())
+                assertTrue(tickFirst.tick(time + 1).isEmpty())
+                for (second in 1..10) assertTrue(tickFirst.event(time + second * 1_000L, TransferEvidenceKind.PAYLOAD, attempt = 2).isEmpty())
+                assertChange(tickFirst.event(time + 11_000, TransferEvidenceKind.PAYLOAD, attempt = 2),
+                    direction, TransferPhase.INITIAL, TransferChangeKind.RECOVER)
+            }
+        }
+    }
+
+    @Test fun overtakenEnableWaitsForOrderedEvidenceBeforeNextTick() {
+        for (direction in TransferDirection.entries) {
+            val flowing = Fixture(direction, defaults)
+            assertTrue(flowing.tick(50_000).isEmpty())
+            assertTrue(flowing.event(10_000, TransferEvidenceKind.ENABLE).isEmpty())
+            for (second in 11..50) {
+                assertTrue(flowing.event(second * 1_000L, TransferEvidenceKind.PAYLOAD).isEmpty())
+            }
+            assertTrue(flowing.tick(50_000).isEmpty())
+
+            val silent = Fixture(direction, defaults)
+            assertTrue(silent.tick(50_000).isEmpty())
+            assertTrue(silent.event(10_000, TransferEvidenceKind.ENABLE).isEmpty())
+            assertChange(silent.tick(50_000), direction, TransferPhase.INITIAL, TransferChangeKind.RAISE)
+            assertTrue(silent.tick(50_001).isEmpty())
+        }
+    }
 }

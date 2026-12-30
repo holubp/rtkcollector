@@ -16,7 +16,8 @@ object AlarmActions {
     const val GENERATION = "alarmGeneration"
     const val EPISODES = "alarmEpisodes"
     const val CATEGORY = "alarmCategory"
-    fun token(id: AlarmEpisodeId): String = "${id.cause.category.name}|${id.cause.component}|${id.cause.code}|${id.revision}"
+    const val TOKEN = "alarmToken"
+    fun token(id: AlarmEpisodeId): String = "${id.cause.category.name}|${id.revision}"
 }
 
 class AlarmNotificationPublisher(context: Context) : AlarmEffect {
@@ -36,16 +37,17 @@ class AlarmNotificationPublisher(context: Context) : AlarmEffect {
             manager.createNotificationChannel(NotificationChannel(channelId(category), category.title, NotificationManager.IMPORTANCE_HIGH).apply {
                 setSound(null, null); enableVibration(true); lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             })
-            val episodes = state.visibleEpisodes.filter { it.id.cause.category == category }
+            val episodes = state.visibleEpisodes.filter { it.id.cause.category == category && !it.acknowledged }
             if (episodes.isEmpty()) manager.cancel("alarm-${state.generation}", notificationId(category))
             else {
-                val revision = episodes.maxOf { it.id.revision }
+                val episode = episodes.first()
+                val revision = episode.id.revision
                 val intent = Intent().setClassName(context, "org.rtkcollector.app.recording.RecordingForegroundService")
                     .setAction(AlarmActions.ACK)
                     .setData(Uri.parse("rtkcollector://alarm/${state.generation}/${category.name}/$revision"))
                     .putExtra(AlarmActions.GENERATION, state.generation)
                     .putExtra(AlarmActions.CATEGORY, category.name)
-                    .putStringArrayListExtra(AlarmActions.EPISODES, ArrayList(episodes.map { AlarmActions.token(it.id) }))
+                    .putExtra(AlarmActions.TOKEN, AlarmActions.token(episode.id))
                 val ack = PendingIntent.getService(context, notificationId(category), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
                 val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
                 val components = episodes.map { episode -> when (episode.id.cause.component) {
@@ -93,8 +95,7 @@ class AlarmNotificationPublisher(context: Context) : AlarmEffect {
     }
     fun cancelAcknowledged(intent: Intent) {
         val category = runCatching { AlarmCategory.valueOf(intent.getStringExtra(AlarmActions.CATEGORY).orEmpty()) }.getOrNull() ?: return
-        val tokens = intent.getStringArrayListExtra(AlarmActions.EPISODES).orEmpty()
-        val revision = tokens.mapNotNull { it.substringAfterLast('|').toLongOrNull() }.maxOrNull() ?: return
+        val revision = intent.getStringExtra(AlarmActions.TOKEN)?.substringAfterLast('|')?.toLongOrNull() ?: return
         manager.activeNotifications.firstOrNull { it.id == notificationId(category) &&
             it.notification.extras.getLong(AlarmActions.GENERATION, -1) == intent.getLongExtra(AlarmActions.GENERATION, -2) &&
             it.notification.extras.getLong("alarmRevision", -1) == revision }?.let { manager.cancel(it.tag, it.id) }

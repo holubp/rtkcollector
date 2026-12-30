@@ -10,7 +10,39 @@ import java.util.concurrent.atomic.AtomicReference
 
 data class AlarmBroadcastSnapshot(val generation: Long = -1, val message: String? = null,
     val terminalPending: Boolean = false, val tokens: List<String> = emptyList(), val delivery: String? = null,
-    val presentationRevision: Long = 0)
+    val presentationRevision: Long = 0, val rows: List<AlarmRow> = emptyList())
+
+private const val REVISION = "alarmPresentationRevision"
+private const val ROW_TOKENS = "alarmRowTokens"
+private const val ROW_FLAGS = "alarmRowFlags"
+
+fun Intent.putAlarmSnapshot(snapshot: AlarmBroadcastSnapshot): Intent {
+    val rows = snapshot.rows.take(32)
+    return putExtra(AlarmActions.GENERATION, snapshot.generation)
+        .putExtra(REVISION, snapshot.presentationRevision)
+        .putExtra(RecordingForegroundService.EXTRA_STATE_ALARM_TERMINAL_PENDING, snapshot.terminalPending)
+        .putExtra(RecordingForegroundService.EXTRA_STATE_ALARM_DELIVERY, snapshot.delivery)
+        .putStringArrayListExtra(ROW_TOKENS, ArrayList(rows.map { it.token }))
+        .putExtra(ROW_FLAGS, rows.map { (if (it.acknowledged) 1 else 0) or
+            (if (it.waiting) 2 else 0) or (if (it.terminal) 4 else 0) }.toIntArray())
+}
+
+fun Intent.readAlarmSnapshot(): AlarmBroadcastSnapshot {
+    val tokens = getStringArrayListExtra(ROW_TOKENS).orEmpty().take(32)
+    val flags = getIntArrayExtra(ROW_FLAGS) ?: intArrayOf()
+    val rows = tokens.mapIndexedNotNull { index, token ->
+        val parts = token.split('|')
+        val category = parts.firstOrNull()?.let { name -> AlarmCategory.entries.firstOrNull { it.name == name } }
+        if (parts.size != 2 || category == null || parts[1].toLongOrNull()?.let { it > 0 } != true || index >= flags.size) null
+        else AlarmRow(token, category, category.title, flags[index] and 1 != 0, flags[index] and 2 != 0, flags[index] and 4 != 0)
+    }
+    return AlarmBroadcastSnapshot(generation = getLongExtra(AlarmActions.GENERATION, -1),
+        message = rows.map { it.detail }.distinct().joinToString("; ").ifBlank { null },
+        terminalPending = getBooleanExtra(RecordingForegroundService.EXTRA_STATE_ALARM_TERMINAL_PENDING, false),
+        tokens = rows.filterNot { it.acknowledged }.map { it.token },
+        delivery = getStringExtra(RecordingForegroundService.EXTRA_STATE_ALARM_DELIVERY),
+        presentationRevision = getLongExtra(REVISION, 0), rows = rows)
+}
 
 /** One process-owned, conflated broadcast lane. Producers never call Binder or join it. */
 class AlarmStateBroadcaster(private val deliver: (AlarmBroadcastSnapshot) -> Unit) : Closeable {
@@ -45,11 +77,7 @@ class AlarmStateBroadcaster(private val deliver: (AlarmBroadcastSnapshot) -> Uni
             instance?.second?.close()
             return AlarmStateBroadcaster { snapshot ->
                 app.sendBroadcast(Intent(RecordingForegroundService.ACTION_ALARM_STATE).setPackage(app.packageName)
-                    .putExtra(AlarmActions.GENERATION, snapshot.generation)
-                    .putExtra(RecordingForegroundService.EXTRA_STATE_ALARM_MESSAGE, snapshot.message)
-                    .putExtra(RecordingForegroundService.EXTRA_STATE_ALARM_TERMINAL_PENDING, snapshot.terminalPending)
-                    .putStringArrayListExtra(AlarmActions.EPISODES, ArrayList(snapshot.tokens))
-                    .putExtra(RecordingForegroundService.EXTRA_STATE_ALARM_DELIVERY, snapshot.delivery))
+                    .putAlarmSnapshot(snapshot))
             }.also { instance = app to it }
         }
     }

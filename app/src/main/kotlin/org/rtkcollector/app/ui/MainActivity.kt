@@ -458,13 +458,7 @@ fun RtkCollectorApp(
     var switchingFromHome by rememberSaveable { mutableStateOf(false) }
     var alarmUiState by remember { mutableStateOf(AlarmUiState()) }
     fun applyAlarmIntent(intent: Intent) {
-        alarmUiState = alarmUiState.accept(AlarmUiState(
-            intent.getLongExtra(AlarmActions.GENERATION, -1),
-            intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_ALARM_MESSAGE),
-            intent.getBooleanExtra(RecordingForegroundService.EXTRA_STATE_ALARM_TERMINAL_PENDING, false),
-            intent.getStringArrayListExtra(AlarmActions.EPISODES).orEmpty().toList(),
-            intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_ALARM_DELIVERY),
-        ))
+        alarmUiState = alarmUiState.accept(AlarmUiState.fromIntent(intent))
     }
     var sessionBrowserEntryPoint by rememberSaveable(stateSaver = SessionBrowserEntryPointSaver) {
         mutableStateOf(SessionBrowserEntryPoint.SETTINGS)
@@ -2312,8 +2306,18 @@ fun RtkCollectorApp(
                             loggingAdvisory = diagnosticLevel.advisory,
                             alarmContent = if (alarmUiState.hasContent || alarmAudioWarning != null) ({
                                 Column {
-                                    (alarmUiState.message ?: "Recording stopped. Alarm active.".takeIf { alarmUiState.terminalPending })?.let {
-                                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
+                                    alarmUiState.rows.forEach { row ->
+                                        Row {
+                                            Text(row.detail + if (row.acknowledged) " (acknowledged)" else "",
+                                                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium,
+                                                modifier = Modifier.weight(1f))
+                                            if (!row.acknowledged) TextButton(onClick = {
+                                                runCatching { context.startService(Intent(context, RecordingForegroundService::class.java)
+                                                    .setAction(AlarmActions.ACK).putExtra(AlarmActions.GENERATION, alarmUiState.generation)
+                                                    .putExtra(AlarmActions.TOKEN, row.token)) }
+                                                    .onFailure { Toast.makeText(context, "Could not acknowledge alarm.", Toast.LENGTH_SHORT).show() }
+                                            }) { Text("Acknowledge") }
+                                        }
                                     }
                                     alarmUiState.delivery?.let {
                                         Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -2326,14 +2330,7 @@ fun RtkCollectorApp(
                                                 style = MaterialTheme.typography.labelMedium)
                                         }
                                     }
-                                    if (alarmUiState.hasActions) Row {
-                                        TextButton(onClick = {
-                                            runCatching { context.startService(Intent(context, RecordingForegroundService::class.java)
-                                                .setAction(AlarmActions.ACK).putExtra(AlarmActions.GENERATION, alarmUiState.generation)
-                                                .putExtra(AlarmActions.CATEGORY, alarmUiState.tokens.firstOrNull()?.substringBefore('|'))
-                                                .putStringArrayListExtra(AlarmActions.EPISODES, ArrayList(alarmUiState.tokens))) }
-                                                .onFailure { Toast.makeText(context, "Could not acknowledge alarm.", Toast.LENGTH_SHORT).show() }
-                                        }) { Text("Acknowledge") }
+                                    if (alarmUiState.terminalPending) Row {
                                         if (alarmUiState.terminalPending) TextButton(onClick = {
                                             runCatching { context.startService(RecordingForegroundService.stopIntent(context)
                                                 .putExtra(AlarmActions.GENERATION, alarmUiState.generation)) }

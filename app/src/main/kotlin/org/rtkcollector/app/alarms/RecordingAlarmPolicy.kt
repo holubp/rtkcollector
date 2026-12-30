@@ -77,6 +77,7 @@ class RecordingAlarmPolicy {
     private fun render(): AlarmDesiredState {
         val receiverLost = causes.keys.any { it.category == AlarmCategory.CONNECTION_LOST }
         val operational = causes.values.filterNot { it.terminal && it.id in acknowledged }
+            .map { it.copy(acknowledged = it.id in acknowledged) }
             .sortedByDescending { it.id.cause.category.priority }
         val eligible = operational.filterNot { receiverLost && it.id.cause.category == AlarmCategory.POSITION_LOST }
         val audio = eligible.firstOrNull { it.id !in acknowledged && settings.categories.getValue(it.id.cause.category).acoustic }

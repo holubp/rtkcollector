@@ -1,0 +1,86 @@
+package org.rtkcollector.app.alarms
+
+import android.content.Intent
+import android.app.NotificationManager
+import android.content.Context
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.rtkcollector.app.ui.alarms.AlarmUiState
+
+@RunWith(RobolectricTestRunner::class)
+class AlarmPresentationTest {
+    @Test fun liveAndReplayUseIdenticalTypedPayloadWithoutPrivateDetails() {
+        val episode = AlarmEpisode(AlarmEpisodeId(7, AlarmCauseKey(AlarmCategory.DOWNLOAD_INTERRUPTED,
+            "private component", "private code"), 4), "private supplied phrase", false)
+        val row = AlarmRow.fromEpisode(episode)
+        val snapshot = AlarmBroadcastSnapshot(generation = 7, presentationRevision = 3, rows = listOf(row))
+        val live = AlarmUiState.fromIntent(Intent().putAlarmSnapshot(snapshot))
+        val replay = AlarmUiState.fromIntent(Intent().putAlarmSnapshot(snapshot))
+        assertEquals(live, replay)
+        assertEquals(listOf(row), live.rows)
+        assertEquals(3L, live.presentationRevision)
+        assertFalse(row.toString().contains("private"))
+    }
+
+    @Test fun acknowledgementPreservesNonfatalRowAndOtherAudio() {
+        val policy = RecordingAlarmPolicy()
+        policy.accept(AlarmCommand.Begin(9, AlarmSettingsSnapshot.defaults(), 0))
+        val receiver = AlarmCauseKey(AlarmCategory.CONNECTION_LOST, "receiver", "lost")
+        val download = AlarmCauseKey(AlarmCategory.DOWNLOAD_INTERRUPTED, "download", "lost")
+        policy.accept(AlarmCommand.CauseRaised(9, receiver, "private", 1))
+        val state = policy.accept(AlarmCommand.CauseRaised(9, download, "private", 2))
+        val downloadId = state.activeEpisodes.single { it.id.cause == download }.id
+        val acknowledged = policy.accept(AlarmCommand.Acknowledge(9, setOf(downloadId), 3))
+        assertTrue(acknowledged.activeEpisodes.single { it.id == downloadId }.acknowledged)
+        assertEquals(receiver, acknowledged.audio?.episodeId?.cause)
+    }
+
+    @Test fun stalePresentationRevisionCannotReplaceDeliveryUpdate() {
+        val newer = AlarmUiState(generation = 2, presentationRevision = 5, delivery = "Alarm audio delivery unavailable.")
+        assertEquals(newer, newer.accept(AlarmUiState(generation = 2, presentationRevision = 4)))
+    }
+
+    @Test fun stalePendingIntentCannotCancelReplacement() {
+        val context = RuntimeEnvironment.getApplication()
+        val publisher = AlarmNotificationPublisher(context)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val key = AlarmCauseKey(AlarmCategory.UPLOAD_INTERRUPTED, "private", "private")
+        val old = AlarmEpisode(AlarmEpisodeId(900001, key, 1), "private", false)
+        val replacement = old.copy(id = old.id.copy(revision = 2))
+        publisher.apply(AlarmDesiredState(900001, 1, listOf(old), null, false)) { true }
+        val id = AlarmNotificationPublisher.notificationId(key.category)
+        val action = manager.activeNotifications.single { it.id == id }.notification.actions.single().actionIntent
+        val intent = shadowOf(action).savedIntent
+        assertEquals(AlarmActions.token(old.id), intent.getStringExtra(AlarmActions.TOKEN))
+        publisher.apply(AlarmDesiredState(900001, 2, listOf(replacement), null, false)) { true }
+        publisher.cancelAcknowledged(intent)
+        assertTrue(manager.activeNotifications.any { it.id == id && it.tag == "alarm-900001" })
+    }
+
+    @Test fun encodedRowsAreBounded() {
+        val rows = (1L..40L).map { revision -> AlarmRow.fromEpisode(AlarmEpisode(
+            AlarmEpisodeId(5, AlarmCauseKey(AlarmCategory.POSITION_LOST, "x", "y"), revision), "secret", false)) }
+        assertEquals(32, AlarmUiState.fromIntent(Intent().putAlarmSnapshot(
+            AlarmBroadcastSnapshot(generation = 5, rows = rows))).rows.size)
+    }
+
+    @Test fun allAlarmCategoriesHaveDistinctChannelsAndIds() {
+        assertEquals(AlarmCategory.entries.size, AlarmCategory.entries.map(AlarmNotificationPublisher::channelId).toSet().size)
+        assertEquals(AlarmCategory.entries.size, AlarmCategory.entries.map(AlarmNotificationPublisher::notificationId).toSet().size)
+    }
+
+    @Test fun homeRowsDoNotDependOnNotificationDelivery() {
+        val episode = AlarmEpisode(AlarmEpisodeId(8, AlarmCauseKey(AlarmCategory.DOWNLOAD_START_FAILED,
+            "private", "private"), 1), "secret", false)
+        val snapshot = AlarmBroadcastSnapshot(generation = 8, presentationRevision = 2,
+            delivery = "Alarm notification delivery unavailable.", rows = listOf(AlarmRow.fromEpisode(episode)))
+        val home = AlarmUiState.fromIntent(Intent().putAlarmSnapshot(snapshot))
+        assertEquals(1, home.rows.size)
+        assertTrue(home.hasActions)
+        assertEquals(snapshot.delivery, home.delivery)
+    }
+}

@@ -73,7 +73,7 @@ class AlarmWarningMappingTest {
             }
         }
         val acknowledged = policy.accept(AlarmCommand.Acknowledge(generation,
-            setOf(desired.visibleEpisodes.single { it.failureIncident == intake }.id)))
+            setOf(desired.visibleEpisodes.single { it.failureIncident == intake }.id), nowElapsedMillis = 3))
         val matchedAfterAck = mergeTransferErrorWarning(map(acknowledged.visibleEpisodes), error, true, intake)
         val acknowledgedRow = matchedAfterAck.single { it.failureIncident == intake }
         assertEquals(setOf(WarningAction.Copy, WarningAction.Hide), acknowledgedRow.actions.toSet())

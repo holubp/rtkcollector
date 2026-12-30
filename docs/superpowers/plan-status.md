@@ -4,9 +4,11 @@ Last reviewed: 2026-12-30
 
 ## Post-RC21 alarms and warnings
 
-**Open.** [Design for review](specs/2026-12-30-post-rc21-alarms-design.md)
-and [interactive visual reference](specs/references/post-rc21-alarms.html).
-No implementation plan, formal requirement approval or Android verification yet.
+**Open.** The owner approved the [design](specs/2026-12-30-post-rc21-alarms-design.md)
+at `d0883b1`, including beep-first playback and both base modes.
+The [16-task implementation plan](plans/2026-12-30-post-rc21-alarms.md)
+is ready for review (0/16 executed). See the [interactive visual reference](specs/references/post-rc21-alarms.html).
+No formal digest approval, implementation, hosted test or device result is implied.
 
 ## RC21 field fixes
 

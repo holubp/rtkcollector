@@ -56,7 +56,13 @@ enum class UploadProgressKind {
     ELIGIBLE, DIALING, PAYLOAD_FLUSHED, WAITING, REJECTION, OUTAGE, RETIRED,
 }
 
-data class UploadProgress(val attempt: Long, val kind: UploadProgressKind)
+data class UploadProgress(
+    val attempt: Long,
+    val kind: UploadProgressKind,
+    val monotonicNanos: Long = System.nanoTime(),
+    val failureKind: NtripCasterUploadFailureKind? = null,
+    val stopReason: NtripCasterUploadStopReason? = null,
+)
 
 class NtripCasterUploadController(
     private val capacityChunks: Int = DEFAULT_CAPACITY_CHUNKS,
@@ -66,7 +72,10 @@ class NtripCasterUploadController(
     private val delay: (Long) -> Unit = DEFAULT_UPLOAD_DELAY,
     private val clockMillis: () -> Long = { System.currentTimeMillis() },
     private val eventSink: ((NtripCasterUploadEvent) -> Unit)? = null,
+    // Called on the upload worker only; the observer must perform a nonblocking offer.
     private val progressObserver: ((UploadProgress) -> Unit)? = null,
+    // Must be fast and nonthrowing: first eligibility is timestamped on the offer path.
+    private val monotonicNanos: () -> Long = System::nanoTime,
 ) {
     constructor(
         capacityChunks: Int = DEFAULT_CAPACITY_CHUNKS,
@@ -79,6 +88,7 @@ class NtripCasterUploadController(
         clockMillis: () -> Long = { System.currentTimeMillis() },
         eventSink: ((NtripCasterUploadEvent) -> Unit)? = null,
         progressObserver: ((UploadProgress) -> Unit)? = null,
+        monotonicNanos: () -> Long = System::nanoTime,
     ) : this(
         capacityChunks = capacityChunks,
         sessionFactory = { config -> FunctionCasterUploadSession(config, uploadOnce) },
@@ -86,6 +96,7 @@ class NtripCasterUploadController(
         clockMillis = clockMillis,
         eventSink = eventSink,
         progressObserver = progressObserver,
+        monotonicNanos = monotonicNanos,
     )
 
     init {
@@ -113,6 +124,13 @@ class NtripCasterUploadController(
     private val stats = UploadStats()
     private val lifecycleLock = Any()
     private val retryWaitLock = Object()
+    private var attemptCounter = 0L
+    private var currentAttempt = 0L
+    private var currentDialNanos = 0L
+    private var eligibilityRecorded = false
+    private var pendingEligibility: UploadProgress? = null
+    private val firstEligible = AtomicReference<UploadProgress?>(null)
+    private val stopRequested = AtomicBoolean(false)
 
     @Volatile
     private var running = false
@@ -143,6 +161,12 @@ class NtripCasterUploadController(
             activePolicy = effectivePolicy
             stats.reset()
             finalSummaryEmitted.set(false)
+            currentAttempt = ++attemptCounter
+            currentDialNanos = monotonicNanos()
+            eligibilityRecorded = false
+            pendingEligibility = null
+            firstEligible.set(null)
+            stopRequested.set(false)
             running = true
             state.set("CONNECTING")
             worker = Thread(
@@ -155,7 +179,14 @@ class NtripCasterUploadController(
     fun offer(bytes: ByteArray, messageType: Int? = null): Boolean {
         val accepted = synchronized(lifecycleLock) {
             if (!running) return false
-            queue.offer(UploadChunk(bytes.copyOf(), messageType))
+            val queued = queue.offer(UploadChunk(bytes.copyOf(), messageType))
+            if (queued && bytes.isNotEmpty() && !eligibilityRecorded) {
+                eligibilityRecorded = true
+                val receipt = UploadProgress(currentAttempt, UploadProgressKind.ELIGIBLE, monotonicNanos())
+                pendingEligibility = receipt
+                firstEligible.set(receipt)
+            }
+            queued
         }
         if (!accepted) {
             bytesDropped.addAndGet(bytes.size.toLong())
@@ -168,10 +199,16 @@ class NtripCasterUploadController(
         return accepted
     }
 
+    // The caller supplies eligible frames. The receipt survives retries and is cleared by Stop;
+    // a deferred observer callback carries the same attempt and timestamp for deduplication.
+    fun firstEligibleFrame(): UploadProgress? = firstEligible.get()
+
     fun stop(timeoutMillis: Long = STOP_JOIN_MILLIS): Boolean {
         require(timeoutMillis >= 0L) { "Caster upload stop timeout must not be negative." }
         val (thread, session) = synchronized(lifecycleLock) {
+            if (running && worker != null) stopRequested.set(true)
             running = false
+            firstEligible.set(null)
             queue.clear()
             if (inInjectedDelay && worker !== Thread.currentThread()) worker?.interrupt()
             worker to activeSession.get()
@@ -223,8 +260,13 @@ class NtripCasterUploadController(
     }
 
     private fun runWorker(config: NtripCasterUploadRuntimeConfig) {
+        var attempt = synchronized(lifecycleLock) { currentAttempt }
+        var dial = synchronized(lifecycleLock) { UploadProgress(attempt, UploadProgressKind.DIALING, currentDialNanos) }
+        var retired = false
         try {
             while (running) {
+                publishProgress(dial)
+                publishPendingEligibility()
                 emitEvent("connect_attempt", "Connecting to ${config.mountpointUrl}.")
                 if (!running) break
                 val session = sessionFactory(config)
@@ -246,20 +288,57 @@ class NtripCasterUploadController(
                                 emitEvent("connected", "Caster upload authenticated and streaming.")
                             }
                         },
-                        { output -> drainQueueTo(output, config.effectivePolicy) },
+                        { output -> drainQueueTo(output, config.effectivePolicy, attempt) },
                     )
                 }.getOrElse { thrown ->
                     NtripCasterUploadResult.Failure(classifyUnexpectedFailure(thrown))
                 }
                 activeSession.compareAndSet(session, null)
+                publishPendingEligibility()
+                if (!stopRequested.get()) {
+                    when (result) {
+                        is NtripCasterUploadResult.Completed -> if (running) {
+                            publishProgress(UploadProgress(attempt, UploadProgressKind.OUTAGE, monotonicNanos()))
+                        }
+                        is NtripCasterUploadResult.Failure -> {
+                            val failure = result.failure
+                            val kind = when (failure.kind) {
+                                NtripCasterUploadFailureKind.AUTHENTICATION_FAILED,
+                                NtripCasterUploadFailureKind.AUTHORIZATION_FAILED,
+                                NtripCasterUploadFailureKind.TLS_FAILED,
+                                NtripCasterUploadFailureKind.UNSUPPORTED_RESPONSE -> UploadProgressKind.REJECTION
+                                NtripCasterUploadFailureKind.NO_RTCM_DATA,
+                                NtripCasterUploadFailureKind.SAFETY_STOP -> UploadProgressKind.WAITING
+                                NtripCasterUploadFailureKind.CANCELLED -> UploadProgressKind.RETIRED
+                                else -> UploadProgressKind.OUTAGE
+                            }
+                            publishProgress(UploadProgress(attempt, kind, monotonicNanos(), failure.kind, failure.stopReason))
+                            retired = kind == UploadProgressKind.RETIRED
+                        }
+                    }
+                }
                 when (result) {
                     is NtripCasterUploadResult.Completed -> handleCompleted(config.effectivePolicy)
                     is NtripCasterUploadResult.Failure -> handleFailure(config.effectivePolicy, result.failure)
+                }
+                if (running) {
+                    val pending = synchronized(lifecycleLock) {
+                        val old = pendingEligibility
+                        pendingEligibility = null
+                        currentAttempt = ++attemptCounter
+                        attempt = currentAttempt
+                        currentDialNanos = monotonicNanos()
+                        dial = UploadProgress(attempt, UploadProgressKind.DIALING, currentDialNanos)
+                        old
+                    }
+                    if (pending != null) publishProgress(pending)
                 }
             }
         } finally {
             activeSession.set(null)
             try {
+                publishPendingEligibility()
+                if (stopRequested.get() && !retired) publishProgress(UploadProgress(attempt, UploadProgressKind.RETIRED, monotonicNanos()))
                 if (state.get() != "AUTH_ERROR" && state.get() != "TLS_ERROR" && state.get() != "STOPPED") {
                     state.set("STOPPED")
                 }
@@ -377,11 +456,13 @@ class NtripCasterUploadController(
     private fun drainQueueTo(
         output: OutputStream,
         policy: NtripCasterUploadPolicy,
+        attempt: Long,
     ) {
         val connectedAtMillis = clockMillis()
         var lastUploadedAtMillis: Long? = null
         while (running) {
             val next = queue.poll(POLL_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
+            publishPendingEligibility()
             val nowMillis = clockMillis()
             if (next == null) {
                 if (
@@ -396,6 +477,7 @@ class NtripCasterUploadController(
             }
             output.write(next.bytes)
             output.flush()
+            if (next.bytes.isNotEmpty()) publishProgress(UploadProgress(attempt, UploadProgressKind.PAYLOAD_FLUSHED, monotonicNanos()))
             val writeMillis = clockMillis()
             bytesUploaded.addAndGet(next.bytes.size.toLong())
             consecutiveFailures.set(0)
@@ -493,6 +575,19 @@ class NtripCasterUploadController(
                 timestampMillis = clockMillis(),
             ),
         )
+    }
+
+    private fun publishPendingEligibility() {
+        val pending = synchronized(lifecycleLock) { pendingEligibility.also { pendingEligibility = null } }
+        if (pending != null) publishProgress(pending)
+    }
+
+    private fun publishProgress(progress: UploadProgress) {
+        try {
+            progressObserver?.invoke(progress)
+        } catch (_: Throwable) {
+            // Advisory observers must not affect the upload worker.
+        }
     }
 
     private fun classifyUnexpectedFailure(throwable: Throwable): NtripCasterUploadFailure =

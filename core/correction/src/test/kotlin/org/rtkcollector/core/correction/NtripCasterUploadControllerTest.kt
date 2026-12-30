@@ -17,8 +17,134 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class NtripCasterUploadControllerTest {
     @Test
+    fun `first eligible receipt is visible during blocked handshake and fenced by stop and restart`() {
+        val now = AtomicLong(100)
+        val entered = listOf(CountDownLatch(1), CountDownLatch(1))
+        val release = listOf(CountDownLatch(1), CountDownLatch(1))
+        val sessions = AtomicInteger()
+        val events = Collections.synchronizedList(mutableListOf<UploadProgress>())
+        val controller = NtripCasterUploadController(
+            sessionFactory = {
+                val index = sessions.getAndIncrement()
+                object : CasterUploadSession {
+                    override fun connectOnce(onState: (NtripConnectionState) -> Unit, writeRtcmBytes: (OutputStream) -> Unit): NtripCasterUploadResult {
+                        entered[index].countDown()
+                        release[index].await()
+                        return NtripCasterUploadResult.Completed(0)
+                    }
+                    override fun cancel() = Unit
+                }
+            },
+            progressObserver = { events += it },
+            monotonicNanos = { now.get() },
+        )
+        try {
+            controller.start(runtimeConfig())
+            assertTrue(entered[0].await(2, TimeUnit.SECONDS))
+            assertNull(controller.firstEligibleFrame())
+            assertTrue(controller.offer(byteArrayOf()))
+            assertNull(controller.firstEligibleFrame())
+            now.set(200)
+            assertTrue(controller.offer(validRtcmFrame(), 1005))
+            val first = controller.firstEligibleFrame()!!
+            assertEquals(UploadProgressKind.ELIGIBLE, first.kind)
+            assertEquals(200L, first.monotonicNanos)
+            now.set(250)
+            assertTrue(controller.offer(validRtcmFrame(), 1005))
+            assertEquals(first, controller.firstEligibleFrame())
+            assertTrue(synchronized(events) { events.none { it.kind == UploadProgressKind.ELIGIBLE } })
+            assertFalse(controller.stop(0))
+            assertNull(controller.firstEligibleFrame())
+            release[0].countDown()
+            assertTrue(controller.stop(2_000))
+            assertTrue(synchronized(events) { events.contains(first) })
+            assertEquals(250L, synchronized(events) { events.single { it.kind == UploadProgressKind.RETIRED }.monotonicNanos })
+
+            now.set(300)
+            controller.start(runtimeConfig())
+            assertTrue(entered[1].await(2, TimeUnit.SECONDS))
+            assertNull(controller.firstEligibleFrame())
+            now.set(400)
+            assertTrue(controller.offer(validRtcmFrame(), 1005))
+            val second = controller.firstEligibleFrame()!!
+            assertEquals(400L, second.monotonicNanos)
+            assertTrue(second.attempt > first.attempt)
+            val dials = synchronized(events) { events.filter { it.kind == UploadProgressKind.DIALING } }
+            assertEquals(listOf(100L, 300L), dials.map { it.monotonicNanos })
+        } finally {
+            release.forEach { it.countDown() }
+            controller.stop(2_000)
+        }
+        assertNull(controller.firstEligibleFrame())
+    }
+
+    @Test
+    fun `intentional stop retires once without an outage`() {
+        val events = Collections.synchronizedList(mutableListOf<UploadProgress>())
+        val entered = CountDownLatch(1)
+        val controller = NtripCasterUploadController(
+            sessionFactory = { object : CasterUploadSession {
+                override fun connectOnce(onState: (NtripConnectionState) -> Unit, writeRtcmBytes: (OutputStream) -> Unit): NtripCasterUploadResult {
+                    onState(NtripConnectionState.STREAMING)
+                    entered.countDown()
+                    writeRtcmBytes(ByteArrayOutputStream())
+                    return NtripCasterUploadResult.Completed(0)
+                }
+                override fun cancel() = Unit
+            } },
+            progressObserver = { events += it },
+        )
+        try {
+            controller.start(runtimeConfig())
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+        } finally { assertTrue(controller.stop(2_000)) }
+        val frozen = synchronized(events) { events.toList() }
+        assertEquals(listOf(UploadProgressKind.DIALING, UploadProgressKind.RETIRED), frozen.map { it.kind })
+        assertEquals(frozen[0].attempt, frozen[1].attempt)
+    }
+
+    @Test
+    fun `retry preserves logical route and exact ordered attempt failures`() {
+        val events = Collections.synchronizedList(mutableListOf<UploadProgress>())
+        val attempts = AtomicInteger()
+        val secondEntered = CountDownLatch(1)
+        val releaseSecond = CountDownLatch(1)
+        val controller = NtripCasterUploadController(
+            sessionFactory = {
+                val number = attempts.incrementAndGet()
+                object : CasterUploadSession {
+                    override fun connectOnce(onState: (NtripConnectionState) -> Unit, writeRtcmBytes: (OutputStream) -> Unit): NtripCasterUploadResult {
+                        if (number == 2) {
+                            secondEntered.countDown()
+                            releaseSecond.await()
+                        }
+                        return retryableFailure()
+                    }
+                    override fun cancel() = Unit
+                }
+            },
+            delay = {},
+            progressObserver = { events += it },
+        )
+        try {
+            controller.start(runtimeConfig())
+            assertTrue(secondEntered.await(2, TimeUnit.SECONDS))
+            val frozen = synchronized(events) { events.toList() }
+            assertEquals(listOf(UploadProgressKind.DIALING, UploadProgressKind.OUTAGE, UploadProgressKind.DIALING), frozen.map { it.kind })
+            assertEquals(NtripCasterUploadFailureKind.CONNECT_FAILED, frozen[1].failureKind)
+            assertEquals(frozen[0].attempt, frozen[1].attempt)
+            assertTrue(frozen[2].attempt > frozen[0].attempt)
+            assertTrue(frozen.zipWithNext().all { (a, b) -> a.monotonicNanos <= b.monotonicNanos })
+        } finally {
+            releaseSecond.countDown()
+            controller.stop(2_000)
+        }
+    }
+
+    @Test
     fun `upload proof follows successful flush and attempts are distinct`() {
         val events = Collections.synchronizedList(mutableListOf<UploadProgress>())
+        val observerThreads = Collections.synchronizedList(mutableListOf<Thread>())
         val attempts = AtomicInteger()
         val firstEntered = CountDownLatch(1)
         val releaseHandshake = CountDownLatch(1)
@@ -67,24 +193,33 @@ class NtripCasterUploadControllerTest {
                 }
             },
             delay = {},
-            progressObserver = { events += it },
+            progressObserver = { observerThreads += Thread.currentThread(); events += it },
         )
         try {
             controller.start(runtimeConfig())
             assertTrue(firstEntered.await(2, TimeUnit.SECONDS))
             assertTrue(controller.offer(frame, messageType = 1005))
+            val firstReceipt = controller.firstEligibleFrame()
             assertTrue(synchronized(events) { events.none { it.kind == UploadProgressKind.PAYLOAD_FLUSHED } })
+            assertTrue(synchronized(observerThreads) { observerThreads.none { it === Thread.currentThread() } })
             releaseHandshake.countDown()
             assertTrue(flushEntered.await(2, TimeUnit.SECONDS))
             assertEquals(1, writes.get())
             assertTrue(synchronized(events) { events.none { it.kind == UploadProgressKind.PAYLOAD_FLUSHED } })
+            assertTrue(synchronized(events) { events.any { it.kind == UploadProgressKind.ELIGIBLE } })
             releaseFlush.countDown()
             assertTrue(failedFlush.await(2, TimeUnit.SECONDS))
             assertTrue(secondEntered.await(2, TimeUnit.SECONDS))
+            assertEquals(firstReceipt, controller.firstEligibleFrame())
+            assertEquals(
+                listOf(UploadProgressKind.DIALING, UploadProgressKind.ELIGIBLE, UploadProgressKind.OUTAGE, UploadProgressKind.DIALING),
+                synchronized(events) { events.map { it.kind } },
+            )
             assertEquals(1, writes.get())
             assertEquals(0L, controller.snapshot().bytesUploaded)
             assertTrue(synchronized(events) { events.none { it.kind == UploadProgressKind.PAYLOAD_FLUSHED } })
             assertTrue(controller.offer(frame, messageType = 1005))
+            assertEquals(firstReceipt, controller.firstEligibleFrame())
             releaseSecond.countDown()
             waitUntil { controller.snapshot().bytesUploaded == frame.size.toLong() }
         } finally {
@@ -110,6 +245,9 @@ class NtripCasterUploadControllerTest {
             NtripCasterUploadFailureKind.NO_RTCM_DATA to UploadProgressKind.WAITING,
             NtripCasterUploadFailureKind.SAFETY_STOP to UploadProgressKind.WAITING,
             NtripCasterUploadFailureKind.CANCELLED to UploadProgressKind.RETIRED,
+            NtripCasterUploadFailureKind.CONNECT_FAILED to UploadProgressKind.OUTAGE,
+            NtripCasterUploadFailureKind.EMPTY_RESPONSE to UploadProgressKind.OUTAGE,
+            NtripCasterUploadFailureKind.STREAM_FAILED to UploadProgressKind.OUTAGE,
         )
         for ((failureKind, expected) in cases) {
             val events = Collections.synchronizedList(mutableListOf<UploadProgress>())
@@ -124,11 +262,15 @@ class NtripCasterUploadControllerTest {
                 progressObserver = { events += it },
             )
             try {
-                controller.start(runtimeConfig())
+                controller.start(runtimeConfig(policy = NtripCasterUploadPolicy(
+                    retry = NtripCasterUploadRetryPolicy(stopAfterConsecutiveFailures = 1),
+                )))
                 assertTrue(done.await(2, TimeUnit.SECONDS), failureKind.name)
             } finally { controller.stop(2_000) }
-            val kinds = synchronized(events) { events.map { it.kind } }
+            val captured = synchronized(events) { events.toList() }
+            val kinds = captured.map { it.kind }
             assertTrue(kinds.contains(expected), failureKind.name)
+            assertEquals(failureKind, captured.single { it.kind == expected }.failureKind, failureKind.name)
             if (expected != UploadProgressKind.REJECTION) assertFalse(kinds.contains(UploadProgressKind.REJECTION), failureKind.name)
             assertFalse(kinds.contains(UploadProgressKind.PAYLOAD_FLUSHED), failureKind.name)
         }

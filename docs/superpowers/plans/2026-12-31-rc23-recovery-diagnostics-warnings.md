@@ -1,0 +1,261 @@
+# RC23 Warning Controls, Diagnostics and Receiver Recovery Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Ship the approved one-tap warning controls and icons, dependable low-overhead diagnostics, verified receiver startup/reconnection and context-aware recovery speech together in RC23.
+
+**Architecture:** Keep display state in Compose, evidence at the originating operation, and USB and alarm decisions in the foreground service. A bounded verification path observes the one reader after admission; a worker verifies the rate without exposing provisional data. Neither the UI nor audio, logging, parsing or solver workers can stall or own recording.
+
+**Tech Stack:** Kotlin/JVM, Android API 26+, Compose Material 3, existing USB/receiver parsers, Media3 and offline TTS, JUnit/Robolectric, Python/Playwright, GitHub-hosted Actions (JDK 21, JVM target 17).
+
+**Spec:** [Approved RC23 design](../specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md) at `afd7312f`, based on `v1.0-RC22` (`a66f7e23`). Read both the design and this plan. Design approval is not formal digest approval, test evidence or permission to publish.
+
+## Global Constraints
+
+- Use the worktree containing the approved design, not an older shared checkout. No local builds, tests, emulator, Codespaces, private captures, transcripts, credentials or signing material in CI. Only generated or cleared public fixtures. No weakening assurance, Android, native, ABI, security, visual, build identity or release checks.
+- One session, one reader, byte-exact admitted RX exactly once where enabled, separate TX and correction sidecars. Preserve intentional no-raw mode. No waits, parsing, diagnostic I/O, audio or UI on RX. Keep permission, identity, raw-storage fatality, operation fencing, explicit persistent maintenance, base safety, RTKLIB and mock rules.
+- Confirmed Stop fences work immediately; opening, waiting in or cancelling the Stop dialog changes nothing. Use receipt-time monotonic clocks for decisions; wall time for reporting. No inferred success from elapsed time, enumeration, writes or a cached fix.
+- Eight alarm categories. Keep Ack scoped to one incident, both base suppressions, offline voice, player priority, accessibility, DND/mute, Bluetooth fallback, independent NTRIP incidents and private settings. No new auto-output, credentials, command content, speech text or position dumps in logs.
+- The previous warning and logging requests are **release requirements**, not optional follow-up. Preserve fixed controls, operator scroll position, both themes, large text, fallback blur, cap 10-50% in 5-point steps (20% default), transient expiry (15 s default), and every existing corrective action.
+
+## Review Focus
+
+1. Hide-all racing a newly arrived same-text error must affect only the occurrences rendered at tap time (02).
+2. A diagnostic burst immediately before export or rotation must not erase a different failure or count summarized repeats as loss (06-07).
+3. Bytes read across a baud change or before a probe can complete after it; a stale frame must not verify the new speed (11).
+4. USB detach after the session opens but before Start publishes must not strand the provisional reader or terminate recoverable recording (13).
+5. A fix arriving while the waiting phrase is synthesized or playing must not produce stale, repeated or contradictory announcements (15).
+
+---
+
+## Checkpoints and ownership
+
+**0/18 completed.** One ledger for four separately testable slices sharing the same service, alarm and CI contracts. All are required. Task 01 gates product work. After it, 02-04 (Home), 05-09 (diagnostics), 10-13 (USB) and 14 (settings) can proceed independently except where noted. 15 joins 13+14; 16 joins 08+09+13+15; 17 measures the integrated result; 18 closes all slices. Serialize edits to shared files, especially HomeDashboard, MainActivity, RecordingForegroundService, AlarmModels and android.yml. Do not assign competing writers to one worktree.
+
+Keep new pure JVM tests free of Android runtime dependencies. Extend existing Robolectric suites for device/UI cases, including reset via ReorderControlsTest. If a new Robolectric class becomes necessary, include its compatibility-only exclusion in `app/build.gradle.kts` in the same commit, as required by `tools/check_android_test_compilation.py`; never exclude it from hosted tests.
+
+Use this file and [plan status](../plan-status.md) for handoff. At each checkpoint annotate the task with owner, SHA, RED/GREEN run links, tests or artifact, unresolved risk and next unchecked step. Check a step only with evidence. On resume compare branch, diff, worktrees, approvals and run head SHA. Preserve verified work; recheck changed dependencies. Do not claim physical validation from CI. Record final external run links without moving the qualified SHA.
+
+**File map.** Paths below use these literal prefixes; a leading `+` denotes a new file, otherwise modify or extend the named existing file. Braces enumerate names, not shell syntax.
+
+| Prefix | Directory / responsibility |
+| --- | --- |
+| M, T | `app/src/main/kotlin/org/rtkcollector/app/`, `app/src/test/kotlin/org/rtkcollector/app/` |
+| U, UT | M/T + `ui/` for Home, notifications shown in-app, menus and render tests |
+| D, DT | M/T + `diagnostics/` for capture-independent app logging |
+| R, RT | M/T + `recording/` for service, recovery and session ownership |
+| A, AT | M/T + `alarms/` for policy, delivery and local preferences |
+| C, CT | `core/capture/src/main/kotlin/org/rtkcollector/core/capture/`, same with `src/test/` |
+| S, V | `docs/specification/`, `app/src/main/res/drawable/` |
+
+**RED and GREEN commands for each task.** These are future execution instructions. For each RED, make the named assertions first using real classes or the fixture described in the task. Inspect `git status --short --branch`, `git diff --check` and `git check-ignore -v -- <new-path>` (no match). Stage only the task's test inputs with `git add -- <paths>`, inspect `git diff --cached`, commit by path as `test: RC23 NN <behavior>`. On authorized development branches only:
+
+~~~sh
+git push -u origin HEAD
+git rev-parse HEAD
+gh run list --workflow android.yml --event push --commit <sha>
+gh run watch <run-id> --exit-status
+gh run view <run-id> --json headSha,jobs,conclusion,url
+gh run download <run-id> -n android-test-reports -D <fresh-directory>
+~~~
+
+Match the exact commit. RED requires the specified failure, not a tooling failure; for a missing API get a compiling behavioral RED before filling in logic. For already-passing guards record the baseline, never force a failure. GREEN means commit by the same path discipline with the listed message, repeat the commands, inspect the named executed, non-skipped tests and artifacts in both applicable variants. Use hosted full suites (`sh "$RUNNER_TEMP/scripts/pre_push_check.sh" android` and `assurance` in android.yml), not local shortcuts. Batch independent checkpoints of the same color if failures remain attributable. Track pending whole-candidate findings separately; a slice GREEN never authorizes promotion.
+
+### 01. Bind contracts before product work
+
+**Files:** S:`{android-runtime,ui-requirements,security-privacy,session-artifacts,source-ledger,traceability,verification-matrix}.md`, S:`{capability-map,requirement-approvals,evidence-receipts}.json`. Read S:`approval-policy.json` and `functional-requirements.md`.
+
+**Interfaces:** approved design -> exact requirements, mapping digest, evidence IDs and owner decision.
+
+- [ ] Identify contradictions at ANDROID-USB-002..004, ALARM-001..005/011 and DIAGNOSTICS-001..005 (all ANDROID-prefixed), UI-DASH-006..008, UI-SETUP-001 and SEC-DIAGNOSTICS-001. Specify the new qualification, sparse timing, short spoken-wait exception, logging disclosures, counts and mixed controls. Cross-check UI-STOP-001, UI-DEVICE-001, ANDROID-SERVICE-003, CAPTURE-001, RECORDING-001, ALARM-006..010, ARCH-RAW and session evidence. Change only affected text.
+- [ ] Map paths/tests including hosted visual and performance evidence. At the end keep `ANDROID-DIAGNOSTICS-006` build identity and `PLAY-BUILD-002` Actions-only qualification intact. Commit by path as `docs: define RC23 recovery and monitoring contracts`. Inspect hosted assurance and `specification-review-context` for missing bindings. Request exact changed digests and map together from human:holubp. Do not infer formal authorization from design approval.
+- [ ] Record authorized bindings only. Recheck hosted structural findings, leave outstanding manual/review obligations honest and stop before product work if required approvals are missing.
+
+## Home: the pre-disconnect feedback
+
+### 02. Give one-tap controls exact occurrence semantics
+
+**Files:** U:`dashboard/DashboardWarnings.kt`; UT:`dashboard/DashboardWarningsTest.kt`.
+
+**Interfaces:** add `WarningBulk(expanded: List<WarningKey>, minimized: List<WarningKey>)`; `DashboardWarnings.bulk(): WarningBulk`, `minimize(keys: List<WarningKey>)`, `restore(keys: List<WarningKey>): WarningKey?` (first restored in display order).
+
+- [ ] RED `mixedSnapshotDoesNotHideNewArrival`: given A, B and pinned C, hide A, snapshot, add D with A's text, minimize the snapshot. Assert `assertEquals(WarningBulk(listOf(D), listOf(A,B,C)), warnings.bulk())`, C still named with Ack. Resolve B; `assertEquals(A, warnings.restore(listOf(A,B,C)))`, never B.
+- [ ] Implement using current identity/order, hidden keys and pinned expansion. Pinned details count as minimized when collapsed; preserve named pinned rows and their available Ack even with no detail. Avoid a dead control when there is nothing to expand. Preserve hidden state through ticks and Ack, remove cleared/expired rows and make a new occurrence visible. No alarm, notification or settings calls.
+- [ ] GREEN `feat: partition active warnings for safe one-tap actions`; assert no double-counts for empty, all-open, mixed, all-minimized and pinned-only states.
+
+### 03. Render variant A, warning icons and the circular reset
+
+**Files:** U:`dashboard/{DashboardWarningOverlay,HomeDashboard,DashboardWarnings,AlarmWarningMapping}.kt`, U:`dashboard/+WarningIcons.kt`, U:`profiles/ProfileScreens.kt`, V:`+ic_rc23_<key>.xml` per icon, V:`ic_revert_uturn.xml` (replace references then remove if unused); UT:`dashboard/WarningOverlayRenderTest.kt`, UT:`profiles/ReorderControlsTest.kt`.
+
+**Interfaces:** add typed `WarningIcon` to `DashboardWarning` with generic fallback. `WarningRecallControl(bulk: WarningBulk, sounding: Boolean, onMinimize: (List<WarningKey>) -> Unit, onRestore: (List<WarningKey>) -> Unit)` consumes 02; route unread jump separately inside overlay.
+
+- [ ] RED `mixedBellActionsAndAnchor`: 2 open/1 minimized, tap left then restore; assert counts 0/3 then 3/0, first restored row visible, same card offset, no underlying action. `resetIsCircular` must distinguish the old U-turn from the new top-arrow circular reference.
+- [ ] Replace the center action in both layouts, reserving its width even when empty. Match 132 x 48 dp where possible, split divider when mixed, down/up counts, tint for an unacknowledged alarm. Keep at least 48 dp per target, a 16 dp X on a 36 dp translucent circle after Ack/Fix it, and chevrons for pinned detail. Wrap actions when needed; no long press, row hide or tap-through. Keep the unread jump separate in the overlay. Follow the newest only at end, retain the first visible warning and pixel offset when reading older items, and preserve independent drag, capped blur/fallback, old action order and final-card clearance.
+- [ ] Map licensed reference-quality outline icons by typed cause: USB, position, download, upload, battery, DND, mute, Debug, storage, recording, RTKLIB, configuration, firmware, acknowledged and fallback. Keep copy/details, battery, firmware, Stop and suppression actions. Use the same near-full circular arrow ending at the top for every reset-to-built-in action, never a U-turn. Keep confirmation and reset semantics.
+- [ ] GREEN `feat: match compact warning controls and circular profile reset`; check accessibility labels/counts, with and without Ack, new arrivals, pinned-only, empty slot, fixed actions and existing drag tests.
+
+### 04. Require actual visual comparisons
+
+**Files:** `docs/superpowers/specs/references/+rc23-warnings.html`, `docs/third-party-licenses.md`, `tools/{capture_alarm_reference,compare_alarm_anchors}.py`, `tools/test_check_android_test_compilation.py`, `.github/workflows/android.yml`, render tests from 03.
+
+**Interfaces:** add `rc23/<viewport>/<state>.{png,json}` under native and browser evidence, paired by source SHA. Keep all existing required captures and historical qualification rules.
+
+- [ ] RED `test_rc23_pairs_reject_mismatch`: missing, blank, wrong-SHA, overlapping targets, swapped counts, square X and wrong reset silhouette must each fail comparison. Check reference provenance against the design's SHA-256 before deriving a self-contained sanitized copy; keep license notices, no local paths or private data. Default to A and change the example Verbose row to Debug. Include a separate circular-reset reference independent of the app asset.
+- [ ] Extend existing hosted browser/native captures and paired comparison for empty, shown, mixed, minimized, pinned, unread, icon gallery and reset. Compare 360x640, 360x780, 780x360, 800x1280 and compact 320x640; both themes, 1.0/1.5 font scales and short landscape. Measure action locations, strokes/silhouettes and touch separation, not hashes alone. Compare raster crops and inspect actual pairs. Keep RC20 and RC22 checks; update only intentionally changed control expectations, not tolerances to excuse failures.
+- [ ] GREEN `test: gate RC23 warning and reset visuals on hosted pairs`; inspect comparison report and images by SHA. Record real-device blur/gesture checks separately.
+
+## Diagnostics: capture the failure even when Home is absent
+
+### 05. Define coverage and privacy at the source
+
+**Files:** D:`+OperatorDiagnostic.kt`, D:`{DiagnosticsModels,DiagnosticsRedaction,FailureDiagnostics,DiagnosticPolicy}.kt`, DT:`{DiagnosticPolicyTest,DiagnosticsRedactionTest,+OperatorDiagnosticTest}.kt`, `docs/+diagnostic-coverage.md`, U:`MainActivity.kt`.
+
+**Interfaces:** `OperatorDiagnostic(code: DiagnosticCode, owner: Long, incident: Long, severity: DiagnosticSeverity, cause: DiagnosticCause, atMs: Long, elapsedMs: Long)`; use enums and non-secret scoped IDs. `OperatorDiagnostic.toRecord(): RuntimeDiagnosticRecord` constructs only approved fields on workers.
+
+- [ ] RED `onlyDebugHasAdvisory`: Minimal/Verbose null, Debug "Debug logging enabled" idle and recording. `untrustedInputNeverBecomesDetail`: exception class and bounded cause classes survive null/cyclic failures, canaries never reach serialized records.
+- [ ] Inventory app-wide producers by exact file/function, typed code, level, owning transition, impacted surfaces and test. Include toasts, inline validation, callbacks, dialogs, services and notification-only cases; classify normal success/progress separately. Use the inventory to enumerate additional files for 08/09 before those tasks begin. No arbitrary message, user input, URI, identifier containing a secret, payload, coordinates, stack text, command or speech in keys or logs.
+- [ ] Make `DiagnosticLevel.advisory` Debug-only. Preserve level choices and genuine warnings. Keep Minimal essential events; optional diagnostic detail is additive, not a second emission per surface.
+- [ ] GREEN `feat: classify operator diagnostics and show only the debug advisory`; inspect idle and recording Home, including actual failures in Verbose.
+
+### 06. Aggregate before bounded admission and account for loss
+
+**Files:** D:`{+DiagnosticRepeats,RuntimeDiagnostics,SessionDiagnostics,DiagnosticsModels}.kt`, R:`SessionDiagnosticOwner.kt`, DT:`{+DiagnosticRepeatsTest,RuntimeDiagnosticsTest,SessionDiagnosticsTest}.kt`.
+
+**Interfaces:** `DiagnosticRepeats.offer(event: OperatorDiagnostic): Boolean`, `drain(nowMs: Long, force: Boolean): List<DiagnosticBatch>` on a worker; `DiagnosticBatch(first: OperatorDiagnostic, additional: Long, firstRepeatMs: Long?, lastRepeatMs: Long?)`. Expose `RuntimeDiagnostics.report(event: OperatorDiagnostic): Boolean` and worker-only `flushForSnapshot(): Boolean`.
+
+- [ ] RED `burstKeepsIndependentFailures`: at t=0 first immediate; 187 additional arrivals before 10,000 ms; different owner and null-message storage error admitted immediately; `assertEquals(187L, summary.additional)` at 10,000 with first/last times and `assertEquals(0L, status.droppedRecords)`. Recovery at 9,999 in a second case flushes before recovery. New episode starts fresh, not suppressed.
+- [ ] Coalesce by code, scope, incident, severity and normalized cause across producers sharing the same store. Preserve queue order per incident, atomic counts, bounded distinct keys and isolated essential capacity. No sleeps, disk, serialization or unbounded allocation on producers. Do not schedule one task per repeat or merely raise the 16-pending limits. Flush on timer even without new events, changed cause, recovery, confirmed Stop, level changes and export. Use bounded ordered barriers off RX/main, report incomplete flush explicitly.
+- [ ] Replace SessionDiagnostics' duplicate-as-drop accounting. Separate summarized repeats, truncated records, rejection/eviction and write failures; retain existing critical reservation, raw failure, terminal/Stop correlation and close semantics. Never merge lifecycle or independent transitions; no recursive error reports.
+- [ ] GREEN `feat: summarize identical incidents without hiding diagnostic loss`; include concurrency, queue exhaustion, failed worker, pending Stop and sealed-session tests.
+
+### 07. Rotate oldest first and snapshot the same counts
+
+**Files:** D:`{DiagnosticsStore,DiagnosticsSettings,DiagnosticsZipExporter,DiagnosticsModels}.kt`, U:`{MainActivity,diagnostics/AppDiagnosticsScreen}.kt`, DT:`{DiagnosticsStoreTest,DiagnosticsZipExporterTest}.kt`.
+
+**Interfaces:** 06 flush boundary -> `DiagnosticsStore.snapshot(destination: File, performance: Boolean)` and `DiagnosticsStatus`; return snapshot counters from the same boundary, not a pre-flush status read.
+
+- [ ] RED `equalTimestampsRetainNewest`, `exportDuringBurstAndRotation`: shrink 50 to 5 MB with equal mtimes, keep newest complete records; export between repeats while rotating. Assert one summary, exact counters, readable JSONL/ZIP, no secret canaries in entries or names.
+- [ ] Maintain bounded per-directory totals on workers, reconcile on open/rotation/retention change/expiry and failed mutations. Break ties by generation (active newest). Preserve optional 5/10/25/50 MB, 1/7/30 days, defaults 10,000,000 bytes/7 days, independent 1,000,000-byte essential and separate performance store. No scans twice per append, unbounded archive or deletion of session events.
+- [ ] Flush 06 on export/level change off main; snapshot immutable files before ZIP streaming. Cover failed copy, no space, stale temporary shares, concurrent deletion and safe historical reads.
+- [ ] GREEN `fix: retain newest diagnostic evidence and snapshot repeat counters`; verify caps and essential evidence independent of optional-log pressure.
+
+### 08. Close operator-facing coverage gaps
+
+**Files:** inventory from 05; U:`{MainActivity,imports/SettingsImportScreen,profiles/ProfileScreens,sessions/SessionsScreen,console/DeviceConsoleScreen,receiver/FirmwareScreen,ntrip/NtripSwitchingRoute,ntrip/NtripSwitchingScreen,alarms/AlarmSettingsScreen}.kt`, D:`SessionTaskDiagnostics.kt`, DT:`{SessionTaskDiagnosticsTest,+OperatorUiCoverageTest}.kt`.
+
+**Interfaces:** inject `report: (OperatorDiagnostic) -> Boolean` at operation owners; delegate to 06 once per transition. The Boolean reports diagnostic admission only; it must never gate the operator action.
+
+- [ ] RED `eachUiFailureHasOneSafeCode`: force backup/export failure before a task starts, import validation, missing profile, reset, SAF save, base import, session share/regeneration, firmware/console, alarm settings and each failing caster. Assert distinct codes per source; success, repeated recomposition and navigation emit none.
+- [ ] Cover every UI row of 05 at the originating result or validation transition. Use typed field/reason changes, not logging every keystroke or observing displayed strings. Include result callbacks returning after screen disposal. Do not duplicate service-owned events.
+- [ ] GREEN `fix: cover transient and inline operator failures in verbose exports`; map each inventory row to an exercised producer and exported safe record, not a source grep alone.
+
+### 09. Close background coverage gaps
+
+**Files:** inventory from 05; R:`{RecordingForegroundService,RecordingNotificationRuntime,TransferAlarmEvidence}.kt`, A:`{AlarmEffectsRuntime,AlarmAudioReporting}.kt`, M:`mocklocation/MockGpsController.kt`, U:`{receiver/FirmwareHomeAdvisory,alarms/AlarmAudibilityWarningState}.kt`, DT:`+BackgroundDiagnosticCoverageTest.kt`, RT:`SessionDiagnosticsIsolationTest.kt`.
+
+**Interfaces:** same 06 sink; stable typed cause and source revision per producer, not an overlay subscriber.
+
+- [ ] RED `noActivityStillExplainsFailure`: trigger background USB, permission, writer, solution, mock, NTRIP both directions, RTKLIB, speech/playback and notification failures. Assert separate directional evidence, no doubles on Home return and no raw data disclosure.
+- [ ] Finish 05 inventory including battery, firmware, DND/mute and setup advisories when actually detected. Keep optional extra Debug detail guarded before construction. Cover logged recovery, background terminal failure and unavailable diagnostic storage.
+- [ ] GREEN `fix: retain redacted service and advisory failures without Home`; require no unclassified warning/error row and verify existing UX, alarms and recording continue with a failing sink.
+
+## USB: verify communication without sacrificing recording
+
+### 10. Separate readiness, stream and fix evidence
+
+**Files:** R:`+ReceiverStreamPolicy.kt`, C:`RecordingHealthMonitor.kt`, RT:`+ReceiverStreamPolicyTest.kt`, CT:`RecordingHealthMonitorTest.kt`.
+
+**Interfaces:** `streamPolicy(family: String, commands: List<String>, mode: SessionMode): ReceiverStreamPolicy` from validated configuration. Expose `accepts(kind: StreamKind): Boolean`, `silenceMs: Long`, `opaque: Boolean`, `expectsPosition: Boolean`. Extend existing health monitor with a defaulted silence threshold and a monotonic unresolved-incident clock.
+
+- [ ] RED `sparseIsNotCorrupt`: 30 s periodic-only output permits 60 s silence, mixed 20 Hz + 30 s uses ordinary 10 s; 15 s continuous invalid traffic still fails. At 14,999 ms reopen, fail at 15,000, not 29,999. Parser backlog alone is not corruption.
+- [ ] Classify checked UM980 binary/ASCII, UBX, NMEA, observations-only and base RTCM outputs; exclude maintenance responses, GGA sent to caster and unrelated secondary traffic. Explicit no-fix navigation proves stream only. Use fastest recognized required periodic stream with `max(10_000, 2 * periodMs)`; unknown cadence on known framed families keeps RC22 validation. Only genuinely opaque byte capture can use protected sustained RX. No script mutation or new required fields.
+- [ ] GREEN `feat: classify receiver stream proof and sparse silence budgets`; cover imported, empty, renamed and on-change-only scripts; preserve correction watchdog independence.
+
+### 11. Observe provisional reads safely
+
+**Files:** C:`CaptureRuntime.kt`, R:`{+ReceiverVerificationTap,ReceiverRecoveryOwnership}.kt`, CT:`CaptureRuntimeTest.kt`, RT:`+ReceiverVerificationTapTest.kt`. Use C:`RoverAdmission.kt` and M:`receiver/FirmwareProtocol.kt`.
+
+**Interfaces:** add optional pre-read token supplier and post-append hook `(Long, RxAdmission, Long, ByteArray) -> Unit` (attempt, admission, monotonic receipt, bytes) for **both** normal and provisional reads. `ReceiverVerificationTap.arm(generation: Long, attempt: Long, firstOffset: Long)`, `offer(attempt: Long, admission: RxAdmission, receivedMs: Long, bytes: ByteArray)`, `close()`. Define `enum class RateProof { VERIFIED, ABSENT, INCONCLUSIVE }` here; publish it via an attempt-owned bounded mailbox for 12, never a general callback into the service.
+
+- [ ] RED `provisionalReadOnlyReachesVerificationAfterAppend`: first record raw, then tap, no normal fanout; disabled raw still advances admission. `lateReadCannotAnswerNewProbe`: old read completes after arm, split sync crosses boundary, dropped chunk, stale valid packet and embedded VERSION text all fail. Require `assertNotEquals(RateProof.VERIFIED, staleProof)` and `assertContentEquals(input, savedRx)` on raw-enabled paths.
+- [ ] Snapshot attempt before transport read. After successful raw append or intentional no-raw admission, offer to a bounded, non-waiting worker before the provisional early return. Tag by session-scoped owner, handle generation, monotonic attempt and admission cursor. Reset framing across holes; reject obsolete, untrusted or overflowed proof. Loss of verification capacity means unknown, not receiver corruption. No retained session writers, second USB reader, parser or blocking callbacks on RX.
+- [ ] GREEN `feat: verify provisional input without publishing it as live data`; test worker stall, saturation, throw, Stop, physical replacement and fatal append failure, RX/TX bytes unchanged.
+
+### 12. Verify only the two configured UM980 rates
+
+**Files:** R:`{+Um980LinkNegotiator,Um980BaudTransition}.kt`, M:`receiver/FirmwareProtocol.kt`, RT:`{+Um980LinkNegotiatorTest,Um980BaudTransitionTest}.kt`, T:`receiver/FirmwareProtocolTest.kt`.
+
+**Interfaces:** `Um980LinkNegotiator.runAttempt(plan: Um980BaudTransitionPlan, port: LinkPort, current: () -> Boolean): LinkResult` on initialization worker. Port binds 11 and TX owner: `checkRate(baud: Int, timeoutMs: Long): RateProof`, `send(stage: String, commands: List<String>)`, `switchHost(baud: Int)`, `drain()`. Results: configured, retry, cancelled; propagate fatal storage/invalid plan. Rate proof: verified, absent, inconclusive.
+
+- [ ] RED `missedFirstSwitchRecoversBeforeWatchdog`: 230400 -> 921600, ignore first switch, pass corrupt bytes, recheck both rates before resending. Require `assertTrue(firstRetryMs in 1L..14_999L)` on responsive I/O. `alreadyAtTargetStillInitializes`: no duplicate switch, init and mode run in order.
+- [ ] Prefer fresh validated passive evidence. For an authorized UM980 transition only, use the existing read-only framed `FirmwareProtocol.forFamily("um980")` VERSIONA query/decoder with a 1,500 ms single reply budget when needed. Arm on the pre-wire boundary, reject echoes, stale/partial/invalid replies and model mismatch. Do not use the maintenance substring heuristic. No probe on unrelated devices, no profile edits or persistent changes.
+- [ ] If at initial rate, preserve init -> configured device switch -> existing 500 ms settling -> non-purging host change -> recorded drain -> target proof -> mode/log commands. If target already verified, omit only redundant switch steps. Verify quiet pre-log profiles without requiring navigation. Cancel between stages, retry paced via existing owner, no blind replay on an unverified port. Keep single-rate and explicit persistent procedures distinct.
+- [ ] GREEN `feat: verify UM980 readiness and operating baud adaptively`; fake both rates, delayed boot, same baud, quiet receiver, wrong model, blocked write, delayed parser and cancellation at every boundary.
+
+### 13. Keep one stoppable session across startup and reconnect
+
+**Files:** R:`{RecordingForegroundService,RecordingStartupOwner,ReceiverRecoveryOwnership,RecordingServiceState}.kt`, A:`RecordingAlarmEvidence.kt`, RT:`{RecordingStartupOwnerTest,ReceiverRecoveryOwnershipTest,RecordingServiceStateUsbRecoveryTest,RecordingForegroundServiceTest,+ReceiverRecoveryTraceTest}.kt`, AT:`RecordingAlarmEvidenceTest.kt`.
+
+**Interfaces:** 10-12 consumed by `initializeRecording`, `tryReconnectUsb` and the existing capture loop. Add `ReceiverAlarmRecovery.streamVerified(receivedAt: Long): Boolean`; reopened handle, verified rate, verified stream and position remain separate.
+
+- [ ] RED `detachDuringAdmittedStartKeepsLease`: detach after opening session, recover twice, assert one session/reader/writer set and one startup publication. `corruptionNeverClearsConnection`: replay generated 66,470 and 71,487 invalid-byte intervals over 15 s, never clear at 10 s. Follow with valid no-fix, then fix or Stop.
+- [ ] Preserve preflight, device/permission validation and fatal failure paths. Replace unconditional STARTING detach failure **only** after authorized open/session admission. Retire startupUsbRx before provisional handoff; ensure `assertEquals(1, sessionOpenCount)` and `assertEquals(1, maxSimultaneousReaders)`; reject late initialization by lease and read revision. Transfer the one-time startup continuation to the current verified handle; never republish from the stale first revision. A transient failure remains initializing/degraded and stoppable. Retain the reader and recorder; no second solver, intake or upload. Do not wait for proof on captureLoop or under runtimeLock. Preserve single TX admission, consent pacing, per-generation audit and cancellation-close. Keep the 15 s deadline monitored on a service-owned timer even in the startup/provisional branches which skip normal loop health checks.
+- [ ] Wire provisional verification even when no init TX is needed. Publish negotiated transport separately from stream health. Apply 10 on fresh receipt without relying on selected screen engine. Keep loss during invalid traffic, count unresolved time including retries, diagnose observer failure separately. Emit actual staged status, not "reconnected" on command completion. Gate correction writes on ownership; preserve already-running network intake. Never open upload without existing safety conditions.
+- [ ] GREEN `fix: preserve admitted recording through verified USB recovery`; test timeout, consent denial, wrong device, simultaneous console/correction TX, stopped and open Stop dialog, recovery during background operation, unrelated base/rover/RTKLIB paths, shutdown and real storage failures.
+
+## Alarm delivery and evidence
+
+### 14. Persist and edit the two new receiver phrases
+
+**Files:** A:`{AlarmDefaults,AlarmModels,AlarmSettingsStore}.kt`, U:`alarms/{AlarmCategoryEditor,AlarmSettingsScreen,AlarmSettingsUiModel,AlarmPreview}.kt`, AT:`{AlarmSettingsStoreTest,AlarmSettingsUiModelTest}.kt`, UT:`alarms/AlarmSettingsRenderTest.kt`.
+
+**Interfaces:** extend the snapshot with `communicationFailureText: String` and `waitingForPositionText: String` under CONNECTION_LOST only. No ninth category.
+
+- [ ] RED `oldSnapshotPreservesCustomSpeech`: legacy and v1 absence default to "GPS receiver communication failed. Attempting recovery." and "GPS receiver reconnected. Waiting for position." without overwriting existing phrases or toggles.
+- [ ] Add independent standard editors, 180-character limit, blank/default, reset and preview, preserving local-only storage and revision fences. Keep global voice/rate, category switches, both base suppressions, expand/collapse, existing future-version rejection and exclusion from profile exports.
+- [ ] GREEN `feat: customize communication failure and waiting phrases`; verify round trips, migration, previews, unavailable voice, large text and no text in export/logs.
+
+### 15. Speak the right recovery once
+
+**Files:** A:`{RecordingAlarmEvidence,RecordingAlarmPolicy,RecordingAlarmController,AlarmModels,AlarmCuePolicy,AlarmCueQueue,AlarmEffectsRuntime,AlarmNotificationPublisher,AlarmStateBroadcaster}.kt`, R:`RecordingForegroundService.kt`, U:`dashboard/AlarmWarningMapping.kt`, AT:`{RecordingAlarmPolicyTest,RecordingAlarmControllerTest,AlarmCueQueueTest,AlarmEffectsRuntimeTest}.kt`, RT:`RecordingAlarmServiceTest.kt`.
+
+**Interfaces:** keep `RecordingAlarmEvidence.CONNECTION` identity fixed. Extend `AlarmCommand.CauseRaised` with `receiverFault: ReceiverFault? = null` (DISCONNECTED or UNDECODABLE) and `CauseRecovered` with `positionExpected: Boolean = false` for receiver recovery. Carry fault into AlarmRow, notification and Home mapping without changing action tokens. Reconcile with `AlarmCommand.Position` from the current selected-engine generation before dispatch; never infer state from strings. Key waiting delivery by episode plus playback attempt; distinguish queued, started and played using existing completion fences.
+
+- [ ] RED `oneIncidentAcrossRetryAndCauseChanges`, `fixAt4999And5000`, `fixDuringSynthesisOrPlayback`: assert exact ordered cues, one Ack target, no repeated loss and no fictitious position incident. After delivered waiting and fix at 4,999 ms, `assertEquals(listOf("Position acquired again."), followUp)`; before dispatch `assertEquals(listOf("GPS receiver reconnected."), recoveryPhrases)` instead.
+- [ ] Disconnect immediately or raise communication failure on task 10's persistent invalid-stream deadline. Update detail without new sound/revision invalidating Ack. On verified stream remove live effects; announce only when eligible (warning played or Ack, speech and recovery enabled). Use ordinary recovery with fresh position or none expected, otherwise the new waiting phrase. Never reuse stale positions or announce ordinary Start.
+- [ ] Recheck before audio dispatch, replace stale pending words, invalidate late callbacks. After prior fix restart 1-60 s grace (default 5 s). If waiting played, suppress only duplicate loss speech, not the position notification or configured beep. Close that spoken wait once with the position recovery phrase even inside grace, honoring position speech/recovery settings. If fix arrives mid-playback, reconcile on completion, never overlap or double-announce. Do not synthesize follow-up when cancelled, never armed, stopped or disconnected again.
+- [ ] GREEN `fix: tie receiver speech and acknowledgement to verified recovery`; exercise all eight categories, independent failures, relaunch, generation retirement, no-fix startup, active RTKLIB and mock, terminal failure, DND/mute, Bluetooth and both base modes.
+
+### 16. Make the field timeline reconstructible
+
+**Files:** D:`{DiagnosticsModels,SessionDiagnostics,+RecoveryTimeline}.kt`, R:`RecordingForegroundService.kt`, A:`{AlarmEffectsRuntime,AlarmClipPlayback,Media3AlarmClip}.kt`, DT:`+RecoveryTimelineTest.kt`, RT:`{RecordingAlarmIsolationTest,SessionDiagnosticsIsolationTest}.kt`.
+
+**Interfaces:** `RecoveryTimeline.mark(stage: RecoveryStage, generation: Long, attempt: Long, elapsedMs: Long)` -> 06 bounded evidence with session correlation, wall and monotonic time. No raw fields or speech content.
+
+- [ ] RED `minimalCanExplainBothInterruptions`: reconstruct access, rate attempt/result, command completion, first RX, first valid stream, first selected fix, alarm onset/Ack/clear, player start/outcome from Minimal and capture milestones from session events. Missing fix at Stop stays unknown. Simulate wall-clock jump.
+- [ ] Wire stages at their owners (13, 15, player callbacks), not at UI refresh. Separate queue, synthesis, player-confirmed start, finish, failure and cancellation; unknown start stays unknown. No claim about physical insertion or acoustic output. Verbose adds retry timing and cause, Debug adds bounded stage detail. Never retain writers after seal.
+- [ ] GREEN `feat: correlate receiver recovery and speech delivery evidence`; require no duplicate first milestones, no logging at every fix and no effect on RX with unavailable audio or diagnostic worker.
+
+### 17. Quantify logging overhead and recording isolation
+
+**Files:** RT:`+DiagnosticCaptureLoadTest.kt`, DT:`+DiagnosticLoadFixture.kt`, `tools/+compare_diagnostic_load.py`, `tools/test_check_android_test_compilation.py`, `.github/workflows/android.yml`.
+
+**Interfaces:** real capture/admission and diagnostics paths with synthetic transport and clocked load -> per-mode JSON samples under `app/build/reports/rc23-load/`; `python3 tools/compare_diagnostic_load.py app/build/reports/rc23-load` on hosted runner. Bind inputs, run order and results to candidate SHA.
+
+- [ ] RED `test_load_gate_fails_closed`: missing measurements, zero denominator without absolute floor, changed byte digest, unreported loss, producer waiting for logger, and each budget excursion fail. Exercise reader progress while the diagnostics sink is deliberately held, independently of timing comparisons.
+- [ ] Generate deterministic 20 Hz BESTNAVB, 2 Hz observations and 1 Hz mixed RTCM input, interleaved TX, 10 distinct actionable incidents/s plus 100 repeats/s. After warmup, use five paired 20 s runs per level, rotating order on one runner, identical byte schedules and 5 ms/diagnostic sink delay. Include timed export, rotation and a separate overload/failing-storage case. Run the timed matrix once in the existing required kotlin-tests job with `sh gradlew :app:testSideloadDebugUnitTest --tests org.rtkcollector.app.recording.DiagnosticCaptureLoadTest --rerun-tasks --no-parallel` and `RC23_TIMED_LOAD=1`, after full-suite report and native visual artifact uploads. Require the report path and comparator to succeed, including release qualification. Keep the existing eight-job aggregate intact. The ordinary suites always exercise the deterministic isolation assertions; the timed step is mandatory for RC23 on Actions, never silently skipped when measurements are missing. Preserve prior source rebuild eligibility only by reviewed exact tag/SHA policy, never a branch or missing-file bypass. Use monotonic capture timestamps, process CPU, JVM thread allocation counters and queue/loss metrics; no emulator or hardware inference.
+- [ ] Require identical SHA-256 and lengths by RX/TX/correction stream, no diagnostic waits or stalls, zero missed distinct incidents under normal load, exact repeat totals, bounded queues and explicit overflow on overload. Report per trial and paired medians for all levels. Set Verbose minus Minimal limits before measurement: p99 append latency +2 ms, p99 inter-read gap +5 ms, CPU +5 percentage points of one core, allocation rate +1 MiB/s. Publish maxima too. Debug must pass correctness/isolation; report its costs separately. Missing samples or regressions block; diagnose noise without selecting the best trial.
+- [ ] GREEN `test: measure bounded diagnostics under concurrent capture`; archive raw measurements, comparison, and fault-injection results. Require successful comparison in the aggregate and inspect the first real device evidence separately.
+
+### 18. Qualify the combined RC23 candidate
+
+**Files:** `docs/{android-background-operation,user-workflows,session-format,diagnostic-coverage}.md`, `docs/superpowers/plan-status.md`, S:`{verification-matrix.md,capability-map.json,evidence-receipts.json,semantic-review.json}`, `app/build.gradle.kts`, `.github/workflows/release-debug-apk.yml`, `tools/{test_sign_sideload_apk,test_check_android_test_compilation}.py`.
+
+**Interfaces:** accepted 01-17 -> one exact source commit, hosted evidence, independent assessment, hardware record and release handoff. No publication in this task.
+
+- [ ] RED: extend release selector/identity cases for exact `v1.0-RC23`, versionCode 23 if still next, main-dispatched matching source only. Reject tag-ref, branch, suffix/newline and stale SHA variants, and require visual and performance evidence. Keep historical release cases.
+- [ ] Update versionCode and every selector, build-label, expected-code and signing comparison for RC23 without changing package, stable key, versionName strategy, release trust boundary or unrelated Play policy. Explain X vs Ack, bulk counts, Debug-only disclosure, retention, recovery wording and limits in operator docs. Keep build time/version visible. GREEN `chore: prepare RC23 identity and operator guidance`.
+- [ ] Independently review full delta against approved design and formal contracts, especially single-reader integrity, no startup deadlock, alarm timing, overload, redaction, visual fidelity and cancellation. Repair and rerun affected tests. Reconcile all mappings, approvals and digest-bound evidence; do not invent receipts or change unrelated blockers. Use `specification-review-context` and hosted `python3 tools/specification/spec_check.py --root . --full --summary-json`. Require zero blocking findings.
+- [ ] Require same-SHA `android.yml` aggregate `build` including assurance, both JVM distribution suites, native replay, release lint, APK/AAB identity, debug build, RC20/RC22 and RC23 paired visuals, and 17. Check reports for missing/skipped cases. Keep documentation-only status updates from invalidating the evidence by moving HEAD unnoticed.
+- [ ] Field checklist on an authorized candidate: UM980 230400/921600 cold power cycle and powered cable reconnect twice, reattach during initialization, Stop dialog open/confirm, background and locked screen, u-blox and RTCM base, offline audio with/without Bluetooth, real overlay gestures and blur. Record actual times from access to first valid frame, fix and speech plus raw/observation gaps. Require no false recovery or duplicate alarms, working independent Ack, correct byte counts and no preventable 15 s invalid-data wait on responsive hardware. Keep unrun items explicit; no public promotion until required evidence and authority exist.
+- [ ] Handoff: record reviewed SHA, open risks, hosted run URLs and device results. Future authorized stable-key release must requalify any changed source, verify the installed label/time and RC22 upgrade, APK signature and checksums, and publish only the verified assets. No implicit merge, tag, signing dispatch, GitHub release or Play submission.

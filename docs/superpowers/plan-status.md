@@ -4,15 +4,16 @@ Last reviewed: 2026-12-31
 
 ## RC23 warnings, diagnostics and receiver recovery
 
-**Open.** The owner approved the [design](specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md)
+**In progress (documentation draft only).** The owner approved the [design](specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md)
 at `afd7312f` on top of `v1.0-RC22` (`a66f7e23`). The
 [18-task plan](plans/2026-12-31-rc23-recovery-diagnostics-warnings.md)
-is ready for review, 0/18 completed. One-tap individual and bulk warning
+has a checkpoint 01 draft ready for controller review, 0/18 completed. One-tap individual and bulk warning
 controls, matching icons and circular reset, app-wide Verbose coverage,
 Debug-only disclosure, rotation and measured recording overhead are required
 alongside verified USB recovery and context-aware alarm speech. The plan
-holds the checkpoint ledger. Next: review the plan, then reconcile the
-formal requirements and obtain the exact approvals before product work.
+holds the checkpoint ledger. Next: review the draft, collect the exact
+requirement and capability digests from GitHub Actions, and obtain owner
+approval before product work.
 No RC23 code, hosted qualification, device result or release is claimed.
 
 ## Post-RC21 alarms and warnings

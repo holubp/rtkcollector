@@ -1300,6 +1300,16 @@
       "pattern": "docs/superpowers/specs/references/post-rc21-alarms.html",
       "category": "documentation",
       "reason": "UI-DASH-006 through UI-DASH-008 visual comparison input; not Android execution evidence."
+    },
+    {
+      "pattern": "docs/superpowers/plans/2026-12-31-rc23-recovery-diagnostics-warnings.md",
+      "category": "documentation",
+      "reason": "RC23 checkpoint and contract provenance; not implementation or execution evidence."
+    },
+    {
+      "pattern": "docs/superpowers/specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md",
+      "category": "documentation",
+      "reason": "RC23 design rationale; not formal approval, implementation or execution evidence."
     }
   ],
   "capabilities": [
@@ -2037,6 +2047,8 @@
           "pattern": "core/capture/src/main/kotlin/org/rtkcollector/core/capture/CaptureRuntime.kt",
           "requirement_ids": [
             "ANDROID-CAPTURE-001",
+            "ANDROID-USB-002",
+            "ANDROID-USB-004",
             "ARCH-RAW-001",
             "ARCH-RAW-002",
             "ARCH-TX-001"
@@ -2054,6 +2066,12 @@
           "requirement_ids": [
             "ANDROID-USB-003",
             "ANDROID-USB-004"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/receiver/FirmwareProtocol.kt",
+          "requirement_ids": [
+            "ANDROID-USB-002"
           ]
         },
         {
@@ -3423,6 +3441,7 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/diagnostics/SessionDiagnostics.kt",
           "requirement_ids": [
+            "SESSION-FILES-001",
             "SESSION-SEGMENTS-001"
           ]
         },
@@ -3802,7 +3821,9 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/diagnostics/DiagnosticsModels.kt",
           "requirement_ids": [
-            "ANDROID-DIAGNOSTICS-002"
+            "ANDROID-DIAGNOSTICS-002",
+            "ANDROID-DIAGNOSTICS-003",
+            "ANDROID-DIAGNOSTICS-004"
           ]
         },
         {
@@ -3853,7 +3874,8 @@
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/diagnostics/RuntimeDiagnostics.kt",
           "requirement_ids": [
             "ANDROID-DIAGNOSTICS-001",
-            "ANDROID-DIAGNOSTICS-003"
+            "ANDROID-DIAGNOSTICS-003",
+            "SEC-DIAGNOSTICS-001"
           ]
         },
         {
@@ -4491,6 +4513,7 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/profiles/ProfileScreens.kt",
           "requirement_ids": [
+            "UI-SETUP-001",
             "UI-PROFILE-001",
             "UI-PROFILE-003",
             "UI-ORDER-001",

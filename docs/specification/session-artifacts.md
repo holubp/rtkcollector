@@ -23,6 +23,12 @@ Sessions MUST distinguish receiver RX, app TX to receiver, correction input,
 events, quality logs, generated solution exports and metadata as separate
 artifacts.
 
+Session events MUST retain the capture milestones defined in
+ANDROID-DIAGNOSTICS-003 separately from RX, TX and correction payloads.
+For new evidence, distinguish summarized repeats from actual truncation,
+admission loss and write failures. Preserve critical-event admission and
+historical counters as recorded; do not reinterpret older drop counts.
+
 For the ARCH-RAW-001 exception, setup and session details MUST show
 "No raw data · Cannot regenerate". Metadata MUST identify policy, formats,
 source policy, received vs persisted counts, drops, interruptions and
@@ -41,10 +47,12 @@ Verification:
 - Automated: copies with inverted mock enablement, invalid NAV-PVT, no
   corrections, reopen, packed and SAF sharing; compare artifact bytes.
 - Automated: session writer and artifact model tests.
+- Automated: session diagnostic milestones and repeat/loss accounting
+  without altering payload bytes, including incomplete diagnostic tails.
 - Manual: completed session contains expected files for selected recording
   outputs.
 
-Provenance: AGENTS.md; docs/session-format.md; docs/architecture.md; docs/superpowers/specs/2026-06-11-session-browser-archive-design.md; docs/superpowers/plans/2026-12-27-rc20.md
+Provenance: AGENTS.md; docs/session-format.md; docs/architecture.md; docs/superpowers/specs/2026-06-11-session-browser-archive-design.md; docs/superpowers/plans/2026-12-27-rc20.md; docs/superpowers/specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md
 
 Evidence obligations: EV-SESSION-FILES-001-AUTO, EV-SESSION-FILES-001-MANUAL
 

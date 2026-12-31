@@ -243,7 +243,11 @@ layouts. Keep normal configuration and transport metadata in their existing
 surfaces. Preserve battery, firmware, logging, DND/mute, USB, mock, NTRIP,
 storage, terminal and other existing actions, including copy/details and
 explicit suppression. Combine duplicates by typed cause without dropping
-actions or diagnostic reasons. Do not displace or obscure the title, app
+actions or diagnostic reasons. Use matching licensed outline icons from
+typed causes for receiver, position, download, upload, battery, DND, mute,
+Debug, storage, recording, RTKLIB, configuration and firmware; use a generic
+fallback and an identifiable silenced cue for acknowledged alarms. Do not
+rely on color or icon alone. Do not displace or obscure the title, app
 icon, Menu, Start/Stop or other fixed actions. Setup locks and Stop
 confirmation retain their existing semantics.
 
@@ -267,7 +271,7 @@ Verification:
   and landscape layouts, use `Fix it`, change exemption and return; confirm the
   warning refreshes and settings navigation does not change recording state.
 
-Provenance: AGENTS.md; docs/user-workflows.md; docs/superpowers/specs/2026-06-08-compose-dashboard-ui-design.md; docs/superpowers/specs/2026-06-10-app-wide-ui-tidy-design.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md
+Provenance: AGENTS.md; docs/user-workflows.md; docs/superpowers/specs/2026-06-08-compose-dashboard-ui-design.md; docs/superpowers/specs/2026-06-10-app-wide-ui-tidy-design.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md; docs/superpowers/specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md
 
 Evidence obligations: EV-UI-DASH-006-REVIEW, EV-UI-DASH-006-MANUAL, EV-UI-DASH-006-AUTO
 
@@ -471,13 +475,16 @@ modified sets from built-in labels. Both the Home settings chooser and the
 settings list MUST distinguish built-in and modified rows and allow a confirmed
 reset of a built-in row's local overrides. Reset MUST clear both persisted local
 overrides and applied choices for that set only; it MUST NOT change an active
-recording. Menu management actions MUST be visually identifiable buttons.
+recording. Every reset-to-built-in action MUST use a near-full circular arrow
+with the arrowhead at the top, not a U-turn; retain confirmations and reset
+semantics. Menu management actions MUST be visually identifiable buttons.
 
 Verification:
-- Automated: active setup resolver and settings-set persistence tests.
+- Automated: active setup resolver, settings-set persistence, reset controls
+  and paired hosted reset silhouette comparison against an independent target.
 - Manual: settings hub review before and during recording.
 
-Provenance: AGENTS.md; docs/user-workflows.md; docs/superpowers/specs/2026-06-08-compose-dashboard-ui-design.md; docs/superpowers/specs/2026-06-10-app-wide-ui-tidy-design.md
+Provenance: AGENTS.md; docs/user-workflows.md; docs/superpowers/specs/2026-06-08-compose-dashboard-ui-design.md; docs/superpowers/specs/2026-06-10-app-wide-ui-tidy-design.md; docs/superpowers/specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md
 
 Evidence obligations: EV-UI-SETUP-001-AUTO, EV-UI-SETUP-001-MANUAL
 
@@ -892,27 +899,36 @@ errors expire after the configured presentation interval (15 seconds default);
 active alarms and current persistent advisories do not expire. When the
 underlying condition clears, remove both visible and hidden instances.
 
-End alarm rows with separate accessible right-side Ack then X targets; non-alarm
-or acknowledged rows have X only for these actions. Ack targets the episode
-and leaves its condition identifiable (ANDROID-ALARM-004). X hides only this
-occurrence; it MUST NOT acknowledge, silence, dismiss an Android notification,
-alter settings or cancel an operation. Expiry is likewise presentation only.
-Keep hidden occurrences hidden across routine updates. A new occurrence is
-visible. The bell shows the active count including hidden rows, and can restore
-them. Current persistent advisories (including DND/mute) remain active and
-recallable even if hidden, without changing their predicates or actions.
-X on current fatal or solution-only latched messages can close details only:
-keep a named compact indication visible, with Ack when applicable. Ack does
-not remove the solution-only latch.
+Keep Ack and corrective actions before the independent right-side close
+control, with at least 48 dp accessible targets and no overlap or tap-through.
+Use a 16 dp X in a 36 dp translucent circular face; do not use row-wide or
+long-press hide. Ack targets the episode and leaves its condition identifiable
+(ANDROID-ALARM-004). X minimizes only its occurrence; it MUST NOT acknowledge,
+silence, dismiss a notification, alter settings or cancel an operation. Expiry
+is presentation only. Keep minimized state across refresh and Ack; new
+occurrences are visible. Pinned fatal and solution-only latches use a chevron
+for detail and retain a named indication and available Ack when collapsed.
+Ack does not remove a latch. Persistent advisories stay active and recallable
+while minimized without changing their predicates or actions.
+
+Partition active occurrences into expanded and minimized counts; collapsed
+pinned details count as minimized. In the fixed center bell control, show
+down/count to minimize all expanded or up/count to restore all minimized.
+In mixed state show both, down on the left and up on the right, with a divider and
+distinct accessible action labels and counts. Use a 132 x 48 dp pill where
+space permits, with at least 48 dp per target and an unacknowledged alarm
+indication. With no occurrences leave the slot empty without moving adjacent
+controls. Bulk actions MUST apply only to identities presented at tap time
+that are still applicable, never a later same-text occurrence.
 
 Verification:
-- Automated: occurrence identity across updates and same-text replacements,
-  expiry boundaries, hide vs Ack, bell count/recall, recovery and pinned state.
+- Automated: same-text arrival after bulk snapshot, mixed partition counts,
+  expiry, hide vs Ack, recovery, pinned-only and accessible action geometry.
 - Review: verify separation from runtime actions and stale token rejection.
 - Manual: Ack and hide independently, recall a persistent advisory and check
   fatal indication, notification independence and recovery.
 
-Provenance: existing DashboardErrorVisibility implementation and tests; docs/android-background-operation.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md
+Provenance: existing DashboardErrorVisibility implementation and tests; docs/android-background-operation.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md; docs/superpowers/specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md
 
 Evidence obligations: EV-UI-DASH-007-AUTO, EV-UI-DASH-007-REVIEW, EV-UI-DASH-007-MANUAL
 
@@ -934,7 +950,9 @@ its visible item and offset. Provide stable end clearance independent of
 warning count so the last card can be revealed without moving fixed controls.
 Append new messages at the bottom, following the newest only when already
 there. Preserve the visible warning anchor when reading earlier messages
-across unrelated changes, with a count and jump-to-latest action. Inside
+across unrelated changes, with a count and jump-to-latest action inside
+the overlay, separate from the center control. On recall, reveal the first
+restored occurrence in display order without shifting the dashboard. Inside
 drags scroll messages; outside drags scroll cards. Overlay gestures MUST
 NOT tap through.
 
@@ -942,13 +960,16 @@ Verification:
 - Automated: persisted bounds/defaults, short-landscape cap, independent
   anchors/gestures, last-card reach and fixed control geometry across compact,
   tall and wide screens, insets, themes and large fonts. Compare paired
-  deterministic reference and actual Compose renders on hosted CI per SHA.
+  variant A reference and actual Compose renders on hosted CI per SHA, with
+  empty, shown, mixed, minimized, pinned, unread, icon and reset states.
+  Compare geometry, separated actions and icon silhouettes at 320x640,
+  360x640, 360x780, 780x360 and 800x1280, both themes and 1.0/1.5 font scales.
 - Review: check anchor identity and preserved RC20 visual gates; the simulator
   is a target, not Android execution evidence.
 - Manual: inspect both orientations, keyboard/insets, enlarged text, fallback
   legibility and independent scrolling during warning bursts.
 
-Provenance: docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md; docs/superpowers/specs/references/post-rc21-alarms.html
+Provenance: docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md; docs/superpowers/specs/references/post-rc21-alarms.html; docs/superpowers/specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md
 
 Evidence obligations: EV-UI-DASH-008-AUTO, EV-UI-DASH-008-REVIEW, EV-UI-DASH-008-MANUAL
 

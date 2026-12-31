@@ -329,18 +329,22 @@ Evidence obligations: EV-SEC-IMPORT-006-AUTO, EV-SEC-IMPORT-006-REVIEW, EV-SEC-I
 
 Status: Normative
 
-Runtime diagnostics and performance monitoring MUST be disabled by default.
-When enabled, diagnostic records MUST redact NTRIP passwords, authorization
-headers, tokens and credential-like fields before writing or sharing. TLS and
-caster failure paths MUST not pass untrusted response text or exception content
-that could contain raw requests, certificate or private-key material into
-diagnostics or session events.
+Optional Verbose/Debug diagnostics and performance monitoring MUST be off
+by default; the independent bounded Minimal journal and essential session
+events remain enabled. Before admission, construct keys and fields only
+from allowlisted codes, safe numeric context, non-secret correlation and
+sanitized failure classes. At every level, including exports and session
+events, exclude credentials, headers, tokens, arbitrary input, raw
+exception/response/stack text, raw requests, certificate/key material,
+coordinates, receiver commands, payloads, private URIs/paths and custom
+speech. No duplication of these fields in names, keys or metadata.
 
 Verification:
-- Automated: diagnostics redaction and disabled-state tests.
-- Review: diagnostic call sites use guarded construction for hot-path records.
+- Automated: redaction canaries at source, aggregation, session event and
+  export boundaries, including background failures and disabled detail.
+- Review: guarded construction and source inventory, including absent Home.
 
-Provenance: AGENTS.md; SECURITY.md; PRIVACY.md; docs/ntrip-and-corrections.md; docs/play-publication.md
+Provenance: AGENTS.md; SECURITY.md; PRIVACY.md; docs/ntrip-and-corrections.md; docs/play-publication.md; docs/superpowers/specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md
 
 Evidence obligations: EV-SEC-DIAGNOSTICS-001-AUTO, EV-SEC-DIAGNOSTICS-001-REVIEW
 

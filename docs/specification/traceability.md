@@ -6,6 +6,7 @@ requirements live under `docs/specification/`.
 
 | Source | Formal spec destination | Notes |
 | --- | --- | --- |
+| [RC23 design](../superpowers/specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md) and [plan](../superpowers/plans/2026-12-31-rc23-recovery-diagnostics-warnings.md) | Android runtime, UI, privacy and session artifacts | See [checkpoint 01 bindings](#rc23-checkpoint-01-draft-bindings). Design approval does not bind formal digests. |
 | [Post-RC21 design](../superpowers/specs/2026-12-30-post-rc21-alarms-design.md), [Task 1 plan](../superpowers/plans/2026-12-30-post-rc21-alarms.md), [visual reference](../superpowers/specs/references/post-rc21-alarms.html) | ANDROID-ALARM-001..011, UI-DASH-006..008, ANDROID-DIAGNOSTICS-006 | Draft only. See bindings and pending approval below. |
 | `docs/superpowers/specs/2026-11-01-recording-stop-confirmation-design.md`, `docs/superpowers/plans/2026-11-01-recording-stop-confirmation.md` | `ui-requirements.md` (`UI-STOP-001`), verification matrix | Approved two-phase configurable Stop confirmation, service-bound one-use authorization and essential origin evidence. |
 | `docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md` | all formal specification files and assurance records | Reconcile the September framework with current RC10 without waivers or stale approvals; retain exact digest-matching approvals only. |
@@ -116,3 +117,37 @@ The checker may compute `stale` for pre-draft receipts bound to old text or
 sources and report missing receipts for new obligations. The draft keeps
 `not-run` as the pending assessment and does not update receipt or semantic
 review records to make qualification pass.
+
+## RC23 Checkpoint 01 Draft Bindings
+
+| Checkpoints | Requirement IDs | Planned implementation and exact-source evidence |
+| --- | --- | --- |
+| 02-04: warning controls and reset | UI-DASH-006..008, UI-SETUP-001 | `DashboardWarnings`, `DashboardWarningOverlay`, `AlarmWarningMapping`, `HomeDashboard`, `ProfileScreens`; `DashboardWarningsTest`, `WarningOverlayRenderTest`, `ReorderControlsTest`. Hosted browser reference and actual Compose/native PNG+JSON pairs under `rc23/<viewport>/<state>` from `tools/capture_alarm_reference.py` and `tools/compare_alarm_anchors.py`; exact-SHA visual report, retained RC20/RC22 comparisons, separate device gestures/blur. |
+| 05-09: coverage, repeats, privacy and retention | ANDROID-DIAGNOSTICS-001/002/004/005, SEC-DIAGNOSTICS-001 | `DiagnosticPolicy`, `DiagnosticsRedaction`, `RuntimeDiagnostics`, `SessionDiagnostics`, `DiagnosticsStore`, `DiagnosticsZipExporter` and owning UI/service boundaries; `docs/diagnostic-coverage.md`, `OperatorDiagnosticTest`, `DiagnosticRepeatsTest`, `DiagnosticsRedactionTest`, `DiagnosticsStoreTest`, `DiagnosticsZipExporterTest`, `OperatorUiCoverageTest`, `BackgroundDiagnosticCoverageTest`. Hosted canaries, simultaneous faults and export during rotation; device sharing and level disclosure. |
+| 10-13: USB rate and stream proof | ANDROID-USB-002..004, ANDROID-ALARM-001 | `CaptureRuntime`, `RecordingHealthMonitor`, `FirmwareProtocol`, `RecordingStartupOwner`, `RecordingForegroundService`; `ReceiverStreamPolicyTest`, `ReceiverVerificationTapTest`, `Um980LinkNegotiatorTest`, `ReceiverRecoveryTraceTest`, `RecordingServiceStateUsbRecoveryTest`. Generated stale/invalid, sparse, no-fix, early retry and one-session traces; separate real startup and powered reattach, u-blox and RTCM base evidence. |
+| 14-15: receiver and position speech | ANDROID-ALARM-001..005/011 | `AlarmSettingsStore`, `RecordingAlarmEvidence`, `RecordingAlarmPolicy`, `RecordingAlarmController`, `AlarmCueQueue`, `AlarmEffectsRuntime`; hosted `AlarmSettingsStoreTest`, `AlarmSettingsRenderTest`, `RecordingAlarmPolicyTest`, `RecordingAlarmControllerTest`, `AlarmCueQueueTest`, `RecordingAlarmServiceTest`. Repeat detach with the same Ack before proof, fresh incident after proof, fake-clock grace and playback races, private phrase export exclusion and device offline audio checks. |
+| 06/16: evidence lineage | ANDROID-DIAGNOSTICS-003/005, SESSION-FILES-001, ANDROID-ALARM-005/011 | `SessionDiagnostics`, `RecordingForegroundService`, `RecoveryTimeline` and player callbacks; `RecoveryTimelineTest`, `SessionDiagnosticsTest`, `SessionDiagnosticsIsolationTest` and `RecordingAlarmIsolationTest`. Verify stop/close events, independent loss counters, reconstruction and unknown timing. |
+| 17: recording overhead | ANDROID-DIAGNOSTICS-001, ANDROID-ALARM-005, SESSION-FILES-001 | `DiagnosticCaptureLoadTest` and `tools/compare_diagnostic_load.py` in the required hosted `android.yml` Kotlin job; preserve exact-SHA samples under `app/build/reports/rc23-load/`, comparator result and isolation assertions. Host measurements are not hardware assertions. |
+
+Retest without changing UI-STOP-001, UI-DEVICE-001, ANDROID-SERVICE-003,
+ANDROID-CAPTURE-001, ANDROID-RECORDING-001, ANDROID-ALARM-006..010 and
+ARCH-RAW-001..003: preserve Start/Stop ownership, UI presence vs proof,
+fatal storage behavior, no-raw receipt accounting, independent RTKLIB,
+mock, base and NTRIP behavior, and session-finalization semantics.
+ANDROID-DIAGNOSTICS-006 and PLAY-BUILD-002 remain unchanged. The design and
+plan are documentation only. Existing owner mappings are not realization
+claims; when new product, asset and tool files land, classify/map exact
+paths and enroll evidence on the resulting digests. Neither reference
+inputs nor workflow scripts alone are passing receipts.
+
+For approval, the 20 changed requirements are the three USB, six alarm,
+five diagnostics, four UI, one security and one session ID above. On the
+authorized exact draft SHA, use the Android workflow's
+`specification-review-context/review-context.json` artifact or run
+`python3 tools/specification/spec_check.py --root . --full --review-context`
+on the GitHub-hosted runner. Verify run head SHA and
+`observed_head_commit`. Extract `requirement_digests` for exactly the
+20 IDs and `capability_inventory_digest`, inspect `structural_findings`,
+then request those bindings from `human:holubp` together. Reject incomplete
+or stale context. Existing approvals and receipts remain untouched; new
+bindings require an explicit owner decision and actual applicable evidence.

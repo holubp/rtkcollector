@@ -66,18 +66,18 @@ or wall-clock timestamps.
   dispatching solver failure: under ANDROID-RECORDING-001 only permanent loss
   of the last viable output in solution-only mode raises one latched recording
   alarm; causal solver failure is detail, not a second audible alarm.
-- Receiver loss means confirmed USB loss (immediate) or the existing RX
-  stall detector. Retain qualified post-reopen RX and buffered-reply
-  protection. Enumeration, correction bytes and TX cannot clear it.
-  Local write/protocol failure with healthy RX remains a specific local
-  diagnostic, not inferred USB or network loss.
+- Receiver loss means confirmed USB loss (immediate), silent RX stall or
+  persistent undecodable communication under ANDROID-USB-002..004. Only
+  qualified stream return clears it. A healthy stream with a local write
+  failure remains a distinct diagnostic, not inferred USB or network loss.
 - Position loss arms only after a fresh valid selected-engine position in
   this recording. Report loss after 5 seconds without fresh valid position
   by default (1-60 seconds); only a new valid position clears it. Fixed,
   float and standalone count. Initial acquisition, stale polling, mock,
   phone and previous-session data MUST NOT arm or refresh it. Suppress
   dependent position loss while receiver loss is active. Start a fresh normal
-  position-loss grace period on qualified RX return; RX return alone is not a valid fix
+  position-loss grace period on qualified stream return if previously armed;
+  stream return alone is not a valid fix
   and does not arm a never-acquired position alarm or clear a raised one.
 - RTKLIB failure requires explicit failure or unexpected termination of
   an enabled live worker. Recovery requires the running current worker
@@ -90,12 +90,12 @@ or wall-clock timestamps.
   consequences, not independently observed network errors or rejections.
 
 Verification: fake-clock policy and service evidence tests for first fix,
-stale and downgraded fixes, qualified RX return and renewed position grace,
+stale and downgraded fixes, qualified stream return and renewed position grace,
 simultaneous independent/dependent faults, partial versus permanent last
 output loss, and live solver failure/recovery. Review evidence ownership and viability order;
 manually exercise acquisition, engine selection and USB reconnect.
 
-Provenance: AGENTS.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md
+Provenance: AGENTS.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md; docs/superpowers/specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md
 
 Evidence obligations: EV-ANDROID-ALARM-001-REVIEW, EV-ANDROID-ALARM-001-AUTO, EV-ANDROID-ALARM-001-MANUAL
 
@@ -120,6 +120,12 @@ categories and defaults (English text):
 | 6. NTRIP download interrupted | Low double, once | NTRIP corrections lost. | NTRIP corrections restored. |
 | 7. NTRIP upload failed to start | Low double, once | Cannot start NTRIP upload. | NTRIP upload started successfully. |
 | 8. NTRIP upload interrupted | Low double, once | NTRIP upload interrupted. | NTRIP upload resumed. |
+
+Within category 2, add independent editable communication-failure and
+waiting-for-position phrases, defaulting to "GPS receiver communication failed.
+Attempting recovery." and "GPS receiver reconnected. Waiting for position."
+Omitted fields MUST default independently without overwriting existing phrases,
+category choices or other valid settings. Follow ANDROID-ALARM-011 for both.
 
 Use compact collapsible rows with Expand all/Collapse all and effective
 output/suppression summaries when collapsed. All controls MUST remain
@@ -151,7 +157,7 @@ read/restart, legacy mute before settings readiness, live edits, profiles,
 both base modes and compact/large-text settings UI tests. Review migration
 and isolation; manually exercise sound selection, previews and restart.
 
-Provenance: AGENTS.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md
+Provenance: AGENTS.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md; docs/superpowers/specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md
 
 Evidence obligations: EV-ANDROID-ALARM-002-REVIEW, EV-ANDROID-ALARM-002-AUTO, EV-ANDROID-ALARM-002-MANUAL
 
@@ -163,9 +169,11 @@ Each category MUST have distinct Android notification and notification channel
 IDs, separate from quiet persistent recording status. Preserve the three
 existing alarm channel IDs for their original categories. The notification
 MUST be identifiable and silent, with its own episode-scoped Ack action.
-Use static private-safe messages/icons (ANDROID-ALARM-011). Visual
-notifications, sound and speech choices MUST operate independently subject
-to OS permissions/settings, including normal lock-screen/watch delivery.
+Use static private-safe messages/icons (ANDROID-ALARM-011). Receiver detail
+MUST distinguish disconnect from undecodable communication without changing
+the receiver category, channel or incident's Ack target. Visual notifications,
+sound and speech choices MUST operate independently subject to OS
+permissions/settings, including normal lock-screen/watch delivery.
 Missing permission or notification failure MUST NOT suppress audio. Home
 condition text and Ack remain independent of filtering and audio arbitration
 (UI-DASH-007). No duplicate channel audio or volume/DND bypass, full-screen
@@ -189,7 +197,7 @@ one-shots, repeat priority, independent output failures, custom defaults,
 previews and both Ack targets. Review permissions and public payloads;
 manually check locked-screen/watch/settings delivery.
 
-Provenance: AGENTS.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md
+Provenance: AGENTS.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md; docs/superpowers/specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md
 
 Evidence obligations: EV-ANDROID-ALARM-003-REVIEW, EV-ANDROID-ALARM-003-AUTO, EV-ANDROID-ALARM-003-MANUAL
 
@@ -204,13 +212,31 @@ automatic retries and leave the condition identifiable until clear. Ignore
 stale actions. Ack never silences another direction, later episode or terminal
 escalation, and does not clear a persistent latch.
 
+Receiver retries, cause changes and repeat detach after handle promotion but
+before qualified stream return MUST preserve the same incident and Ack. A
+detach after qualified stream return starts a fresh incident with a new Ack.
+
 Verified recovery MUST stop that episode's sound, dismiss its notification
 and remove its Home occurrence without requiring Ack. Leave other incidents
 active. Permit one recovery phrase only if effective speech and recovery are
 enabled, the warning was spoken or the episode was acknowledged, and no
-newer failure invalidates it. No speech for ordinary first success or
-unraised consequences. Stop, retirement, new Start and recreation are not
-recovery.
+newer failure invalidates it. Receiver recovery uses ordinary wording with a
+fresh usable selected-engine position or when position is not expected;
+otherwise it uses the waiting phrase. Re-evaluate before dispatch and
+discard stale recovery on renewed failure. A stale cached position, mock
+or phone fix does not qualify.
+
+If waiting was actually played after a previously armed fix, suppress only
+duplicate position-loss speech for that same gap, not its independent
+notification, Ack or configured sound at grace expiry. A fresh usable fix
+MUST close that spoken wait once with the position recovery phrase, even
+before grace expiry, subject to effective position speech and recovery
+settings. If a fix arrives while waiting is playing, reconcile on completion
+without overlap or duplicate recovery. This is the sole exception for
+unraised consequences: do not create a position incident just to speak it.
+No follow-up for cancelled waiting, never-armed first acquisition, Stop or
+renewed receiver failure. Ordinary first success, retirement, new Start and
+recreation are not recovery.
 
 Confirmed Stop MUST fence all effects before waiting for finalization; report
 subsequent close failure in stop result and integrity evidence without another
@@ -220,10 +246,12 @@ and never recovers on a later Start. Retain the terminal alert lifetime
 (ANDROID-ALARM-006) without weakening persistent failure visibility.
 
 Verification: policy/controller and service tests for targeted concurrent Ack,
-stale callbacks/actions, recovery eligibility, two outages, terminal escalation,
-Stop confirmation and post-Stop close failure. Review token ownership and fences.
+repeat detach before proof and new detach after proof, stale callbacks/actions,
+fix before dispatch, grace expiry and playback completion, recovery eligibility,
+two outages, terminal escalation, Stop confirmation and post-Stop close failure.
+Review token ownership and fences.
 
-Provenance: AGENTS.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md
+Provenance: AGENTS.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md; docs/superpowers/specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md
 
 Evidence obligations: EV-ANDROID-ALARM-004-REVIEW, EV-ANDROID-ALARM-004-AUTO
 
@@ -245,11 +273,16 @@ Alarms MUST NOT issue commands, change retry, routing, USB recovery,
 positioning or mock policy, stop/restart recording, alter RX/TX/correction
 artifacts or retain session writers.
 
+Recovery and speech evidence MUST be bounded and non-waiting at its owners.
+Record actual player start separately from synthesis, queueing, completion,
+failure and cancellation; unavailable diagnostic delivery MUST NOT delay
+effects or recorder finalization.
+
 Verification: review hot-path and writer ownership; hosted blocked-effect,
 saturation, byte equality, route/solver progress and bounded shutdown tests;
 manual sustained recording with USB/network loss and alarm delivery.
 
-Provenance: AGENTS.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/plans/2026-12-27-rc20.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md
+Provenance: AGENTS.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/plans/2026-12-27-rc20.md; docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md; docs/superpowers/specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md
 
 Evidence obligations: EV-ANDROID-ALARM-005-REVIEW, EV-ANDROID-ALARM-005-AUTO, EV-ANDROID-ALARM-005-MANUAL
 
@@ -380,13 +413,17 @@ Use the standard app text editor for independent warning and recovery
 phrases, each plain text up to 180 characters with separate preview and
 reset; blank restores the corresponding default. Never interpolate errors,
 execute commands or evaluate templates.
+Apply these same limits, preview, reset, persistence and privacy rules to the
+two receiver variants in ANDROID-ALARM-002.
 
 Synthesize off critical paths into bounded private temporary audio; play
 only through the shared controlled player, not independent engine speech.
 Dispose temporary audio on all outcomes including cancellation and stale
 completion. Carry revocable cue identity through admission, deadline,
 playback and completion (not sound URI); recheck session, episode, relevance,
-Ack and effective settings at dispatch and completion. Bound synthesis time
+Ack and effective settings at dispatch and completion. Re-evaluate waiting
+vs ordinary recovery against current selected-engine evidence before
+playback, discarding obsolete synthesis and callbacks. Bound synthesis time
 and output size; unavailable, slow or failed TTS MUST NOT delay the first
 pattern or indefinitely postpone repeats/other alerts. Drop stale results
 and report delivery failure separately without private material.
@@ -402,7 +439,7 @@ private synthesis and cleanup, callback cancellation, mute/preview/base
 races and privacy failure injection; review platform and export boundaries;
 manually verify offline/unavailable speech and Bluetooth/speaker delivery.
 
-Provenance: docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md; docs/superpowers/plans/2026-12-30-post-rc21-alarms.md
+Provenance: docs/superpowers/specs/2026-12-30-post-rc21-alarms-design.md; docs/superpowers/plans/2026-12-30-post-rc21-alarms.md; docs/superpowers/specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md
 
 Evidence obligations: EV-ANDROID-ALARM-011-AUTO, EV-ANDROID-ALARM-011-REVIEW, EV-ANDROID-ALARM-011-MANUAL
 
@@ -484,12 +521,25 @@ capture path. Minimal lifecycle evidence MUST remain enabled independently of
 optional Verbose/Debug logging and performance monitoring. Disabled optional
 diagnostics MUST avoid message construction and metric aggregation. Diagnostic
 failures MUST NOT stop recording or mutate raw session artifacts.
+Diagnostic handoff MUST be bounded and non-waiting after capture admission;
+maintenance, retention, snapshots and writes MUST NOT run on producers.
+
+Hosted qualification MUST measure all three levels on identical paired RX,
+TX and correction loads with slow diagnostic storage. Require equal stream
+lengths and digests, no diagnostic waits or stalls, bounded queues, exact
+repeat counts, no missed distinct incidents at normal load and explicit loss
+under overload. Across five paired trials, Verbose minus Minimal paired
+median limits are +2 ms p99 append latency, +5 ms p99 inter-read gap,
++5 percentage points of one core and +1 MiB/s allocation. Report trial
+results and maxima, and Debug costs separately; Debug MUST pass the same
+correctness and isolation checks. Missing results fail qualification.
 
 Verification:
-- Automated: diagnostics controller disabled-state tests.
+- Automated: disabled-state and blocked-sink isolation tests, and exact-SHA
+  hosted load report and comparator under RC23 checkpoint 17.
 - Review: service hooks are guarded and outside receiver byte loops.
 
-Provenance: AGENTS.md; docs/android-background-operation.md; docs/architecture.md; docs/superpowers/specs/2026-06-17-recording-safe-telemetry-isolation-design.md
+Provenance: AGENTS.md; docs/android-background-operation.md; docs/architecture.md; docs/superpowers/specs/2026-06-17-recording-safe-telemetry-isolation-design.md; docs/superpowers/specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md
 
 Evidence obligations: EV-ANDROID-DIAGNOSTICS-001-AUTO, EV-ANDROID-DIAGNOSTICS-001-REVIEW
 
@@ -505,12 +555,15 @@ logs MUST rotate within an operator-selected total cap, initially 10 MB
 5/10/25/50 MB and age choices 1/7/30 days. Changing these MUST NOT restart capture.
 Minimal app evidence MUST use an independent bounded 1 MB journal; session events
 MUST remain with the session and not be deleted by app-log maintenance.
+Optional rotation MUST evict oldest first within the chosen limits, with
+deterministic ties and bounded maintenance after limits shrink. Prefer the
+active/newest records and keep export snapshots consistent during rotation.
 
 Verification:
 - Automated: diagnostics policy, settings, store and export tests.
 - Manual: settings persistence, live edits and sharing during recording.
 
-Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md
+Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md
 
 Evidence obligations: EV-ANDROID-DIAGNOSTICS-002-AUTO, EV-ANDROID-DIAGNOSTICS-002-MANUAL
 
@@ -529,11 +582,20 @@ Unverified finalization MUST NOT be represented as successful evidence. A sessio
 with absent finalization MUST be assessed as incomplete with unknown cause unless
 evidence establishes more; an active service session MUST NOT be called interrupted.
 
+Minimal diagnostics MUST correlate USB access, rate attempt/result, command
+completion, first admitted RX, first qualified stream and first usable selected
+fix, receiver alarm onset/Ack/clear and actual playback start/outcome with
+session generation, attempt where applicable, wall and monotonic time.
+Record corresponding capture milestones in session events. Missing stages stay
+unknown; USB access is not physical insertion and player start is not
+confirmation of acoustic output. Verbose adds retry/cancellation timing and
+classification; Debug adds bounded stage detail. Do not retain writers after seal.
+
 Verification:
 - Automated: stop context, event queue, recovery and service lifecycle tests.
 - Manual: process termination, USB loss, repeated start/stop and Activity recreation.
 
-Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md
+Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md
 
 Evidence obligations: EV-ANDROID-DIAGNOSTICS-003-AUTO, EV-ANDROID-DIAGNOSTICS-003-MANUAL
 
@@ -541,18 +603,18 @@ Evidence obligations: EV-ANDROID-DIAGNOSTICS-003-AUTO, EV-ANDROID-DIAGNOSTICS-00
 
 Status: Normative
 
-The main monitor MUST show a non-modal Verbose/Debug logging advisory while that
-level is selected, including idle, with access to logging settings; Minimal MUST
-not show it. It MUST coexist with operational errors. All logging levels MUST
-exclude credentials and routine raw payload/position dumps. Sharing MUST snapshot
-stable logs outside capture and expose level, version and evidence loss counters.
+The main monitor MUST show a non-modal logging advisory only when Debug is
+selected, including idle, with access to Advanced logging settings. Operational
+failures stay visible at every level. SEC-DIAGNOSTICS-001 applies at every level.
+Sharing MUST snapshot stable logs outside capture and expose level, version,
+repeat totals and distinct truncation, admission loss and failed-write counts.
 Deleting app logs MUST preserve session events and the selected logging level.
 
 Verification:
 - Automated: redaction, export, UI-model and maintenance isolation tests.
 - Manual: light/dark, portrait/landscape and diagnostic failure presentation.
 
-Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md
+Provenance: AGENTS.md; docs/superpowers/plan-status.md; docs/superpowers/plans/2026-10-30-rc10-specification-assurance.md; docs/superpowers/specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md
 
 Evidence obligations: EV-ANDROID-DIAGNOSTICS-004-AUTO, EV-ANDROID-DIAGNOSTICS-004-MANUAL
 
@@ -562,16 +624,29 @@ Status: Normative
 
 Essential diagnostics MUST identify startup stages and failure operations and
 artifacts with session and process correlation. Failure records MUST preserve
-exception class and bounded cause-class information even for null messages,
-respecting existing privacy, bounded delivery and recording-isolation requirements.
+allowlisted exception class and bounded safe cause-class information even for
+null messages, respecting privacy, bounded delivery and recording isolation.
+
+Verbose MUST retain every operator-facing warning/error at the originating
+decision even without Home, including service and advisory failures, early
+returns and failed callbacks. Maintain an auditable inventory of owner,
+stable code, severity, redacted context, surfaces and test. Do not emit again
+for UI refresh or each surface. Admit the first occurrence immediately;
+aggregate only identical repeats by source/session, incident and normalized
+cause/severity. Preserve distinct failures, transitions, recoveries and
+essential lifecycle records. Report additional repeat counts and first/last
+times at 10-second intervals and flush outstanding counts before a recovery,
+cause change, Stop, level change or export snapshot, without producer waits.
+Bound keys, records and queues; expose actual loss and write failures without
+recursive logging. Count summaries separately from dropped records.
 
 Verification:
-- Automated: null-message, nested/cyclic-cause, redaction, bounded delivery and
-  diagnostic-failure isolation tests.
+- Automated: null-message, nested/cyclic-cause, redaction, inventory coverage,
+  repeat/distinct burst, snapshot, bounded delivery and failure isolation tests.
 - Review: startup, recorder-close and writer-finalization evidence call sites.
 - Manual: Android 10 exported logs distinguish startup stages and process identity.
 
-Provenance: docs/superpowers/specs/2026-11-01-p30pro-recording-safety-design.md; docs/superpowers/plans/2026-11-01-p30pro-recording-safety.md
+Provenance: docs/superpowers/specs/2026-11-01-p30pro-recording-safety-design.md; docs/superpowers/plans/2026-11-01-p30pro-recording-safety.md; docs/superpowers/specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md
 
 Evidence obligations: EV-ANDROID-DIAGNOSTICS-005-AUTO, EV-ANDROID-DIAGNOSTICS-005-REVIEW, EV-ANDROID-DIAGNOSTICS-005-MANUAL
 
@@ -674,24 +749,47 @@ USB consent at most once per session/attachment, keeps retrying access without
 repeated dialogs after denial, and rejects stale consent callbacks after Stop,
 detach or a newer attachment/session. Permission and platform USB events MUST
 read `UsbManager.EXTRA_DEVICE`, separately from app-specific Start payloads.
-Grant/open alone MUST NOT clear loss alarms; actual receiver-byte recovery is
-required. While waiting, a dead handle MUST NOT overwrite permission guidance
-with repeated read errors. Recovery-stage changes MUST enter minimal diagnostics.
+Grant/open alone MUST NOT clear loss alarms; qualified stream evidence under
+ANDROID-USB-003/004 is required. While waiting, a dead handle MUST NOT
+overwrite permission guidance with repeated read errors. Recovery-stage
+changes MUST enter Minimal diagnostics.
 Expected Stop interruption MUST NOT escape the capture thread and kill the app;
 unexpected interruption while still active MUST not leave a silently dead worker.
-UM980 baud transitions MUST send pre-switch initialization and the receiver baud
-command before reconfiguring the host bridge, then drain receiver bytes through
-the recorded RX path before post-switch mode/log commands. Host reconfiguration
-MUST NOT purge receiver RX or queued TX bytes.
+Cold Start and reconnect for a validated UM980 baud transition MUST verify
+readiness only at the configured initial and operating rates. Prefer fresh
+checked passive evidence; when needed use only the authorized read-only
+framed VERSIONA query, with a 1,500 ms single reply budget and matching
+model. Reject stale, partial, echoed and mismatched proof. No baud sweep,
+persistent command, new profile field or probing unrelated devices.
+At the initial rate, preserve init, configured device switch, 500 ms settling,
+non-purging host reconfiguration, recorded drain, target proof, then mode/log
+commands. If already at the target, omit only redundant switch steps.
+Recheck both allowed rates before replay; use bounded cancellable attempts
+and paced retry, demonstrating a retry before 15 s with responsive I/O.
+
+After authorized open/session admission, transient startup detach or readiness
+failure MUST retain the same stoppable session, reader ownership and writers.
+Fence stale continuations; publish startup once from the current verified
+handle. Keep existing preflight, fatal storage and validated network/solver/
+upload gates; keep already-running correction intake independent. Observe
+provisional bytes only via a bounded non-waiting tap after byte-exact append
+or explicit no-raw receipt admission; do not publish provisional data to the
+normal live path. Use no second USB reader. Bind proof to session, attachment,
+read generation, attempt and receipt boundary, including the pre-read token;
+stale, spanning, dropped or overflowed proof cannot verify the attempt.
 
 Verification:
 - Automated: reconnect policy tests where practical.
 - Automated: blocked TX/Stop/transition ordering and stale-promotion tests.
 - Automated: Stop during retry sleep, active interruption, consent deduplication,
   stale callbacks and real platform USB extra extraction.
-- Manual: disconnect and reconnect receiver during recording.
+- Automated: generated stale-read, quiet startup, missed-switch and admitted
+  startup detach traces; assert one reader/session, unchanged bytes and one
+  continuation across retries.
+- Manual: cold power-cycle and powered reattach at 230400/921600, including
+  while initializing, background and Stop confirmation.
 
-Provenance: AGENTS.md; docs/android-background-operation.md; docs/architecture.md; docs/superpowers/specs/2026-06-17-recording-safe-telemetry-isolation-design.md
+Provenance: AGENTS.md; docs/android-background-operation.md; docs/architecture.md; docs/superpowers/specs/2026-06-17-recording-safe-telemetry-isolation-design.md; docs/superpowers/specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md
 
 Evidence obligations: EV-ANDROID-USB-002-AUTO, EV-ANDROID-USB-002-MANUAL
 
@@ -704,14 +802,18 @@ healthy raw recording indefinitely. If no receiver-originated bytes arrive for
 the configured stall threshold, the foreground service MUST mark USB capture as
 degraded, write a session event, keep already written artifacts, and attempt to
 reopen the selected receiver and rerun the required receiver init/baud sequence.
-Recovery MUST be based on actual receiver bytes resuming, not on unrelated UI,
-NTRIP or TX activity.
+Infer expected traffic from the validated workflow, family and recognized
+configured outputs, not the profile name. Use max(10 s, two periods of the
+fastest recognized required periodic stream) for known scheduled output;
+unknown cadence on a known framed family keeps RC22 validation and timeouts.
+Do not treat invalid traffic as scheduled silence. Recovery MUST satisfy
+ANDROID-USB-004; UI, NTRIP and TX activity are not receiver evidence.
 
 Verification:
 - Automated: recording health monitor stall/recovery tests.
 - Manual: long-running session with receiver disconnect/silence and reconnect.
 
-Provenance: AGENTS.md; docs/android-background-operation.md; docs/architecture.md; docs/superpowers/specs/2026-06-17-recording-safe-telemetry-isolation-design.md
+Provenance: AGENTS.md; docs/android-background-operation.md; docs/architecture.md; docs/superpowers/specs/2026-06-17-recording-safe-telemetry-isolation-design.md; docs/superpowers/specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md
 
 Evidence obligations: EV-ANDROID-USB-003-AUTO, EV-ANDROID-USB-003-MANUAL
 
@@ -719,24 +821,30 @@ Evidence obligations: EV-ANDROID-USB-003-AUTO, EV-ANDROID-USB-003-MANUAL
 
 Status: Normative
 
-During an active recording, receiver-originated bytes that do not produce valid
-frames for the selected receiver protocol MUST NOT be treated as healthy
-recording indefinitely. If bytes continue to arrive but no valid UM980 binary
-or ASCII/NMEA frame, u-blox UBX/NMEA frame, or generic NMEA frame is observed
-for the configured protocol-stall threshold, the foreground service MUST mark
+Receiver bytes without fresh valid expected frames MUST NOT be treated as
+healthy on known framed families. Require a checked UM980 binary/ASCII,
+UBX, NMEA, observation or base RTCM frame as appropriate to the workflow.
+A no-fix navigation frame can verify the stream, not position. Open, rate
+proof, maintenance replies and command completion are not stream proof.
+Only genuinely opaque byte capture may use protected sustained fresh RX.
+For continuing confirmed invalid traffic reaching 15 s, the service MUST mark
 USB capture as degraded, write a session event, keep recording raw bytes
 byte-exactly, and attempt to reopen the selected receiver and rerun the
-required receiver init/baud sequence. Parser failures and invalid bytes MUST
+required receiver init/baud sequence. Measure unresolved monotonic receipt
+time across retry/reopen, including admitted provisional startup; service
+timing MUST NOT rely on normal fanout or restart at reopen. Parser failure,
+backlog or verification capacity loss alone is not corruption. Invalid bytes MUST
 NOT be written into `receiver-rx.raw` as metadata and MUST NOT stop the
 recording session while storage and transport still accept bytes.
 
 Verification:
-- Automated: recording health monitor protocol-stall/recovery tests.
-- Automated: service compile check showing protocol-health hooks are advisory.
+- Automated: generated consecutive invalid windows, near-deadline reopen,
+  stale frame, parser backlog, sparse stream, no-fix, raw-only and base cases;
+  verify the provisional tap remains advisory.
 - Manual: long-running UM980 binary session where USB keeps producing bytes but
   valid UM980 sync disappears.
 
-Provenance: AGENTS.md; docs/android-background-operation.md; docs/architecture.md; docs/superpowers/specs/2026-06-17-recording-safe-telemetry-isolation-design.md
+Provenance: AGENTS.md; docs/android-background-operation.md; docs/architecture.md; docs/superpowers/specs/2026-06-17-recording-safe-telemetry-isolation-design.md; docs/superpowers/specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md
 
 Evidence obligations: EV-ANDROID-USB-004-AUTO, EV-ANDROID-USB-004-MANUAL
 

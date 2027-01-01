@@ -64,6 +64,9 @@ must match the manifest, even when mishandled bytes agree across all runs.
 
 - `warmup_completed` is JSON true. `scheduled_ns` is 20,000,000,000 and
   `sink_delay_ns` is 5,000,000 per diagnostic sink operation.
+- `verification_checked_receiver_bytes` equals the expected RX length.
+  The timed fixture must obtain a provisional stream proof and the continuous
+  verifier must check the final byte without a framing gap or dropped input.
 - `elapsed_ns` is the positive monotonic wall-time denominator of the measured
   window. `process_cpu_ns` is the process CPU delta over that same window;
   `allocated_bytes` is the measured delta from JVM thread allocation counters

@@ -7297,7 +7297,7 @@ private class ReceiverAdvisoryRead(
     }
 }
 
-private class ReceiverHandleVerification(
+internal class ReceiverHandleVerification(
     family: String,
     generation: Long,
     admission: RoverAdmission,

@@ -165,6 +165,9 @@ def compare_report(report_dir: Path, *, expected_sha: str | None = None) -> dict
                 raise ValueError("incorrect pair or run order")
             if report.get("warmup_completed") is not True:
                 raise ValueError("warmup not completed")
+            verified = _integer(report, "verification_checked_receiver_bytes", positive=True)
+            if verified != streams["rx"][0]:
+                raise ValueError("receiver verifier did not check the complete RX stream")
             if _integer(report, "scheduled_ns") != 20_000_000_000 or _integer(report, "sink_delay_ns") != 5_000_000:
                 raise ValueError("incorrect timing schedule")
             elapsed = _integer(report, "elapsed_ns", positive=True)
@@ -182,6 +185,7 @@ def compare_report(report_dir: Path, *, expected_sha: str | None = None) -> dict
             for key, value in metrics.items():
                 maxima[level][key] = max(maxima[level].get(key, value), value)
             trials.append({"pair": pair, "level": level, "run_index": report["run_index"],
+                           "verification_checked_receiver_bytes": verified,
                            **{key: _number(value) for key, value in metrics.items()}})
 
     medians = {}

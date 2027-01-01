@@ -24,6 +24,8 @@ import org.rtkcollector.core.capture.CaptureEventSink
 import org.rtkcollector.core.capture.CaptureEvent
 import org.rtkcollector.core.capture.CaptureRuntime
 import org.rtkcollector.core.capture.RawRecorder
+import org.rtkcollector.core.capture.RoverAdmission
+import org.rtkcollector.core.session.SessionMode
 import org.rtkcollector.core.session.SessionWriters
 import org.rtkcollector.core.transport.SerialTransport
 import java.io.IOException
@@ -138,10 +140,12 @@ class DiagnosticCaptureLoadTest {
             generated.get(8, TimeUnit.SECONDS)
             shared.get(8, TimeUnit.SECONDS)
             assertTrue(diagnostics.flushForSnapshot())
+            val verification = capture.requireCompleteVerification()
             capture.close()
             assertEquals(captureInputs.count { it.kind == LoadInputKind.RX }, timing.appendNs.size)
             assertEquals(timing.appendNs.size - 1, timing.interReadNs.size)
-            return LoadResult(streams(recorderDirectory), observer, accounting, timing, window, exports.get(), rotationsInWindow)
+            return LoadResult(streams(recorderDirectory), observer, accounting, timing, window, exports.get(),
+                rotationsInWindow, verifiedReceiverBytes = verification)
         } finally {
             worker.shutdownNow()
             if (worker.awaitTermination(5, TimeUnit.SECONDS)) capture.close()
@@ -244,6 +248,7 @@ class DiagnosticCaptureLoadTest {
         val exports: Int = 0,
         val rotations: Int = 0,
         val heldBytes: Long = 0,
+        val verifiedReceiverBytes: Long? = null,
     ) {
         fun json(level: DiagnosticLevel, sha: String, digest: String): JSONObject = JSONObject()
             .put("candidate_sha", sha).put("schedule_sha256", digest).put("level", level.wireName())
@@ -261,6 +266,7 @@ class DiagnosticCaptureLoadTest {
                     .put("elapsed_ns", window.wallNs).put("process_cpu_ns", window.cpuNs).put("allocated_bytes", window.allocatedBytes)
                     .put("append_ns", JSONArray(timing.appendNs)).put("inter_read_ns", JSONArray(timing.interReadNs))
                     .put("exports_completed", exports).put("rotations_completed", rotations)
+                    .put("verification_checked_receiver_bytes", checkNotNull(verifiedReceiverBytes))
             }
     }
 
@@ -341,6 +347,32 @@ class DiagnosticCaptureLoadTest {
         assertEquals(DiagnosticLoadFixture.expectedStreams(schedule), streams(directory))
     }
 
+    @Test
+    fun receiverCaptureCompletesWhileItsVerificationWorkerIsHeld(@TempDir root: Path) {
+        val schedule = DiagnosticLoadFixture.schedule()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val producer = Executors.newSingleThreadExecutor()
+        val probe = CaptureProbe(root, beforeVerificationWork = {
+            entered.countDown()
+            check(release.await(10, TimeUnit.SECONDS))
+        })
+        try {
+            val raw = producer.submit<Unit> {
+                schedule.asSequence().filter { it.kind != LoadInputKind.INCIDENT }.forEach(probe::accept)
+            }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            raw.get(5, TimeUnit.SECONDS)
+            assertTrue(probe.verificationOverflowed())
+        } finally {
+            release.countDown()
+            producer.shutdownNow()
+            check(producer.awaitTermination(5, TimeUnit.SECONDS))
+            probe.close()
+        }
+        assertEquals(DiagnosticLoadFixture.expectedStreams(schedule), streams(root))
+    }
+
     private fun report(diagnostics: RuntimeDiagnostics, input: LoadInput, level: DiagnosticLevel, owner: Long = 1): Boolean =
         diagnostics.report(OperatorDiagnostic(
             DiagnosticCode.SWITCH_REFRESH_CASTER_FAILED, owner, input.incident, DiagnosticSeverity.ERROR,
@@ -358,12 +390,22 @@ class DiagnosticCaptureLoadTest {
     private class CaptureProbe(
         path: Path,
         private val timing: CaptureBoundaryTiming? = null,
+        beforeVerificationWork: (() -> Unit)? = null,
         onAppend: (Int) -> Unit = {},
     ) : AutoCloseable {
         private var closed = false
         private val writers = SessionWriters.open(path)
         private val events = mutableListOf<CaptureEvent>()
         private var next = byteArrayOf()
+        private val admission = RoverAdmission()
+        private val verificationWorker = Executors.newSingleThreadExecutor()
+        private val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05", "OBSVMB COM1 0.5"), SessionMode.ROVER)
+        private val verification = ReceiverHandleVerification("um980", 1, admission,
+            executor = if (beforeVerificationWork == null) verificationWorker else java.util.concurrent.Executor { task ->
+                verificationWorker.execute { beforeVerificationWork(); task.run() }
+            }, policy = policy, elapsedMs = { System.nanoTime() / 1_000_000L }, delay = { false })
+        private val proofAttempt = verification.proof.arm(policy)
+        private var qualified = false
         private val transport = object : SerialTransport {
             override var isOpen = false
                 private set
@@ -388,13 +430,20 @@ class DiagnosticCaptureLoadTest {
         }
         private val capture = CaptureRuntime(transport, recorder, object : CaptureEventSink {
             override fun recordEvent(event: CaptureEvent) { events += event }
-        }).also { it.open() }
+        }, rxAdmission = admission, physicalReadGeneration = 1,
+            verificationAttemptBeforeRead = verification::readToken,
+            verificationAfterAppend = verification::offer).also { it.open() }
 
         fun accept(event: LoadInput) {
             when (event.kind) {
                 LoadInputKind.RX -> {
                     next = event.bytes
-                    assertEquals(next.size, capture.readOnce(16_384))
+                    if (!qualified && verification.proof.witness(proofAttempt) != null) {
+                        qualified = true
+                        verification.proof.close()
+                    }
+                    val received = if (qualified) capture.readOnce(16_384) else capture.readProvisionalOnce(16_384)
+                    assertEquals(next.size, received)
                 }
                 LoadInputKind.TX -> capture.sendToReceiver(event.bytes)
                 LoadInputKind.CORRECTION -> capture.injectCorrectionBytes(event.bytes)
@@ -402,10 +451,32 @@ class DiagnosticCaptureLoadTest {
             }
         }
 
+        fun requireCompleteVerification(): Long {
+            // Wait off the producer and outside the measured interval only.
+            val end = admission.observedEnd()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            var progress = verification.progress()
+            while (progress?.end != end && System.nanoTime() < deadline) {
+                Thread.sleep(2L)
+                progress = verification.progress()
+            }
+            check(qualified || verification.proof.witness(proofAttempt) != null) { "Provisional stream never qualified" }
+            val checked = checkNotNull(progress) { "Verifier did not check any admitted bytes" }
+            check(checked.end == end && checked.validEnd == end && checked.gap == 0L &&
+                !verification.droppedInput()) { "Verifier did not check the complete admitted stream" }
+            return end
+        }
+
+        fun verificationOverflowed(): Boolean = verification.droppedInput()
+
         override fun close() {
             if (closed) return
             closed = true
-            capture.close()
+            try { capture.close() } finally {
+                verification.close()
+                verificationWorker.shutdown()
+                if (!verificationWorker.awaitTermination(5, TimeUnit.SECONDS)) verificationWorker.shutdownNow()
+            }
             assertTrue(events.isEmpty(), "Unexpected capture errors: ${events.map(CaptureEvent::type)}")
         }
     }

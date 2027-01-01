@@ -157,16 +157,16 @@ internal class UsbCompletionQueue<T : Any>(
         if (ticket.done) return true
         val now = System.nanoTime()
         if (now < deadline) return false
-        val accepted = synchronized(pending) { ticket.cancelAccepted } ?: return false
+        if (synchronized(pending) { ticket.cancelAccepted == null }) return false
         // Check the completion queue again after observing the settled native cancel.
         drainReady()
-        if (ticket.done || accepted) return true
-        // A refused or failed cancel does not relinquish the request or its buffer.
-        // Stop submissions and wait for every other endpoint and cancel call to
-        // leave its native operation before closing under the completion lock.
+        if (ticket.done) return true
+        // Even an accepted cancel is not a completion. Every endpoint must
+        // be out of native submission, including those reaped before queue()
+        // returned. No new submissions can start after cancelAll.
         val canRetire = synchronized(pending) {
             ticket.readyToRetire = true
-            cancelling.isEmpty() && pending.values.all { it.done || it.readyToRetire }
+            cancelling.isEmpty() && pending.values.all { it.submitted && (it.done || it.readyToRetire) }
         }
         if (!canRetire || lastRetireAttempt?.let { now - it < 250_000_000L } == true) return false
         lastRetireAttempt = now

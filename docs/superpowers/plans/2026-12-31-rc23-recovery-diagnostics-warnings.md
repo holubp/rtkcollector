@@ -303,6 +303,19 @@ Promotion now claims a still-fresh, still-owned verifier result (`42156553`).
 The RTKLIB join also rechecks when the parser indexes the observation after
 the native result (`a15a4cc4`), without waiting or adding a capture consumer.
 
+**Scoped Astra closure at `3d9ee6fd`:** RTKLIB alarm receipt retention and
+the native-first join are closed in source, not on hardware. Five findings
+remain: false/throwing native cancel can still lose a late IN completion;
+provisional checked frames must break corruption without clearing an alarm;
+claim must fence against already-admitted newer reports and distinguish first
+stream from freshest checked stream; an evicted frame-start receipt must
+invalidate older same-source position proof; same-handle boundary and first
+receipt must be latched atomically (including the opaque stream milestone).
+For provisional corruption, [pre-fix](https://github.com/holubp/rtkcollector/actions/runs/53179568160)
+at `09cd3faa` and [post-fix](https://github.com/holubp/rtkcollector/actions/runs/53179583549)
+at `b1bfe7fc` are pending. Next: confirm both results and repair the USB
+cancel outcome without allowing replacement to displace an owned buffer.
+
 **In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. 2afb13fa fixes a constructor-order mismatch. The ordinary suites in [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) passed after 59d41190 corrected the three service fixtures; the combined run failed the separate allocation gate. c432a6a5 preserves one acknowledgement across provisional re-detach. The replay now tests each observed invalid-byte count against the 15 s deadline, a late frame from the old attempt and fresh no-fix recovery. Actual receiver field checks and independent review remain open.
 
 **Files:** R:`{RecordingForegroundService,RecordingStartupOwner,ReceiverRecoveryOwnership,RecordingServiceState}.kt`, A:`RecordingAlarmEvidence.kt`, RT:`{RecordingStartupOwnerTest,ReceiverRecoveryOwnershipTest,RecordingServiceStateUsbRecoveryTest,RecordingForegroundServiceTest,+ReceiverRecoveryTraceTest}.kt`, AT:`RecordingAlarmEvidenceTest.kt`.

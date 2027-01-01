@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -27,9 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +60,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import org.rtkcollector.app.R
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
 
@@ -71,11 +71,6 @@ data class DashboardWarningViewportMetrics(
     val viewportEndPx: Int,
     val lastVisibleIndex: Int,
 )
-
-class WarningRecallControlState {
-    var unread by mutableIntStateOf(0)
-    var activate: () -> Unit = {}
-}
 
 private fun WarningKey.overlayItemKey() = "$owner:${source.length}:$source:$occurrence"
 
@@ -94,7 +89,9 @@ fun DashboardWarningOverlay(
     onMetrics: (DashboardWarningViewportMetrics) -> Unit = {},
     backdropLayer: GraphicsLayer? = null,
     backdropOrigin: Offset = Offset.Zero,
-    recallControl: WarningRecallControlState? = null,
+    recallInFooter: Boolean = false,
+    restoredKey: WarningKey? = null,
+    onRestoreHandled: () -> Unit = {},
 ) {
     if (capPx <= 0) return
     val listState = rememberLazyListState()
@@ -110,8 +107,8 @@ fun DashboardWarningOverlay(
     val wasFollowing = remember(keys, headerCount) {
         Snapshot.withoutReadObservation { !listState.canScrollForward }
     }
-    LaunchedEffect(keys, hiddenCount, headerCount) {
-        val recalledIndex = beforeRecall?.takeIf { hiddenCount == 0 }?.let { visibleBefore ->
+    LaunchedEffect(keys, hiddenCount, headerCount, restoredKey) {
+        val recalledIndex = restoredKey?.let { keys.indexOf(it).takeIf { index -> index >= 0 } } ?: beforeRecall?.takeIf { hiddenCount == 0 }?.let { visibleBefore ->
             beforeRecall = null
             keys.indexOfLast { it !in visibleBefore }.takeIf { it >= 0 }
         }
@@ -127,6 +124,7 @@ fun DashboardWarningOverlay(
             unreadKeys = emptySet()
         } else unreadKeys = (unreadKeys intersect currentKeys) + (currentKeys - previousKeys)
         previousKeys = currentKeys
+        if (restoredKey != null) onRestoreHandled()
     }
     LaunchedEffect(keys, headerCount) {
         snapshotFlow {
@@ -164,16 +162,6 @@ fun DashboardWarningOverlay(
             onRecall()
         }
     }
-    SideEffect {
-        recallControl?.unread = unread
-        recallControl?.activate = activate
-    }
-    DisposableEffect(recallControl) {
-        onDispose {
-            recallControl?.unread = 0
-            recallControl?.activate = {}
-        }
-    }
     Row(modifier.heightIn(max = cap).testTag("warning-overlay"), verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         if (rows.isNotEmpty() || extraContent != null) {
@@ -202,13 +190,77 @@ fun DashboardWarningOverlay(
                 }
             }
         } else Spacer(Modifier.weight(1f))
-        if (recallControl == null && (activeCount > 0 || hiddenCount > 0 || unread > 0))
+        if (recallInFooter && unread > 0) {
+            IconButton(onClick = activate, modifier = Modifier.size(48.dp)
+                .semantics { contentDescription = "$unread new warnings. Show latest" }) {
+                Text("$unread", color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.background(MaterialTheme.colorScheme.errorContainer, MaterialTheme.shapes.small)
+                        .padding(8.dp))
+            }
+        } else if (!recallInFooter && (activeCount > 0 || hiddenCount > 0)) {
             WarningRecallControl(activeCount, hiddenCount, unread, activate)
+        }
     }
 }
 
 @Composable
-fun WarningRecallControl(activeCount: Int, hiddenCount: Int, unread: Int, onClick: () -> Unit) {
+fun WarningRecallControl(
+    bulk: WarningBulk,
+    sounding: Boolean,
+    onMinimize: (List<WarningKey>) -> Unit,
+    onRestore: (List<WarningKey>) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val empty = bulk.expanded.isEmpty() && bulk.minimized.isEmpty()
+    val container = modifier.height(48.dp)
+    if (empty) {
+        Spacer(container)
+        return
+    }
+    Surface(
+        modifier = container.testTag("warning-recall"),
+        shape = androidx.compose.foundation.shape.CircleShape,
+        color = if (sounding) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+        contentColor = if (sounding) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (bulk.expanded.isNotEmpty()) {
+                WarningRecallAction("Minimize", bulk.expanded.size, false, Modifier.weight(1f)) {
+                    onMinimize(bulk.expanded)
+                }
+            }
+            if (bulk.expanded.isNotEmpty() && bulk.minimized.isNotEmpty()) {
+                Box(Modifier.width(1.dp).height(24.dp).background(MaterialTheme.colorScheme.outlineVariant))
+            }
+            if (bulk.minimized.isNotEmpty()) {
+                WarningRecallAction("Restore", bulk.minimized.size, true, Modifier.weight(1f)) {
+                    onRestore(bulk.minimized)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WarningRecallAction(
+    verb: String,
+    count: Int,
+    up: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    Row(modifier.height(48.dp).clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+        .semantics { contentDescription = "$verb $count ${if (count == 1) "warning" else "warnings"}" },
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        if (up) Icon(painterResource(R.drawable.ic_rc23_bell), null, Modifier.size(14.dp))
+        Icon(painterResource(if (up) R.drawable.ic_rc23_chevron_up else R.drawable.ic_rc23_chevron_down),
+            contentDescription = null, modifier = Modifier.size(16.dp))
+        Text(count.toString(), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+    }
+}
+
+@Composable
+private fun WarningRecallControl(activeCount: Int, hiddenCount: Int, unread: Int, onClick: () -> Unit) {
     val description = if (unread > 0) "$unread new warnings. Show latest"
         else "$activeCount active warnings, $hiddenCount hidden. Restore hidden warnings"
     Surface(onClick = onClick, modifier = Modifier.size(width = 56.dp, height = 40.dp)
@@ -227,26 +279,43 @@ fun WarningRecallControl(activeCount: Int, hiddenCount: Int, unread: Int, onClic
 @Composable
 private fun WarningOverlayRow(row: DashboardWarning, onAction: (WarningKey, WarningAction) -> Unit,
     onExpand: (WarningKey) -> Unit) {
+    val inlineActions = row.actions.count { it !is WarningAction.Firmware } <= 2
+    val hasDetail = !row.detail.isNullOrBlank()
     Column(Modifier.fillMaxWidth().testTag("warning-row-${row.key.source}")) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(start = 4.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(width = 3.dp, height = 32.dp).background(MaterialTheme.colorScheme.error))
-        Icon(painterResource(android.R.drawable.ic_dialog_alert), null, Modifier.padding(start = 5.dp).size(18.dp), tint = MaterialTheme.colorScheme.error)
-        Column(Modifier.weight(1f).padding(horizontal = 5.dp, vertical = 5.dp)) {
-            val expandModifier = if (row.pinned && !row.detailsExpanded && row.detail != null)
-                Modifier.clickable { onExpand(row.key) }.semantics { contentDescription = "Expand details for ${row.title}" }
-            else Modifier
-            Text(row.title, modifier = expandModifier, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-            if (row.detailsExpanded) row.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            val secondaryActions = row.actions.filterIsInstance<WarningAction.Firmware>()
-            if (secondaryActions.isNotEmpty()) FlowRow {
-                secondaryActions.forEach { action ->
-                    TextButton(onClick = { onAction(row.key, action) }) { Text(action.actionId) }
+        Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(width = 3.dp, height = 32.dp).background(MaterialTheme.colorScheme.error))
+            Icon(painterResource(row.icon.drawableRes), null, Modifier.padding(start = 5.dp).size(18.dp),
+                tint = MaterialTheme.colorScheme.error)
+            Column(Modifier.weight(1f).padding(horizontal = 5.dp, vertical = 5.dp)) {
+                Text(row.title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                if (row.detailsExpanded) row.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                val secondaryActions = row.actions.filterIsInstance<WarningAction.Firmware>()
+                if (secondaryActions.isNotEmpty()) FlowRow {
+                    secondaryActions.forEach { action ->
+                        TextButton(onClick = { onAction(row.key, action) }) { Text(action.actionId) }
+                    }
                 }
             }
+            if (inlineActions) WarningActions(row, hasDetail, onAction, onExpand)
         }
-        row.actions.filterNot { it == WarningAction.Hide || it is WarningAction.Firmware }
-            .sortedBy { it == WarningAction.Ack }.forEach { action ->
+        if (!inlineActions) FlowRow(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.End, verticalArrangement = Arrangement.Center) {
+            WarningActions(row, hasDetail, onAction, onExpand)
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)))
+    }
+}
+
+@Composable
+private fun WarningActions(
+    row: DashboardWarning,
+    hasDetail: Boolean,
+    onAction: (WarningKey, WarningAction) -> Unit,
+    onExpand: (WarningKey) -> Unit,
+) {
+    row.actions.filterNot { it == WarningAction.Hide || it is WarningAction.Firmware }
+        .sortedBy { it == WarningAction.Ack }.forEach { action ->
             val label = when (action) {
                 WarningAction.Ack -> "Ack"
                 WarningAction.Copy -> "Copy"
@@ -257,16 +326,29 @@ private fun WarningOverlayRow(row: DashboardWarning, onAction: (WarningKey, Warn
             }
             TextButton(onClick = { onAction(row.key, action) }, colors = ButtonDefaults.textButtonColors(
                 containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp), modifier = Modifier.widthIn(min = 48.dp).height(40.dp).semantics {
-                contentDescription = "${if (action == WarningAction.Ack) "Acknowledge" else label} ${row.title}"
-            }) { Text(label) }
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp),
+                modifier = Modifier.widthIn(min = 48.dp).heightIn(min = 48.dp).semantics {
+                    contentDescription = "${if (action == WarningAction.Ack) "Acknowledge" else label} ${row.title}"
+                }) { Text(label) }
         }
-        if (WarningAction.Hide in row.actions) IconButton(onClick = { onAction(row.key, WarningAction.Hide) },
-            modifier = Modifier.padding(start = 3.dp).size(40.dp).background(MaterialTheme.colorScheme.surfaceContainerHighest, MaterialTheme.shapes.small)
-                .semantics { contentDescription = "Hide ${row.title}" }) {
-            Icon(painterResource(android.R.drawable.ic_menu_close_clear_cancel), contentDescription = null)
-        }
+    if (WarningAction.Hide !in row.actions || (row.pinned && !hasDetail)) return
+    val expanding = row.pinned && !row.detailsExpanded
+    val label = when {
+        expanding -> "Expand details for"
+        row.pinned -> "Collapse details for"
+        else -> "Hide"
     }
-    Box(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)))
+    IconButton(onClick = { if (expanding) onExpand(row.key) else onAction(row.key, WarningAction.Hide) },
+        modifier = Modifier.size(48.dp).semantics { contentDescription = "$label ${row.title}" }) {
+        Box(Modifier.size(36.dp).background(
+            MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
+            androidx.compose.foundation.shape.CircleShape), contentAlignment = Alignment.Center) {
+            val icon = when {
+                expanding -> R.drawable.ic_rc23_chevron_down
+                row.pinned -> R.drawable.ic_rc23_chevron_up
+                else -> R.drawable.ic_rc23_x
+            }
+            Icon(painterResource(icon), null, Modifier.size(16.dp))
+        }
     }
 }

@@ -238,6 +238,7 @@ import org.rtkcollector.app.ui.dashboard.ProfilesCardState
 import org.rtkcollector.app.ui.dashboard.RtklibCardState
 import org.rtkcollector.app.ui.dashboard.HomeDashboard
 import org.rtkcollector.app.ui.dashboard.DashboardWarning
+import org.rtkcollector.app.ui.dashboard.WarningIcon
 import org.rtkcollector.app.ui.dashboard.WarningAction
 import org.rtkcollector.app.ui.dashboard.WarningKey
 import org.rtkcollector.app.ui.dashboard.alarmWarningRows
@@ -2288,13 +2289,14 @@ fun RtkCollectorApp(
                         addAll(alarmWarningRows(alarmUiState.generation, alarmUiState.rows, alarmUiState.terminalPending))
                         alarmUiState.delivery?.let { add(DashboardWarning(WarningKey(alarmUiState.generation, "alarm-delivery", 0),
                             it, actions = listOf(WarningAction.Hide))) }
-                        alarmAudioWarning?.let { add(DashboardWarning(WarningKey(0, "alarm-audibility", 0),
-                            it, actions = listOf(WarningAction.Hide))) }
+                        alarmAudioWarning?.let { add(DashboardWarning(WarningKey(0, "alarm-audibility:${it.muted}", 0),
+                            it.message, actions = listOf(WarningAction.Hide),
+                            icon = if (it.muted) WarningIcon.MUTED else WarningIcon.DND)) }
                         firmwareWarning?.let { evidence ->
                             add(DashboardWarning(WarningKey(evidence.connection.generation.toLong(), "firmware", 0),
                                 "Newer UM980 firmware listed", "${evidence.update.newer} (installed: ${evidence.update.installed}). Verify compatibility before updating.",
                                 actions = listOf(WarningAction.Firmware("Dismiss"),
-                                    WarningAction.Firmware("Don't warn for this version"), WarningAction.Hide)))
+                                    WarningAction.Firmware("Don't warn for this version"), WarningAction.Hide), icon = WarningIcon.FIRMWARE))
                         }
                     }
                     Box(modifier = Modifier.weight(1f)) {

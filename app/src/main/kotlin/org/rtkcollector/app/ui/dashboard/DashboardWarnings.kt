@@ -30,6 +30,7 @@ data class DashboardWarning(
     val actions: List<WarningAction> = emptyList(),
     val detailsExpanded: Boolean = detail != null,
     val failureIncident: TransferIncident? = null,
+    val icon: WarningIcon = WarningIcon.GENERIC,
 )
 
 data class WarningBulk(val expanded: List<WarningKey>, val minimized: List<WarningKey>)

@@ -20,6 +20,7 @@ fun alarmWarningRows(generation: Long, rows: List<AlarmRow>, terminalPending: Bo
             ackToken = row.token,
             pinned = row.terminal || row.solutionSaving,
             failureIncident = incident,
+            icon = if (row.acknowledged) WarningIcon.ACKNOWLEDGED else if (row.solutionSaving) WarningIcon.RECORDING else warningIcon(row.category),
             actions = buildList {
                 if (!row.acknowledged) add(WarningAction.Ack)
                 if (row.terminal && terminalPending) add(WarningAction.Stop)
@@ -49,7 +50,7 @@ internal fun mergeTransferErrorWarning(
         incident != null && incident in retiredTransferIncidents -> warnings
         errorVisible -> listOf(DashboardWarning(incident?.warningKey() ?: WarningKey(0, "error", 1),
             error.category, reason, pinned = error.severity.equals("FATAL", ignoreCase = true),
-            actions = listOf(WarningAction.Copy, WarningAction.Hide))) + warnings
+            actions = listOf(WarningAction.Copy, WarningAction.Hide), icon = warningIconForError(error.category, incident?.direction))) + warnings
         else -> warnings
     }
 }
@@ -62,7 +63,7 @@ internal fun mergeSolutionSavingWarning(
 ): List<DashboardWarning> {
     val fileDetail = failedFiles.takeIf { it.isNotEmpty() }?.joinToString(prefix = "Not saving: ")
     if (!failed) return if (fileDetail == null) alarms else alarms + DashboardWarning(
-        WarningKey(0, "saving", 1), fileDetail, pinned = true, actions = listOf(WarningAction.Hide))
+        WarningKey(0, "saving", 1), fileDetail, pinned = true, actions = listOf(WarningAction.Hide), icon = WarningIcon.RECORDING)
     val key = savingWarningKey(generation)
     if (generation >= 0 && alarms.any { it.key == key }) {
         return alarms.map { row ->
@@ -73,5 +74,5 @@ internal fun mergeSolutionSavingWarning(
         }
     }
     return alarms + DashboardWarning(key, NO_POSITIONS_SAVING_MESSAGE, fileDetail,
-        pinned = true, actions = listOf(WarningAction.Hide))
+        pinned = true, actions = listOf(WarningAction.Hide), icon = WarningIcon.RECORDING)
 }

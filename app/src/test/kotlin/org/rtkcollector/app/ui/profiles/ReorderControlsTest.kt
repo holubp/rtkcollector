@@ -33,7 +33,7 @@ class ReorderControlsTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun resetIsCircular() {
-        val drawable = compose.activity.getDrawable(org.rtkcollector.app.R.drawable.ic_revert_uturn)!!
+        val drawable = compose.activity.getDrawable(org.rtkcollector.app.R.drawable.ic_rc23_reset)!!
         val bitmap = android.graphics.Bitmap.createBitmap(96, 96, android.graphics.Bitmap.Config.ARGB_8888)
         drawable.setBounds(0, 0, 96, 96)
         drawable.draw(android.graphics.Canvas(bitmap))

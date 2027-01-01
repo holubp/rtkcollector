@@ -192,7 +192,7 @@ class WarningOverlayRenderTest {
         assertEquals(menu, compose.onNodeWithTag("home-menu").fetchSemanticsNode().boundsInRoot)
         assertEquals(controls, compose.onNodeWithTag("home-bottom-controls").fetchSemanticsNode().boundsInRoot)
         assertEquals(primary, compose.onNodeWithTag("home-primary-action").fetchSemanticsNode().boundsInRoot)
-        compose.onNodeWithContentDescription("1 active warnings, 0 hidden. Restore hidden warnings").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Minimize 1 warning").assertIsDisplayed()
         val overlay = compose.onNodeWithTag("warning-overlay").fetchSemanticsNode().boundsInRoot
         org.junit.Assert.assertTrue(overlay.bottom <= controls.top)
     }
@@ -211,11 +211,11 @@ class WarningOverlayRenderTest {
         val primary = compose.onNodeWithTag("home-primary-action").fetchSemanticsNode().boundsInRoot
         compose.onNodeWithText("History 10").assertIsDisplayed()
         compose.onNodeWithContentDescription("Hide History 10").performClick()
-        compose.onNodeWithContentDescription("10 active warnings, 1 hidden. Restore hidden warnings").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Restore 1 warning").assertIsDisplayed()
         compose.onNodeWithTag("warning-list").performScrollToIndex(2)
         val historyTop = compose.onNodeWithText("History 3").fetchSemanticsNode().boundsInRoot.top
         compose.runOnIdle { rows.value = rows.value.dropLast(1) }
-        compose.onNodeWithContentDescription("9 active warnings, 0 hidden. Restore hidden warnings").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Minimize 9 warnings").assertIsDisplayed()
         assertEquals(historyTop, compose.onNodeWithText("History 3").fetchSemanticsNode().boundsInRoot.top, 1f)
         compose.runOnIdle { rows.value = rows.value + warning(11) }
         assertEquals(historyTop, compose.onNodeWithText("History 3").fetchSemanticsNode().boundsInRoot.top, 1f)
@@ -296,9 +296,9 @@ class WarningOverlayRenderTest {
         compose.onNodeWithContentDescription("Acknowledge Warning 5").assertDoesNotExist()
         compose.onNodeWithContentDescription("Hide Warning 5").performClick()
         compose.onNodeWithText("Warning 5").assertDoesNotExist()
-        compose.onNodeWithContentDescription("5 active warnings, 1 hidden. Restore hidden warnings").performClick()
+        compose.onNodeWithContentDescription("Restore 1 warning").performClick()
         compose.onNodeWithText("Warning 5").assertIsDisplayed()
-        compose.onNodeWithContentDescription("5 active warnings, 0 hidden. Restore hidden warnings").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Minimize 5 warnings").assertIsDisplayed()
         compose.onNodeWithContentDescription("Acknowledge Warning 5").assertDoesNotExist()
         assertEquals(menu, bounds("home-menu"))
         assertEquals(footer, bounds("home-bottom-controls"))

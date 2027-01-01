@@ -177,7 +177,7 @@ fun HomeDashboard(
     val blurAvailable = Build.VERSION.SDK_INT >= 31 && hardwareAccelerated
     val warningHeightPercent = remember(context) { WarningAreaSettings(context).heightPercent }
     val warnings = remember { DashboardWarnings() }
-    val warningRecall = remember { WarningRecallControlState() }
+    var restoredWarning by remember { mutableStateOf<WarningKey?>(null) }
     var warningsRevision by remember { mutableStateOf(0) }
     val copyErrorToClipboard = {
         state.errorClipboardText()?.let { text ->
@@ -228,13 +228,13 @@ fun HomeDashboard(
 
     val warningInput = buildList {
         usbCompatibilityWarning?.takeUnless { it == displayedError?.message }?.let {
-            add(DashboardWarning(WarningKey(0, "usb", 1), it, actions = listOf(WarningAction.Hide)))
+            add(DashboardWarning(WarningKey(0, "usb", 1), it, actions = listOf(WarningAction.Hide), icon = WarningIcon.USB))
         }
         if (state.solutionOnlyStorage) add(DashboardWarning(WarningKey(0, "solution-only", 1),
-            org.rtkcollector.app.sessions.NO_RAW_REPLAY_LABEL, pinned = true, actions = listOf(WarningAction.Hide)))
+            org.rtkcollector.app.sessions.NO_RAW_REPLAY_LABEL, pinned = true, actions = listOf(WarningAction.Hide), icon = WarningIcon.STORAGE))
         recordingReliabilityWarning?.takeIf { it.isNotBlank() }?.let {
             add(DashboardWarning(WarningKey(0, "battery", 1), it,
-                actions = listOf(WarningAction.FixIt, WarningAction.Hide)))
+                actions = listOf(WarningAction.FixIt, WarningAction.Hide), icon = WarningIcon.BATTERY))
         }
         loggingAdvisory?.let {
             add(DashboardWarning(WarningKey(0, "logging", 1), it,
@@ -262,6 +262,7 @@ fun HomeDashboard(
         warnings.visible
     }
 
+    val warningBulk = remember(warningsRevision, warningInput) { warnings.bulk() }
 
     Scaffold(
         topBar = {
@@ -274,9 +275,11 @@ fun HomeDashboard(
                 onPrimaryAction = onPrimaryAction,
                 onNtrip = onNtrip,
                 onUsbPermission = onUsbPermission,
-                warningActiveCount = warnings.activeCount,
-                warningHiddenCount = warnings.hiddenCount,
-                warningRecall = warningRecall,
+                bulk = warningBulk,
+                sounding = visibleWarnings.any { it.ackToken != null && WarningAction.Ack in it.actions } ||
+                    warningInput.any { it.ackToken != null && WarningAction.Ack in it.actions },
+                onMinimize = { keys -> warnings.minimize(keys); warningsRevision++ },
+                onRestore = { keys -> restoredWarning = warnings.restore(keys); warningsRevision++ },
             )
         },
     ) { padding ->
@@ -405,7 +408,9 @@ fun HomeDashboard(
                         modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 6.dp, end = 6.dp, bottom = 3.dp),
                         backdropLayer = backdropLayer.takeIf { blurAvailable },
                         backdropOrigin = dashboardOrigin,
-                        recallControl = warningRecall,
+                        restoredKey = restoredWarning,
+                        onRestoreHandled = { restoredWarning = null },
+                        recallInFooter = true,
                         onExpand = { key -> warnings.setDetailsExpanded(key, true); warningsRevision++ },
                     )
                 }
@@ -602,11 +607,15 @@ private fun BottomActionBar(
     onPrimaryAction: () -> Unit,
     onNtrip: () -> Unit,
     onUsbPermission: () -> Unit,
-    warningActiveCount: Int,
-    warningHiddenCount: Int,
-    warningRecall: WarningRecallControlState,
+    bulk: WarningBulk,
+    sounding: Boolean,
+    onMinimize: (List<WarningKey>) -> Unit,
+    onRestore: (List<WarningKey>) -> Unit,
 ) {
     Surface(shadowElevation = 3.dp) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val secondaryWidth = if (maxWidth < 380.dp) 74.dp else 108.dp
+        val recallWidth = if (maxWidth < 380.dp) 100.dp else 132.dp
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -627,11 +636,7 @@ private fun BottomActionBar(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (warningActiveCount > 0) {
-                WarningRecallControl(warningActiveCount, warningHiddenCount, warningRecall.unread) { warningRecall.activate() }
-            } else {
-                Spacer(Modifier.size(width = 56.dp, height = 40.dp))
-            }
+            WarningRecallControl(bulk, sounding, onMinimize, onRestore, Modifier.width(recallWidth))
             state.secondaryActions
                 .filter { action ->
                     action.kind == DashboardActionKind.NTRIP ||
@@ -647,6 +652,8 @@ private fun BottomActionBar(
                             else -> onPrimaryAction
                         },
                         colors = dashboardSecondaryButtonColors(),
+                        modifier = Modifier.widthIn(max = secondaryWidth),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp),
                         enabled = !fixedNtrip,
                     ) {
                         Text(
@@ -656,6 +663,7 @@ private fun BottomActionBar(
                         )
                     }
                 }
+        }
         }
     }
 }

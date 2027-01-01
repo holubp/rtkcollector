@@ -61,9 +61,11 @@ internal fun readAlarmAudioEnvironment(context: Context): AlarmAudioEnvironment 
     )
 }
 
+data class AlarmAudibilityAdvisory(val message: String, val muted: Boolean)
+
 /** Home-only advisory, independent of service error/episode state and capture. */
 @Composable
-fun rememberAlarmAudibilityWarning(recording: Boolean, audibleEnabled: Boolean): String? {
+fun rememberAlarmAudibilityWarning(recording: Boolean, audibleEnabled: Boolean): AlarmAudibilityAdvisory? {
     val context = LocalContext.current
     val lifecycle = (context as? LifecycleOwner)?.lifecycle
     var visible by remember(lifecycle) { mutableStateOf(lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false) }
@@ -80,5 +82,9 @@ fun rememberAlarmAudibilityWarning(recording: Boolean, audibleEnabled: Boolean):
             delay(1_000)
         }
     }
-    return alarmAudibilityWarning(recording, audibleEnabled, environment)
+    return alarmAudibilityWarning(recording, audibleEnabled, environment)?.let { message ->
+        val muted = environment.interruptionFilter != NotificationManager.INTERRUPTION_FILTER_NONE &&
+            (environment.alarmVolume == 0 || environment.alarmMuted == true)
+        AlarmAudibilityAdvisory(message, muted)
+    }
 }

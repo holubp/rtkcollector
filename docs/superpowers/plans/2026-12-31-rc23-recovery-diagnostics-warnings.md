@@ -76,9 +76,11 @@ on d1d5b1ac returned zero structural findings. Task 02 (controller): [RED](https
 at 65ea5bb4 confirmed both intended count assertions in Google Play XML.
 [Fix](https://github.com/holubp/rtkcollector/actions/runs/53097181440) 5a6a9f2c
 pending both variants. Task 03: [RED](https://github.com/holubp/rtkcollector/actions/runs/53097190912)
-at 8e66f074 pending mixed actions and reset silhouette. Local reference hash
+at 8e66f074 confirmed missing mixed action and old U-turn silhouette; implementation queued for hosted verification. Local reference hash
 matches approved design. Task 05: Russell inventoried 58 groups; controller
-added privacy and advisory tests. Tasks 10 and 14: isolated RED preparation.
+added privacy and advisory tests. Tasks 10 and 14: RED fixtures integrated.
+The first batched run did not compile the Compose text action chain in 14;
+corrected in 9d253314, [rerun](https://github.com/holubp/rtkcollector/actions/runs/53098063826).
 
 - [x] Identify contradictions at ANDROID-USB-002..004, ALARM-001..005/011 and DIAGNOSTICS-001..005 (all ANDROID-prefixed), UI-DASH-006..008, UI-SETUP-001 and SEC-DIAGNOSTICS-001. Specify the new qualification, sparse timing, short spoken-wait exception, logging disclosures, counts and mixed controls. Cross-check UI-STOP-001, UI-DEVICE-001, ANDROID-SERVICE-003, CAPTURE-001, RECORDING-001, ALARM-006..010, ARCH-RAW and session evidence. Change only affected text.
 - [x] Map paths/tests including hosted visual and performance evidence. At the end keep `ANDROID-DIAGNOSTICS-006` build identity and `PLAY-BUILD-002` Actions-only qualification intact. Commit by path as `docs: define RC23 recovery and monitoring contracts`. Inspect hosted assurance and `specification-review-context` for missing bindings. Request exact changed digests and map together from human:holubp. Do not infer formal authorization from design approval.
@@ -102,7 +104,7 @@ added privacy and advisory tests. Tasks 10 and 14: isolated RED preparation.
 
 **Interfaces:** add typed `WarningIcon` to `DashboardWarning` with generic fallback. `WarningRecallControl(bulk: WarningBulk, sounding: Boolean, onMinimize: (List<WarningKey>) -> Unit, onRestore: (List<WarningKey>) -> Unit)` consumes 02; route unread jump separately inside overlay.
 
-- [ ] RED `mixedBellActionsAndAnchor`: 2 open/1 minimized, tap left then restore; assert counts 0/3 then 3/0, first restored row visible, same card offset, no underlying action. `resetIsCircular` must distinguish the old U-turn from the new top-arrow circular reference.
+- [x] RED `mixedBellActionsAndAnchor`: 2 open/1 minimized, tap left then restore; assert counts 0/3 then 3/0, first restored row visible, same card offset, no underlying action. `resetIsCircular` must distinguish the old U-turn from the new top-arrow circular reference.
 - [ ] Replace the center action in both layouts, reserving its width even when empty. Match 132 x 48 dp where possible, split divider when mixed, down/up counts, tint for an unacknowledged alarm. Keep at least 48 dp per target, a 16 dp X on a 36 dp translucent circle after Ack/Fix it, and chevrons for pinned detail. Wrap actions when needed; no long press, row hide or tap-through. Keep the unread jump separate in the overlay. Follow the newest only at end, retain the first visible warning and pixel offset when reading older items, and preserve independent drag, capped blur/fallback, old action order and final-card clearance.
 - [ ] Map licensed reference-quality outline icons by typed cause: USB, position, download, upload, battery, DND, mute, Debug, storage, recording, RTKLIB, configuration, firmware, acknowledged and fallback. Keep copy/details, battery, firmware, Stop and suppression actions. Use the same near-full circular arrow ending at the top for every reset-to-built-in action, never a U-turn. Keep confirmation and reset semantics.
 - [ ] GREEN `feat: match compact warning controls and circular profile reset`; check accessibility labels/counts, with and without Ack, new arrivals, pinned-only, empty slot, fixed actions and existing drag tests.

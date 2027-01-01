@@ -37,6 +37,38 @@ import androidx.compose.ui.geometry.Rect
 class WarningOverlayRenderTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+    @Test fun mixedBellActionsAndAnchor() {
+        val rows = (1..3).map { DashboardWarning(WarningKey(1, "alarm-$it", 1),
+            "Failure $it", "Waiting for recovery", actions = listOf(WarningAction.Ack, WarningAction.Hide)) }
+        val state = DashboardState.planned(workflow = "Rover", mountpoint = "Base", initProfile = "Receiver", storage = "Private")
+        var actions = 0
+        val fixture = ComposeRenderFixture(compose) { compose.activity.findViewById(android.R.id.content) }
+        fixture.capture("mixed-bell", 360, 640, dark = false, fontScale = 1f) {
+            HomeDashboard(state = state, externalWarnings = rows, onExternalWarningAction = { _, _ -> actions++ },
+                onPrimaryAction = { actions++ }, onMenu = {}, onNtrip = {}, onUsbPermission = { actions++ },
+                onMockGps = {}, onWorkflow = {}, onSettingsSet = {}, onDevice = {}, onInitProfiles = {},
+                onUpload = {}, onStorage = {}, onSessions = {})
+        }
+        val dashboard = compose.onNodeWithTag("home-dashboard-scroll")
+        dashboard.performTouchInput { swipeUp() }
+        compose.waitForIdle()
+        fun offset() = dashboard.fetchSemanticsNode().config[
+            androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange].value()
+        val before = offset()
+        assertTrue(before > 0f)
+        compose.onNodeWithContentDescription("Hide Failure 3").performClick()
+        val left = compose.onNodeWithContentDescription("Minimize 2 warnings")
+        val right = compose.onNodeWithContentDescription("Restore 1 warning")
+        assertTrue(left.fetchSemanticsNode().boundsInRoot.right <= right.fetchSemanticsNode().boundsInRoot.left)
+        left.performTouchInput { click() }
+        compose.onNodeWithTag("warning-panel").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Restore 3 warnings").performTouchInput { click() }
+        compose.onNodeWithContentDescription("Minimize 3 warnings").assertIsDisplayed()
+        compose.onNodeWithText("Failure 1").assertIsDisplayed()
+        assertEquals(before, offset(), 1f)
+        compose.runOnIdle { assertEquals(0, actions) }
+    }
+
     @Test fun ackAndHideAreSeparateAndRecallIsAccessible() {
         val key = WarningKey(4, "receiver", 2)
         val calls = mutableListOf<Pair<WarningKey, WarningAction>>()

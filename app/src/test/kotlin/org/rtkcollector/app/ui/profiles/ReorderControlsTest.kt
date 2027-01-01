@@ -32,6 +32,20 @@ import kotlinx.coroutines.CompletableDeferred
 class ReorderControlsTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+    @Test fun resetIsCircular() {
+        val drawable = compose.activity.getDrawable(org.rtkcollector.app.R.drawable.ic_revert_uturn)!!
+        val bitmap = android.graphics.Bitmap.createBitmap(96, 96, android.graphics.Bitmap.Config.ARGB_8888)
+        drawable.setBounds(0, 0, 96, 96)
+        drawable.draw(android.graphics.Canvas(bitmap))
+        fun ink(x: Int, y: Int) = android.graphics.Color.alpha(bitmap.getPixel(x, y)) > 100
+        // A circular shaft crosses the bottom center and both sides, unlike the U-turn.
+        assertTrue((74..89).any { ink(48, it) })
+        assertTrue((6..20).any { ink(it, 48) })
+        assertTrue((75..90).any { ink(it, 48) })
+        assertTrue((32..64).any { x -> (3..10).any { y -> ink(x, y) } })
+        assertTrue(!ink(48, 48))
+    }
+
     @Test
     fun sortAndSaveCannotSelectAProfileOrMoveOff() {
         val labels = linkedMapOf("z" to "Zulu", "a" to "Alpha")

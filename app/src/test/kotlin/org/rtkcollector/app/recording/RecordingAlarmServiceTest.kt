@@ -213,6 +213,9 @@ class RecordingAlarmServiceTest {
                 val receipts = ReflectionHelpers.getField<org.rtkcollector.app.mocklocation.MockRoverEpochs>(
                     origin, "alarmRoverReceipts")
                 val tag = ReflectionHelpers.callInstanceMethod<Long>(origin, "readTag")
+                awaitUsbCondition("advisory parser did not index the current observation receipt", advanceClock = false) {
+                    receipts.receipt(newEpoch + 18_000L, tag) != null
+                }
                 val received = requireNotNull(receipts.receipt(newEpoch + 18_000L, tag))
                 shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(6))
                 freshRelease.countDown()

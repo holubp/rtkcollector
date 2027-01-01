@@ -2493,7 +2493,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val proof = read.verification.proof
         val recoveryAttempt = recoveryEvidence.current()
         markRecovery(RecoveryStage.ACCESS_GRANTED, attempt = recoveryAttempt, once = false)
-        val witness = try {
+        val verifiedAttempt = try {
             provisionalStatus(revision, current, "initializing", "USB available; initializing receiver.")
             if (!configureProvisional(plan, captureRuntime, usb, proof, current) { stage ->
                 onStage(stage)
@@ -2538,7 +2538,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     RateProof.ABSENT -> Unit // The independent watchdog handles silence and corruption.
                 }
             }
-            attempt to (receipt ?: return false)
+            if (receipt == null) return false
+            attempt
         } catch (failure: Throwable) {
             if (!stopForFatalRawStorageFailure(failure) && current()) {
                 retryProvisional(revision, current, "Receiver initialization failed; retrying. ${failure.message.orEmpty()}",
@@ -2546,10 +2547,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
             return false
         }
-        val (attempt, firstWitness) = witness
-        val verifiedAt = firstWitness.receivedMs
         var continuation: (() -> Unit)? = null
-        fun install() {
+        fun install(witness: ReceiverVerificationTap.Proof) {
+            val verifiedAt = witness.receivedMs
             activeSerialBaud = activeTargetBaud
             transport = usb
             runtime = captureRuntime
@@ -2560,8 +2560,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             startupPublication?.let { state = it(state) }
             read.verification.firstRx?.let { markRecovery(RecoveryStage.FIRST_RX, it.receivedMs, recoveryAttempt) }
             markRecovery(RecoveryStage.FIRST_VALID_STREAM, verifiedAt, recoveryAttempt)
-            val positions = proof.witness(attempt)?.positions.orEmpty()
-            setReceiverStreamVerified(read, verifiedAt, positions)
+            setReceiverStreamVerified(read, verifiedAt, witness.positions)
             usbRecoveryNeeded.set(false)
             startupPublication = null
             // Claim once under the read fence; dispatch startup work outside it.
@@ -2569,17 +2568,26 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             startupContinuation = null
         }
         var installed = false
+        var lostProof = false
         usbReadFence.publish(revision, current) {
+            val witness = proof.claim(verifiedAttempt, policy.silenceMs)
+            if (witness == null) {
+                lostProof = true
+                return@publish
+            }
             if (replacement == null) {
-                install()
+                install(witness)
                 installed = true
-            } else installed = usbIdentity.promote(replacement, replacement.deviceId, ::install)
+            } else installed = usbIdentity.promote(replacement, replacement.deviceId) { install(witness) }
         }
         proof.close()
         if (installed) {
             recordSessionEvent("receiver-stream-verified", "Fresh expected receiver stream verified.")
             queueReceiverDashboard()
             continuation?.invoke()
+        } else if (lostProof && current()) {
+            retryProvisional(revision, current, "Receiver stream proof expired or was interrupted; retrying.",
+                DiagnosticCode.USB_RECONNECT_ATTEMPT_FAILED, DiagnosticCause.STALE)
         }
         return installed
     }

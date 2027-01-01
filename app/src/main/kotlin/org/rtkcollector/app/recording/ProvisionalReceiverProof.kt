@@ -26,10 +26,20 @@ internal class ProvisionalReceiverProof(
     fun witness(attempt: Long): ReceiverVerificationTap.Proof? =
         tap.witness(attempt).takeIf { attempt > 0 && token.get() == attempt }
 
+    /** Claim once while the service still owns the handle promotion fence. */
+    fun claim(attempt: Long, maxAgeMs: Long): ReceiverVerificationTap.Proof? {
+        if (attempt <= 0 || !token.compareAndSet(attempt, -1)) return null
+        return try {
+            tap.witness(attempt)?.takeIf { elapsedMs() - it.receivedMs in 0 until maxAgeMs }
+        } finally {
+            tap.close()
+        }
+    }
+
     fun attemptFailed(attempt: Long): Boolean = tap.attemptFailed(attempt)
 
     fun offer(attempt: Long, admitted: RxAdmission, receivedMs: Long, bytes: ByteArray) {
-        tap.offer(attempt, admitted, receivedMs, bytes)
+        if (token.get() == attempt) tap.offer(attempt, admitted, receivedMs, bytes)
     }
 
     fun arm(policy: ReceiverStreamPolicy? = null): Long {

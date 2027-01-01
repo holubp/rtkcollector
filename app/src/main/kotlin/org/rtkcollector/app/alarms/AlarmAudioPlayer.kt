@@ -132,6 +132,15 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
         var interrupted = false
         var completion: Boolean? = null
         var repeatOnFailure = true
+        private var reportedIssues = 0
+
+        fun reportIssue(issue: AlarmPlaybackIssue) {
+            val owned = ticket ?: return
+            val flag = 1 shl issue.ordinal
+            if (reportedIssues and flag != 0) return
+            reportedIssues = reportedIssues or flag
+            runCatching { session?.playbackIssue(owned, issue) }
+        }
     }
     private data class FocusOwner(val generation: Long, val terminal: Boolean)
     private val real = AtomicReference(AlarmAudioRequest(AlarmDesiredState.EMPTY) { false })
@@ -423,6 +432,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
         val decision = policy.decideOwner(group, now, focus)
         if (decision.unavailable) {
             statusBrief = "Alarm audio focus unavailable."
+            flight.reportIssue(AlarmPlaybackIssue.FOCUS)
             failManaged(flight)
             finishManaged(flight, false)
             return
@@ -430,6 +440,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
         if (flight.nativeAttempt == null && flight.readyBy?.let { now >= it } == true) {
             statusBrief = if (flight.preview != null) "Alarm preview was not ready in time."
                 else "Alarm audio was not ready in time."
+            flight.reportIssue(AlarmPlaybackIssue.CLIP_TIMEOUT)
             finishManaged(flight, false)
             return
         }
@@ -452,11 +463,15 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
             // unlink cannot invalidate an open descriptor, and a missed open fails closed.
             if (speech != null && (speech.clip.isRevoked() || speech.clip.isExpired())) {
                 statusBrief = "Alarm audio was not ready in time."
+                flight.reportIssue(AlarmPlaybackIssue.CLIP_TIMEOUT)
                 finishManaged(flight, false)
                 return
             }
             val custom = (sound as? AlarmSoundChoice.SystemNotification)?.uri?.takeIf(::isAlarmSoundUri)
-            if (fallbackPattern != null && custom == null) flight.fallback = true
+            if (fallbackPattern != null && custom == null) {
+                flight.fallback = true
+                flight.reportIssue(AlarmPlaybackIssue.SOUND_FALLBACK)
+            }
             val pattern = (sound as? AlarmSoundChoice.BuiltIn)?.pattern ?: fallbackPattern.takeIf { flight.fallback }
             val uri = when {
                 speech != null -> Uri.fromFile(speech.clip.file)
@@ -482,6 +497,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
         routeBrief = result.route
         statusBrief = result.warning ?: fallbackWarning.takeIf { flight.fallback }
             ?: "Saved alarm voice unavailable; using a local voice.".takeIf { flight.speech?.savedVoiceMissing == true }
+        if (result.usingFallbackRoute || result.nextOnSpeaker) flight.reportIssue(AlarmPlaybackIssue.ROUTE_FALLBACK)
         when (result.state) {
             AlarmClipState.ENDED -> {
                 progress(AlarmEffectStatus.ACTIVE)
@@ -492,7 +508,15 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
                 flight.nativeAttempt = null
                 if (flight.preview != null) flight.readyBy = SystemClock.elapsedRealtime() + ALARM_PREVIEW_READY_MILLIS
                 statusBrief = fallbackWarning
-            } else finishManaged(flight, false, repeatOnFailure = result.nextOnSpeaker)
+                flight.reportIssue(AlarmPlaybackIssue.SOUND_FALLBACK)
+            } else {
+                val issue = when (result.failure) {
+                    AlarmClipFailure.SOURCE_TIMEOUT, AlarmClipFailure.ROUTE_TIMEOUT -> AlarmPlaybackIssue.CLIP_TIMEOUT
+                    else -> AlarmPlaybackIssue.CLIP
+                }
+                flight.reportIssue(issue)
+                finishManaged(flight, false, repeatOnFailure = result.nextOnSpeaker)
+            }
             AlarmClipState.PREPARING -> progress(AlarmEffectStatus.PENDING)
             AlarmClipState.PLAYING -> progress(AlarmEffectStatus.ACTIVE)
         }
@@ -512,6 +536,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
         }
         if (!released) {
             statusBrief = "Alarm audio release could not be confirmed."
+            flight.reportIssue(AlarmPlaybackIssue.CLIP)
             failManaged(flight)
         }
         settleManaged(flight, played?.let { it && released }, repeatOnFailure && released)

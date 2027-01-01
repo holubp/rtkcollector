@@ -343,7 +343,8 @@ internal class Media3AlarmClip(context: Context, handler: Handler, private val r
 
     private fun pendingOrPlaying(playing: Boolean) =
         AlarmClipStatus(if (playing) AlarmClipState.PLAYING else AlarmClipState.PREPARING,
-            lastRoute?.label?.takeIf { request.preferBluetooth }, lastRoute?.warning, attempt = request.attempt)
+            lastRoute?.label?.takeIf { request.preferBluetooth }, lastRoute?.warning, attempt = request.attempt,
+            usingFallbackRoute = lastRoute.isReportedFallback())
 
     private fun finish(state: AlarmClipState, failure: AlarmClipFailure? = null, nextOnSpeaker: Boolean = false): AlarmClipStatus {
         alive.set(false)
@@ -358,8 +359,11 @@ internal class Media3AlarmClip(context: Context, handler: Handler, private val r
             else -> route?.takeIf { it.failed }?.warning ?: "Alarm sound could not be played."
         }
         return AlarmClipStatus(state, route?.label?.takeIf { request.preferBluetooth }, warning,
-            failure, request.attempt, nextOnSpeaker).also { terminal = it }
+            failure, request.attempt, nextOnSpeaker, route.isReportedFallback()).also { terminal = it }
     }
+
+    private fun AlarmRouteDecision?.isReportedFallback(): Boolean =
+        this != null && fallback && !failed && warning != null
 
     private fun actualDevice(output: AudioTrack?): Int? = runCatching { output?.routedDevice?.id }.getOrNull()
 

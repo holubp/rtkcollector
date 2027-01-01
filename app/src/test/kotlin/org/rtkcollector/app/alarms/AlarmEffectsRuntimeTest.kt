@@ -86,6 +86,7 @@ class AlarmEffectsRuntimeTest {
         val ticket = AlarmCueAttempt(cue.id, cue.dueAt, 1)
         val settled = CountDownLatch(1)
         val starts = mutableListOf<Pair<AlarmCueAttempt, Long>>()
+        val issues = mutableListOf<Pair<AlarmCueAttempt, AlarmPlaybackIssue>>()
         val host = object : AlarmForegroundHost {
             override fun ownsAlarmGeneration(generation: Long) = generation == 1L
             override fun ownsAlarmSettings(generation: Long, revision: Long) =
@@ -95,6 +96,9 @@ class AlarmEffectsRuntimeTest {
             override fun ownsAlarmAttempt(ticket: AlarmCueAttempt) = accepted.get() > 0
             override fun alarmCueStarted(ticket: AlarmCueAttempt, startedElapsedMillis: Long) {
                 starts.add(ticket to startedElapsedMillis)
+            }
+            override fun alarmPlaybackIssue(ticket: AlarmCueAttempt, issue: AlarmPlaybackIssue) {
+                issues.add(ticket to issue)
             }
             override fun endAlarmCue(ticket: AlarmCueAttempt, played: Boolean?, repeatOnFailure: Boolean) { settled.countDown() }
             override fun applyAlarmForeground(state: AlarmDesiredState, current: () -> Boolean) = current()
@@ -115,6 +119,7 @@ class AlarmEffectsRuntimeTest {
             assertTrue(starts.isEmpty())
             session.started(ticket, 100)
             assertEquals(listOf(ticket to 100L), starts)
+            session.playbackIssue(ticket, AlarmPlaybackIssue.SOUND_FALLBACK)
             accepted.set(0)
             assertFalse(session.canPlay(ticket))
             accepted.set(2)
@@ -123,6 +128,8 @@ class AlarmEffectsRuntimeTest {
             assertFalse(session.canPlay(ticket))
             session.started(ticket, 101)
             assertEquals(listOf(ticket to 100L), starts)
+            session.playbackIssue(ticket, AlarmPlaybackIssue.CLIP)
+            assertEquals(listOf(ticket to AlarmPlaybackIssue.SOUND_FALLBACK), issues)
             session.end(ticket, true, true)
             assertEquals(0L, settled.count)
         } finally { effects.close() }

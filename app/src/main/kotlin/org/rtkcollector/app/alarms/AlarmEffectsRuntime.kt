@@ -28,7 +28,10 @@ interface AlarmForegroundHost {
     fun alarmCueStarted(ticket: AlarmCueAttempt, startedElapsedMillis: Long) {}
     fun endAlarmCue(ticket: AlarmCueAttempt, played: Boolean?, repeatOnFailure: Boolean) {}
     fun managedAlarmFailed(ticket: AlarmCueAttempt) {}
+    fun alarmPlaybackIssue(ticket: AlarmCueAttempt, issue: AlarmPlaybackIssue) {}
 }
+
+enum class AlarmPlaybackIssue { FOCUS, CLIP, CLIP_TIMEOUT, SOUND_FALLBACK, ROUTE_FALLBACK }
 
 interface ManagedAlarmSession {
     fun owns(cue: AlarmCue): Boolean
@@ -42,6 +45,7 @@ interface ManagedAlarmSession {
     /** A null result relinquishes the attempt without reporting a playback completion. */
     fun end(ticket: AlarmCueAttempt, played: Boolean?, repeatOnFailure: Boolean)
     fun fail(ticket: AlarmCueAttempt)
+    fun playbackIssue(ticket: AlarmCueAttempt, issue: AlarmPlaybackIssue) {}
 }
 
 interface ManagedAlarmEffect : AlarmEffect {
@@ -123,6 +127,9 @@ class AlarmEffectsRuntime internal constructor(notificationFactory: () -> AlarmE
                         owner()?.endAlarmCue(ticket, played, repeatOnFailure)
                     }
                     override fun fail(ticket: AlarmCueAttempt) { settingsOwner()?.managedAlarmFailed(ticket) }
+                    override fun playbackIssue(ticket: AlarmCueAttempt, issue: AlarmPlaybackIssue) {
+                        settingsOwner()?.takeIf { it.ownsAlarmAttempt(ticket) }?.alarmPlaybackIssue(ticket, issue)
+                    }
                 })
             } else effect.apply(if (play) state else state.copy(audio = null), valid)
         }

@@ -1157,6 +1157,23 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         if (ownsAlarmAttempt(ticket)) managedAlarmDeadline.progress(ticket, status, SystemClock.elapsedRealtime())
     }
 
+    override fun alarmPlaybackIssue(ticket: AlarmCueAttempt, issue: AlarmPlaybackIssue) {
+        if (!ownsAlarmAttempt(ticket)) return
+        val code = when (issue) {
+            AlarmPlaybackIssue.FOCUS -> DiagnosticCode.ALARM_FOCUS_FAILED
+            AlarmPlaybackIssue.CLIP, AlarmPlaybackIssue.CLIP_TIMEOUT -> DiagnosticCode.ALARM_CLIP_FAILED
+            AlarmPlaybackIssue.SOUND_FALLBACK -> DiagnosticCode.ALARM_SOUND_FALLBACK
+            AlarmPlaybackIssue.ROUTE_FALLBACK -> DiagnosticCode.ALARM_ROUTE_FALLBACK
+        }
+        val severity = if (issue == AlarmPlaybackIssue.SOUND_FALLBACK || issue == AlarmPlaybackIssue.ROUTE_FALLBACK)
+            DiagnosticSeverity.WARNING else DiagnosticSeverity.ERROR
+        val cause = if (issue == AlarmPlaybackIssue.CLIP_TIMEOUT) DiagnosticCause.TIMEOUT else DiagnosticCause.UNAVAILABLE
+        runCatching {
+            runtimeDiagnostics.report(alarmDeliveryDiagnosticOwner.event(ticket.attempt, code, severity, cause),
+                DiagnosticLevel.VERBOSE)
+        }
+    }
+
     override fun alarmCueStarted(ticket: AlarmCueAttempt, startedElapsedMillis: Long) {
         if (ownsAlarmAttempt(ticket)) {
             if (ticket.cue.episode.cause == RecordingAlarmEvidence.CONNECTION) {
@@ -1235,6 +1252,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
         alarmMain.post {
             if (origin == alarmLastDesired && ownsAlarmState(origin)) {
+                if (status == AlarmEffectStatus.FAILED) runCatching {
+                    runtimeDiagnostics.report(alarmDeliveryDiagnosticOwner.event(origin.revision,
+                        DiagnosticCode.ALARM_AUDIO_DELIVERY_FAILED, DiagnosticSeverity.ERROR,
+                        DiagnosticCause.UNAVAILABLE), DiagnosticLevel.VERBOSE)
+                }
                 if (alarmAudioStatus != AlarmEffectStatus.FAILED || message != null)
                     alarmPresentation.update(origin.generation) {
                         it.copy(delivery = message?.let { "Alarm audio needs attention." })

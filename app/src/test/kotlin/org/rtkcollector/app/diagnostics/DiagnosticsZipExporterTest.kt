@@ -3,10 +3,12 @@ package org.rtkcollector.app.diagnostics
 import org.json.JSONObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.io.IOException
 import java.nio.file.Path
 import java.util.zip.ZipFile
 
@@ -145,6 +147,28 @@ class DiagnosticsZipExporterTest {
         DiagnosticsZipExporter(cache).deleteTemporaryShares()
         assertTrue(zip.isFile)
         ZipFile(zip).use { assertTrue(it.entries().hasMoreElements()) }
+    }
+
+    @Test fun `share failure after snapshot leaves input intact and allows retry`() {
+        val store = DiagnosticsStore(tempDir.resolve("files").toFile())
+        store.appendRuntime(true, RuntimeDiagnosticRecord(1, DiagnosticCategory.APP, "WARNING", "Retained evidence"))
+        val retained = store.runtimeFiles().single()
+        val original = retained.readText()
+        val cache = tempDir.resolve("blocked-share").toFile().apply { mkdir() }
+        val blocked = cache.resolve("diagnostic-share").apply { writeText("Existing user file") }
+        val exporter = DiagnosticsZipExporter(cache)
+
+        assertThrows(IOException::class.java) { exporter.exportRuntimeLogs(store, store.status(true, false)) }
+        assertEquals("Existing user file", blocked.readText())
+        assertEquals(original, retained.readText())
+        assertFalse(cache.listFiles().orEmpty().any { it.name.startsWith("diagnostic-snapshot-") })
+
+        assertTrue(blocked.delete())
+        ZipFile(exporter.exportRuntimeLogs(store, store.status(true, false))).use { zip ->
+            val entry = zip.entries().asSequence().single { it.name.startsWith("runtime/") }
+            val record = JSONObject(zip.getInputStream(entry).bufferedReader().use { it.readText() })
+            assertEquals("Retained evidence", record.getString("message"))
+        }
     }
 
     @Test

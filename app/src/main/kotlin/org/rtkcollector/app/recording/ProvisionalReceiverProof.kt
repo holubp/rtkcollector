@@ -38,19 +38,17 @@ internal class ProvisionalReceiverProof(
     fun awaitPromotion(initialAttempt: Long, policy: ReceiverStreamPolicy, faultOffset: () -> Long,
         current: () -> Boolean, onContinuityLost: () -> Unit): Pair<Long, Long>? {
         var attempt = initialAttempt
-        while (current()) {
-            when (await(attempt, PROMOTION_WAIT_MS, current)) {
-                RateProof.VERIFIED -> {
-                    val through = preparePromotion(attempt, policy.silenceMs, faultOffset(), current)
-                    if (through != null) return attempt to through
-                    attempt = arm(policy)
-                }
-                RateProof.INCONCLUSIVE -> if (current() && attemptFailed(attempt)) {
-                    onContinuityLost()
-                    attempt = arm(policy)
-                }
-                RateProof.ABSENT -> Unit // The independent watchdog handles silence and corruption.
+        while (current() && attempt > 0 && token.get() == attempt) {
+            if (await(attempt, PROMOTION_WAIT_MS, current) == RateProof.VERIFIED) {
+                val through = preparePromotion(attempt, policy.silenceMs, faultOffset(), current)
+                if (through != null) return attempt to through
             }
+            if (current() && token.get() == attempt && attemptFailed(attempt)) {
+                onContinuityLost()
+                attempt = arm(policy)
+            }
+            // The independent watchdog handles silence and corruption. Neither
+            // makes an intact decoder's pending post-fault frame disposable.
         }
         return null
     }
@@ -62,9 +60,7 @@ internal class ProvisionalReceiverProof(
         val started = elapsedMs()
         while (current() && token.get() == attempt && !tap.attemptFailed(attempt)) {
             val witness = tap.witness(attempt)
-            if (witness != null && witness.checkedThrough >= through) {
-                return through.takeIf { witness.eligible(through, maxAgeMs, afterFaultOffset) }
-            }
+            if (witness?.eligible(through, maxAgeMs, afterFaultOffset) == true) return through
             val remaining = PROMOTION_WAIT_MS - (elapsedMs() - started)
             if (remaining <= 0 || !delay(minOf(POLL_MS, remaining))) break
         }

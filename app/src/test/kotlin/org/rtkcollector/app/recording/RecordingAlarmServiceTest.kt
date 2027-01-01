@@ -2164,7 +2164,7 @@ class RecordingAlarmServiceTest {
 
     @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
-    fun `partial input followed by configured sparse silence does not reopen USB`() {
+    fun `isolated partial input within the receiver silence window does not reopen USB`() {
         val io = StartupIo("sparse-traffic")
         startupIo = io
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
@@ -2173,18 +2173,22 @@ class RecordingAlarmServiceTest {
         val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
             config = base.config.copy(profileBaud = 230400, serialBaud = 230400,
                 baudSwitchCommands = emptyList(), initCommands = emptyList(),
-                modeCommands = listOf("GNGGA COM1 30"), shutdownCommands = emptyList()))
+                modeCommands = listOf("GNGGA COM1 1"), shutdownCommands = emptyList()))
         fun state() = field("state").get(service) as RecordingServiceState
         try {
             armStreamProof(service, io)
             startWithUsb(service, snapshot)
             awaitUsbCondition("initial expected frame never verified") { state().rawRecordingActive }
             val health = requireNotNull(field("recordingHealthMonitor").get(service))
+            val main = shadowOf(Looper.getMainLooper())
+            main.idleFor(java.time.Duration.ofSeconds(8))
             io.incoming.add(noFixStreamProof.copyOf(18))
             awaitUsbCondition("health observer never saw partial input") {
                 ReflectionHelpers.getField<Long>(health, "receiverBytesSinceLastProtocolFrame") > 0
             }
-            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(20))
+            // More than 15 s since the valid frame, but less than the 10 s
+            // silence timeout since the single partial receiver read.
+            main.idleFor(java.time.Duration.ofSeconds(8))
             val recorder = requireNotNull(field("activeRecorder").get(service))
             RecordingForegroundService::class.java.getDeclaredMethod("checkReceiverHealth", recorder.javaClass)
                 .apply { isAccessible = true }.invoke(service, recorder)

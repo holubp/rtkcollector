@@ -327,8 +327,13 @@ Resolve and re-review these findings against the follow-up candidate:
 - [ ] Detach must cancel a blocked IN request even when the capture thread has
   not returned. Preserve a late successful partial completion in raw exactly
   once, without proving a new attachment from the retired generation.
+  `85c6cad3` passed the held-IN regression on [53158486103](https://github.com/holubp/rtkcollector/actions/runs/53158486103)
+  in both variants and both SDK fixtures; independent re-review remains.
 - [ ] A lone maintenance reply or partial frame before legitimate sparse
   silence must not mature into a 15-second invalid-traffic incident.
+  `1ec345a3` implements receipt-based adjudication. CI rejected the synthetic
+  30-second UM980 command at startup; the service regression now uses a valid
+  1 Hz profile while the policy regression still covers sparse timing.
 - [ ] A usable fix in the provisional proof frame must reach the selected
   position/alarm path before deciding whether to say waiting for position.
 - [ ] Fresh committed RTKLIB fixes must reach position alarms on a monotonic
@@ -343,6 +348,10 @@ Resolve and re-review these findings against the follow-up candidate:
   typed focus failure; existing forwarding tests do not exercise acquisition.
 - [ ] Timed capture fixture must exercise the verification hooks used by the
   service; previous hosted results omit that work.
+
+Follow-up implementations with validation pending: proof-frame fix `80a8ce2b`,
+RTKLIB receipt `e53d0679`, Stop ordering and metadata `101483ae`, USB consent
+and focus `142f735a`, and verification in the timed workload `5bb7a1e8`.
 
 **Files:** `docs/{android-background-operation,user-workflows,session-format,diagnostic-coverage}.md`, `docs/superpowers/plan-status.md`, S:`{verification-matrix.md,capability-map.json,evidence-receipts.json,semantic-review.json}`, `app/build.gradle.kts`, `.github/workflows/release-debug-apk.yml`, `tools/{test_sign_sideload_apk,test_check_android_test_compilation}.py`.
 

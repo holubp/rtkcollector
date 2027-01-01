@@ -37,6 +37,7 @@ import org.rtkcollector.app.diagnostics.RecoveryTimeline
 import org.rtkcollector.app.diagnostics.DiagnosticCause
 import org.rtkcollector.app.diagnostics.DiagnosticCode
 import org.rtkcollector.app.diagnostics.DiagnosticSeverity
+import org.rtkcollector.app.diagnostics.operatorFailureCause
 import org.rtkcollector.app.diagnostics.reportOperatorDecision
 import org.rtkcollector.app.diagnostics.RuntimeDiagnostics
 import org.rtkcollector.app.diagnostics.DiagnosticLevel
@@ -672,16 +673,25 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 if (device.deviceId != ticket.deviceId || !running.get()) return
                 val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                 if (!usbConsent.complete(ticket, granted)) return
-                recordRuntimeDiagnostic(DiagnosticCategory.USB, "NOTICE",
-                    { if (granted) "USB permission result: granted." else "USB permission result: denied." })
-            }.onFailure { recordRuntimeDiagnostic(DiagnosticCategory.USB, "ERROR", { "USB permission result could not be processed; recovery continues." }) }
+                if (!granted) serviceDiagnostic(DiagnosticCode.USB_RECOVERY_PERMISSION_DENIED,
+                    DiagnosticSeverity.WARNING, DiagnosticCause.PERMISSION)
+            }.onFailure {
+                serviceDiagnostic(DiagnosticCode.USB_RECOVERY_PERMISSION_RESULT_FAILED,
+                    DiagnosticSeverity.ERROR, operatorFailureCause(it), DiagnosticLevel.VERBOSE)
+            }
         }
     }
 
-    @Synchronized private fun usbRecoveryStatus(stage: String, message: String) {
+    @Synchronized private fun usbRecoveryStatus(
+        stage: String,
+        message: String,
+        code: DiagnosticCode? = null,
+        cause: DiagnosticCause = DiagnosticCause.UNKNOWN,
+    ) {
         if (!running.get() || usbRecoveryStage == stage) return
         usbRecoveryStage = stage
-        recordRuntimeDiagnostic(DiagnosticCategory.USB, "DEBUG", { "USB recovery stage: $stage." })
+        if (code != null) serviceDiagnostic(code, DiagnosticSeverity.WARNING, cause)
+        else recordRuntimeDiagnostic(DiagnosticCategory.USB, "DEBUG", { "USB recovery stage: $stage." })
         state = state.copy(lastError = message, errorCategory = RecordingErrorCategory.USB,
             errorSeverity = RecordingErrorSeverity.DEGRADED, rawRecordingActive = false)
         queueReceiverDashboard()
@@ -690,12 +700,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun reportUsbRecoveryMismatch() {
         usbRecoveryStatus("incompatible-profile",
             "USB receiver/profile mismatch: native u-blox cannot use this session's UM980 commands. " +
-                "Reconnect the original receiver to resume recording.")
+                "Reconnect the original receiver to resume recording.",
+            DiagnosticCode.USB_RECOVERY_DEVICE_MISMATCH, DiagnosticCause.INCOMPATIBLE)
     }
 
     private fun requestRecoveryPermission(device: UsbDevice) {
         val ticket = usbConsent.request() ?: return
-        usbRecoveryStatus("permission-pending", "Approve USB permission to resume receiver recording.")
+        usbRecoveryStatus("permission-pending", "Approve USB permission to resume receiver recording.",
+            DiagnosticCode.USB_RECOVERY_PERMISSION_REQUIRED, DiagnosticCause.PERMISSION)
         alarmMain.post {
             runCatching {
                 if (!running.get() || !usbConsent.isCurrent(ticket)) return@post
@@ -706,8 +718,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 if (!running.get() || !usbConsent.isCurrent(ticket)) { pending.cancel(); return@post }
                 (getSystemService(USB_SERVICE) as UsbManager).requestPermission(device, pending)
             }.onFailure {
-                if (usbConsent.complete(ticket, false)) recordRuntimeDiagnostic(DiagnosticCategory.USB, "ERROR",
-                    { "USB permission request failed. Reconnect the receiver and approve USB access." })
+                if (usbConsent.complete(ticket, false)) serviceDiagnostic(DiagnosticCode.USB_RECOVERY_PERMISSION_REQUEST_FAILED,
+                    DiagnosticSeverity.ERROR, operatorFailureCause(it), DiagnosticLevel.VERBOSE)
             }
         }
     }
@@ -724,7 +736,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             alarmUsbRegistered = true
             ContextCompat.registerReceiver(this, usbPermissionReceiver, usbConsentFilter(), ContextCompat.RECEIVER_NOT_EXPORTED)
             usbPermissionRegistered = true
-        }.onFailure { recordRuntimeDiagnostic(DiagnosticCategory.USB, "ERROR", { "USB recovery event registration failed; reconnect permission may require reopening the app." }) }
+        }.onFailure {
+            serviceDiagnostic(DiagnosticCode.USB_RECOVERY_LISTENER_FAILED,
+                DiagnosticSeverity.ERROR, operatorFailureCause(it), DiagnosticLevel.VERBOSE)
+        }
         val broadcaster = runCatching { AlarmStateBroadcaster.get(this) }.getOrNull()
         alarmStateBroadcaster = broadcaster
         val presentation = alarmPresentation
@@ -2578,7 +2593,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
             usbConsent.accessAvailable()
             if (expectedSerial != null && runCatching { device.serialNumber }.getOrNull() != expectedSerial) {
-                usbRecoveryStatus("wrong-device", "Waiting for the original USB receiver; serial number does not match.")
+                usbRecoveryStatus("wrong-device", "Waiting for the original USB receiver; serial number does not match.",
+                    DiagnosticCode.USB_RECOVERY_DEVICE_MISMATCH, DiagnosticCause.INCOMPATIBLE)
                 return@attempt false
             }
             usbPolicy.requireCurrent(usbManager, device, expectedSerial)

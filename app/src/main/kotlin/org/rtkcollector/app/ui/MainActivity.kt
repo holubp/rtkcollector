@@ -2101,6 +2101,22 @@ fun RtkCollectorApp(
         isIgnoringBatteryOptimisations = isIgnoringBatteryOptimisations,
         isRecording = state.isRecording,
     )
+    LaunchedEffect(isIgnoringBatteryOptimisations) {
+        if (!isIgnoringBatteryOptimisations) {
+            reportWarning(DiagnosticCode.BATTERY_OPTIMISATION_ACTIVE, DiagnosticCause.PERMISSION)
+        }
+    }
+    val firmwareWarning = firmwareEvidence?.takeIf {
+        it.eligible(firmwareConnection, dismissedFirmwareEvidence, suppressedFirmwareVersions)
+    }
+    LaunchedEffect(firmwareWarning) {
+        if (firmwareWarning != null) reportWarning(DiagnosticCode.FIRMWARE_UPDATE_ADVISORY, DiagnosticCause.STALE)
+    }
+    val usbCompatibilityWarning = if (state.isRecording || startInProgress) null else
+        usbDeviceChoices.recordingUsbMismatch(receiverSetup?.usbBaud, receiverSetup?.command?.receiverFamily)
+    LaunchedEffect(usbCompatibilityWarning) {
+        if (usbCompatibilityWarning != null) reportWarning(DiagnosticCode.USB_DEVICE_INCOMPATIBLE, DiagnosticCause.INCOMPATIBLE)
+    }
 
     MaterialTheme {
         Surface(
@@ -2388,9 +2404,6 @@ fun RtkCollectorApp(
                         selectedSettingsSetId in factoryProfileGraph.factoryIds[DisplayFamily.SETTINGS_SET].orEmpty(),
                         displayState.status.uploadEnabled,
                     )
-                    val firmwareWarning = firmwareEvidence?.takeIf {
-                        it.eligible(firmwareConnection, dismissedFirmwareEvidence, suppressedFirmwareVersions)
-                    }
                     val homeWarnings = buildList {
                         addAll(alarmWarningRows(alarmUiState.generation, alarmUiState.rows, alarmUiState.terminalPending))
                         alarmUiState.delivery?.let { add(DashboardWarning(WarningKey(alarmUiState.generation, "alarm-delivery", 0),
@@ -2410,10 +2423,7 @@ fun RtkCollectorApp(
                             state = displayState,
                             receiverPresent = usbDeviceChoices.any { it.serialCandidate },
                             factorySetupItems = factoryTiles,
-                            usbCompatibilityWarning = if (state.isRecording || startInProgress) null else
-                                usbDeviceChoices.recordingUsbMismatch(
-                                    receiverSetup?.usbBaud, receiverSetup?.command?.receiverFamily,
-                                ),
+                            usbCompatibilityWarning = usbCompatibilityWarning,
                             layoutPreference = dashboardLayout,
                             distanceUnitPreference = dashboardDistanceUnits,
                             satelliteMonitorThemePreference = satelliteMonitorCardTheme,
@@ -2429,11 +2439,17 @@ fun RtkCollectorApp(
                                         runCatching { context.startService(Intent(context, RecordingForegroundService::class.java)
                                             .setAction(AlarmActions.ACK).putExtra(AlarmActions.GENERATION, warning.key.owner)
                                             .putExtra(AlarmActions.TOKEN, token)) }
-                                            .onFailure { Toast.makeText(context, "Could not acknowledge alarm.", Toast.LENGTH_SHORT).show() }
+                                            .onFailure {
+                                                reportFailure(DiagnosticCode.ALARM_ACK_DISPATCH_FAILED, it)
+                                                Toast.makeText(context, "Could not acknowledge alarm.", Toast.LENGTH_SHORT).show()
+                                            }
                                     }
                                     WarningAction.Stop -> runCatching { context.startService(RecordingForegroundService.stopIntent(context)
                                         .putExtra(AlarmActions.GENERATION, warning.key.owner)) }
-                                        .onFailure { Toast.makeText(context, "Could not stop alarm.", Toast.LENGTH_SHORT).show() }
+                                        .onFailure {
+                                            reportFailure(DiagnosticCode.ALARM_STOP_DISPATCH_FAILED, it)
+                                            Toast.makeText(context, "Could not stop alarm.", Toast.LENGTH_SHORT).show()
+                                        }
                                     is WarningAction.Firmware -> firmwareWarning?.takeIf {
                                         warning.key.source == "firmware" && warning.key.owner == it.connection.generation.toLong()
                                     }?.let { evidence ->
@@ -2452,6 +2468,7 @@ fun RtkCollectorApp(
                             onOpenLoggingSettings = { screen = AppScreen.APP_DIAGNOSTICS },
                             onOpenBatterySettings = {
                                 if (!openBatteryOptimisationSettings(context)) {
+                                    reportWarning(DiagnosticCode.BATTERY_SETTINGS_OPEN_FAILED, DiagnosticCause.UNAVAILABLE)
                                     Toast.makeText(context, "Unable to open power settings. Open Android Settings manually and check RtkCollector's battery settings.", Toast.LENGTH_LONG).show()
                                 }
                             },

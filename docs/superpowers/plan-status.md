@@ -4,6 +4,10 @@ Last reviewed: 2027-01-01
 
 ## RC23 warnings, diagnostics and receiver recovery
 
+**Completion target extended 2027-01-01:** verify public GitHub prerelease
+`v1.0-RC23` and its stable-key APK after qualification (task 18). No Play
+submission. Release readiness alone does not close this goal.
+
 **In progress (development branch).** The owner approved the [design](specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md)
 at `afd7312f` on top of `v1.0-RC22` (`a66f7e23`). The
 [18-task plan](plans/2026-12-31-rc23-recovery-diagnostics-warnings.md)

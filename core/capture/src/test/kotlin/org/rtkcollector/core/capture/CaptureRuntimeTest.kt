@@ -1,6 +1,7 @@
 package org.rtkcollector.core.capture
 
 import org.junit.jupiter.api.Assertions.assertArrayEquals
+import org.junit.jupiter.api.Assertions.assertArrayEquals as assertContentEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -12,6 +13,104 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 class CaptureRuntimeTest {
+    @Test
+    fun provisionalReadOnlyReachesVerificationAfterAppend() = verifyProvisionalRead(recordRaw = true)
+
+    @Test
+    fun provisionalReadWithRawDisabledStillOffersProofAndAdvancesAdmission() =
+        verifyProvisionalRead(recordRaw = false)
+
+    private fun verifyProvisionalRead(recordRaw: Boolean) {
+        val input = byteArrayOf(0x61, 0x00, 0xff.toByte())
+        val live = byteArrayOf(0x42)
+        val expectedFirstRaw = if (recordRaw) input else byteArrayOf()
+        val expectedAllRaw = if (recordRaw) input + live else byteArrayOf()
+        val cursor = RoverAdmission()
+        val recorder = MemoryRecorder()
+        val verification = mutableListOf<VerificationRead>()
+        val ordinary = mutableListOf<String>()
+        val runtime = CaptureRuntime(
+            FakeSerialTransport(reads = queueOf(input, live)), recorder, MemoryEvents(),
+            rxAdmission = cursor,
+            physicalReadGeneration = 3L,
+            recordObservations = recordRaw,
+            elapsedMillis = { 123L },
+            admittedAdvisoryFanout = { _, _, _, _, _ -> ordinary += "admitted" },
+            advisoryReceiverBytes = { ordinary += "receiver" },
+            verificationAttemptBeforeRead = { 8L },
+            verificationAfterAppend = { attempt, admission, receivedMs, bytes ->
+                verification += VerificationRead(attempt, admission, receivedMs, bytes.copyOf(), recorder.receiverBytes())
+            },
+        )
+        runtime.open()
+        try {
+            assertEquals(input.size, runtime.readProvisionalOnce(64))
+            assertEquals(3L, cursor.observedEnd())
+            assertContentEquals(expectedFirstRaw, recorder.receiverBytes())
+            assertTrue(ordinary.isEmpty(), "Provisional RX must not reach normal consumers")
+            assertEquals(live.size, runtime.readOnce(64))
+            assertEquals(4L, cursor.observedEnd())
+            assertContentEquals(expectedAllRaw, recorder.receiverBytes())
+            assertEquals(listOf("admitted", "receiver"), ordinary)
+            assertEquals(2, verification.size, "Both reads must reach the proof tap")
+            assertVerificationRead(verification[0], 8L, RxAdmission(0, 3, 3, null), input, expectedFirstRaw)
+            assertVerificationRead(verification[1], 8L, RxAdmission(3, 4, 3, null), live, expectedAllRaw)
+        } finally {
+            runtime.close()
+        }
+    }
+
+    @Test
+    fun lateReadKeepsTheAttemptThatWasCurrentBeforeTransportRead() {
+        val input = byteArrayOf(0x23, 0x56)
+        val recorder = MemoryRecorder()
+        val verification = mutableListOf<VerificationRead>()
+        var armedAttempt = 8L
+        val runtime = CaptureRuntime(
+            FakeSerialTransport(reads = queueOf(input), beforeReadReturns = { armedAttempt = 9L }),
+            recorder, MemoryEvents(),
+            rxAdmission = RoverAdmission(),
+            physicalReadGeneration = 3L,
+            elapsedMillis = { 123L },
+            verificationAttemptBeforeRead = { armedAttempt },
+            verificationAfterAppend = { attempt, admission, receivedMs, bytes ->
+                verification += VerificationRead(attempt, admission, receivedMs, bytes.copyOf(), recorder.receiverBytes())
+            },
+        )
+        runtime.open()
+        try {
+            assertEquals(input.size, runtime.readProvisionalOnce(64))
+            assertEquals(9L, armedAttempt)
+            assertContentEquals(input, recorder.receiverBytes())
+            assertEquals(1, verification.size, "The late read must reach the tap with its original attempt")
+            assertVerificationRead(verification.single(), 8L, RxAdmission(0, 2, 3, null), input, input)
+        } finally {
+            runtime.close()
+        }
+    }
+
+    private data class VerificationRead(
+        val attempt: Long,
+        val admission: RxAdmission,
+        val receivedMs: Long,
+        val bytes: ByteArray,
+        val savedRx: ByteArray,
+    )
+
+    private fun assertVerificationRead(
+        read: VerificationRead,
+        attempt: Long,
+        admission: RxAdmission,
+        input: ByteArray,
+        savedRx: ByteArray,
+    ) {
+        assertEquals(attempt, read.attempt)
+        assertEquals(admission, read.admission)
+        assertEquals(123L, read.receivedMs)
+        assertContentEquals(input, read.bytes)
+        assertContentEquals(savedRx, read.savedRx, "Raw present when proof tap ran")
+    }
+
     @Test
     fun `replacement RX is retained while its initialization audit is blocked`() {
         val first = byteArrayOf(1, 2, 3)
@@ -315,6 +414,7 @@ class CaptureRuntimeTest {
 
     private class FakeSerialTransport(
         private val reads: ArrayDeque<ByteArray> = ArrayDeque(),
+        private val beforeReadReturns: () -> Unit = {},
     ) : SerialTransport {
         private val written = mutableListOf<Byte>()
 
@@ -330,7 +430,7 @@ class CaptureRuntimeTest {
         }
 
         override fun readAvailable(maxBytes: Int): ByteArray =
-            if (reads.isEmpty()) byteArrayOf() else reads.removeFirst()
+            (if (reads.isEmpty()) byteArrayOf() else reads.removeFirst()).also { beforeReadReturns() }
 
         override fun write(bytes: ByteArray) {
             written += bytes.toList()

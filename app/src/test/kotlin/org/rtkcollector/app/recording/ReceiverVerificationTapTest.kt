@@ -1,0 +1,117 @@
+package org.rtkcollector.app.recording
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Test
+import org.rtkcollector.app.receiver.FirmwareProtocol
+import org.rtkcollector.app.receiver.FirmwareVersion
+import org.rtkcollector.core.capture.RxAdmission
+import java.util.ArrayDeque
+import java.util.concurrent.Executor
+
+class ReceiverVerificationTapTest {
+    @Test
+    fun lateReadCannotAnswerNewProbe() = rejectsThenAcceptsFresh { tap, _ ->
+        tap.arm(GENERATION, OLD_ATTEMPT, 0)
+        tap.arm(GENERATION, ATTEMPT, 0)
+        // The old read completed after arm, so its receipt and admission both look fresh.
+        tap.offer(OLD_ATTEMPT, span(0, reply), 110, reply)
+    }
+
+    @Test
+    fun queuedValidPacketCannotPublishAfterRearm() = rejectsThenAcceptsFresh { tap, _ ->
+        tap.arm(GENERATION, OLD_ATTEMPT, 0)
+        tap.offer(OLD_ATTEMPT, span(0, reply), 100, reply)
+        tap.arm(GENERATION, ATTEMPT, reply.size.toLong())
+    }
+
+    @Test
+    fun splitSyncCannotCrossProbeBoundary() = rejectsThenAcceptsFresh { tap, worker ->
+        val sync = reply.copyOfRange(0, 1)
+        val tail = reply.copyOfRange(1, reply.size)
+        tap.arm(GENERATION, OLD_ATTEMPT, 0)
+        tap.offer(OLD_ATTEMPT, span(0, sync), 100, sync)
+        worker.drain()
+        tap.arm(GENERATION, ATTEMPT, 1)
+        tap.offer(ATTEMPT, span(1, tail), 110, tail)
+    }
+
+    @Test
+    fun frameOverlappingFirstOffsetCannotProveRate() = rejectsThenAcceptsFresh { tap, _ ->
+        tap.arm(GENERATION, ATTEMPT, 1)
+        tap.offer(ATTEMPT, span(0, reply), 110, reply)
+    }
+
+    @Test
+    fun fragmentsCannotJoinAcrossDroppedChunk() = rejectsThenAcceptsFresh { tap, worker ->
+        val head = reply.copyOfRange(0, 12)
+        val tail = reply.copyOfRange(12, reply.size)
+        tap.arm(GENERATION, ATTEMPT, 0)
+        tap.offer(ATTEMPT, span(0, head), 100, head)
+        worker.drain()
+        // Concatenation would be a valid reply, but the RX cursor shows a hole.
+        tap.offer(ATTEMPT, span(15, tail), 110, tail)
+    }
+
+    @Test
+    fun validReplyFromReplacedHandleCannotProveRate() = rejectsThenAcceptsFresh { tap, _ ->
+        tap.arm(GENERATION, ATTEMPT, 0)
+        tap.offer(ATTEMPT, span(0, reply, generation = GENERATION - 1), 110, reply)
+    }
+
+    @Test
+    fun embeddedVersionTextAndQueryEchoCannotProveRate() = rejectsThenAcceptsFresh { tap, _ ->
+        val noise = "noise VERSIONA,79,GPS;\"UM980\",\"R4.10\"\r\nVERSIONA\r\n".toByteArray()
+        tap.arm(GENERATION, ATTEMPT, 0)
+        tap.offer(ATTEMPT, span(0, noise), 110, noise)
+    }
+
+    private fun rejectsThenAcceptsFresh(offerStale: (ReceiverVerificationTap, ManualExecutor) -> Unit) {
+        assertEquals(FirmwareVersion("UM980", "R4.10"), FirmwareProtocol.forFamily("um980")!!.accept(reply))
+        val worker = ManualExecutor()
+        ReceiverVerificationTap(family = "um980", worker = worker).use { tap ->
+            offerStale(tap, worker)
+            worker.drain()
+            val staleProof = tap.proofFor(ATTEMPT)
+            assertNotEquals(RateProof.VERIFIED, staleProof)
+
+            val freshAttempt = ATTEMPT + 1
+            tap.arm(GENERATION, freshAttempt, 512)
+            tap.offer(freshAttempt, span(512, reply), 120, reply)
+            assertNotEquals(RateProof.VERIFIED, tap.proofFor(freshAttempt), "Do not decode inline on RX")
+            worker.drain()
+            assertEquals(RateProof.VERIFIED, tap.proofFor(freshAttempt), "Fresh control must reach the mailbox")
+        }
+    }
+
+    private fun span(start: Long, bytes: ByteArray, generation: Long = GENERATION) =
+        RxAdmission(start, start + bytes.size, generation, null)
+
+    private class ManualExecutor : Executor {
+        private val queued = ArrayDeque<Runnable>()
+
+        override fun execute(command: Runnable) {
+            queued.addLast(command)
+        }
+
+        fun drain() {
+            while (queued.isNotEmpty()) queued.removeFirst().run()
+        }
+    }
+
+    private companion object {
+        const val GENERATION = 4L
+        const val OLD_ATTEMPT = 7L
+        const val ATTEMPT = 8L
+
+        val reply: ByteArray = run {
+            val body = "VERSIONA,79,GPS,FINE,2326,378237000,15434,0,18,889;\"UM980\",\"R4.10\""
+            var crc = 0u
+            body.forEach { ch ->
+                crc = crc xor ch.code.toUInt()
+                repeat(8) { crc = if (crc and 1u != 0u) (crc shr 1) xor 0xedb88320u else crc shr 1 }
+            }
+            ("#$body*${crc.toString(16).padStart(8, '0')}\r\n").toByteArray()
+        }
+    }
+}

@@ -18,6 +18,9 @@ class CaptureRuntime(
     private val physicalReadGeneration: Long? = null,
     private val appendTxAudit: ((ByteArray) -> Unit)? = null,
     private val advisoryOriginBeforeRead: () -> Any? = { null },
+    // RED checkpoint: these hooks are intentionally not dispatched yet.
+    verificationAttemptBeforeRead: () -> Long = { 0L },
+    verificationAfterAppend: ((Long, RxAdmission, Long, ByteArray) -> Unit)? = null,
 ) {
     init {
         require(admittedAdvisoryFanout == null || rxAdmission != null)

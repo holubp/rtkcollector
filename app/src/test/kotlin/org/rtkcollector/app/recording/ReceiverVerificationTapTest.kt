@@ -85,6 +85,33 @@ class ReceiverVerificationTapTest {
     }
 
     @Test
+    fun newerFrameWithEvictedReceiptInvalidatesEarlierPositionInBothVerifierModes() {
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05"), SessionMode.ROVER)
+        val fix = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)
+        val noFix = MockGpsServiceTest.bestnavAtUtc(1_710_000_001_000L, hasFix = false)
+        for (continuous in listOf(false, true)) {
+            val worker = ManualExecutor()
+            ReceiverVerificationTap("um980", worker, continuous = continuous).use { tap ->
+                tap.arm(GENERATION, ATTEMPT, 0, policy)
+                if (continuous) tap.captureRecoveryPosition(0)
+                fun positions() = if (continuous) requireNotNull(tap.progress()).recoveryPositions
+                    else requireNotNull(tap.witness(ATTEMPT)).positions
+                tap.offer(ATTEMPT, span(0, fix), 100, fix)
+                worker.drain()
+                assertTrue(positions().single().candidate != null)
+                noFix.forEachIndexed { index, value ->
+                    val byte = byteArrayOf(value)
+                    tap.offer(ATTEMPT, span(fix.size.toLong() + index, byte), 101L + index, byte)
+                    worker.drain()
+                }
+                val latest = positions().single()
+                assertEquals(fix.size.toLong(), latest.frameStart)
+                assertNull(latest.candidate, "a checked no-fix must supersede the earlier fix")
+            }
+        }
+    }
+
+    @Test
     fun corruptionNeverClearsConnection() {
         val policy = streamPolicy("um980", listOf("GNGGA COM1 1"), SessionMode.ROVER)
         val noFix = "\$GNGGA,120000,5000.000,N,01400.000,E,0,00,99.9,,,,,,*57\r\n".toByteArray(Charsets.US_ASCII)

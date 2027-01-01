@@ -1486,10 +1486,10 @@ class MockGpsServiceTest {
         private fun fix(second: Int, latitudeMinutes: String, timeStatus: Int = 160): ByteArray =
             bestnavAtGps(2300, tow(second), latitudeMinutes, timeStatus)
 
-        internal fun bestnavAtUtc(utcMillis: Long): ByteArray {
+        internal fun bestnavAtUtc(utcMillis: Long, hasFix: Boolean = true): ByteArray {
             val gpsElapsed = utcMillis - 315_964_800_000L + 18_000L
             return bestnavAtGps((gpsElapsed / 604_800_000L).toInt(),
-                (gpsElapsed % 604_800_000L).toInt(), "07.038", 160)
+                (gpsElapsed % 604_800_000L).toInt(), "07.038", 160, hasFix)
         }
 
         private fun bestnavAtGps(

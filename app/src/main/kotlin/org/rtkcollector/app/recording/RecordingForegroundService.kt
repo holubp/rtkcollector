@@ -2671,6 +2671,18 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             val fanout = advisoryFanout ?: return@attempt false
             val policy = activeStreamPolicy ?: return@attempt false
             val reconnectRevision = usbReadFence.beforeRead()
+            // A detached read owner may be blocked in a native IN request.
+            // Retire that handle before waiting for a replacement attachment.
+            val detachedHandles = mutableListOf<AndroidUsbSerialTransport>()
+            if (!usbReadFence.publish(reconnectRevision, {
+                running.get() && !sessionCancellation.isCancelled && activeRecorder === recorder
+            }) {
+                if (usbRecoveryNeeded.get() && receiverRead == null && provisionalRead == null) {
+                    transport?.let(detachedHandles::add)
+                    reconnectTransport?.takeIf { it !== transport }?.let(detachedHandles::add)
+                }
+            }) return@attempt false
+            detachedHandles.forEach { it.close() }
             val usbManager = getSystemService(USB_SERVICE) as UsbManager
             val attached = usbManager.deviceList
             val candidates = attached.values.filter { candidate ->
@@ -3573,7 +3585,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     }
                 }
             }
-            reconnect = provisional == null && read != null && alarmReceiverLost.get()
+            reconnect = provisional == null && (usbRecoveryNeeded.get() || read != null && alarmReceiverLost.get())
         }
         if (!observed || !current()) return
         if (verifierGap) recordRuntimeDiagnostic(DiagnosticCategory.USB, "NOTICE",

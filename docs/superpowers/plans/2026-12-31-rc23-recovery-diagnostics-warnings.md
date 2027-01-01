@@ -321,6 +321,29 @@ by Tasks 13 and 18.
 
 **In progress (controller):** [53105567313](https://github.com/holubp/rtkcollector/actions/runs/53105567313) rejected the absent RC23 selector and version binding as intended while the stale-SHA guard passed. e0f232f0 adds RC23 identity and scoped operator guidance. No signing dispatch, tag or release.
 
+**Independent audit (Astra xhigh, `a5fe4fd7`): hold promotion.**
+Resolve and re-review these findings against the follow-up candidate:
+
+- [ ] Detach must cancel a blocked IN request even when the capture thread has
+  not returned. Preserve a late successful partial completion in raw exactly
+  once, without proving a new attachment from the retired generation.
+- [ ] A lone maintenance reply or partial frame before legitimate sparse
+  silence must not mature into a 15-second invalid-traffic incident.
+- [ ] A usable fix in the provisional proof frame must reach the selected
+  position/alarm path before deciding whether to say waiting for position.
+- [ ] Fresh committed RTKLIB fixes must reach position alarms on a monotonic
+  receipt clock without dashboard delivery.
+- [ ] Stop immediately after publishing RECORDING must not retire a qualified
+  port before its configured graceful shutdown commands.
+- [ ] Final metadata write failure must report incomplete finalization without
+  discarding raw or raising a new alarm after deliberate Stop.
+- [ ] Permission first observed as granted must not consume the one request
+  permitted for that attachment.
+- [ ] An exception thrown by native audio focus acquisition must report the
+  typed focus failure; existing forwarding tests do not exercise acquisition.
+- [ ] Timed capture fixture must exercise the verification hooks used by the
+  service; previous hosted results omit that work.
+
 **Files:** `docs/{android-background-operation,user-workflows,session-format,diagnostic-coverage}.md`, `docs/superpowers/plan-status.md`, S:`{verification-matrix.md,capability-map.json,evidence-receipts.json,semantic-review.json}`, `app/build.gradle.kts`, `.github/workflows/release-debug-apk.yml`, `tools/{test_sign_sideload_apk,test_check_android_test_compilation}.py`.
 
 **Interfaces:** accepted 01-17 -> one exact source commit, hosted evidence, independent assessment, hardware record and verified public GitHub prerelease. Owner scope extension, 2027-01-01: release readiness alone is not completion. Preserve all qualification gates. No Google Play submission.

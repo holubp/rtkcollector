@@ -25,24 +25,25 @@ internal class ExpectedReceiverStream(private val family: String, private val po
         proofFix: ((SolutionCandidate?) -> Unit)? = null): Int? {
         if (policy.opaque) return null
         val ubx = ublox
-        if (ubx != null) return ubx.accept(bytes).lastOrNull { record ->
-            val kind = when (record.kind) {
+        if (ubx != null) return latestExpected(ubx.accept(bytes), proofFix, start = { it.startInInput }, kind = { record ->
+            when (record.kind) {
                 "ubx" -> ubloxKind(record.bytes)
                 "nmea" -> nmeaKind(record.bytes, record.text)
                 "rtcm3" -> baseKind(record.bytes)
                 else -> null
             }
-            kind != null && policy.accepts(kind)
-        }?.let { record ->
-            proofFix?.invoke(runCatching { when (record.kind) {
+        }, reportsPosition = { record ->
+            record.kind == "ubx" && record.bytes[3].toInt() == 7 ||
+                record.kind == "nmea" && isGga(record.text)
+        }, position = { record ->
+            when (record.kind) {
                 "ubx" -> UbloxNavPvtParser.parse(record.bytes, receipt)?.toSolutionCandidate()
                 "nmea" -> nmeaFix(record.text, receipt)
                 else -> null
-            } }.getOrNull())
-            record.startInInput
-        }
-        return mixed!!.accept(bytes).lastOrNull { record ->
-            val kind = when (record.kind) {
+            }
+        })
+        return latestExpected(mixed!!.accept(bytes), proofFix, start = { it.startInInput }, kind = { record ->
+            when (record.kind) {
                 "unicore_binary" -> when (Um980BinaryParser.messageId(record.bytes)) {
                     2118 -> StreamKind.UM980_BINARY_NAVIGATION.takeIf { record.bytes.size >= 100 }
                     12, 138 -> StreamKind.UM980_OBSERVATIONS.takeIf { record.bytes.size >= 32 }
@@ -59,20 +60,49 @@ internal class ExpectedReceiverStream(private val family: String, private val po
                 "rtcm3" -> baseKind(record.bytes)
                 else -> null
             }
-            kind != null && policy.accepts(kind)
-        }?.let { record ->
-            proofFix?.invoke(runCatching { when (record.kind) {
+        }, reportsPosition = { record ->
+            record.kind == "unicore_binary" && Um980BinaryParser.messageId(record.bytes) == 2118 ||
+                record.kind == "unicore_ascii" && record.text?.startsWith("#BESTNAVA,") == true ||
+                record.kind == "nmea" && isGga(record.text)
+        }, position = { record ->
+            when (record.kind) {
                 "unicore_binary" -> Um980BinaryParser.parseBestnavb(record.bytes)?.toBestnavCandidate(receipt)
                 "unicore_ascii" -> record.text?.let { Um980AsciiSolutionParser().parseLine(it) }?.toBestnavCandidate(receipt)
                 "nmea" -> nmeaFix(record.text, receipt)
                 else -> null
-            } }.getOrNull())
-            record.startInInput
+            }
+        })
+    }
+
+    private inline fun <Frame> latestExpected(
+        records: List<Frame>,
+        proofFix: ((SolutionCandidate?) -> Unit)?,
+        start: (Frame) -> Int,
+        kind: (Frame) -> StreamKind?,
+        reportsPosition: (Frame) -> Boolean,
+        position: (Frame) -> SolutionCandidate?,
+    ): Int? {
+        var streamStart: Int? = null
+        for (index in records.lastIndex downTo 0) {
+            val record = records[index]
+            val recordKind = kind(record) ?: continue
+            if (!policy.accepts(recordKind)) continue
+            if (streamStart == null) streamStart = start(record)
+            if (proofFix == null) return streamStart
+            // Observation and status records can follow the navigation frame in one USB read.
+            if (!reportsPosition(record)) continue
+            // A newer position report with no fix supersedes an earlier good fix.
+            proofFix(runCatching { position(record) }.getOrNull())
+            return streamStart
         }
+        if (streamStart != null) proofFix?.invoke(null)
+        return streamStart
     }
 
     private fun nmeaFix(text: String?, receipt: Long): SolutionCandidate? =
         text?.let { NmeaGgaParser().parseLine(it) }?.toCandidate(family, receipt)
+
+    private fun isGga(text: String?): Boolean = text?.substringBefore(',')?.endsWith("GGA") == true
 
     private fun ubloxKind(bytes: ByteArray): StreamKind? {
         val id = bytes.getOrNull(3)?.toInt() ?: return null

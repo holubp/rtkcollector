@@ -5368,12 +5368,13 @@ private fun recordAppOperatorDiagnostic(
     code: DiagnosticCode,
     severity: DiagnosticSeverity,
     cause: DiagnosticCause,
+    level: DiagnosticLevel = DiagnosticLevel.MINIMAL,
 ) {
     runCatching {
         val settings = DiagnosticsSettings(context)
         val store = DiagnosticsStore(context.filesDir, retentionProvider = { settings.retention })
         val diagnostics = RuntimeDiagnostics(store, level = { settings.level }) { settings.runtimeLoggingEnabled }
-        reportOperatorDecision({ diagnostics.report(it) }, code, severity, cause)
+        reportOperatorDecision({ diagnostics.report(it, level) }, code, severity, cause)
     }
 }
 
@@ -7475,12 +7476,14 @@ private fun writeCommandProfilePersistentlyToDevice(
     isRecording: Boolean,
 ) {
     if (!isRecording && ProcessReceiverConnectionOwnership.isOwned) {
+        maintenanceIssue(context, DiagnosticCode.MAINTENANCE_ROUTE_BLOCKED, DiagnosticCause.UNAVAILABLE)
         Toast.makeText(context, "Receiver is starting or stopping. Wait before writing persistent configuration.", Toast.LENGTH_LONG).show()
         return
     }
     val profileStore = ProfileStores(context)
     val commandProfile = profileStore.commandProfiles().firstOrNull { it.id == commandProfileId }
     if (commandProfile == null) {
+        maintenanceIssue(context, DiagnosticCode.MAINTENANCE_PROFILE_UNAVAILABLE, DiagnosticCause.ABSENT)
         Toast.makeText(context, "Command profile is not available.", Toast.LENGTH_LONG).show()
         return
     }
@@ -7494,13 +7497,14 @@ private fun writeCommandProfilePersistentlyToDevice(
         )
     ) {
         PersistentReceiverWriteRoute.ActiveRecordingService -> {
-            context.startService(
+            if (!dispatchPersistentReceiverMaintenance(
+                context,
                 persistentReceiverServiceIntent(
                     context = context,
                     label = "Command profile persistent write",
                     commands = commands,
                 ),
-            )
+            )) return
             Toast.makeText(
                 context,
                 "Writing receiver configuration through active recording connection...",
@@ -7514,11 +7518,13 @@ private fun writeCommandProfilePersistentlyToDevice(
     val settingsSet = settingsSets.firstOrNull { it.id == selectedSettingsSetId }
         ?: profileStore.settingsSets().firstOrNull { it.id == selectedSettingsSetId }
     if (settingsSet == null) {
+        maintenanceIssue(context, DiagnosticCode.MAINTENANCE_PROFILE_UNAVAILABLE, DiagnosticCause.ABSENT)
         Toast.makeText(context, "No settings set is selected.", Toast.LENGTH_LONG).show()
         return
     }
     val usbProfile = profileStore.usbBaudProfiles().firstOrNull { it.id == profileStore.activeProfileId(settingsSet, ActiveSetupOptionKey.USB_BAUD) }
     if (usbProfile == null) {
+        maintenanceIssue(context, DiagnosticCode.MAINTENANCE_PROFILE_UNAVAILABLE, DiagnosticCause.ABSENT)
         Toast.makeText(context, "USB/baud profile is not available.", Toast.LENGTH_LONG).show()
         return
     }
@@ -7537,12 +7543,14 @@ private fun writeUsbBaudPersistentlyToDevice(
     isRecording: Boolean,
 ) {
     if (!isRecording && ProcessReceiverConnectionOwnership.isOwned) {
+        maintenanceIssue(context, DiagnosticCode.MAINTENANCE_ROUTE_BLOCKED, DiagnosticCause.UNAVAILABLE)
         Toast.makeText(context, "Receiver is starting or stopping. Wait before writing persistent configuration.", Toast.LENGTH_LONG).show()
         return
     }
     val profileStore = ProfileStores(context)
     val savedProfile = profileStore.usbBaudProfiles().firstOrNull { it.id == usbProfileId }
     if (savedProfile == null) {
+        maintenanceIssue(context, DiagnosticCode.MAINTENANCE_PROFILE_UNAVAILABLE, DiagnosticCause.ABSENT)
         Toast.makeText(context, "USB/baud profile is not available.", Toast.LENGTH_LONG).show()
         return
     }
@@ -7552,19 +7560,21 @@ private fun writeUsbBaudPersistentlyToDevice(
             serialBaud = values["serialBaud"]?.toIntOrNull() ?: savedProfile.serialBaud,
         ).also(UsbBaudProfile::validate)
     } catch (error: IllegalArgumentException) {
+        maintenanceIssue(context, DiagnosticCode.MAINTENANCE_BAUD_PLAN_INVALID, DiagnosticCause.INVALID, DiagnosticSeverity.ERROR)
         Toast.makeText(context, "Cannot write receiver baud: ${error.message}", Toast.LENGTH_LONG).show()
         return
     }
     val commands = persistentBaudCommands(usbProfile.serialBaud)
     if (isRecording) {
-        context.startService(
+        if (!dispatchPersistentReceiverMaintenance(
+            context,
             persistentReceiverServiceIntent(
                 context = context,
                 label = "USB target baud persistent write",
                 commands = commands,
                 targetBaud = usbProfile.serialBaud,
             ),
-        )
+        )) return
         Toast.makeText(context, "Writing receiver target baud through active recording connection...", Toast.LENGTH_SHORT).show()
         return
     }
@@ -7575,6 +7585,19 @@ private fun writeUsbBaudPersistentlyToDevice(
         commands = commands,
         targetBaud = usbProfile.serialBaud,
     )
+}
+
+private fun maintenanceIssue(
+    context: Context, code: DiagnosticCode, cause: DiagnosticCause, severity: DiagnosticSeverity = DiagnosticSeverity.WARNING,
+) = recordAppOperatorDiagnostic(context, code, severity, cause, DiagnosticLevel.VERBOSE)
+
+private fun dispatchPersistentReceiverMaintenance(context: Context, intent: Intent): Boolean = runCatching {
+    checkNotNull(context.startService(intent))
+    true
+}.getOrElse {
+    maintenanceIssue(context, DiagnosticCode.MAINTENANCE_WORKER_FAILED, operatorFailureCause(it), DiagnosticSeverity.ERROR)
+    Toast.makeText(context, "Could not send maintenance request to the recording service.", Toast.LENGTH_LONG).show()
+    false
 }
 
 private fun writePersistentCommandsViaMaintenanceConnection(
@@ -7597,17 +7620,26 @@ private fun writePersistentCommandsViaMaintenanceConnection(
         PersistentReceiverWriteRoute.ActiveRecordingService -> error("Maintenance writer cannot use active service route.")
         PersistentReceiverWriteRoute.IdleMaintenanceConnection -> Unit
         is PersistentReceiverWriteRoute.Rejected -> {
+            val cause = when (route.reason) {
+                org.rtkcollector.app.receiver.PersistentReceiverWriteRejectionReason.USB_PERMISSION_MISSING -> DiagnosticCause.PERMISSION
+                org.rtkcollector.app.receiver.PersistentReceiverWriteRejectionReason.USB_PROFILE_MISSING,
+                org.rtkcollector.app.receiver.PersistentReceiverWriteRejectionReason.RECEIVER_DISCONNECTED -> DiagnosticCause.ABSENT
+                org.rtkcollector.app.receiver.PersistentReceiverWriteRejectionReason.RECEIVER_BUSY -> DiagnosticCause.UNAVAILABLE
+            }
+            maintenanceIssue(context, DiagnosticCode.MAINTENANCE_ROUTE_BLOCKED, cause)
             Toast.makeText(context, route.message, Toast.LENGTH_LONG).show()
             return
         }
     }
     if (!persistentReceiverWriteInProgress.compareAndSet(false, true)) {
+        maintenanceIssue(context, DiagnosticCode.MAINTENANCE_ROUTE_BLOCKED, DiagnosticCause.REJECTED)
         Toast.makeText(context, "Persistent receiver configuration write is already in progress.", Toast.LENGTH_LONG).show()
         return
     }
     val maintenanceLease = ProcessReceiverConnectionOwnership.tryAcquire()
     if (maintenanceLease == null) {
         persistentReceiverWriteInProgress.set(false)
+        maintenanceIssue(context, DiagnosticCode.MAINTENANCE_ROUTE_BLOCKED, DiagnosticCause.UNAVAILABLE)
         Toast.makeText(context, "Receiver is starting or stopping. Wait before writing persistent configuration.", Toast.LENGTH_LONG).show()
         return
     }
@@ -7632,6 +7664,8 @@ private fun writePersistentCommandsViaMaintenanceConnection(
                         replies = replies,
                     )
                 }
+            }.onFailure {
+                maintenanceIssue(context, DiagnosticCode.MAINTENANCE_WRITE_FAILED, operatorFailureCause(it), DiagnosticSeverity.ERROR)
             }
             runCatching { runOnMain(context) {
                 val message = if (result.isSuccess) "Persistent receiver configuration written for $commandProfileName."
@@ -7643,6 +7677,7 @@ private fun writePersistentCommandsViaMaintenanceConnection(
             org.rtkcollector.app.recording.retireReceiverConnection(close = { ownedTransport?.close() }, failed = {
                 if (!reported) {
                     reported = true
+                    maintenanceIssue(context, DiagnosticCode.MAINTENANCE_CLEANUP_PENDING, operatorFailureCause(it))
                     runCatching { runOnMain(context) {
                         Toast.makeText(context, "USB cleanup pending; receiver remains busy until cleanup succeeds.", Toast.LENGTH_LONG).show()
                     } }
@@ -7654,6 +7689,7 @@ private fun writePersistentCommandsViaMaintenanceConnection(
     }.start() } catch (failure: Throwable) {
         maintenanceLease.close()
         persistentReceiverWriteInProgress.set(false)
+        maintenanceIssue(context, DiagnosticCode.MAINTENANCE_WORKER_FAILED, operatorFailureCause(failure), DiagnosticSeverity.ERROR)
         Toast.makeText(context, "Cannot start receiver maintenance: ${failure.javaClass.simpleName}", Toast.LENGTH_LONG).show()
     }
 }

@@ -123,6 +123,12 @@ corrected in 9d253314. [Hosted RED](https://github.com/holubp/rtkcollector/actio
 
 ### 05. Define coverage and privacy at the source
 
+**Scoped evidence:** [53107383670](https://github.com/holubp/rtkcollector/actions/runs/53107383670)
+passed the 37 Home overlay tests in both distributions, including Debug-only
+advisory with a real failure still visible at every level, idle and recording.
+The inventory and typed privacy probes passed earlier; source coverage and the
+formal payload conflict below still need closure.
+
 **Files:** D:`+OperatorDiagnostic.kt`, D:`{DiagnosticsModels,DiagnosticsRedaction,FailureDiagnostics,DiagnosticPolicy}.kt`, DT:`{DiagnosticPolicyTest,DiagnosticsRedactionTest,+OperatorDiagnosticTest}.kt`, `docs/+diagnostic-coverage.md`, U:`MainActivity.kt`.
 
 **Interfaces:** `OperatorDiagnostic(code: DiagnosticCode, owner: Long, incident: Long, severity: DiagnosticSeverity, cause: DiagnosticCause, atMs: Long, elapsedMs: Long)`; use enums and non-secret scoped IDs. `OperatorDiagnostic.toRecord(): RuntimeDiagnosticRecord` constructs only approved fields on workers.
@@ -263,7 +269,7 @@ message type. Solution-only recording already disallows caster upload.
 
 ### 16. Make the field timeline reconstructible
 
-**In progress (controller):** 2afb13fa wires capture and alarm milestones into the live service and session journal, preserving monotonic receipt times and sealed-writer behavior. Player attempt correlation and cancellation evidence, end-to-end replay, and scope review remain.
+**In progress (controller):** 2afb13fa wires capture and alarm milestones into the live service and session journal, preserving monotonic receipt times and sealed-writer behavior. 14b86633 adds applied-alarm evidence, owner-bound playback attempt identifiers and cancellation; end-to-end replay and scope review remain.
 
 **Files:** D:`{DiagnosticsModels,SessionDiagnostics,+RecoveryTimeline}.kt`, R:`RecordingForegroundService.kt`, A:`{AlarmEffectsRuntime,AlarmClipPlayback,Media3AlarmClip}.kt`, DT:`+RecoveryTimelineTest.kt`, RT:`{RecordingAlarmIsolationTest,SessionDiagnosticsIsolationTest}.kt`.
 

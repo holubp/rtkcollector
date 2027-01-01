@@ -442,6 +442,18 @@ class RecordingAlarmPolicyTest {
         }
     }
 
+    @Test fun `initializing an unverified replacement does not split the current incident`() {
+        val recovery = ReceiverAlarmRecovery(10_000)
+        assertFalse(recovery.lost(detached = true))
+        repeat(3) { retry ->
+            val now = 100L + retry * 100
+            recovery.reopened(replayedCommands = true, now = now, promoted = false)
+            assertFalse(recovery.lost(detached = true))
+        }
+        recovery.reopened(replayedCommands = true, now = 500, promoted = false)
+        assertTrue(recovery.streamVerified(501))
+    }
+
     @Test fun `sparse reply reads separated by a complete silence do not verify recovery`() {
         val recovery = ReceiverAlarmRecovery(10_000)
         recovery.lost()

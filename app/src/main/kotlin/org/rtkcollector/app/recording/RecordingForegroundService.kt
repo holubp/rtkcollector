@@ -2368,7 +2368,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             if (!usbReadFence.publish(revision, current) {
                 read.configuredAt = armedAt
                 recordingHealthMonitor.resetReceiverSilence(armedAt)
-                receiverAlarmRecovery.reopened(policy.opaque, armedAt)
+                receiverAlarmRecovery.reopened(policy.opaque, armedAt, promoted = false)
             }) return false
             provisionalStatus(revision, current, "awaiting-stream",
                 "Receiver profile applied; waiting for a fresh receiver stream.")

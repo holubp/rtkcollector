@@ -54,9 +54,9 @@ internal class ReceiverAlarmRecovery(private val stallMillis: Long) {
         return newEpisode
     }
 
-    @Synchronized fun reopened(replayedCommands: Boolean, now: Long) {
+    @Synchronized fun reopened(replayedCommands: Boolean, now: Long, promoted: Boolean = true) {
         reopenedAt = now
-        promotedHandle = true
+        promotedHandle = promoted
         requireSustainedRx = replayedCommands
         clearProgress()
     }

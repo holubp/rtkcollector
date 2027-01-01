@@ -775,8 +775,15 @@ serialization model. The resulting canonical inventory digest is
 `sha256:f44158d94ecb7ef0d6c2e831224c0c10c9d8f6ce15381afa22484764266c38f2`;
 this replaces the previously requested `88452112...` inventory scope.
 human:holubp approved this exact inventory on 2027-01-01 (decision
-`2027-01-01-rc23-capability-map`). Hosted recheck is still needed; no
-passing evidence is inferred from that approval.
+`2027-01-01-rc23-capability-map`). The
+[hosted context at `8e17e111`](https://github.com/holubp/rtkcollector/actions/runs/53205423888)
+confirms that digest, with zero map approval or unmapped implementation
+findings. Its only requirement approval finding is the proposed
+CORR-UPLOAD-001 digest. The 321 distinct stale receipts (317 implementation,
+four supporting and two overlapping requirement digest findings) are all
+`not-run`; 149 matrix rows are stale. Refresh them after the production
+snapshot is fixed, without turning any pending evidence into a pass.
+The existing Play data review receipt is still blocked.
 
 The [RC23 reconnect field check](../../android-background-operation.md#rc23-reconnect-field-check)
 defines split recovery/speech measurements and how to reconcile loss. The

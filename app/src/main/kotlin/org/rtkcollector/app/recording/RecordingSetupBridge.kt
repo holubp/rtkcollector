@@ -52,7 +52,7 @@ internal class PendingSource(
 
 internal sealed interface SourcePreparation {
     class Prepared(val pending: PendingSource) : SourcePreparation
-    data class Terminal(val receipt: SetupBridgeReceipt) : SourcePreparation
+    data class Terminal(val receipt: SetupBridgeReceipt, val newlyRejected: Boolean) : SourcePreparation
     data object InProgress : SourcePreparation
 }
 
@@ -272,11 +272,12 @@ open class RecordingSetupAuthority {
     ): SourcePreparation? {
         val source = staged.remove(token ?: return null) as? Pending.Source ?: return null
         val request = source.request
-        fun reject(reason: String) = SourcePreparation.Terminal(
-            record(request, SetupPatchResult.Rejected(request.requestId, reason)),
+        fun reject(result: SetupPatchResult.Rejected) = SourcePreparation.Terminal(
+            record(request, result), newlyRejected = true,
         )
+        fun reject(reason: String) = reject(SetupPatchResult.Rejected(request.requestId, reason))
         receipts[request.requestId]?.takeIf { it.sessionId == request.sessionId }?.let {
-            return SourcePreparation.Terminal(it)
+            return SourcePreparation.Terminal(it, newlyRejected = false)
         }
         preparedSource?.let { (_, existing) ->
             return if (existing.request == request) SourcePreparation.InProgress
@@ -287,7 +288,7 @@ open class RecordingSetupAuthority {
         val result = RunningSetupConfiguration().apply { begin(current) }.updateSource(
             request, source.source, source.caster, source.temporary,
         ) { secretId -> source.password.takeIf { secretId == source.caster.secretId } }
-        if (result is SetupPatchResult.Rejected) return SourcePreparation.Terminal(record(request, result))
+        if (result is SetupPatchResult.Rejected) return reject(result)
         val snapshot = (result as SetupPatchResult.Accepted).snapshot
         if (source.dial?.matches(snapshot.config.ntrip) == false) {
             return reject("The committed correction caster changed before selection.")

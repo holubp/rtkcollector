@@ -397,7 +397,7 @@ class RecordingSetupBridgeTest {
         assertEquals(7L, receipt.correctionGeneration)
         assertEquals(1L, bridge.current()?.revision)
         assertNull(bridge.commitSource(prepared.pending, 8L))
-        assertEquals(SourcePreparation.Terminal(receipt), bridge.prepareSource(stage()))
+        assertEquals(SourcePreparation.Terminal(receipt, newlyRejected = false), bridge.prepareSource(stage()))
     }
 
     @Test

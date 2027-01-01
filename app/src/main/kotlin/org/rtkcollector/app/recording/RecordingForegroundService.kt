@@ -4149,6 +4149,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             SourcePreparation.InProgress -> broadcastState()
             is SourcePreparation.Terminal -> {
                 lastSetupReceipt = prepared.receipt
+                if (prepared.newlyRejected && !stopping.get()) {
+                    serviceDiagnostic(DiagnosticCode.LIVE_SETUP_REQUEST_REJECTED, DiagnosticSeverity.WARNING,
+                        DiagnosticCause.REJECTED, DiagnosticLevel.VERBOSE)
+                }
                 broadcastState()
             }
             is SourcePreparation.Prepared -> {

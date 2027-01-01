@@ -295,8 +295,13 @@ into raw offsets. It found a distinct pre-dial gap: a fresh competing source
 request can be rejected by `prepareSource` while proof is pending, but the
 service only publishes the receipt. A replay uses that same receipt and must
 not produce an extra diagnostic. [Hosted RED candidate at `20ff9cd1`](https://github.com/holubp/rtkcollector/actions/runs/53209902818)
-tests both through the real loopback service fixture. No implementation or
-final candidate review is inferred from this scoped audit.
+tests both through the real loopback service fixture. Both hosted suites
+reproduced the exact `Fresh pre-dial rejection needs one diagnostic`
+assertion (expected 1, got 0). The bridge now distinguishes a fresh terminal
+rejection from a cached receipt while synchronized. The service emits
+one typed Verbose warning for the former unless Stop is in progress,
+without changing receipt publication or dialing. Hosted verification and
+exact-source review are still required.
 
 **Formal conflict (revision approved, implementation pending):** The old CORR-UPLOAD-001
 requires exact invalid RTCM bytes as Base64 in `events.jsonl`; SEC-DIAGNOSTICS-001

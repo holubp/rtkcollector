@@ -153,16 +153,16 @@ formal payload conflict below still need closure.
 
 ### 07. Rotate oldest first and snapshot the same counts
 
-**Evidence:** At `f69e68b6`, [both hosted Kotlin suites](https://github.com/holubp/rtkcollector/actions/runs/53161510239) passed all 12 DiagnosticsStoreTest and 8 DiagnosticsZipExporterTest cases per distribution, no skips. This includes independent caps, age and oldest-first rotation, copy failure, low space, historical sanitization, and immutable ZIP creation. The burst test is being tightened to assert the store's actual summarized-repeat counter before and after the snapshot. Timed capture remains a separate check.
+**Done.** At `f69e68b6`, [both hosted Kotlin suites](https://github.com/holubp/rtkcollector/actions/runs/53161510239) passed all 12 DiagnosticsStoreTest and 8 DiagnosticsZipExporterTest cases per distribution, no skips. This includes independent caps, age and oldest-first rotation, copy failure, low space, historical sanitization, and immutable ZIP creation. At `6d4e8c62`, the [scoped XML results](https://github.com/holubp/rtkcollector/actions/runs/53166021438) again passed all eight exporter cases in each distribution, including the strengthened assertion that ZIP counters preserve the snapshot's 187 repeats while the live store advances to 190. The broader run failed to fetch a Robolectric SDK; no Android runtime or aggregate pass is inferred from this result.
 
 **Files:** D:`{DiagnosticsStore,DiagnosticsSettings,DiagnosticsZipExporter,DiagnosticsModels}.kt`, U:`{MainActivity,diagnostics/AppDiagnosticsScreen}.kt`, DT:`{DiagnosticsStoreTest,DiagnosticsZipExporterTest}.kt`.
 
 **Interfaces:** 06 flush boundary -> `DiagnosticsStore.snapshot(destination: File, performance: Boolean)` and `DiagnosticsStatus`; return snapshot counters from the same boundary, not a pre-flush status read.
 
 - [x] RED `equalTimestampsRetainNewest`, `exportDuringBurstAndRotation`: shrink 50 to 5 MB with equal mtimes, keep newest complete records; export between repeats while rotating. Assert one summary, exact counters, readable JSONL/ZIP, no secret canaries in entries or names.
-- [ ] Maintain bounded per-directory totals on workers, reconcile on open/rotation/retention change/expiry and failed mutations. Break ties by generation (active newest). Preserve optional 5/10/25/50 MB, 1/7/30 days, defaults 10,000,000 bytes/7 days, independent 1,000,000-byte essential and separate performance store. No scans twice per append, unbounded archive or deletion of session events.
-- [ ] Flush 06 on export/level change off main; snapshot immutable files before ZIP streaming. Cover failed copy, no space, stale temporary shares, concurrent deletion and safe historical reads.
-- [ ] GREEN `fix: retain newest diagnostic evidence and snapshot repeat counters`; verify caps and essential evidence independent of optional-log pressure.
+- [x] Maintain bounded per-directory totals on workers, reconcile on open/rotation/retention change/expiry and failed mutations. Break ties by generation (active newest). Preserve optional 5/10/25/50 MB, 1/7/30 days, defaults 10,000,000 bytes/7 days, independent 1,000,000-byte essential and separate performance store. No scans twice per append, unbounded archive or deletion of session events.
+- [x] Flush 06 on export/level change off main; snapshot immutable files before ZIP streaming. Cover failed copy, no space, stale temporary shares, concurrent deletion and safe historical reads.
+- [x] GREEN `fix: retain newest diagnostic evidence and snapshot repeat counters`; verify caps and essential evidence independent of optional-log pressure.
 
 ### 08. Close operator-facing coverage gaps
 

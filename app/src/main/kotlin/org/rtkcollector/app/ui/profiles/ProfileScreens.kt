@@ -616,15 +616,18 @@ private fun ProfileSelectorRow(
                 ActiveLabel()
             }
             if (row.showFactoryBadge) BuiltInLabel()
-            if (onReset != null) {
-                IconButton(onClick = onReset, modifier = Modifier.semantics {
-                    contentDescription = "Reset local overrides for ${row.name}"
-                }) {
-                    Icon(painterResource(R.drawable.ic_rc23_reset), contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                }
-            }
+            if (onReset != null) ResetLocalOverridesButton(row.name, onReset)
         }
+    }
+}
+
+@Composable
+internal fun ResetLocalOverridesButton(name: String, onReset: () -> Unit, modifier: Modifier = Modifier) {
+    IconButton(onClick = onReset, modifier = modifier.semantics {
+        contentDescription = "Reset local overrides for $name"
+    }) {
+        Icon(painterResource(R.drawable.ic_rc23_reset), contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
     }
 }
 

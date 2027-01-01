@@ -2,9 +2,17 @@ package org.rtkcollector.app.ui.dashboard
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
@@ -12,11 +20,15 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
 import android.graphics.Bitmap
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -29,6 +41,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.rtkcollector.app.ui.ComposeRenderFixture
 import org.json.JSONObject
+import org.json.JSONArray
 import androidx.compose.ui.geometry.Rect
 
 @RunWith(RobolectricTestRunner::class)
@@ -36,6 +49,150 @@ import androidx.compose.ui.geometry.Rect
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class WarningOverlayRenderTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun rc23_360x640_light_10() = captureRc23(360, 640, false, 1f)
+    @Test fun rc23_360x640_light_15() = captureRc23(360, 640, false, 1.5f)
+    @Test fun rc23_360x640_dark_10() = captureRc23(360, 640, true, 1f)
+    @Test fun rc23_360x640_dark_15() = captureRc23(360, 640, true, 1.5f)
+    @Test fun rc23_360x780_light_10() = captureRc23(360, 780, false, 1f)
+    @Test fun rc23_360x780_light_15() = captureRc23(360, 780, false, 1.5f)
+    @Test fun rc23_360x780_dark_10() = captureRc23(360, 780, true, 1f)
+    @Test fun rc23_360x780_dark_15() = captureRc23(360, 780, true, 1.5f)
+    @Test fun rc23_780x360_light_10() = captureRc23(780, 360, false, 1f)
+    @Test fun rc23_780x360_light_15() = captureRc23(780, 360, false, 1.5f)
+    @Test fun rc23_780x360_dark_10() = captureRc23(780, 360, true, 1f)
+    @Test fun rc23_780x360_dark_15() = captureRc23(780, 360, true, 1.5f)
+    @Test fun rc23_800x1280_light_10() = captureRc23(800, 1280, false, 1f)
+    @Test fun rc23_800x1280_light_15() = captureRc23(800, 1280, false, 1.5f)
+    @Test fun rc23_800x1280_dark_10() = captureRc23(800, 1280, true, 1f)
+    @Test fun rc23_800x1280_dark_15() = captureRc23(800, 1280, true, 1.5f)
+    @Test fun rc23_320x640_light_10() = captureRc23(320, 640, false, 1f)
+    @Test fun rc23_320x640_light_15() = captureRc23(320, 640, false, 1.5f)
+    @Test fun rc23_320x640_dark_10() = captureRc23(320, 640, true, 1f)
+    @Test fun rc23_320x640_dark_15() = captureRc23(320, 640, true, 1.5f)
+
+    private fun captureRc23(width: Int, height: Int, dark: Boolean, fontScale: Float) {
+        val source = System.getenv("SOURCE_SHA")?.takeIf { it.isNotBlank() }
+            ?: ProcessBuilder("git", "rev-parse", "HEAD").redirectErrorStream(true).start().let { process ->
+                val value = process.inputStream.bufferedReader().readText().trim()
+                check(process.waitFor() == 0) { "Cannot obtain candidate SHA: $value" }
+                value
+            }
+        require(source.matches(Regex("[0-9a-f]{40}"))) { "Expected a full candidate SHA" }
+        val viewport = "${width}x${height}-${if (dark) "dark" else "light"}-${if (fontScale == 1f) "1.0" else "1.5"}"
+        val dir = File("build/reports/alarm-visual/rc23/$viewport").also { check(it.mkdirs() || it.isDirectory) }
+        val variant = mutableStateOf("empty")
+        val rows = mutableStateOf(emptyList<DashboardWarning>())
+        val state = DashboardState.planned(workflow = "Rover", mountpoint = "Base", initProfile = "Receiver", storage = "Private")
+        fun warning(id: String, title: String, detail: String, icon: WarningIcon, ack: Boolean = false, pinned: Boolean = false) =
+            DashboardWarning(WarningKey(1, id, 1), title, detail, pinned = pinned,
+                actions = if (ack) listOf(WarningAction.Ack, WarningAction.Hide) else listOf(WarningAction.Hide), icon = icon)
+        val examples = listOf(
+            warning("debug", "Debug logging is enabled.", "Extra storage and processing in use.", WarningIcon.DEBUG),
+            warning("battery", "Battery optimisation may interrupt long GNSS recordings.", "", WarningIcon.BATTERY),
+            warning("data", "NTRIP corrections lost", "Reconnecting to EXAMPLE", WarningIcon.FIRMWARE, ack = true),
+        )
+        val gallery = listOf("unplug" to WarningIcon.USB, "map-pin-off" to WarningIcon.POSITION,
+            "radio-tower" to WarningIcon.FIRMWARE, "battery-warning" to WarningIcon.BATTERY,
+            "moon" to WarningIcon.DND, "file-text" to WarningIcon.DEBUG,
+            "triangle-alert" to WarningIcon.GENERIC, "bell-off" to WarningIcon.MUTED)
+        val fixture = ComposeRenderFixture(compose) { compose.activity.findViewById(android.R.id.content) }
+        fixture.capture("rc23-home", width, height, dark, fontScale) {
+            key(variant.value) {
+                if (variant.value == "reset") {
+                    Box(Modifier.fillMaxSize().padding(24.dp)) {
+                        org.rtkcollector.app.ui.profiles.ResetLocalOverridesButton("Factory setup", {},
+                            modifier = Modifier.testTag("rc23-reset"))
+                    }
+                } else if (variant.value == "icon-gallery") {
+                    Column(Modifier.fillMaxSize().padding(16.dp)) {
+                        gallery.chunked(3).forEach { group ->
+                            Row(Modifier.fillMaxWidth()) {
+                                group.forEach { (name, icon) ->
+                                    Column(Modifier.weight(1f).padding(bottom = 12.dp)) {
+                                        Icon(painterResource(icon.drawableRes), null, Modifier.size(18.dp).testTag("rc23-icon-$name"))
+                                        Text(name)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    HomeDashboard(state = state, externalWarnings = rows.value, onPrimaryAction = {}, onMenu = {},
+                        onNtrip = {}, onUsbPermission = {}, onMockGps = {}, onWorkflow = {}, onSettingsSet = {},
+                        onDevice = {}, onInitProfiles = {}, onUpload = {}, onStorage = {}, onSessions = {})
+                }
+            }
+        }.recycle()
+        fun box(rect: Rect, origin: Rect) = JSONObject().put("x", (rect.left - origin.left).toDouble())
+            .put("y", (rect.top - origin.top).toDouble()).put("w", rect.width.toDouble()).put("h", rect.height.toDouble())
+        fun tag(name: String) = compose.onAllNodesWithTag(name, useUnmergedTree = true).fetchSemanticsNodes().firstOrNull()?.boundsInRoot
+        fun description(name: String) = compose.onAllNodesWithContentDescription(name, useUnmergedTree = true)
+            .fetchSemanticsNodes().firstOrNull()?.boundsInRoot
+        fun emit(name: String, current: List<DashboardWarning>, open: Int, minimized: Int, unread: Int = 0) {
+            val origin = requireNotNull(tag("rc23-home"))
+            fun value(rect: Rect?) = rect?.let { box(it, origin) } ?: JSONObject.NULL
+            val hideAll = description("Minimize $open warning${if (open == 1) "" else "s"}")
+            val restore = description("Restore $minimized warning${if (minimized == 1) "" else "s"}")
+            val unreadBounds = description("$unread new warnings. Show latest")
+            if (open > 0) checkNotNull(hideAll) { "$name missing minimize count $open" }
+            if (minimized > 0) checkNotNull(restore) { "$name missing restore count $minimized" }
+            if (unread > 0) checkNotNull(unreadBounds) { "$name missing unread count $unread" }
+            val rowData = JSONArray()
+            val iconData = JSONArray()
+            if (name == "icon-gallery") gallery.forEach { (icon, _) ->
+                iconData.put(JSONObject().put("key", icon).put("bounds", value(tag("rc23-icon-$icon"))))
+            }
+            current.forEach { row ->
+                val bounds = tag("warning-row-${row.key.source}") ?: return@forEach
+                rowData.put(JSONObject().put("key", row.key.source).put("bounds", value(bounds))
+                    .put("ack", value(description("Acknowledge ${row.title}")))
+                    .put("close", value(description(if (row.pinned) "Collapse details for ${row.title}" else "Hide ${row.title}"))))
+            }
+            val info = JSONObject().put("screen", box(origin, origin)).put("footer", value(tag("home-bottom-controls")))
+                .put("overlay", value(tag("warning-overlay"))).put("panel", value(tag("warning-panel")))
+                .put("hideAll", value(hideAll)).put("restore", value(restore)).put("unread", value(unreadBounds))
+                .put("reset", value(tag("rc23-reset"))).put("openCount", if (open > 0) open.toString() else JSONObject.NULL)
+                .put("minimizedCount", if (minimized > 0) minimized.toString() else JSONObject.NULL)
+                .put("rows", rowData).put("icons", iconData).put("source_sha", source)
+                .put("original_reference_sha256", "08565af0080532d73dcdd554cbeb1ef397aa604b17d2d040dfbd3d966e72f435")
+                .put("reference_sha256", "067f787aee3d063c8da7e7a233e383c63a884ffa319dda84164a1aee103d00c6")
+                .put("viewport", viewport).put("state", name).put("theme", if (dark) "dark" else "light")
+                .put("font_scale", fontScale.toDouble()).put("width", width).put("height", height)
+            val bitmap = fixture.draw("rc23-home")
+            try { File(dir, "$name.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) } }
+            finally { bitmap.recycle() }
+            File(dir, "$name.json").writeText(info.toString(2) + "\n")
+        }
+        emit("empty", emptyList(), 0, 0)
+        compose.runOnIdle { variant.value = "shown"; rows.value = examples }
+        emit("shown", examples, 3, 0)
+        compose.onNodeWithTag("warning-list").performScrollToIndex(0)
+        compose.onNodeWithContentDescription("Hide Debug logging is enabled.").performClick()
+        emit("mixed", examples, 2, 1)
+        compose.onNodeWithContentDescription("Minimize 2 warnings").performClick()
+        emit("minimized", examples, 0, 3)
+        val pinned = listOf(warning("pinned", "Raw recording disabled", "Only solutions are being saved.", WarningIcon.RECORDING, pinned = true))
+        compose.runOnIdle { variant.value = "pinned"; rows.value = pinned }
+        compose.onNodeWithContentDescription("Collapse details for Raw recording disabled").performClick()
+        emit("pinned", pinned, 0, 1)
+        val history = listOf(
+            examples[2], examples[1],
+            warning("fixlost", "Position lost", "Waiting for a valid receiver fix", WarningIcon.POSITION, ack = true),
+            warning("quiet", "Do Not Disturb is on.", "Audible alarms may not be heard.", WarningIcon.DND),
+            warning("disconnect", "Receiver connection lost", "USB reconnect in progress", WarningIcon.USB, ack = true),
+            warning("capacity", "Low storage space", "Recording continues. Check free space.", WarningIcon.GENERIC),
+        )
+        compose.runOnIdle { variant.value = "unread"; rows.value = history }
+        compose.onNodeWithTag("warning-list").performScrollToIndex(0)
+        compose.runOnIdle { rows.value = history + examples[0] }
+        emit("unread", history + examples[0], 7, 0, 1)
+        compose.runOnIdle { variant.value = "icon-gallery"; rows.value = emptyList() }
+        emit("icon-gallery", emptyList(), 0, 0)
+        compose.runOnIdle { variant.value = "reset" }
+        requireNotNull(tag("rc23-reset"))
+        emit("reset", emptyList(), 0, 0)
+    }
 
     @Test fun mixedBellActionsAndAnchor() {
         val rows = (1..3).map { DashboardWarning(WarningKey(1, "alarm-$it", 1),

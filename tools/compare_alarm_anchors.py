@@ -10,6 +10,10 @@ from pathlib import Path
 
 NAMES = ("compact-portrait", "p30-portrait", "p30-landscape", "tablet-portrait")
 REFERENCE_SHA = "15a14d8fbd0bec5464043a378418397bf0a28b38495e9ccaf3b502cbb7a2da54"
+RC23_SCREENS = ((360, 640), (360, 780), (780, 360), (800, 1280), (320, 640))
+RC23_STATES = ("empty", "shown", "mixed", "minimized", "pinned", "unread", "icon-gallery", "reset")
+RC23_ORIGINAL_SHA = "08565af0080532d73dcdd554cbeb1ef397aa604b17d2d040dfbd3d966e72f435"
+RC23_REFERENCE_SHA = "067f787aee3d063c8da7e7a233e383c63a884ffa319dda84164a1aee103d00c6"
 
 
 def sha(path):
@@ -37,7 +41,7 @@ def rc23_pixels(path, width, height):
         raise ValueError(f"invalid PNG: {path}")
     compressed = bytearray()
     channels = {0: 1, 2: 3, 4: 2, 6: 4}
-    offset, bpp = 8, None
+    offset, bpp, kind = 8, None, None
     while offset + 12 <= len(data):
         length, kind = struct.unpack_from(">I4s", data, offset)
         end = offset + length + 12
@@ -91,7 +95,7 @@ def rc23_pixels(path, width, height):
     return rows, bpp
 
 
-def compare_rc23_pair(browser, compose, stem, source_commit):
+def compare_rc23_pair(browser, compose, stem, source_commit, expected=None):
     """Reject incomplete, unrelated or geometrically inconsistent evidence."""
     ref = json.loads((browser / stem).with_suffix(".json").read_text())
     actual = json.loads((compose / stem).with_suffix(".json").read_text())
@@ -101,13 +105,17 @@ def compare_rc23_pair(browser, compose, stem, source_commit):
         for field in ("viewport", "state", "width", "height", "theme", "font_scale"):
             if record.get(field) is None or record[field] != ref[field]:
                 raise ValueError(f"{stem}: incompatible {field}")
+        if expected is not None:
+            for field, value in expected.items():
+                if record.get(field) != value:
+                    raise ValueError(f"{stem}: invalid {field}")
         for left, right in [(record.get("hideAll"), record.get("restore"))] + [
             (row.get("ack"), row.get("close")) for row in record.get("rows", [])
         ]:
             if left and right and left["x"] + left["w"] > right["x"] + 1 and abs(left["y"] - right["y"]) < 24:
                 raise ValueError(f"{stem}: controls overlap or reversed")
     for field in ("openCount", "minimizedCount"):
-        if str(ref.get(field)) != str(actual.get(field)):
+        if int(ref.get(field) or 0) != int(actual.get(field) or 0):
             raise ValueError(f"{stem}: warning count differs")
     ref_png = (browser / stem).with_suffix(".png")
     actual_png = (compose / stem).with_suffix(".png")
@@ -116,7 +124,25 @@ def compare_rc23_pair(browser, compose, stem, source_commit):
     return {
         "reference": png(ref_png),
         "native": png(actual_png),
+        "referenceMetrics": sha((browser / stem).with_suffix(".json")),
+        "nativeMetrics": sha((compose / stem).with_suffix(".json")),
     }
+
+
+def compare_rc23_matrix(browser, compose, source_commit):
+    results = {}
+    for width, height in RC23_SCREENS:
+        for theme in ("light", "dark"):
+            for scale in (1.0, 1.5):
+                viewport = f"{width}x{height}-{theme}-{scale:.1f}"
+                for state in RC23_STATES:
+                    stem = f"rc23/{viewport}/{state}"
+                    results[f"{viewport}/{state}"] = compare_rc23_pair(browser, compose, stem, source_commit, {
+                        "viewport": viewport, "state": state, "width": width, "height": height,
+                        "theme": theme, "font_scale": scale, "original_reference_sha256": RC23_ORIGINAL_SHA,
+                        "reference_sha256": RC23_REFERENCE_SHA,
+                    })
+    return results
 
 
 def main():
@@ -172,6 +198,7 @@ def main():
             "referenceImageSha256": png(ref / f"alarm-reference-burst-{name}.png"),
             "referenceRecalledSha256": png(ref / f"alarm-reference-recalled-{name}.png"),
         }
+    result["rc23"] = compare_rc23_matrix(ref, native, ref_commit)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2) + "\n")
 

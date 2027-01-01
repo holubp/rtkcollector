@@ -642,6 +642,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private var alarmRtklibEpoch = AlarmRtklibEpochTracker()
     private var downloadTransferEvidence = TransferAlarmEvidence()
     @Volatile private var downloadOperatorEvidence = TransferDiagnosticEvidence(TransferDirection.DOWNLOAD)
+    @Volatile private var correctionTxDiagnostics = CorrectionTxDiagnosticEvidence()
     @Volatile private var uploadOperatorEvidence = TransferDiagnosticEvidence(TransferDirection.UPLOAD)
     private val downloadAlarmWorkerSequence = java.util.concurrent.atomic.AtomicLong()
     private var solverAlarmEvidence = SolverAlarmEvidence()
@@ -972,6 +973,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         alarmRtklibEpoch = AlarmRtklibEpochTracker()
         downloadTransferEvidence = TransferAlarmEvidence()
         downloadOperatorEvidence = TransferDiagnosticEvidence(TransferDirection.DOWNLOAD)
+        correctionTxDiagnostics = CorrectionTxDiagnosticEvidence()
         uploadOperatorEvidence = TransferDiagnosticEvidence(TransferDirection.UPLOAD)
         boundUploadAlarm = null
         solverAlarmEvidence = SolverAlarmEvidence()
@@ -3033,9 +3035,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             )
             processNtripCorrectionBytes(bytes, recorder, rtcmExtractor, generation, sourceRef, expectedStationId,
                 offerStationBandFrame)
+            val txOwner = runtime
+            val diagnosticOwner = correctionTxDiagnostics
             val txResult = if (sendCorrectionsToReceiver) {
                 runCatching {
-                    val expected = runtime ?: error("USB runtime is not available.")
+                    val expected = txOwner ?: error("USB runtime is not available.")
                     val ownsTx = {
                         current() && !sessionCancellation.isCancelled && !usbRecoveryNeeded.get() &&
                             !alarmReceiverLost.get() && runtime === expected
@@ -3048,6 +3052,17 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 Result.success(Unit)
             }
             if (!current()) return true
+            if (sendCorrectionsToReceiver && bytes.isNotEmpty() && txOwner != null &&
+                runtime === txOwner && correctionTxDiagnostics === diagnosticOwner && !stopping.get() &&
+                !usbRecoveryNeeded.get() && !alarmReceiverLost.get() && !sessionCancellation.isCancelled) {
+                val failure = txResult.exceptionOrNull()
+                if (failure !is ReceiverOperationCancelledException && failure !is InterruptedException) {
+                    runCatching {
+                        diagnosticOwner.accept(generation, failure?.let(::operatorFailureCause))
+                            ?.let { runtimeDiagnostics.report(it) }
+                    }
+                }
+            }
             ntripRateWindowCorrectionBytes += bytes.size
             if (sendCorrectionsToReceiver && txResult.isSuccess) {
                 ntripRateWindowTxBytes += bytes.size

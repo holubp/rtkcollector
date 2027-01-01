@@ -13,6 +13,20 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 class TransferDiagnosticEvidenceTest {
+    @Test fun serialCorrectionFailureReportsOnceAndRejectsRetiredSources() {
+        val tx = CorrectionTxDiagnosticEvidence()
+        val first = assertNotNull(tx.accept(1, DiagnosticCause.IO))
+        assertEquals(DiagnosticCode.CORRECTION_RECEIVER_TX_FAILED, first.code)
+        assertNull(tx.accept(1, DiagnosticCause.IO))
+        assertNull(tx.accept(2, null))
+        assertNull(tx.accept(1, DiagnosticCause.PERMISSION))
+        val next = assertNotNull(tx.accept(2, DiagnosticCause.IO))
+        assertEquals(first.owner, next.owner)
+        assertNotEquals(first.incident, next.incident)
+        assertNull(tx.accept(2, null))
+        assertNotNull(tx.accept(2, DiagnosticCause.IO))
+    }
+
     @Test fun directionalFailureAndRecoveryAreIndependentAndIgnoreRetiredAttempts() {
         val download = TransferDiagnosticEvidence(TransferDirection.DOWNLOAD) { 100L }
         val upload = TransferDiagnosticEvidence(TransferDirection.UPLOAD) { 100L }

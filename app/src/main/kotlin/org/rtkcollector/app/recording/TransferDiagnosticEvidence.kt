@@ -10,6 +10,28 @@ import org.rtkcollector.app.diagnostics.DiagnosticSeverity
 import org.rtkcollector.app.diagnostics.OperatorDiagnostic
 import org.rtkcollector.app.diagnostics.OperatorDiagnosticOwner
 
+/** Serial delivery is independent of the caster connection and its alarm. */
+internal class CorrectionTxDiagnosticEvidence {
+    private val owner = OperatorDiagnosticOwner()
+    private var generation = 0L
+    private var incident = 0L
+    private var previous: DiagnosticCause? = null
+
+    @Synchronized
+    fun accept(source: Long, failure: DiagnosticCause?): OperatorDiagnostic? {
+        if (source < generation) return null
+        if (source != generation) {
+            generation = source
+            previous = null
+        }
+        if (previous == failure) return null
+        previous = failure
+        return failure?.let {
+            owner.event(++incident, DiagnosticCode.CORRECTION_RECEIVER_TX_FAILED, DiagnosticSeverity.WARNING, it)
+        }
+    }
+}
+
 /** Network delivery evidence, independently of alarm enablement, presentation and retry delay. */
 internal class TransferDiagnosticEvidence(
     direction: TransferDirection,

@@ -2353,6 +2353,63 @@ class RecordingAlarmServiceTest {
 
     @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `ambiguous reconnect reports one safe essential warning without an Activity`() {
+        val io = StartupIo("ambiguous-reconnect")
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val settings = org.rtkcollector.app.diagnostics.DiagnosticsSettings(service)
+        val previousLevel = settings.level
+        settings.level = org.rtkcollector.app.diagnostics.DiagnosticLevel.MINIMAL
+        val manager = service.getSystemService(Context.USB_SERVICE) as UsbManager
+        val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+        val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            config = base.config.copy(profileBaud = 230400, serialBaud = 230400, initCommands = emptyList(),
+                baudSwitchCommands = emptyList(), modeCommands = listOf("GNGGA COM1 1"), shutdownCommands = emptyList()))
+        fun state() = field("state").get(service) as RecordingServiceState
+        try {
+            val initial = armStreamProof(service, io)
+            startWithUsb(service, snapshot)
+            awaitUsbCondition("initial proof never verified") { state().rawRecordingActive }
+            val path = requireNotNull(state().sessionPath)
+            val original = manager.deviceList.values.single()
+            val first = testUsbDevice(service, path = "/dev/bus/usb/001/002")
+            val second = testUsbDevice(service, path = "/dev/bus/usb/001/003")
+            shadowOf(manager).removeUsbDevice(original)
+            service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, original))
+            awaitUsbCondition("ambiguous attachment not detected") {
+                state().lastError.orEmpty().contains("Disconnect other matching USB receivers")
+            }
+            val recorder = requireNotNull(field("activeRecorder").get(service))
+            val retry = RecordingForegroundService::class.java.getDeclaredMethod("tryReconnectUsb", recorder.javaClass)
+                .apply { isAccessible = true }
+            repeat(2) { retry.invoke(service, recorder) }
+            assertEquals(1, io.successfulOpens.get())
+            assertEquals(snapshot.sessionId, RecordingSetupBridge.current()?.sessionId)
+            val diagnosticRuntime = (field("runtimeDiagnostics\$delegate").get(service) as Lazy<*>).value
+                as org.rtkcollector.app.diagnostics.RuntimeDiagnostics
+            assertTrue(diagnosticRuntime.flushForSnapshot())
+            val log = java.io.File(service.filesDir, "diagnostics/essential/essential.jsonl")
+            val ambiguity = if (!log.isFile) emptyList() else log.readLines().map { org.json.JSONObject(it) }
+                .filter { it.optString("type") == "usb-recovery-device-ambiguous" }
+            assertEquals("Ambiguous recovery needs one essential warning", 1, ambiguity.size)
+            assertEquals("WARNING", ambiguity.single().getString("severity"))
+            assertFalse(ambiguity.single().toString().contains(first.deviceName))
+            assertFalse(ambiguity.single().toString().contains(second.deviceName))
+            service.onStartCommand(confirmedStopForTest(service), 0, 3)
+            awaitStop(service)
+            assertArrayEquals(initial, java.io.File(path, "receiver-rx.raw").readBytes())
+        } finally {
+            settings.level = previousLevel
+            controller.destroy()
+            awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId)
+            startupIo = null
+        }
+    }
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
     fun `conflicting replacement cannot reopen or write and the same raw session resumes`() {
         val io = StartupIo("compatibility-reconnect")
         startupIo = io
@@ -2733,6 +2790,13 @@ class RecordingAlarmServiceTest {
             awaitUsbCondition("receiver alarm was not acknowledged") {
                 alarms.snapshot().activeEpisodes.any { it.id == lost.id && it.acknowledged }
             }
+            val checkStallJournal = bestnavFirst == null && split == null
+            if (checkStallJournal) {
+                repeat(2) {
+                    shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(5))
+                    check.invoke(service, recorder)
+                }
+            }
             // Put fresh fixture input strictly after the alarm's millisecond, even if Ack was immediate.
             shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(20))
             val valid = if (bestnavFirst == null) gga else {
@@ -2793,8 +2857,19 @@ class RecordingAlarmServiceTest {
             }
             service.onStartCommand(confirmedStopForTest(service), 0, 3)
             awaitStop(service)
-            val records = java.io.File(path, "events.jsonl").readLines().map { org.json.JSONObject(it) }
-                .filter { it.optString("incidentId") == episode.number.toString() }
+            val journal = java.io.File(path, "events.jsonl").readLines().map { org.json.JSONObject(it) }
+            if (checkStallJournal) {
+                val type = "receiver-rx-stalled"
+                val warnings = journal.filter { it.optString("type") == type }
+                assertEquals("Stall repeats must not look like separate failures", 1, warnings.size)
+                val repeats = journal.filter { it.optString("type") == "diagnostic-repeat-summary" &&
+                    it.optString("repeatedCode") == type }
+                assertEquals("Two repeat samples must be retained", 2L, repeats.sumOf { it.getLong("additional") })
+                val recoveredAt = journal.indexOfFirst { it.optString("type") == "receiver-rx-recovered" }
+                assertTrue("Outstanding repeat counts must precede recovery",
+                    recoveredAt > journal.indexOf(repeats.last()))
+            }
+            val records = journal.filter { it.optString("incidentId") == episode.number.toString() }
             val firstRx = records.single { it.getString("type") == "recovery-first-rx" }
                 .getLong("elapsedRealtimeMillis")
             assertTrue("the first RX receipt cannot come from before this interruption", firstRx > episode.startedAt)
@@ -2870,7 +2945,7 @@ class RecordingAlarmServiceTest {
         get() = "\$GNGGA,120000,5000.000,N,01400.000,E,0,00,99.9,,,,,,*57\r\n".encodeToByteArray()
 
     private fun testUsbDevice(service: RecordingForegroundService, nativeUblox: Boolean = false,
-        inputPacketSize: Int = 64): UsbDevice {
+        inputPacketSize: Int = 64, path: String = "/dev/bus/usb/001/001"): UsbDevice {
         val input = ReflectionHelpers.callConstructor(UsbEndpoint::class.java,
             ClassParameter.from(Int::class.javaPrimitiveType, 0x81), ClassParameter.from(Int::class.javaPrimitiveType, 2),
             ClassParameter.from(Int::class.javaPrimitiveType, inputPacketSize), ClassParameter.from(Int::class.javaPrimitiveType, 0))
@@ -2889,7 +2964,7 @@ class RecordingAlarmServiceTest {
         ReflectionHelpers.callInstanceMethod<Unit>(configuration, "setInterfaces",
             ClassParameter.from(Array<Parcelable>::class.java, arrayOf<Parcelable>(usbInterface)))
         val device = org.robolectric.shadow.api.Shadow.newInstanceOf(UsbDevice::class.java)
-        ReflectionHelpers.setField(device, "mName", "/dev/bus/usb/001/001")
+        ReflectionHelpers.setField(device, "mName", path)
         if (nativeUblox) {
             ReflectionHelpers.setField(device, "mVendorId", 0x1546)
             ReflectionHelpers.setField(device, "mProductId", 0x01a8)

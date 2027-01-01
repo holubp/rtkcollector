@@ -200,6 +200,14 @@ message type. Solution-only recording already disallows caster upload.
 
 ### 10. Separate readiness, stream and fix evidence
 
+**Evidence:** [53151038553](https://github.com/holubp/rtkcollector/actions/runs/53151038553)
+passed all 11 stream-policy cases in each distribution and all 11 shared
+health-monitor cases, including the independent corrections watchdog. The original
+[pre-fix run](https://github.com/holubp/rtkcollector/actions/runs/53097622885)
+stopped at unrelated alarm test compilation before executing these cases. The
+same pre-fix policy adapter is isolated at `e4ab63d6` on
+`test/rc23-task10-behavioral-red`; its hosted assertion result is pending.
+
 **Files:** R:`+ReceiverStreamPolicy.kt`, C:`RecordingHealthMonitor.kt`, RT:`+ReceiverStreamPolicyTest.kt`, CT:`RecordingHealthMonitorTest.kt`.
 
 **Interfaces:** `streamPolicy(family: String, commands: List<String>, mode: SessionMode): ReceiverStreamPolicy` from validated configuration. Expose `accepts(kind: StreamKind): Boolean`, `silenceMs: Long`, `opaque: Boolean`, `expectsPosition: Boolean`. Extend existing health monitor with a defaulted silence threshold and a monotonic unresolved-incident clock.

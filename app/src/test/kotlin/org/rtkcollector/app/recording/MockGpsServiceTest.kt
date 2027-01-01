@@ -18,6 +18,8 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.util.ReflectionHelpers
+import org.rtkcollector.app.alarms.RecordingAlarmController
+import org.rtkcollector.app.alarms.RecordingAlarmEvidence
 import org.rtkcollector.app.mocklocation.MockGpsController
 import org.rtkcollector.app.mocklocation.MockFixFeed
 import org.rtkcollector.app.mocklocation.MockGpsPhase
@@ -496,6 +498,91 @@ class MockGpsServiceTest {
         f.sendFixAndAwait(20, "07.138", "after detach")
         f.stop()
         f.assertRaw()
+    }
+
+    @Test fun detachDuringAdmittedStartKeepsLease() = Fixture(
+        enabled = false, usbPhase = BESTNAV_OUTPUT, logsBestnav = true,
+    ).use { f ->
+        val root = f.service.getExternalFilesDir("sessions") ?: f.service.filesDir.resolve("sessions")
+        val existing = root.listFiles().orEmpty().toSet()
+        val readers = java.util.concurrent.ConcurrentHashMap.newKeySet<Thread>()
+        f.io.beforeRead = { readers.add(Thread.currentThread()) }
+        f.beginStart()
+        assertTrue("initial profile TX was not reached", f.io.entered.await(5, TimeUnit.SECONDS))
+        assertEquals(RecordingLifecycleState.STARTING, f.state.lifecycle)
+        assertEquals(1, f.io.successfulOpens.get())
+        val recorder = requireNotNull(f.recorder)
+        val writerSet = requireNotNull(ReflectionHelpers.getField<Any?>(f.service, "writers"))
+        val reader = requireNotNull(ReflectionHelpers.getField<Thread?>(f.service, "captureThread"))
+        val directory = (root.listFiles().orEmpty().toSet() - existing).single()
+
+        repeat(2) { attempt ->
+            val opens = f.io.successfulOpens.get()
+            f.detachReceiver()
+            assertTrue("detach ${attempt + 1} must leave the session active",
+                f.state.lifecycle in setOf(RecordingLifecycleState.STARTING, RecordingLifecycleState.RECORDING))
+            assertNotEquals(RecordingErrorSeverity.FATAL, f.state.errorSeverity)
+            f.io.release.countDown()
+            f.await("connection loss ${attempt + 1}") { f.connectionEpisode() != null }
+            f.await("replacement USB open ${attempt + 1}") { f.io.successfulOpens.get() > opens }
+            if (attempt == 0) {
+                assertEquals("opening a replacement is not startup verification",
+                    RecordingLifecycleState.STARTING, f.state.lifecycle)
+            }
+            f.feedUntil(fix(20 + attempt, "07.138"), "verified replacement ${attempt + 1}") {
+                f.state.lifecycle == RecordingLifecycleState.RECORDING && f.connectionEpisode() == null
+            }
+            assertSame(recorder, f.recorder)
+            assertSame(writerSet, ReflectionHelpers.getField<Any?>(f.service, "writers"))
+            assertSame(reader, ReflectionHelpers.getField<Thread?>(f.service, "captureThread"))
+            assertEquals(setOf(directory), root.listFiles().orEmpty().toSet() - existing)
+            assertEquals(directory.absolutePath, f.state.sessionPath)
+        }
+
+        f.stop()
+        assertEquals(setOf(reader), readers)
+        assertEquals(1, directory.resolve("events.jsonl").readLines().count {
+            org.json.JSONObject(it).optString("type") == "capture-started"
+        })
+        f.assertRaw(directory.resolve("receiver-rx.raw"))
+    }
+
+    @Test fun corruptionNeverClearsConnection() = Fixture(enabled = false, logsBestnav = true).use { f ->
+        f.beginStart()
+        f.await("initial BESTNAV output command") { f.io.serialTx.size() > 0 }
+        f.feedUntil(fix(19, "07.038"), "initial startup publication") {
+            f.state.lifecycle == RecordingLifecycleState.RECORDING
+        }
+        val directory = java.io.File(requireNotNull(f.state.sessionPath))
+
+        val opens = f.io.successfulOpens.get()
+        val initialTxBytes = f.io.serialTx.size()
+        f.detachReceiver()
+        f.await("connection loss before replay") { f.connectionEpisode() != null }
+        val episode = requireNotNull(f.connectionEpisode())
+        f.await("replacement USB opened and replayed the output command") {
+            f.io.successfulOpens.get() > opens && f.io.serialTx.size() >= initialTxBytes * 2
+        }
+
+        for (total in listOf(66_470, 71_487)) {
+            // Samples at both endpoints of the 15-second interval, including t=10 s.
+            for (second in 0..15) {
+                if (second > 0) shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+                val count = total * (second + 1) / 16 - total * second / 16
+                f.sendAdmitted(ByteArray(count) { 0x55 })
+                assertEquals("invalid RX cleared/replaced the connection fault at ${second}s of $total bytes",
+                    episode, f.connectionEpisode())
+            }
+        }
+
+        val noFix = bestnavAtGps(2300, tow(20), "07.138", 160, hasFix = false)
+        f.feedUntil(noFix, "valid BESTNAV without a position clears the connection fault") {
+            f.state.lifecycle == RecordingLifecycleState.RECORDING && f.connectionEpisode() == null
+        }
+        assertEquals(directory.absolutePath, f.state.sessionPath)
+        assertFalse(f.hasCandidate("07.138"))
+        f.stop()
+        f.assertRaw(directory.resolve("receiver-rx.raw"))
     }
 
     @Test fun retiredServiceCannotRemoveTheNextServiceRegistration() = Fixture().use { first ->
@@ -1060,6 +1147,7 @@ class MockGpsServiceTest {
         ublox: Boolean = playback != null,
         failMockObserver: Boolean = false,
         baudTransition: Boolean = false,
+        logsBestnav: Boolean = false,
     ) : java.io.Closeable {
         val io = RecordingAlarmServiceTest.StartupIo(usbPhase).also { RecordingAlarmServiceTest.startupIo = it }
         val helpers = RecordingAlarmServiceTest()
@@ -1080,7 +1168,8 @@ class MockGpsServiceTest {
             config = base.config.copy(recording = base.config.recording.copy(enableMockLocation = enabled, mockLocationRateHz = 1),
                 initCommands = emptyList(),
                 baudSwitchCommands = if (baudTransition) listOf("CONFIG COM1 921600") else emptyList(),
-                modeCommands = emptyList(), shutdownCommands = emptyList(),
+                modeCommands = if (logsBestnav) listOf(BESTNAV_OUTPUT) else emptyList(),
+                shutdownCommands = emptyList(),
                 commandReceiverFamily = if (ublox) "ublox" else base.config.commandReceiverFamily,
                 solutionPolicy = base.config.solutionPolicy.copy(mockPolicy = policy, screenPolicy = SolutionSourcePolicy.DEVICE_INTERNAL_ONLY),
                 rtklib = if (playback == null) base.config.rtklib else base.config.rtklib.copy(
@@ -1091,6 +1180,8 @@ class MockGpsServiceTest {
         val state get() = ReflectionHelpers.getField<RecordingServiceState>(service, "state")
         val status get() = ReflectionHelpers.getField<ScopedMockGpsStatus>(service, "cachedMockStatus")
         val runtime get() = ReflectionHelpers.getField<org.rtkcollector.core.capture.CaptureRuntime?>(service, "runtime")
+        val recorder get() =
+            ReflectionHelpers.getField<RecordingForegroundService.SessionRawRecorder?>(service, "activeRecorder")
         val advisory get() = ReflectionHelpers.getField<org.rtkcollector.core.capture.AsyncAdvisoryFanout>(service, "advisoryFanout")
         fun readOrigin(): Any = ReflectionHelpers.getField(service, "receiverRead")
         fun mockStamp(): MockReceiverReadStamp = ReflectionHelpers.getField(readOrigin(), "mockStamp")
@@ -1153,8 +1244,21 @@ class MockGpsServiceTest {
             assertTrue("$label; raw=${state.receiverRxBytes}, error=${state.lastError}", condition())
         }
 
-        fun start() {
+        fun beginStart() {
             helpers.startWithUsb(service, snapshot)
+        }
+
+        fun detachReceiver() {
+            val device = service.getSystemService(UsbManager::class.java).deviceList.values.single()
+            service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+
+        fun connectionEpisode() = ReflectionHelpers.getField<RecordingAlarmController>(service, "alarmController")
+            .snapshot().activeEpisodes.singleOrNull { it.id.cause == RecordingAlarmEvidence.CONNECTION }?.id
+
+        fun start() {
+            beginStart()
             await("capture worker ready") {
                 state.lifecycle != RecordingLifecycleState.STARTING
             }
@@ -1183,6 +1287,21 @@ class MockGpsServiceTest {
             await("raw RX appended") { state.receiverRxBytes == total }
         }
 
+        fun sendAdmitted(input: ByteArray) {
+            val total = enqueue(input)
+            await("receiver bytes admitted by the original session") { recorder?.admission?.observedEnd() == total }
+        }
+
+        fun feedUntil(frame: ByteArray, label: String, condition: () -> Boolean) {
+            repeat(20) {
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+                sendAdmitted(frame)
+                Thread.sleep(25)
+                if (condition()) return
+            }
+            await(label, condition)
+        }
+
         fun sendFixAndAwait(second: Int, latitudeMinutes: String, label: String) {
             val latitude = 48.0 + latitudeMinutes.toDouble() / 60.0
             val longitude = 11.0 + 31.0 / 60.0
@@ -1195,7 +1314,7 @@ class MockGpsServiceTest {
             }
         }
 
-        fun assertRaw() = assertArrayEquals(expected.toByteArray(), raw.readBytes())
+        fun assertRaw(file: java.io.File = raw) = assertArrayEquals(expected.toByteArray(), file.readBytes())
 
         fun stop() {
             service.onStartCommand(RecordingForegroundService.fixedBaseStopIntent(service, snapshot.sessionId), 0, 9)
@@ -1214,6 +1333,8 @@ class MockGpsServiceTest {
     }
 
     companion object {
+        private const val BESTNAV_OUTPUT = "BESTNAVB COM1 1"
+
         private fun latitude(minutes: String) = 48.0 + minutes.toDouble() / 60.0
         private fun tow(second: Int) = ((12 * 60 + 35) * 60 + second + 18) * 1000
         private fun utc(second: Int) = MockRoverEpochsTest.gpst(2300, tow(second).toLong()) - 18_000
@@ -1227,7 +1348,9 @@ class MockGpsServiceTest {
                 (gpsElapsed % 604_800_000L).toInt(), "07.038", 160)
         }
 
-        private fun bestnavAtGps(week: Int, towMillis: Int, latitudeMinutes: String, timeStatus: Int): ByteArray {
+        private fun bestnavAtGps(
+            week: Int, towMillis: Int, latitudeMinutes: String, timeStatus: Int, hasFix: Boolean = true,
+        ): ByteArray {
             val bytes = ByteArray(24 + 120 + 4)
             val frame = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
             bytes[0] = 0xaa.toByte()
@@ -1239,7 +1362,8 @@ class MockGpsServiceTest {
             frame.putShort(10, week.toShort())
             frame.putInt(12, towMillis)
             bytes[21] = 18
-            frame.putInt(28, 16)
+            frame.putInt(24, if (hasFix) 0 else 1)
+            frame.putInt(28, if (hasFix) 16 else 0)
             frame.putDouble(32, latitude(latitudeMinutes))
             frame.putDouble(40, 11.0 + 31.0 / 60.0)
             frame.putDouble(48, 545.4)

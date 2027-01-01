@@ -2404,6 +2404,12 @@ class RecordingAlarmServiceTest {
             awaitUsbCondition("receiver stall did not raise its alarm") {
                 alarms.snapshot().activeEpisodes.any { it.id.cause == RecordingAlarmEvidence.CONNECTION }
             }
+            val lost = alarms.snapshot().activeEpisodes.single { it.id.cause == RecordingAlarmEvidence.CONNECTION }
+            assertTrue(alarms.post(AlarmCommand.Acknowledge(lost.id.generation, setOf(lost.id),
+                android.os.SystemClock.elapsedRealtime())))
+            awaitUsbCondition("receiver alarm was not acknowledged") {
+                alarms.snapshot().activeEpisodes.any { it.id == lost.id && it.acknowledged }
+            }
             val valid = "\$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\r\n".encodeToByteArray()
             valid.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
             awaitUsbCondition("receiver verifier did not see the valid fix") {

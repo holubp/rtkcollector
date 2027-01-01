@@ -49,16 +49,29 @@ class DiagnosticCaptureLoadTest {
             store.observeJournal = observer
             val diagnostics = RuntimeDiagnostics(store, level = { level }) { level != DiagnosticLevel.MINIMAL }
             val directory = root.resolve("${level.name}-capture")
-            val executor = Executors.newSingleThreadExecutor()
+            val executor = Executors.newFixedThreadPool(2)
+            val first = schedule.first { it.kind == LoadInputKind.INCIDENT }
+            val seen = hashSetOf(first.incident)
+            var distinctOverflow = 0L
+            var repeatsOverflow = 0L
             try {
-                assertTrue(report(diagnostics, schedule.first { it.kind == LoadInputKind.INCIDENT }, level))
+                assertTrue(report(diagnostics, first, level))
                 assertTrue(entered.await(5, TimeUnit.SECONDS), "The sink never started")
+                val offered = executor.submit<Unit> {
+                    schedule.asSequence().filter { it.kind == LoadInputKind.INCIDENT && it !== first }.forEach { input ->
+                        val distinct = seen.add(input.incident)
+                        if (!report(diagnostics, input, level)) {
+                            if (distinct) distinctOverflow++ else repeatsOverflow++
+                        }
+                    }
+                }
                 val complete = executor.submit<Unit> {
                     CaptureProbe(directory) { size -> if (release.count > 0) heldBytes.addAndGet(size.toLong()) }.use { capture ->
                         schedule.filter { it.kind != LoadInputKind.INCIDENT }.forEach(capture::accept)
                     }
                 }
                 complete.get(5, TimeUnit.SECONDS)
+                offered.get(5, TimeUnit.SECONDS)
                 assertTrue(heldBytes.get() > 0, "No RX append was observed during the held write")
                 assertEquals(DiagnosticLoadFixture.expectedStreams(schedule), streams(directory))
             } finally {
@@ -67,6 +80,11 @@ class DiagnosticCaptureLoadTest {
                 assertTrue(diagnostics.flushForSnapshot())
                 store.observeJournal = null
             }
+            assertTrue(distinctOverflow > 0, "The held sink did not saturate diagnostic admission")
+            assertTrue(observer.highWater.get() in 1..observer.capacity.get())
+            assertEquals(DiagnosticLoadFixture.DISTINCT.toLong(), observer.distinctObserved.get() + distinctOverflow)
+            assertEquals(DiagnosticLoadFixture.REPEATS.toLong(), observer.repeatsObserved.get() + repeatsOverflow)
+            assertEquals(0L, observer.distinctWriteLost.get() + observer.repeatsWriteLost.get())
         }
     }
 
@@ -107,7 +125,11 @@ class DiagnosticCaptureLoadTest {
         LoadFingerprint(bytes.size.toLong(), DiagnosticLoadFixture.hex(MessageDigest.getInstance("SHA-256").digest(bytes)))
     }
 
-    private class CaptureProbe(path: Path, onAppend: (Int) -> Unit = {}) : AutoCloseable {
+    private class CaptureProbe(
+        path: Path,
+        private val timing: CaptureBoundaryTiming? = null,
+        onAppend: (Int) -> Unit = {},
+    ) : AutoCloseable {
         private val writers = SessionWriters.open(path)
         private val events = mutableListOf<CaptureEvent>()
         private var next = byteArrayOf()
@@ -116,12 +138,17 @@ class DiagnosticCaptureLoadTest {
                 private set
             override fun open() { isOpen = true }
             override fun close() { isOpen = false }
-            override fun readAvailable(maxBytes: Int) = next.also { check(it.size <= maxBytes) }
+            override fun readAvailable(maxBytes: Int) = next.also {
+                check(it.size <= maxBytes)
+                if (it.isNotEmpty()) timing?.readCompleted()
+            }
             override fun write(bytes: ByteArray) = Unit
         }
         private val recorder = object : RawRecorder {
             override fun appendReceiverBytes(bytes: ByteArray) {
+                val entered = if (timing != null) System.nanoTime() else 0L
                 writers.appendReceiverRx(bytes)
+                timing?.appendCompleted(entered)
                 onAppend(bytes.size)
             }
             override fun appendTransmittedBytes(bytes: ByteArray) = writers.appendTxToReceiver(bytes)

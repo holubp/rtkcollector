@@ -238,6 +238,8 @@ corrected in 9d253314. [Hosted RED](https://github.com/holubp/rtkcollector/actio
 
 ### 15. Speak the right recovery once
 
+**In progress (Nash, controller):** e45fd406 integrates typed cue identities, first accepted playback notification, deadline cancellation and position follow-up policy. [Hosted run 53104685282](https://github.com/holubp/rtkcollector/actions/runs/53104685282) is pending. The generation-qualified receiver/fix adapter from Task 13 and the telemetry from Task 16 still need integration.
+
 **Files:** A:`{RecordingAlarmEvidence,RecordingAlarmPolicy,RecordingAlarmController,AlarmModels,AlarmCuePolicy,AlarmCueQueue,AlarmEffectsRuntime,AlarmNotificationPublisher,AlarmStateBroadcaster}.kt`, R:`RecordingForegroundService.kt`, U:`dashboard/AlarmWarningMapping.kt`, AT:`{RecordingAlarmPolicyTest,RecordingAlarmControllerTest,AlarmCueQueueTest,AlarmEffectsRuntimeTest}.kt`, RT:`RecordingAlarmServiceTest.kt`.
 
 **Interfaces:** keep `RecordingAlarmEvidence.CONNECTION` identity fixed. Extend `AlarmCommand.CauseRaised` with `receiverFault: ReceiverFault? = null` (DISCONNECTED or UNDECODABLE) and `CauseRecovered` with `positionExpected: Boolean = false` for receiver recovery. Carry fault into AlarmRow, notification and Home mapping without changing action tokens. Reconcile with `AlarmCommand.Position` from the current selected-engine generation before dispatch; never infer state from strings. Key waiting delivery by episode plus playback attempt; distinguish queued, started and played using existing completion fences.
@@ -259,7 +261,7 @@ corrected in 9d253314. [Hosted RED](https://github.com/holubp/rtkcollector/actio
 
 ### 17. Quantify logging overhead and recording isolation
 
-**In progress (controller):** 077f315a implements the fail-closed comparator; 4d38aa71 adds the deterministic input schedule, independent stream fingerprints and frame checks. Hosted fixture validation [53103867068](https://github.com/holubp/rtkcollector/actions/runs/53103867068) is pending. Next: run the capture and diagnostic workers against that schedule, measure at actual boundaries, and add the mandatory Actions step.
+**In progress (controller):** 077f315a implements the fail-closed comparator; 4d38aa71 adds the deterministic schedule, independent stream fingerprints and frame checks. Hosted fixture validation [53103867068](https://github.com/holubp/rtkcollector/actions/runs/53103867068) is pending. 4d983f6a adds actual journal outcome and capture writer probes, covered by the e45fd406 Actions run. Captured-boundary timing, process and allocation measurements, and ordinary-suite overload assertions are staged next. Still required: all fifteen serial timed reports with warmup, export and rotation, six separate fault reports and mandatory CI comparison.
 
 **Files:** RT:`+DiagnosticCaptureLoadTest.kt`, DT:`+DiagnosticLoadFixture.kt`, `tools/+compare_diagnostic_load.py`, `tools/test_check_android_test_compilation.py`, `.github/workflows/android.yml`.
 

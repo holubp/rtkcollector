@@ -18,7 +18,7 @@ internal class ReceiverVerificationTap(
     private val continuous: Boolean = false,
 ) : AutoCloseable {
     data class Progress(val end: Long, val receivedMs: Long, val validStart: Long, val validEnd: Long,
-        val validMs: Long, val gap: Long)
+        val validMs: Long, val gap: Long, val invalidStart: Long, val invalidSinceMs: Long?)
     data class Proof(val receivedMs: Long, val fix: SolutionCandidate?)
 
     private class Attempt(val generation: Long, val id: Long, val firstOffset: Long,
@@ -37,6 +37,8 @@ internal class ReceiverVerificationTap(
         var validMs = Long.MIN_VALUE
         var gap = 0L
         var pendingFix: SolutionCandidate? = null
+        var invalidStart = firstOffset
+        var invalidSinceMs: Long? = null
     }
 
     private data class Chunk(val owner: Attempt, val admission: RxAdmission, val receivedMs: Long, val bytes: ByteArray)
@@ -137,6 +139,7 @@ internal class ReceiverVerificationTap(
                     owner.validStart = Long.MIN_VALUE
                     owner.validEnd = chunk.admission.rxStart
                     owner.validMs = Long.MIN_VALUE
+                    owner.invalidSinceMs = null
                     owner.gap++
                     owner.overflow.set(false)
                 }
@@ -164,13 +167,13 @@ internal class ReceiverVerificationTap(
                         owner.validStart = Long.MIN_VALUE
                         owner.validEnd = owner.nextOffset
                         owner.validMs = Long.MIN_VALUE
+                        owner.invalidSinceMs = null
                         owner.gap++
                         // Force a new framing interval at the next admitted chunk.
                         owner.nextOffset = -1
                     }
                     null
                 }
-                owner.lastReceipt = chunk.receivedMs
                 if (match != null && current.get() === owner) {
                     if (!continuous) owner.proof.set(Proof(chunk.receivedMs, owner.pendingFix))
                     owner.validStart = chunk.admission.rxStart + match
@@ -178,9 +181,18 @@ internal class ReceiverVerificationTap(
                     owner.validMs = chunk.receivedMs
                 }
                 if (continuous && !owner.overflow.get()) {
+                    if (match != null) {
+                        owner.invalidSinceMs = null
+                        owner.invalidStart = owner.nextOffset
+                    } else if (owner.invalidSinceMs == null ||
+                        chunk.receivedMs - owner.lastReceipt >= DEFAULT_RECEIVER_STALL_MILLIS) {
+                        owner.invalidSinceMs = chunk.receivedMs
+                        owner.invalidStart = chunk.admission.rxStart
+                    }
                     owner.progress.set(Progress(owner.nextOffset, chunk.receivedMs, owner.validStart, owner.validEnd,
-                        owner.validMs, owner.gap))
+                        owner.validMs, owner.gap, owner.invalidStart, owner.invalidSinceMs))
                 }
+                owner.lastReceipt = chunk.receivedMs
             }
         } finally {
             draining.set(false)
@@ -196,5 +208,7 @@ internal class ReceiverVerificationTap(
 
     private companion object {
         const val MAX_CHUNK_BYTES = 16 * 1024
+        const val DEFAULT_RECEIVER_STALL_MILLIS =
+            org.rtkcollector.core.capture.RecordingHealthMonitor.DEFAULT_RECEIVER_STALL_MILLIS
     }
 }

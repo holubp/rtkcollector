@@ -3562,12 +3562,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     events += setReceiverStreamVerified(read, progress.validMs)
                     markRecovery(RecoveryStage.FIRST_VALID_STREAM, progress.validMs)
                 }
-                val invalid = progress.end - maxOf(read.checkedEnd, progress.validEnd)
-                if (!policy.opaque) {
+                val firstInvalidMs = progress.invalidSinceMs
+                if (!policy.opaque && firstInvalidMs != null) {
+                    val invalid = progress.end - maxOf(read.checkedEnd, progress.validEnd, progress.invalidStart)
                     // Idle ticks and undecoded RX cannot corroborate corruption.
                     events += recordingHealthMonitor.observeConfirmedReceiverProtocolBytes(
                         invalid.coerceIn(0, Int.MAX_VALUE.toLong()).toInt(), progress.receivedMs,
-                        caughtUp = raw != null && progress.end >= raw.end, receiverFamily = activeReceiverFamily)
+                        caughtUp = raw != null && progress.end >= raw.end, receiverFamily = activeReceiverFamily,
+                        firstInvalidMs = firstInvalidMs)
                 }
                 read.checkedEnd = progress.end
             }

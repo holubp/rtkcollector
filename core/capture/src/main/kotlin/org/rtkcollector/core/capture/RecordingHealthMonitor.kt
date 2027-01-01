@@ -141,17 +141,17 @@ class RecordingHealthMonitor(
      */
     @Synchronized
     fun observeConfirmedReceiverProtocolBytes(byteCount: Int, receivedMs: Long, caughtUp: Boolean,
-        receiverFamily: String): List<RecordingHealthEvent> {
-        if (byteCount <= 0) return emptyList()
+        receiverFamily: String, firstInvalidMs: Long = receivedMs): List<RecordingHealthEvent> {
+        if (byteCount <= 0 || firstInvalidMs > receivedMs) return emptyList()
         val previous = lastConfirmedInvalidAtMillis
         if (previous != null && receivedMs < previous) return emptyList()
         if (!receiverProtocolStalled && previous != null &&
-            receivedMs - previous >= DEFAULT_RECEIVER_STALL_MILLIS) {
+            firstInvalidMs - previous >= DEFAULT_RECEIVER_STALL_MILLIS) {
             unresolvedProtocolSinceMillis = null
             receiverBytesSinceLastProtocolFrame = 0L
             protocolBytesBeforeReopen = 0L
         }
-        if (unresolvedProtocolSinceMillis == null) unresolvedProtocolSinceMillis = receivedMs
+        if (unresolvedProtocolSinceMillis == null) unresolvedProtocolSinceMillis = firstInvalidMs
         lastConfirmedInvalidAtMillis = receivedMs
         receiverBytesSinceLastProtocolFrame += byteCount.toLong()
         return if (caughtUp) checkReceiverProtocol(receivedMs, true, receiverFamily) else emptyList()

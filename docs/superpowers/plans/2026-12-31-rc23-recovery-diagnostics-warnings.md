@@ -30,7 +30,7 @@
 
 ## Checkpoints and ownership
 
-**0/18 completed.** One ledger for four separately testable slices sharing the same service, alarm and CI contracts. All are required. Task 01 gates product work. After it, 02-04 (Home), 05-09 (diagnostics), 10-13 (USB) and 14 (settings) can proceed independently except where noted. 15 joins 13+14; 16 joins 08+09+13+15; 17 measures the integrated result; 18 closes all slices. Serialize edits to shared files, especially HomeDashboard, MainActivity, RecordingForegroundService, AlarmModels and android.yml. Do not assign competing writers to one worktree.
+**1/18 completed.** One ledger for four separately testable slices sharing the same service, alarm and CI contracts. All are required. Task 01 gates product work. After it, 02-04 (Home), 05-09 (diagnostics), 10-13 (USB) and 14 (settings) can proceed independently except where noted. 15 joins 13+14; 16 joins 08+09+13+15; 17 measures the integrated result; 18 closes all slices. Serialize edits to shared files, especially HomeDashboard, MainActivity, RecordingForegroundService, AlarmModels and android.yml. Do not assign competing writers to one worktree.
 
 Keep new pure JVM tests free of Android runtime dependencies. Extend existing Robolectric suites for device/UI cases, including reset via ReorderControlsTest. If a new Robolectric class becomes necessary, include its compatibility-only exclusion in `app/build.gradle.kts` in the same commit, as required by `tools/check_android_test_compilation.py`; never exclude it from hosted tests.
 
@@ -71,12 +71,12 @@ Match the exact commit. RED requires the specified failure, not a tooling failur
 at 855dd8a6. [Hosted context](https://github.com/holubp/rtkcollector/actions/runs/53027728247)
 identified 20 changed requirements and one inventory. human:holubp approved
 these exact bindings under 2026-12-31-rc23-recovery-diagnostics-warnings.
-All 49 pending receipts remain not-run. Next: verify structural findings on
-the binding commit before product work.
+All 49 pending receipts remain not-run. [Binding run](https://github.com/holubp/rtkcollector/actions/runs/53096134245)
+on d1d5b1ac returned zero structural findings. Task 02: controller, behavioral RED pending.
 
 - [x] Identify contradictions at ANDROID-USB-002..004, ALARM-001..005/011 and DIAGNOSTICS-001..005 (all ANDROID-prefixed), UI-DASH-006..008, UI-SETUP-001 and SEC-DIAGNOSTICS-001. Specify the new qualification, sparse timing, short spoken-wait exception, logging disclosures, counts and mixed controls. Cross-check UI-STOP-001, UI-DEVICE-001, ANDROID-SERVICE-003, CAPTURE-001, RECORDING-001, ALARM-006..010, ARCH-RAW and session evidence. Change only affected text.
 - [x] Map paths/tests including hosted visual and performance evidence. At the end keep `ANDROID-DIAGNOSTICS-006` build identity and `PLAY-BUILD-002` Actions-only qualification intact. Commit by path as `docs: define RC23 recovery and monitoring contracts`. Inspect hosted assurance and `specification-review-context` for missing bindings. Request exact changed digests and map together from human:holubp. Do not infer formal authorization from design approval.
-- [ ] Record authorized bindings only. Recheck hosted structural findings, leave outstanding manual/review obligations honest and stop before product work if required approvals are missing.
+- [x] Record authorized bindings only. Recheck hosted structural findings, leave outstanding manual/review obligations honest and stop before product work if required approvals are missing.
 
 ## Home: the pre-disconnect feedback
 

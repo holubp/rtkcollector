@@ -7,6 +7,40 @@ import org.junit.jupiter.api.Test
 
 class DashboardWarningsTest {
     @Test
+    fun mixedSnapshotDoesNotHideNewArrival() {
+        val model = DashboardWarnings()
+        val a = warning(1)
+        val b = warning(2)
+        val c = warning(3, pinned = true, detail = "Stop details", ackToken = "ack")
+        val d = warning(4, title = a.title)
+        model.update(listOf(a, b, c))
+        model.hide(a.key)
+        val snapshot = model.bulk()
+        model.update(listOf(a, b, c, d))
+        model.minimize(snapshot.expanded)
+        val mixed = model.bulk()
+        assertEquals(WarningBulk(listOf(d.key), listOf(a.key, b.key, c.key)), mixed)
+        assertEquals(c.copy(detailsExpanded = false), model.visible.first())
+        model.update(listOf(a, c, d))
+        assertEquals(a.key, model.restore(mixed.minimized.reversed()))
+        assertEquals(listOf(a, c, d), model.visible)
+        assertEquals(null, model.restore(mixed.minimized))
+    }
+
+    @Test
+    fun pinnedOnlyAndEmptyStatesHaveNoDeadActions() {
+        val model = DashboardWarnings()
+        val fixed = warning(1, pinned = true)
+        val detail = warning(2, pinned = true, detail = "More")
+        model.update(listOf(fixed, detail))
+        assertEquals(WarningBulk(listOf(detail.key), emptyList()), model.bulk())
+        model.minimize(model.bulk().expanded)
+        assertEquals(WarningBulk(emptyList(), listOf(detail.key)), model.bulk())
+        model.update(emptyList())
+        assertEquals(WarningBulk(emptyList(), emptyList()), model.bulk())
+    }
+
+    @Test
     fun hideIsNotAck() {
         val warning = warning(
             occurrence = 1,

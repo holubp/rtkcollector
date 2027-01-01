@@ -32,7 +32,18 @@ data class DashboardWarning(
     val failureIncident: TransferIncident? = null,
 )
 
+data class WarningBulk(val expanded: List<WarningKey>, val minimized: List<WarningKey>)
+
 class DashboardWarnings {
+    fun bulk() = WarningBulk(visible.map { it.key }, hiddenKeys.toList())
+
+    fun minimize(keys: List<WarningKey>) = keys.forEach(::hide)
+
+    fun restore(keys: List<WarningKey>): WarningKey? {
+        restoreHidden()
+        return keys.firstOrNull()
+    }
+
     private val currentByKey = LinkedHashMap<WarningKey, DashboardWarning>()
     private val hiddenKeys = LinkedHashSet<WarningKey>()
     private val detailsExpansion = HashMap<WarningKey, Boolean>()

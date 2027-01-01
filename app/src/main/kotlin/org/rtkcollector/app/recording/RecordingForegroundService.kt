@@ -2493,7 +2493,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 if (stage == "rate-verified") provisionalStatus(revision, current, stage,
                     "Receiver rate confirmed; applying profile.")
             }) {
-                if (current()) retryProvisional(revision, current, "Receiver rate could not be verified; retrying.")
+                if (current()) retryProvisional(revision, current, "Receiver rate could not be verified; retrying.",
+                    DiagnosticCode.USB_RATE_VERIFICATION_FAILED, DiagnosticCause.UNAVAILABLE)
                 return false
             }
             if (!current()) return false
@@ -2528,7 +2529,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             receipt ?: return false
         } catch (failure: Throwable) {
             if (!stopForFatalRawStorageFailure(failure) && current()) {
-                retryProvisional(revision, current, "Receiver initialization failed; retrying. ${failure.message.orEmpty()}")
+                retryProvisional(revision, current, "Receiver initialization failed; retrying. ${failure.message.orEmpty()}",
+                    DiagnosticCode.USB_RECONNECT_ATTEMPT_FAILED, operatorFailureCause(failure))
             }
             return false
         }
@@ -2568,8 +2570,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         return installed
     }
 
-    private fun retryProvisional(revision: Long, current: () -> Boolean, message: String) {
+    private fun retryProvisional(revision: Long, current: () -> Boolean, message: String,
+        code: DiagnosticCode, cause: DiagnosticCause) {
         if (!usbReadFence.invalidate(revision, current) { fenceProvisionalRetry(message) }) return
+        serviceDiagnostic(code, DiagnosticSeverity.WARNING, cause, DiagnosticLevel.VERBOSE)
         recordSessionEvent("usb-reconnect-pending", "Receiver initialization did not qualify; retrying.")
         queueReceiverDashboard()
     }

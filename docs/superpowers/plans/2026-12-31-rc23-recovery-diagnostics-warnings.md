@@ -314,7 +314,13 @@ receipt must be latched atomically (including the opaque stream milestone).
 For provisional corruption, [pre-fix](https://github.com/holubp/rtkcollector/actions/runs/53179568160)
 at `09cd3faa` and [post-fix](https://github.com/holubp/rtkcollector/actions/runs/53179583549)
 at `b1bfe7fc` are pending. Next: confirm both results and repair the USB
-cancel outcome without allowing replacement to displace an owned buffer.
+cancel outcome without allowing replacement to displace an owned buffer or
+making Stop depend on an unbounded native wait.
+The receipt-eviction regression feeds a full newer BESTNAV no-fix one byte
+at a time in each verifier mode. [Pre-fix](https://github.com/holubp/rtkcollector/actions/runs/53179839295)
+at `8d21967a` and [post-fix](https://github.com/holubp/rtkcollector/actions/runs/53179911273)
+at `625cdd72` are pending. The fix records newer source and offset without
+inventing a timestamp or presenting an older solution as current.
 
 **In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. 2afb13fa fixes a constructor-order mismatch. The ordinary suites in [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) passed after 59d41190 corrected the three service fixtures; the combined run failed the separate allocation gate. c432a6a5 preserves one acknowledgement across provisional re-detach. The replay now tests each observed invalid-byte count against the 15 s deadline, a late frame from the old attempt and fresh no-fix recovery. Actual receiver field checks and independent review remain open.
 

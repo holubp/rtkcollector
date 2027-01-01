@@ -331,6 +331,12 @@ Reports from [53178419625](https://github.com/holubp/rtkcollector/actions/runs/5
 failed on both distributions in the correction-solver reflection fixture
 (obsolete constructor) and the saved-password dialog test (wait unsynchronized
 with Compose). Both fixtures were corrected; neither failure is treated as green.
+At `a057e41a`, the receiver admission CAS binds the same-handle recovery
+boundary to each read, including ones whose append finishes after the
+watchdog updates. A delayed pre-boundary read at the same clock tick cannot
+qualify. Opaque-stream recovery emits the milestone at the sustained receipt.
+[Hosted checks](https://github.com/holubp/rtkcollector/actions/runs/53180838467)
+are pending. No new reader, parser or blocking call runs on raw capture.
 
 **In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. 2afb13fa fixes a constructor-order mismatch. The ordinary suites in [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) passed after 59d41190 corrected the three service fixtures; the combined run failed the separate allocation gate. c432a6a5 preserves one acknowledgement across provisional re-detach. The replay now tests each observed invalid-byte count against the 15 s deadline, a late frame from the old attempt and fresh no-fix recovery. Actual receiver field checks and independent review remain open.
 

@@ -158,15 +158,22 @@ class RecordingHealthMonitor(
     }
 
     @Synchronized
-    fun recordValidReceiverProtocolFrame(
-        nowMillis: Long,
-        receiverFamily: String,
-    ): List<RecordingHealthEvent> {
+    fun recordCheckedReceiverProtocolBreak(nowMillis: Long) {
+        // A frame can disprove continuous corruption without being recent
+        // enough to clear an already raised receiver alarm.
         lastReceiverProtocolFrameAtMillis = nowMillis
         receiverBytesSinceLastProtocolFrame = 0L
         protocolBytesBeforeReopen = 0L
         unresolvedProtocolSinceMillis = null
         lastConfirmedInvalidAtMillis = null
+    }
+
+    @Synchronized
+    fun recordValidReceiverProtocolFrame(
+        nowMillis: Long,
+        receiverFamily: String,
+    ): List<RecordingHealthEvent> {
+        recordCheckedReceiverProtocolBreak(nowMillis)
         lastReceiverProtocolStallEventAtMillis = null
         return if (receiverProtocolStalled) {
             receiverProtocolStalled = false

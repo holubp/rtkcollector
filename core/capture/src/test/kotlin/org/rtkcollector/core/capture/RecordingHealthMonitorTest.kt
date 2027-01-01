@@ -77,6 +77,21 @@ class RecordingHealthMonitorTest {
         assertTrue(!monitor.isCurrent(stalled))
         assertTrue(monitor.isCurrent(recovered))
     }
+
+    @Test fun `historical valid frame resets the corruption interval but not the live alarm`() {
+        val monitor = RecordingHealthMonitor()
+        monitor.reset(0)
+        val family = "um980"
+        monitor.observeConfirmedReceiverProtocolBytes(20, 1_000, false, family)
+        val stalled = monitor.observeConfirmedReceiverProtocolBytes(20, 16_000, true, family, 1_000).single()
+        monitor.recordCheckedReceiverProtocolBreak(17_000)
+        assertTrue(monitor.isCurrent(stalled))
+        assertTrue(monitor.observeConfirmedReceiverProtocolBytes(20, 32_999, true, family, 18_000).isEmpty())
+        val later = monitor.observeConfirmedReceiverProtocolBytes(20, 33_000, true, family, 18_000)
+        assertEquals(listOf(RecordingHealthEvent.ReceiverProtocolStalled(family, 15_000, 40)), later)
+        assertEquals(listOf(RecordingHealthEvent.ReceiverProtocolRecovered(family)),
+            monitor.recordValidReceiverProtocolFrame(33_001, family))
+    }
     @Test
     fun `receiver stall is reported after threshold and repeated at bounded cadence`() {
         val monitor = RecordingHealthMonitor(

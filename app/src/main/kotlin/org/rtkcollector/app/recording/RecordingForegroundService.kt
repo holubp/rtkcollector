@@ -3583,13 +3583,17 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 }
                 if (provisional == null && progress.validEnd > read.checkedEnd &&
                     progress.validStart >= read.recoveryAfterOffset &&
-                    progress.validMs >= read.lastVerifiedMs && now - progress.validMs in 0 until policy.silenceMs) {
-                    val fix = progress.recoveryFix?.takeIf {
-                        (alarmReceiverLost.get() || alarmProtocolLost.get()) && it.afterOffset == read.recoveryAfterOffset
+                    progress.validMs >= read.lastVerifiedMs && progress.validMs <= now) {
+                    if (now - progress.validMs < policy.silenceMs) {
+                        val fix = progress.recoveryFix?.takeIf {
+                            (alarmReceiverLost.get() || alarmProtocolLost.get()) && it.afterOffset == read.recoveryAfterOffset
+                        }
+                        events += setReceiverStreamVerified(read, progress.validMs, fix?.candidate,
+                            fix?.receivedMs ?: progress.validMs)
+                        markRecovery(RecoveryStage.FIRST_VALID_STREAM, progress.validMs)
+                    } else {
+                        recordingHealthMonitor.recordCheckedReceiverProtocolBreak(progress.validMs)
                     }
-                    events += setReceiverStreamVerified(read, progress.validMs, fix?.candidate,
-                        fix?.receivedMs ?: progress.validMs)
-                    markRecovery(RecoveryStage.FIRST_VALID_STREAM, progress.validMs)
                 }
                 val firstInvalidMs = progress.invalidSinceMs
                 if (!policy.opaque && firstInvalidMs != null) {

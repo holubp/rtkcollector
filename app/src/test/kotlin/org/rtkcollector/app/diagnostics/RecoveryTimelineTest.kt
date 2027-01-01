@@ -6,8 +6,31 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.rtkcollector.app.alarms.CuePhase
 
 class RecoveryTimelineTest {
+    @Test fun queuedAndSynthesizedSpeechDoesNotClaimPlayerStart() {
+        val saved = mutableListOf<RecoveryMilestone>()
+        val timeline = RecoveryTimeline({ 900L }) { saved.add(it) }
+        val queued = RecoveryCueEvidence(CuePhase.RECOVERY, dueAt = 110, episodeRevision = 3)
+        val preparation = queued.copy(preparation = 20)
+        assertTrue(timeline.mark(RecoveryStage.SPEECH_QUEUED, 1, 2, 100, cue = queued))
+        assertTrue(timeline.mark(RecoveryStage.SPEECH_REQUESTED, 1, 2, 110, cue = preparation))
+        assertTrue(timeline.mark(RecoveryStage.SPEECH_READY, 1, 2, 120, cue = preparation))
+        assertTrue(timeline.mark(RecoveryStage.PLAYER_CLAIMED, 1, 2, 121, 6, preparation))
+        assertTrue(timeline.mark(RecoveryStage.PLAYER_CANCELLED, 1, 2, 122, 6, preparation))
+        val records = saved.map { JSONObject(it.toRecord().toJsonLine()) }
+        assertEquals(listOf("recovery-speech-queued", "recovery-speech-requested", "recovery-speech-ready",
+            "recovery-player-claimed", "recovery-player-cancelled"), records.map { it.getString("type") })
+        val fields = records.map { it.getJSONObject("attributes") }
+        assertEquals(listOf("110"), fields.map { it.getString("cueDueElapsedMs") }.distinct())
+        assertEquals(listOf("3"), fields.map { it.getString("alarmEpisodeRevision") }.distinct())
+        assertFalse(fields.first().has("speechPreparation"))
+        assertEquals(listOf("20"), fields.drop(1).map { it.getString("speechPreparation") }.distinct())
+        assertTrue(fields.take(3).none { it.has("playbackAttempt") })
+        assertEquals(listOf("6"), fields.takeLast(2).map { it.getString("playbackAttempt") }.distinct())
+    }
+
     @Test fun sessionEventsKeepReceiptTimeAndCorrelationWithoutReopeningSealedWriter() {
         val lines = mutableListOf<String>()
         val session = SessionDiagnostics("generated-session", write = { lines.add(it) })

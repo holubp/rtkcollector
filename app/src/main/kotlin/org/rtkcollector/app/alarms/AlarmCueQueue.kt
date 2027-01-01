@@ -1,6 +1,7 @@
 package org.rtkcollector.app.alarms
 
 enum class CuePhase { FIRST_SOUND, WARNING, RECOVERY, REPEAT }
+enum class AlarmSpeechStage { REQUESTED, READY, FAILED, CANCELLED }
 
 data class AlarmCueId(val episode: AlarmEpisodeId, val phase: CuePhase, val receiverWaiting: Boolean = false)
 
@@ -14,7 +15,7 @@ sealed interface AlarmCueMaterial {
 data class AlarmCue(val id: AlarmCueId, val dueAt: Long, val ready: Boolean = true,
     val material: AlarmCueMaterial? = null)
 
-data class AlarmCueAttempt(val cue: AlarmCueId, val dueAt: Long, val attempt: Long) {
+data class AlarmCueAttempt(val cue: AlarmCueId, val dueAt: Long, val attempt: Long, val speechPreparation: Long? = null) {
     val generation get() = cue.episode.generation
 }
 

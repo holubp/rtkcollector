@@ -305,6 +305,7 @@ internal class SessionDiagnostics(
         private val RTCM_BASE64 = Regex("[A-Za-z0-9+/]+={0,2}")
         private val SAFE_EVENT_FIELDS = setOf("state", "uploadedBytes", "droppedBytes", "bitrateKbps",
             "rtcmHz", "stopReason", "controlId", "ownerId", "incidentId", "requestId", "playbackAttempt",
+            "cuePhase", "cueDueElapsedMs", "alarmEpisodeRevision", "speechPreparation",
             "kind", "sourceTimestampMillis", "configurationRevision", "usernamePresent", "commandCount", "frameBase64",
             "frameBytes", "messageType", "reason", "generation", "phase", "rxEnd", "correctionEnd") + FAILURE_DIAGNOSTIC_KEYS
     }

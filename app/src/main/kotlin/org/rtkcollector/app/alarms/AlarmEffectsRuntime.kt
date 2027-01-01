@@ -20,6 +20,7 @@ interface AlarmForegroundHost {
     fun finishAlarmService(generation: Long, startId: Int) {}
     fun ownsAlarmCue(cue: AlarmCue): Boolean = false
     fun beginAlarmCue(ticket: AlarmCueAttempt): Boolean = false
+    fun alarmSpeechProgress(id: AlarmCueId, dueAt: Long, preparation: Long, stage: AlarmSpeechStage, at: Long) {}
     fun ownsAlarmAttempt(ticket: AlarmCueAttempt): Boolean = false
     fun ownsAlarmSettings(generation: Long, revision: Long): Boolean = ownsAlarmGeneration(generation)
     fun alarmCueProgress(ticket: AlarmCueAttempt, status: AlarmEffectStatus) {}
@@ -37,6 +38,7 @@ interface ManagedAlarmSession {
     fun canPlay(ticket: AlarmCueAttempt): Boolean = owns(ticket)
     fun progress(ticket: AlarmCueAttempt, status: AlarmEffectStatus)
     fun started(ticket: AlarmCueAttempt, startedElapsedMillis: Long) {}
+    fun speechProgress(id: AlarmCueId, dueAt: Long, preparation: Long, stage: AlarmSpeechStage, at: Long) {}
     /** A null result relinquishes the attempt without reporting a playback completion. */
     fun end(ticket: AlarmCueAttempt, played: Boolean?, repeatOnFailure: Boolean)
     fun fail(ticket: AlarmCueAttempt)
@@ -105,6 +107,9 @@ class AlarmEffectsRuntime internal constructor(notificationFactory: () -> AlarmE
                     fun settingsOwner() = owner()?.takeIf { it.ownsAlarmSettings(generation, settingsRevision) }
                     override fun owns(cue: AlarmCue) = settingsOwner()?.ownsAlarmCue(cue) == true
                     override fun begin(ticket: AlarmCueAttempt) = settingsOwner()?.beginAlarmCue(ticket) == true
+                    override fun speechProgress(id: AlarmCueId, dueAt: Long, preparation: Long, stage: AlarmSpeechStage, at: Long) {
+                        owner()?.alarmSpeechProgress(id, dueAt, preparation, stage, at)
+                    }
                     override fun owns(ticket: AlarmCueAttempt) = owner()?.ownsAlarmAttempt(ticket) == true
                     override fun canPlay(ticket: AlarmCueAttempt) = settingsOwner()?.ownsAlarmAttempt(ticket) == true
                     override fun progress(ticket: AlarmCueAttempt, status: AlarmEffectStatus) {

@@ -120,7 +120,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
     private class Preview(val request: AlarmPreviewOwner.Request, val cue: AlarmCue, val readyBy: Long,
         val generation: Long, val stopStamp: Long, val routingPreference: RoutingPreference)
     private class Preparation(val cue: AlarmCue, val preview: Preview?, val request: Long,
-        val receipt: QueuedAlarmSpeech) {
+        val receipt: QueuedAlarmSpeech, val session: ManagedAlarmSession?) {
         var result: SpeechResult? = null
     }
     private class CueFlight(val cue: AlarmCue, val ticket: AlarmCueAttempt?, val session: ManagedAlarmSession?,
@@ -304,7 +304,9 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
             } else item?.cue?.takeIf { it.material !is AlarmCueMaterial.Phrase || speechReady?.preview === item }
             if (candidate != null) {
                 val session = request.managed.takeIf { realWork }
-                val ticket = if (realWork) cueQueue.claim(candidate.id)?.let { AlarmCueAttempt(candidate.id, candidate.dueAt, it) } else null
+                val ticket = if (realWork) cueQueue.claim(candidate.id)?.let {
+                    AlarmCueAttempt(candidate.id, candidate.dueAt, it, speechReady?.takeIf { it.cue == candidate }?.request)
+                } else null
                 if (!realWork || ticket != null && session?.begin(ticket) == true) {
                     val speechResult = if (candidate.material is AlarmCueMaterial.Phrase) {
                         speechReady?.result.also { dropPreparation(keepReady = true) }
@@ -348,8 +350,9 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
             val phrase = candidate?.material as? AlarmCueMaterial.Phrase
             if (candidate != null && phrase != null) {
                 val receipt = if (item != null) QueuedAlarmSpeech(item.request.deadline) else QueuedAlarmSpeech.managed()
-                val pending = Preparation(candidate, item, ++attempt, receipt)
+                val pending = Preparation(candidate, item, ++attempt, receipt, real.get().managed.takeIf { realWork })
                 preparation = pending
+                pending.report(AlarmSpeechStage.REQUESTED, now)
                 runCatching {
                     speech.prepare(pending.request, phrase.text, phrase.voiceId, phrase.rate, receipt.synthesisDeadline,
                         { ownsCue(candidate, item, exactMaterial = true) }, { speechRevoked(candidate, item) },
@@ -366,6 +369,11 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
                     result.clip.close()
                     SpeechResult.Failed(SpeechFailure.TIMEOUT)
                 } else result
+                when (pending.result) {
+                    is SpeechResult.Ready -> pending.report(AlarmSpeechStage.READY, now)
+                    is SpeechResult.Failed, is SpeechResult.Unavailable -> pending.report(AlarmSpeechStage.FAILED, now)
+                    null -> Unit
+                }
                 if (pending.result is SpeechResult.Failed) {
                     pending.receipt.close()
                     runCatching { speech.cancel(pending.request) }
@@ -379,8 +387,15 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
         preparation = null
         pending.receipt.close()
         if (keepReady && pending.result is SpeechResult.Ready) return
+        if (pending.result == null || pending.result is SpeechResult.Ready) {
+            pending.report(AlarmSpeechStage.CANCELLED, SystemClock.elapsedRealtime())
+        }
         (pending.result as? SpeechResult.Ready)?.clip?.close()
         runCatching { speech.cancel(pending.request) }
+    }
+
+    private fun Preparation.report(stage: AlarmSpeechStage, at: Long) {
+        runCatching { session?.speechProgress(cue.id, cue.dueAt, request, stage, at) }
     }
 
     private fun playManaged(flight: CueFlight, preference: RoutingPreference, now: Long) {

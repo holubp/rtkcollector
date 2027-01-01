@@ -32,6 +32,7 @@ import org.rtkcollector.app.diagnostics.PerformanceDiagnosticSample
 import org.rtkcollector.app.diagnostics.PerformanceDiagnostics
 import org.rtkcollector.app.diagnostics.RuntimeDiagnosticRecord
 import org.rtkcollector.app.diagnostics.RecoveryEvidenceOwner
+import org.rtkcollector.app.diagnostics.RecoveryCueEvidence
 import org.rtkcollector.app.diagnostics.RecoveryStage
 import org.rtkcollector.app.diagnostics.RecoveryTimeline
 import org.rtkcollector.app.diagnostics.DiagnosticCause
@@ -486,8 +487,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     private fun playbackMilestone(witness: RecoveryPlayback, stage: RecoveryStage, at: Long) {
-        recoveryTimeline.mark(stage, witness.attempt.generation, witness.attempt.number, at, witness.ticket.attempt)
+        val ticket = witness.ticket
+        recoveryTimeline.mark(stage, witness.attempt.generation, witness.attempt.number, at, ticket.attempt,
+            ticket.cue.evidence(ticket.dueAt, ticket.speechPreparation))
     }
+
+    private fun AlarmCueId.evidence(dueAt: Long, preparation: Long? = null) =
+        RecoveryCueEvidence(phase, dueAt, episode.revision, preparation)
 
     private fun finishRecoveryPlayback(ticket: AlarmCueAttempt?, stage: RecoveryStage, at: Long) {
         while (true) {
@@ -1062,7 +1068,17 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             if (desired.managedPlayback) desired.activeEpisodes.isEmpty() && desired.cues.isEmpty()
             else desired.audio != alarmLastDesired.audio || desired.visibleEpisodes.isEmpty() && desired.audio == null
         }
+        val previousCues = alarmLastDesired.cues
         alarmLastDesired = desired
+        desired.cues.forEach { cue ->
+            if (cue.id.episode.cause == RecordingAlarmEvidence.CONNECTION && cue.material is AlarmCueMaterial.Phrase &&
+                previousCues.none { it.id == cue.id && it.dueAt == cue.dueAt }) {
+                recoveryEvidence.at(desired.generation, cue.dueAt)?.let {
+                    recoveryTimeline.mark(RecoveryStage.SPEECH_QUEUED, it.generation, it.number, now,
+                        cue = cue.id.evidence(cue.dueAt))
+                }
+            }
+        }
         val receiverLost = desired.activeEpisodes.any { it.id.cause.category == AlarmCategory.CONNECTION_LOST }
         val homeEpisodes = desired.activeEpisodes.filterNot { receiverLost && it.id.cause.category == AlarmCategory.POSITION_LOST }
         val rows = homeEpisodes.take(32).map(AlarmRow::fromEpisode)
@@ -1104,13 +1120,25 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         if (!alarmPlaybackForeground || !currentAlarmCue(ticket.cue, ticket.dueAt) ||
             !managedAlarmDeadline.begin(ticket, now)) return false
         if (ticket.cue.episode.cause == RecordingAlarmEvidence.CONNECTION) {
-            recoveryEvidence.current()?.takeIf { it.generation == ticket.generation }?.let { attempt ->
+            recoveryEvidence.at(ticket.generation, ticket.dueAt)?.let { attempt ->
                 val witness = RecoveryPlayback(ticket, attempt)
                 recoveryPlayback.getAndSet(witness)?.let { playbackMilestone(it, RecoveryStage.PLAYER_CANCELLED, now) }
                 playbackMilestone(witness, RecoveryStage.PLAYER_CLAIMED, now)
             }
         }
         return true
+    }
+
+    override fun alarmSpeechProgress(id: AlarmCueId, dueAt: Long, preparation: Long, stage: AlarmSpeechStage, at: Long) {
+        if (id.episode.cause != RecordingAlarmEvidence.CONNECTION || !ownsAlarmGeneration(id.episode.generation)) return
+        val attempt = recoveryEvidence.at(id.episode.generation, dueAt) ?: return
+        val milestone = when (stage) {
+            AlarmSpeechStage.REQUESTED -> RecoveryStage.SPEECH_REQUESTED
+            AlarmSpeechStage.READY -> RecoveryStage.SPEECH_READY
+            AlarmSpeechStage.FAILED -> RecoveryStage.SPEECH_FAILED
+            AlarmSpeechStage.CANCELLED -> RecoveryStage.SPEECH_CANCELLED
+        }
+        recoveryTimeline.mark(milestone, attempt.generation, attempt.number, at, cue = id.evidence(dueAt, preparation))
     }
 
     override fun ownsAlarmAttempt(ticket: AlarmCueAttempt): Boolean = currentAlarmCue(ticket.cue, ticket.dueAt) &&

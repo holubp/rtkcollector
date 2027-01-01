@@ -458,6 +458,16 @@ are pending. The prior `78d7cad0` run passed both Kotlin suites, timed load,
 native, visual, debug APK and both release variants; assurance still failed.
 The later diagnostics-tier run failed the separate background-battery
 fixture on API 33 in both variants; do not treat that run as a full pass.
+The [rerun at `5b4452a8`](https://github.com/holubp/rtkcollector/actions/runs/53199716960)
+includes the improved battery fixture. Astra's follow-up on `b5d7a212`
+closed the receipt deadline and incident binding in source, but found that
+the initializer could rearm the decoder while it still held the first
+post-fault frame header. That discards verification evidence, not recorded
+bytes. The [behavioral RED checkpoint at `dd78ebe6`](https://github.com/holubp/rtkcollector/actions/runs/53200456828)
+uses the initializer's extracted, otherwise unchanged promotion loop with
+a tail delivered during its wait. Verify both report XMLs, then preserve the
+intact attempt until an eligible witness arrives or continuity actually
+fails. Recheck Stop/ownership, raw continuity and the original frame receipt.
 
 **In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. 2afb13fa fixes a constructor-order mismatch. The ordinary suites in [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) passed after 59d41190 corrected the three service fixtures; the combined run failed the separate allocation gate. c432a6a5 preserves one acknowledgement across provisional re-detach. The replay now tests each observed invalid-byte count against the 15 s deadline, a late frame from the old attempt and fresh no-fix recovery. Actual receiver field checks and independent review remain open.
 

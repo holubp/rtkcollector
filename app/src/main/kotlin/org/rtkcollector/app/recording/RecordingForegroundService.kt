@@ -483,7 +483,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun markRecovery(stage: RecoveryStage, at: Long = SystemClock.elapsedRealtime(),
         attempt: RecoveryEvidenceOwner.Attempt? = recoveryEvidence.current(), once: Boolean = true) {
-        if (attempt != null && attempt.generation == alarmGeneration && (!once || attempt.first(stage))) {
+        if (attempt != null && attempt.generation == alarmGeneration && at >= attempt.startedAt &&
+            (!once || attempt.first(stage))) {
             recoveryTimeline.mark(stage, attempt.generation, attempt.number, at)
         }
     }
@@ -3491,7 +3492,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     // Called only under the read fence with proof belonging to this physical read.
     private fun setReceiverStreamVerified(read: ReceiverAdvisoryRead, receivedAt: Long,
-        proofFix: SolutionCandidate? = null): List<RecordingHealthEvent> {
+        proofFix: SolutionCandidate? = null, proofFixAt: Long = receivedAt): List<RecordingHealthEvent> {
         read.lastVerifiedMs = receivedAt
         val events = recordingHealthMonitor.recordValidReceiverProtocolFrame(receivedAt, activeReceiverFamily) +
             recordingHealthMonitor.confirmReceiverRead()
@@ -3502,10 +3503,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
         val positionExpected = receiverPositionExpected()
         val position = proofFix?.takeIf { positionExpected && alarmSourceSelector.accept(it.sourceId) }?.let {
-            alarmSolutionEvidence.accept(it, alarmPositionSequence.incrementAndGet(), receivedAt,
+            alarmSolutionEvidence.accept(it, alarmPositionSequence.incrementAndGet(), proofFixAt,
                 screenSolutionPolicy, alarmSettingsSnapshot.positionLossDelayMillis)
         }
-        if (position != null) markRecovery(RecoveryStage.FIRST_SELECTED_FIX, position.receivedElapsedMillis)
+        if (position?.valid == true) markRecovery(RecoveryStage.FIRST_SELECTED_FIX, position.receivedElapsedMillis)
         if (recovering) {
             alarmController?.post(AlarmCommand.CauseRecovered(alarmGeneration, RecordingAlarmEvidence.CONNECTION,
                 receivedAt, positionExpected = positionExpected, streamProofPosition = position))
@@ -3513,6 +3514,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             alarmController?.post(AlarmCommand.Position(alarmGeneration, position))
         }
         alarmProtocolLost.set(false)
+        if (recovering) read.verification.finishSameHandleRecovery()
         receiverAlarmRecovery.streamVerified(receivedAt)
         usbRecoveryStage = null
         if (read.mockStamp?.resumeAfterProof(read.readTag()) == true) dashboardPublicationEpoch.incrementAndGet()
@@ -3545,7 +3547,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             val read = provisional ?: receiverRead
             val raw = read?.verification?.latestRx
             if (read != null && raw != null && read.lastRawEnd != raw.end) {
-                read.verification.firstRx?.let { markRecovery(RecoveryStage.FIRST_RX, it.receivedMs) }
+                val first = if (read.recoveryAfterOffset >= 0) read.verification.firstSameHandleRecoveryRx()
+                    else read.verification.firstRx
+                first?.let { markRecovery(RecoveryStage.FIRST_RX, it.receivedMs) }
                 read.lastRawEnd = raw.end
                 recordingHealthMonitor.noteReceiverBytes(raw.receivedMs)
                 if (policy.opaque && provisional == null && alarmReceiverLost.get() &&
@@ -3569,7 +3573,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 if (provisional == null && progress.validEnd > read.checkedEnd &&
                     progress.validStart >= read.recoveryAfterOffset &&
                     progress.validMs >= read.lastVerifiedMs && now - progress.validMs in 0 until policy.silenceMs) {
-                    events += setReceiverStreamVerified(read, progress.validMs)
+                    val fix = progress.recoveryFix?.takeIf {
+                        (alarmReceiverLost.get() || alarmProtocolLost.get()) && it.afterOffset == read.recoveryAfterOffset
+                    }
+                    events += setReceiverStreamVerified(read, progress.validMs, fix?.candidate,
+                        fix?.receivedMs ?: progress.validMs)
                     markRecovery(RecoveryStage.FIRST_VALID_STREAM, progress.validMs)
                 }
                 val firstInvalidMs = progress.invalidSinceMs
@@ -3603,6 +3611,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     }
                 } else if (read != null && newLoss) {
                     read.recoveryAfterOffset = recorder.admission.observedEnd()
+                    read.verification.beginSameHandleRecovery(read.recoveryAfterOffset, now)
                     receiverAlarmRecovery.reopened(policy.opaque, now)
                     if (read.mockStamp?.suspendForStall(read.readTag()) == true) {
                         dashboardPublicationEpoch.incrementAndGet()
@@ -7326,11 +7335,15 @@ internal class ReceiverHandleVerification(
     delay: (Long) -> Boolean,
 ) : AutoCloseable {
     data class Receipt(val end: Long, val receivedMs: Long)
+    private class RecoveryRx(val afterOffset: Long, val armedAt: Long) {
+        @Volatile var first: Receipt? = null
+    }
 
     val proof = ProvisionalReceiverProof(family, generation, admission, executor, elapsedMs, delay)
     private val observer = if (policy.opaque) null else ReceiverVerificationTap(family, executor, continuous = true)
         .apply { arm(generation, OBSERVE, admission.observedEnd(), policy) }
     @Volatile private var closed = false
+    @Volatile private var recoveryRx: RecoveryRx? = null
     @Volatile var latestRx: Receipt? = null
         private set
     @Volatile var firstRx: Receipt? = null
@@ -7340,11 +7353,25 @@ internal class ReceiverHandleVerification(
     fun hasProof(): Boolean = proof.proofAt(proof.readToken()) != null
     fun progress(): ReceiverVerificationTap.Progress? = observer?.progress()
     fun droppedInput(): Boolean = observer?.droppedInput() == true
+    fun beginSameHandleRecovery(offset: Long, now: Long) {
+        recoveryRx = RecoveryRx(offset, now)
+        observer?.captureRecoveryPosition(offset)
+    }
+    fun firstSameHandleRecoveryRx(): Receipt? = recoveryRx?.first
+    fun finishSameHandleRecovery() {
+        observer?.captureRecoveryPosition(null)
+        recoveryRx = null
+    }
 
     fun offer(attempt: Long, admission: RxAdmission, receivedMs: Long, bytes: ByteArray) {
         if (closed) return
         val receipt = Receipt(admission.rxEnd, receivedMs)
         if (firstRx == null) firstRx = receipt
+        recoveryRx?.let { window ->
+            if (window.first == null && admission.rxStart >= window.afterOffset && receivedMs >= window.armedAt) {
+                window.first = receipt
+            }
+        }
         latestRx = receipt
         observer?.offer(OBSERVE, admission, receivedMs, bytes)
         if (attempt != OBSERVE) proof.offer(attempt, admission, receivedMs, bytes)

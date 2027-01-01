@@ -96,7 +96,7 @@ class RecordingAlarmPolicy {
                 now = maxOf(now, command.nowElapsedMillis)
                 val receiverWasLost = causes.containsKey(command.key) && command.key.category == AlarmCategory.CONNECTION_LOST
                 if (receiverWasLost && command.key == RecordingAlarmEvidence.CONNECTION && command.positionExpected) {
-                    command.streamProofPosition?.takeIf { it.receivedElapsedMillis == command.nowElapsedMillis }
+                    command.streamProofPosition?.takeIf { it.receivedElapsedMillis <= command.nowElapsedMillis }
                         ?.let(::acceptPosition)
                 }
                 val wait = command.key == RecordingAlarmEvidence.CONNECTION && command.positionExpected &&

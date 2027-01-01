@@ -21,11 +21,11 @@ internal class ExpectedReceiverStream(private val family: String, private val po
 
     fun accept(bytes: ByteArray): Boolean = lastMatchStart(bytes) != null
 
-    fun lastMatchStart(bytes: ByteArray, receipt: Long = 0L,
+    fun lastMatchStart(bytes: ByteArray, receipt: Long = 0L, positionStartsAt: Int = Int.MIN_VALUE,
         proofFix: ((SolutionCandidate?) -> Unit)? = null): Int? {
         if (policy.opaque) return null
         val ubx = ublox
-        if (ubx != null) return latestExpected(ubx.accept(bytes), proofFix, start = { it.startInInput }, kind = { record ->
+        if (ubx != null) return latestExpected(ubx.accept(bytes), proofFix, positionStartsAt, start = { it.startInInput }, kind = { record ->
             when (record.kind) {
                 "ubx" -> ubloxKind(record.bytes)
                 "nmea" -> nmeaKind(record.bytes, record.text)
@@ -42,7 +42,7 @@ internal class ExpectedReceiverStream(private val family: String, private val po
                 else -> null
             }
         })
-        return latestExpected(mixed!!.accept(bytes), proofFix, start = { it.startInInput }, kind = { record ->
+        return latestExpected(mixed!!.accept(bytes), proofFix, positionStartsAt, start = { it.startInInput }, kind = { record ->
             when (record.kind) {
                 "unicore_binary" -> when (Um980BinaryParser.messageId(record.bytes)) {
                     2118 -> StreamKind.UM980_BINARY_NAVIGATION.takeIf { record.bytes.size >= 100 }
@@ -77,6 +77,7 @@ internal class ExpectedReceiverStream(private val family: String, private val po
     private inline fun <Frame> latestExpected(
         records: List<Frame>,
         noinline proofFix: ((SolutionCandidate?) -> Unit)?,
+        positionStartsAt: Int,
         start: (Frame) -> Int,
         kind: (Frame) -> StreamKind?,
         reportsPosition: (Frame) -> Boolean,
@@ -90,12 +91,11 @@ internal class ExpectedReceiverStream(private val family: String, private val po
             if (streamStart == null) streamStart = start(record)
             if (proofFix == null) return streamStart
             // Observation and status records can follow the navigation frame in one USB read.
-            if (!reportsPosition(record)) continue
+            if (start(record) < positionStartsAt || !reportsPosition(record)) continue
             // A newer position report with no fix supersedes an earlier good fix.
             proofFix(runCatching { position(record) }.getOrNull())
             return streamStart
         }
-        if (streamStart != null) proofFix?.invoke(null)
         return streamStart
     }
 

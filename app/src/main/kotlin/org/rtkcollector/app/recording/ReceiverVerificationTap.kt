@@ -18,8 +18,10 @@ internal class ReceiverVerificationTap(
     private val continuous: Boolean = false,
 ) : AutoCloseable {
     data class Progress(val end: Long, val receivedMs: Long, val validStart: Long, val validEnd: Long,
-        val validMs: Long, val gap: Long, val invalidStart: Long, val invalidSinceMs: Long?)
+        val validMs: Long, val gap: Long, val invalidStart: Long, val invalidSinceMs: Long?,
+        val recoveryFix: RecoveryFix?)
     data class Proof(val receivedMs: Long, val fix: SolutionCandidate?)
+    data class RecoveryFix(val afterOffset: Long, val receivedMs: Long, val candidate: SolutionCandidate)
 
     private class Attempt(val generation: Long, val id: Long, val firstOffset: Long,
         val streamPolicy: ReceiverStreamPolicy?) {
@@ -37,6 +39,7 @@ internal class ReceiverVerificationTap(
         var validMs = Long.MIN_VALUE
         var gap = 0L
         var pendingFix: SolutionCandidate? = null
+        var recoveryFix: RecoveryFix? = null
         var invalidStart = firstOffset
         var invalidSinceMs: Long? = null
     }
@@ -49,6 +52,9 @@ internal class ReceiverVerificationTap(
     private val draining = AtomicBoolean()
     private val queue = ConcurrentLinkedQueue<Chunk>()
     private val capacity = if (continuous) 128 else 16
+    @Volatile private var recoveryPositionAfter: Long? = null
+
+    fun captureRecoveryPosition(afterOffset: Long?) { recoveryPositionAfter = afterOffset }
 
     fun arm(generation: Long, attempt: Long, firstOffset: Long, streamPolicy: ReceiverStreamPolicy? = null) {
         if (closed.get() || firstOffset < 0 || attempt <= 0) return
@@ -140,6 +146,7 @@ internal class ReceiverVerificationTap(
                     owner.validEnd = chunk.admission.rxStart
                     owner.validMs = Long.MIN_VALUE
                     owner.invalidSinceMs = null
+                    owner.recoveryFix = null
                     owner.gap++
                     owner.overflow.set(false)
                 }
@@ -153,8 +160,19 @@ internal class ReceiverVerificationTap(
                         0.takeIf { chunk.receivedMs - checkNotNull(owner.firstOpaqueReceipt) >= window }
                     } else if (owner.streamPolicy != null) {
                         val stream = owner.stream ?: ExpectedReceiverStream(family, owner.streamPolicy).also { owner.stream = it }
-                        if (continuous) stream.lastMatchStart(chunk.bytes)
-                        else stream.lastMatchStart(chunk.bytes, chunk.receivedMs) { owner.pendingFix = it }
+                        if (!continuous) stream.lastMatchStart(chunk.bytes, chunk.receivedMs) { owner.pendingFix = it }
+                        else {
+                            val afterOffset = recoveryPositionAfter
+                            if (afterOffset == null || chunk.admission.rxEnd <= afterOffset) {
+                                stream.lastMatchStart(chunk.bytes)
+                            } else {
+                                val startsAt = (afterOffset - chunk.admission.rxStart)
+                                    .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+                                stream.lastMatchStart(chunk.bytes, chunk.receivedMs, startsAt) { fix ->
+                                    owner.recoveryFix = fix?.let { RecoveryFix(afterOffset, chunk.receivedMs, it) }
+                                }
+                            }
+                        }
                     } else {
                         val decoder = owner.decoder ?: FirmwareProtocol.forFamily(family)?.takeIf { it.unicore }
                             ?.also { owner.decoder = it }
@@ -168,6 +186,7 @@ internal class ReceiverVerificationTap(
                         owner.validEnd = owner.nextOffset
                         owner.validMs = Long.MIN_VALUE
                         owner.invalidSinceMs = null
+                        owner.recoveryFix = null
                         owner.gap++
                         // Force a new framing interval at the next admitted chunk.
                         owner.nextOffset = -1
@@ -190,7 +209,8 @@ internal class ReceiverVerificationTap(
                         owner.invalidStart = chunk.admission.rxStart
                     }
                     owner.progress.set(Progress(owner.nextOffset, chunk.receivedMs, owner.validStart, owner.validEnd,
-                        owner.validMs, owner.gap, owner.invalidStart, owner.invalidSinceMs))
+                        owner.validMs, owner.gap, owner.invalidStart, owner.invalidSinceMs,
+                        owner.recoveryFix?.takeIf { it.afterOffset == recoveryPositionAfter }))
                 }
                 owner.lastReceipt = chunk.receivedMs
             }

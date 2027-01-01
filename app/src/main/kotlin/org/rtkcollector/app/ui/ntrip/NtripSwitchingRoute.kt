@@ -15,6 +15,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.rtkcollector.app.diagnostics.DiagnosticCause
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.DiagnosticSeverity
+import org.rtkcollector.app.diagnostics.OperatorDiagnostic
+import org.rtkcollector.app.diagnostics.operatorFailureCause
+import org.rtkcollector.app.diagnostics.reportOperatorDecision
 import org.rtkcollector.app.profile.CachedStations
 import org.rtkcollector.app.profile.CasterRevision
 import org.rtkcollector.app.profile.CorrectionChoice
@@ -55,9 +61,13 @@ internal fun NtripSwitchingRoute(
     onSelected: (CorrectionChoice, CasterRevision) -> Unit,
     onUnlistedSelection: (NtripMountpointProfile, CasterRevision) -> Unit,
     onSaved: () -> Unit,
-    reportDiagnostic: (org.rtkcollector.app.diagnostics.OperatorDiagnostic) -> Boolean = { false },
+    reportDiagnostic: (OperatorDiagnostic) -> Boolean = { false },
 ) {
     val context = LocalContext.current
+    fun reportChoiceFailure(cause: DiagnosticCause) {
+        reportOperatorDecision(reportDiagnostic, DiagnosticCode.SWITCH_STATION_CHOICE_INVALID,
+            DiagnosticSeverity.WARNING, cause)
+    }
     val bandStore = remember(context) { runCatching { ObservedStationBands.get(context) }.getOrNull() }
     val bandSnapshot = bandStore?.snapshot?.collectAsState()?.value ?: StationBandSnapshot()
     val lifecycle = remember(context) {
@@ -79,6 +89,10 @@ internal fun NtripSwitchingRoute(
     val requestPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         permission = it
         finePermission = canReadPrecisePhonePosition(context)
+        if (!it && fallback && !phoneFallbackBlocked) {
+            reportOperatorDecision(reportDiagnostic, DiagnosticCode.SWITCH_POSITION_UNAVAILABLE,
+                DiagnosticSeverity.WARNING, DiagnosticCause.PERMISSION)
+        }
     }
     val requestPrecisePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         phone.close()
@@ -302,15 +316,18 @@ internal fun NtripSwitchingRoute(
                     casterOptionsSaving = true
                     work.launch {
                         try {
-                            val changed = withContext(Dispatchers.IO) {
-                                runCatching { store.setCasterDiscoveryInclusion(revision, action.included) }.getOrDefault(false)
+                            val outcome = withContext(Dispatchers.IO) {
+                                runCatching { store.setCasterDiscoveryInclusion(revision, action.included) }
                             }
-                            if (changed) {
+                            if (outcome.getOrNull() == true) {
                                 input = input.copy(casters = input.casters.map {
                                     if (it.id == action.id) it.copy(includeInAllCasters = action.included) else it
                                 })
                             } else {
                                 notice = "Could not update caster inclusion. Reopen NTRIP switching and try again."
+                                reportOperatorDecision(reportDiagnostic, DiagnosticCode.SWITCH_CASTER_INCLUSION_FAILED,
+                                    DiagnosticSeverity.ERROR,
+                                    outcome.exceptionOrNull()?.let(::operatorFailureCause) ?: DiagnosticCause.STALE)
                             }
                         } finally {
                             casterOptionsSaving = false
@@ -340,14 +357,21 @@ internal fun NtripSwitchingRoute(
                 runCatching { resolve(action.row) }.onSuccess { choice ->
                     details = null
                     work.launch {
-                        val saved = withContext(Dispatchers.IO) {
+                        val outcome = withContext(Dispatchers.IO) {
                             runCatching { store.ifCurrentCaster(action.row.revision) { store.saveStation(choice) } != null }
-                                .getOrDefault(false)
                         }
+                        val saved = outcome.getOrNull() == true
                         notice = if (saved) "Saved ${choice.key.mountpoint}" else "Station not saved. Check existing profiles."
-                        if (saved) onSaved()
+                        if (saved) onSaved() else {
+                            reportOperatorDecision(reportDiagnostic, DiagnosticCode.SWITCH_STATION_SAVE_FAILED,
+                                DiagnosticSeverity.ERROR,
+                                outcome.exceptionOrNull()?.let(::operatorFailureCause) ?: DiagnosticCause.STALE)
+                        }
                     }
-                }.onFailure { notice = it.message }
+                }.onFailure {
+                    notice = it.message
+                    reportChoiceFailure(DiagnosticCause.STALE)
+                }
             }
             is SwitchingAction.Confirm -> {
                 if (ui.validateSelection(action.row, action.savedId)) {
@@ -365,7 +389,13 @@ internal fun NtripSwitchingRoute(
                                 onSelected(choice, revision)
                             }
                         }
-                    }.onFailure { notice = it.message }
+                    }.onFailure {
+                        notice = it.message
+                        reportChoiceFailure(DiagnosticCause.STALE)
+                    }
+                } else {
+                    reportOperatorDecision(reportDiagnostic, DiagnosticCode.SWITCH_STATION_INCOMPATIBLE,
+                        DiagnosticSeverity.WARNING, DiagnosticCause.INCOMPATIBLE)
                 }
             }
         }

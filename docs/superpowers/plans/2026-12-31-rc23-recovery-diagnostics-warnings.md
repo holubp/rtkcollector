@@ -30,7 +30,7 @@
 
 ## Checkpoints and ownership
 
-**1/18 completed.** One ledger for four separately testable slices sharing the same service, alarm and CI contracts. All are required. Task 01 gates product work. After it, 02-04 (Home), 05-09 (diagnostics), 10-13 (USB) and 14 (settings) can proceed independently except where noted. 15 joins 13+14; 16 joins 08+09+13+15; 17 measures the integrated result; 18 closes all slices. Serialize edits to shared files, especially HomeDashboard, MainActivity, RecordingForegroundService, AlarmModels and android.yml. Do not assign competing writers to one worktree.
+**2/18 completed.** One ledger for four separately testable slices sharing the same service, alarm and CI contracts. All are required. Task 01 gates product work. After it, 02-04 (Home), 05-09 (diagnostics), 10-13 (USB) and 14 (settings) can proceed independently except where noted. 15 joins 13+14; 16 joins 08+09+13+15; 17 measures the integrated result; 18 closes all slices. Serialize edits to shared files, especially HomeDashboard, MainActivity, RecordingForegroundService, AlarmModels and android.yml. Do not assign competing writers to one worktree.
 
 Keep new pure JVM tests free of Android runtime dependencies. Extend existing Robolectric suites for device/UI cases, including reset via ReorderControlsTest. If a new Robolectric class becomes necessary, include its compatibility-only exclusion in `app/build.gradle.kts` in the same commit, as required by `tools/check_android_test_compilation.py`; never exclude it from hosted tests.
 
@@ -75,7 +75,7 @@ All 49 pending receipts remain not-run. [Binding run](https://github.com/holubp/
 on d1d5b1ac returned zero structural findings. Task 02 (controller): [RED](https://github.com/holubp/rtkcollector/actions/runs/53096322906)
 at 65ea5bb4 confirmed both intended count assertions in Google Play XML.
 [Fix](https://github.com/holubp/rtkcollector/actions/runs/53097181440) 5a6a9f2c
-pending both variants. Task 03: [RED](https://github.com/holubp/rtkcollector/actions/runs/53097190912)
+passed all 12 DashboardWarningsTest cases in both variants, no skips. Task 03: [RED](https://github.com/holubp/rtkcollector/actions/runs/53097190912)
 at 8e66f074 confirmed missing mixed action and old U-turn silhouette; implementation queued for hosted verification. Local reference hash
 matches approved design. Task 05: Russell inventoried 58 groups; controller
 added privacy and advisory tests. Tasks 10 and 14: RED fixtures integrated.
@@ -95,8 +95,8 @@ corrected in 9d253314, [rerun](https://github.com/holubp/rtkcollector/actions/ru
 **Interfaces:** add `WarningBulk(expanded: List<WarningKey>, minimized: List<WarningKey>)`; `DashboardWarnings.bulk(): WarningBulk`, `minimize(keys: List<WarningKey>)`, `restore(keys: List<WarningKey>): WarningKey?` (first restored in display order).
 
 - [x] RED `mixedSnapshotDoesNotHideNewArrival`: given A, B and pinned C, hide A, snapshot, add D with A's text, minimize the snapshot. Assert `assertEquals(WarningBulk(listOf(D), listOf(A,B,C)), warnings.bulk())`, C still named with Ack. Resolve B; `assertEquals(A, warnings.restore(listOf(A,B,C)))`, never B.
-- [ ] Implement using current identity/order, hidden keys and pinned expansion. Pinned details count as minimized when collapsed; preserve named pinned rows and their available Ack even with no detail. Avoid a dead control when there is nothing to expand. Preserve hidden state through ticks and Ack, remove cleared/expired rows and make a new occurrence visible. No alarm, notification or settings calls.
-- [ ] GREEN `feat: partition active warnings for safe one-tap actions`; assert no double-counts for empty, all-open, mixed, all-minimized and pinned-only states.
+- [x] Implement using current identity/order, hidden keys and pinned expansion. Pinned details count as minimized when collapsed; preserve named pinned rows and their available Ack even with no detail. Avoid a dead control when there is nothing to expand. Preserve hidden state through ticks and Ack, remove cleared/expired rows and make a new occurrence visible. No alarm, notification or settings calls.
+- [x] GREEN `feat: partition active warnings for safe one-tap actions`; assert no double-counts for empty, all-open, mixed, all-minimized and pinned-only states.
 
 ### 03. Render variant A, warning icons and the circular reset
 

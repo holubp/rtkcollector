@@ -297,9 +297,94 @@
       "reason": "Shared factory profile badge in selectors and dashboard."
     },
     {
-      "pattern": "app/src/main/res/drawable/ic_revert_uturn.xml",
+      "pattern": "app/src/main/res/drawable/ic_rc23_reset.xml",
       "category": "implementation",
-      "reason": "Settings-set reset action glyph."
+      "reason": "Near-full circular settings-set reset action glyph."
+    },
+    {
+      "pattern": "app/src/main/res/drawable/ic_rc23_battery_warning.xml",
+      "category": "implementation",
+      "reason": "Typed RC23 warning or bulk-control icon."
+    },
+    {
+      "pattern": "app/src/main/res/drawable/ic_rc23_bell.xml",
+      "category": "implementation",
+      "reason": "Typed RC23 warning or bulk-control icon."
+    },
+    {
+      "pattern": "app/src/main/res/drawable/ic_rc23_bell_off.xml",
+      "category": "implementation",
+      "reason": "Typed RC23 warning or bulk-control icon."
+    },
+    {
+      "pattern": "app/src/main/res/drawable/ic_rc23_chevron_down.xml",
+      "category": "implementation",
+      "reason": "Typed RC23 warning or bulk-control icon."
+    },
+    {
+      "pattern": "app/src/main/res/drawable/ic_rc23_chevron_up.xml",
+      "category": "implementation",
+      "reason": "Typed RC23 warning or bulk-control icon."
+    },
+    {
+      "pattern": "app/src/main/res/drawable/ic_rc23_download.xml",
+      "category": "implementation",
+      "reason": "Typed RC23 warning or bulk-control icon."
+    },
+    {
+      "pattern": "app/src/main/res/drawable/ic_rc23_file_text.xml",
+      "category": "implementation",
+      "reason": "Typed RC23 warning or bulk-control icon."
+    },
+    {
+      "pattern": "app/src/main/res/drawable/ic_rc23_map_pin_off.xml",
+      "category": "implementation",
+      "reason": "Typed RC23 warning or bulk-control icon."
+    },
+    {
+      "pattern": "app/src/main/res/drawable/ic_rc23_moon.xml",
+      "category": "implementation",
+      "reason": "Typed RC23 warning or bulk-control icon."
+    },
+    {
+      "pattern": "app/src/main/res/drawable/ic_rc23_radio_tower.xml",
+      "category": "implementation",
+      "reason": "Typed RC23 warning or bulk-control icon."
+    },
+    {
+      "pattern": "app/src/main/res/drawable/ic_rc23_satellite_dish.xml",
+      "category": "implementation",
+      "reason": "Typed RC23 warning or bulk-control icon."
+    },
+    {
+      "pattern": "app/src/main/res/drawable/ic_rc23_sliders_horizontal.xml",
+      "category": "implementation",
+      "reason": "Typed RC23 warning or bulk-control icon."
+    },
+    {
+      "pattern": "app/src/main/res/drawable/ic_rc23_storage.xml",
+      "category": "implementation",
+      "reason": "Typed RC23 warning or bulk-control icon."
+    },
+    {
+      "pattern": "app/src/main/res/drawable/ic_rc23_triangle_alert.xml",
+      "category": "implementation",
+      "reason": "Typed RC23 warning or bulk-control icon."
+    },
+    {
+      "pattern": "app/src/main/res/drawable/ic_rc23_unplug.xml",
+      "category": "implementation",
+      "reason": "Typed RC23 warning or bulk-control icon."
+    },
+    {
+      "pattern": "app/src/main/res/drawable/ic_rc23_upload.xml",
+      "category": "implementation",
+      "reason": "Typed RC23 warning or bulk-control icon."
+    },
+    {
+      "pattern": "app/src/main/res/drawable/ic_rc23_x.xml",
+      "category": "implementation",
+      "reason": "Typed RC23 warning or bulk-control icon."
     },
     {
       "pattern": "app/src/main/res/color/stop_confirmation_text.xml",
@@ -1302,6 +1387,16 @@
       "reason": "UI-DASH-006 through UI-DASH-008 visual comparison input; not Android execution evidence."
     },
     {
+      "pattern": "docs/diagnostic-coverage.md",
+      "category": "documentation",
+      "reason": "Operator diagnostic source inventory; not execution evidence."
+    },
+    {
+      "pattern": "docs/rc23-icon-license.txt",
+      "category": "documentation",
+      "reason": "License and provenance of RC23 warning glyphs."
+    },
+    {
       "pattern": "docs/superpowers/plans/2026-12-31-rc23-recovery-diagnostics-warnings.md",
       "category": "documentation",
       "reason": "RC23 checkpoint and contract provenance; not implementation or execution evidence."
@@ -2059,6 +2154,13 @@
           "requirement_ids": [
             "ARCH-RAW-003",
             "ARCH-RAW-004"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/ReceiverStreamPolicy.kt",
+          "requirement_ids": [
+            "ANDROID-USB-003",
+            "ANDROID-USB-004"
           ]
         },
         {
@@ -4185,6 +4287,132 @@
           ]
         },
         {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/dashboard/WarningIcons.kt",
+          "requirement_ids": [
+            "UI-DASH-006",
+            "UI-DASH-007"
+          ]
+        },
+        {
+          "pattern": "app/src/main/res/drawable/ic_rc23_battery_warning.xml",
+          "requirement_ids": [
+            "UI-DASH-006",
+            "UI-DASH-007"
+          ]
+        },
+        {
+          "pattern": "app/src/main/res/drawable/ic_rc23_bell.xml",
+          "requirement_ids": [
+            "UI-DASH-006",
+            "UI-DASH-007"
+          ]
+        },
+        {
+          "pattern": "app/src/main/res/drawable/ic_rc23_bell_off.xml",
+          "requirement_ids": [
+            "UI-DASH-006",
+            "UI-DASH-007"
+          ]
+        },
+        {
+          "pattern": "app/src/main/res/drawable/ic_rc23_chevron_down.xml",
+          "requirement_ids": [
+            "UI-DASH-006",
+            "UI-DASH-007"
+          ]
+        },
+        {
+          "pattern": "app/src/main/res/drawable/ic_rc23_chevron_up.xml",
+          "requirement_ids": [
+            "UI-DASH-006",
+            "UI-DASH-007"
+          ]
+        },
+        {
+          "pattern": "app/src/main/res/drawable/ic_rc23_download.xml",
+          "requirement_ids": [
+            "UI-DASH-006",
+            "UI-DASH-007"
+          ]
+        },
+        {
+          "pattern": "app/src/main/res/drawable/ic_rc23_file_text.xml",
+          "requirement_ids": [
+            "UI-DASH-006",
+            "UI-DASH-007"
+          ]
+        },
+        {
+          "pattern": "app/src/main/res/drawable/ic_rc23_map_pin_off.xml",
+          "requirement_ids": [
+            "UI-DASH-006",
+            "UI-DASH-007"
+          ]
+        },
+        {
+          "pattern": "app/src/main/res/drawable/ic_rc23_moon.xml",
+          "requirement_ids": [
+            "UI-DASH-006",
+            "UI-DASH-007"
+          ]
+        },
+        {
+          "pattern": "app/src/main/res/drawable/ic_rc23_radio_tower.xml",
+          "requirement_ids": [
+            "UI-DASH-006",
+            "UI-DASH-007"
+          ]
+        },
+        {
+          "pattern": "app/src/main/res/drawable/ic_rc23_satellite_dish.xml",
+          "requirement_ids": [
+            "UI-DASH-006",
+            "UI-DASH-007"
+          ]
+        },
+        {
+          "pattern": "app/src/main/res/drawable/ic_rc23_sliders_horizontal.xml",
+          "requirement_ids": [
+            "UI-DASH-006",
+            "UI-DASH-007"
+          ]
+        },
+        {
+          "pattern": "app/src/main/res/drawable/ic_rc23_storage.xml",
+          "requirement_ids": [
+            "UI-DASH-006",
+            "UI-DASH-007"
+          ]
+        },
+        {
+          "pattern": "app/src/main/res/drawable/ic_rc23_triangle_alert.xml",
+          "requirement_ids": [
+            "UI-DASH-006",
+            "UI-DASH-007"
+          ]
+        },
+        {
+          "pattern": "app/src/main/res/drawable/ic_rc23_unplug.xml",
+          "requirement_ids": [
+            "UI-DASH-006",
+            "UI-DASH-007"
+          ]
+        },
+        {
+          "pattern": "app/src/main/res/drawable/ic_rc23_upload.xml",
+          "requirement_ids": [
+            "UI-DASH-006",
+            "UI-DASH-007"
+          ]
+        },
+        {
+          "pattern": "app/src/main/res/drawable/ic_rc23_x.xml",
+          "requirement_ids": [
+            "UI-DASH-006",
+            "UI-DASH-007"
+          ]
+        },
+        {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/ui/dashboard/AlarmWarningMapping.kt",
           "requirement_ids": [
             "UI-DASH-006",
@@ -4260,9 +4488,10 @@
           ]
         },
         {
-          "pattern": "app/src/main/res/drawable/ic_revert_uturn.xml",
+          "pattern": "app/src/main/res/drawable/ic_rc23_reset.xml",
           "requirement_ids": [
-            "UI-PROFILE-001"
+            "UI-PROFILE-001",
+            "UI-SETUP-001"
           ]
         },
         {

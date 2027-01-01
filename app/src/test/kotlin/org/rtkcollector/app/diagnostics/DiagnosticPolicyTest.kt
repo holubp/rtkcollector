@@ -14,10 +14,11 @@ class DiagnosticPolicyTest {
         assertEquals(listOf(5, 10, 25, 50), DiagnosticsRetention.SIZE_CHOICES_MB)
     }
 
-    @Test fun `levels are cumulative and only elevated levels have advisories`() {
+    @Test fun onlyDebugHasAdvisory() {
         assertTrue(DiagnosticLevel.DEBUG.includes(DiagnosticLevel.VERBOSE))
         assertFalse(DiagnosticLevel.MINIMAL.includes(DiagnosticLevel.VERBOSE))
         assertNull(DiagnosticLevel.MINIMAL.advisory)
+        assertNull(DiagnosticLevel.VERBOSE.advisory)
         assertEquals("Debug logging enabled", DiagnosticLevel.DEBUG.advisory)
     }
 }

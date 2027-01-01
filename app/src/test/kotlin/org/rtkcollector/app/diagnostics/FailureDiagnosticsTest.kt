@@ -6,6 +6,21 @@ import java.io.IOException
 import java.nio.channels.ClosedChannelException
 
 class FailureDiagnosticsTest {
+    @Test fun untrustedInputNeverBecomesDetail() {
+        val error = IOException()
+        val nested = IllegalStateException("private-canary")
+        nested.initCause(error)
+        error.initCause(nested)
+        error.addSuppressed(org.rtkcollector.core.session.SessionWriterCleanupException(
+            "/private-canary/receiver-rx.raw", "private-canary", IOException()))
+        val fields = failureDiagnosticAttributes(error, "content://private-canary/file", "CONFIG private-canary")
+        assertEquals("java.io.IOException", fields["exceptionClass"])
+        assertEquals("java.lang.IllegalStateException", fields["causeClasses"])
+        assertFalse(fields.toString().contains("private-canary"))
+        val serialized = RuntimeDiagnosticRecord(1, DiagnosticCategory.STORAGE, "ERROR", "failed", fields).toJsonLine()
+        assertFalse(serialized.contains("private-canary"))
+    }
+
     @Test fun `partial-open cleanup failures retain bounded artifact operation and cause without messages`() {
         val opening = org.rtkcollector.core.session.SessionWriterOpenException("tx-to-receiver.raw", "open", IOException())
         repeat(8) {

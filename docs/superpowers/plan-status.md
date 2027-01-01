@@ -1,18 +1,21 @@
 # Superpowers Plan Status
 
-Last reviewed: 2026-12-31
+Last reviewed: 2027-01-01
 
 ## RC23 warnings, diagnostics and receiver recovery
 
-**In progress (contract verification).** The owner approved the [design](specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md)
+**In progress (development branch).** The owner approved the [design](specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md)
 at `afd7312f` on top of `v1.0-RC22` (`a66f7e23`). The
 [18-task plan](plans/2026-12-31-rc23-recovery-diagnostics-warnings.md)
-has owner-approved contracts at 855dd8a6, 0/18 completed. One-tap individual and bulk warning
+has owner-approved contracts at 855dd8a6, 1/18 completed. One-tap individual and bulk warning
 controls, matching icons and circular reset, app-wide Verbose coverage,
 Debug-only disclosure, rotation and measured recording overhead are required
 alongside verified USB recovery and context-aware alarm speech. The plan
-holds the checkpoint ledger. Next: verify the approved bindings on Actions before product work.
-No RC23 code, hosted qualification, device result or release is claimed.
+holds the checkpoint ledger. The [binding run](https://github.com/holubp/rtkcollector/actions/runs/53096134245)
+returned zero structural findings. This is not semantic or release qualification.
+Warning state verification and UI tests are in flight; Task 05 has a
+[source inventory](../diagnostic-coverage.md), not verified coverage.
+No device result or release is claimed.
 
 ## Post-RC21 alarms and warnings
 

@@ -72,7 +72,13 @@ at 855dd8a6. [Hosted context](https://github.com/holubp/rtkcollector/actions/run
 identified 20 changed requirements and one inventory. human:holubp approved
 these exact bindings under 2026-12-31-rc23-recovery-diagnostics-warnings.
 All 49 pending receipts remain not-run. [Binding run](https://github.com/holubp/rtkcollector/actions/runs/53096134245)
-on d1d5b1ac returned zero structural findings. Task 02: controller, behavioral RED pending.
+on d1d5b1ac returned zero structural findings. Task 02 (controller): [RED](https://github.com/holubp/rtkcollector/actions/runs/53096322906)
+at 65ea5bb4 confirmed both intended count assertions in Google Play XML.
+[Fix](https://github.com/holubp/rtkcollector/actions/runs/53097181440) 5a6a9f2c
+pending both variants. Task 03: [RED](https://github.com/holubp/rtkcollector/actions/runs/53097190912)
+at 8e66f074 pending mixed actions and reset silhouette. Local reference hash
+matches approved design. Task 05: Russell inventoried 58 groups; controller
+added privacy and advisory tests. Tasks 10 and 14: isolated RED preparation.
 
 - [x] Identify contradictions at ANDROID-USB-002..004, ALARM-001..005/011 and DIAGNOSTICS-001..005 (all ANDROID-prefixed), UI-DASH-006..008, UI-SETUP-001 and SEC-DIAGNOSTICS-001. Specify the new qualification, sparse timing, short spoken-wait exception, logging disclosures, counts and mixed controls. Cross-check UI-STOP-001, UI-DEVICE-001, ANDROID-SERVICE-003, CAPTURE-001, RECORDING-001, ALARM-006..010, ARCH-RAW and session evidence. Change only affected text.
 - [x] Map paths/tests including hosted visual and performance evidence. At the end keep `ANDROID-DIAGNOSTICS-006` build identity and `PLAY-BUILD-002` Actions-only qualification intact. Commit by path as `docs: define RC23 recovery and monitoring contracts`. Inspect hosted assurance and `specification-review-context` for missing bindings. Request exact changed digests and map together from human:holubp. Do not infer formal authorization from design approval.
@@ -86,7 +92,7 @@ on d1d5b1ac returned zero structural findings. Task 02: controller, behavioral R
 
 **Interfaces:** add `WarningBulk(expanded: List<WarningKey>, minimized: List<WarningKey>)`; `DashboardWarnings.bulk(): WarningBulk`, `minimize(keys: List<WarningKey>)`, `restore(keys: List<WarningKey>): WarningKey?` (first restored in display order).
 
-- [ ] RED `mixedSnapshotDoesNotHideNewArrival`: given A, B and pinned C, hide A, snapshot, add D with A's text, minimize the snapshot. Assert `assertEquals(WarningBulk(listOf(D), listOf(A,B,C)), warnings.bulk())`, C still named with Ack. Resolve B; `assertEquals(A, warnings.restore(listOf(A,B,C)))`, never B.
+- [x] RED `mixedSnapshotDoesNotHideNewArrival`: given A, B and pinned C, hide A, snapshot, add D with A's text, minimize the snapshot. Assert `assertEquals(WarningBulk(listOf(D), listOf(A,B,C)), warnings.bulk())`, C still named with Ack. Resolve B; `assertEquals(A, warnings.restore(listOf(A,B,C)))`, never B.
 - [ ] Implement using current identity/order, hidden keys and pinned expansion. Pinned details count as minimized when collapsed; preserve named pinned rows and their available Ack even with no detail. Avoid a dead control when there is nothing to expand. Preserve hidden state through ticks and Ack, remove cleared/expired rows and make a new occurrence visible. No alarm, notification or settings calls.
 - [ ] GREEN `feat: partition active warnings for safe one-tap actions`; assert no double-counts for empty, all-open, mixed, all-minimized and pinned-only states.
 

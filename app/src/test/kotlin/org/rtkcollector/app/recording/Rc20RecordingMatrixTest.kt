@@ -795,6 +795,13 @@ class Rc20RecordingMatrixTest {
                         Handover.STOP_WITH_PENDING_PROOF -> {
                             assertNull(RecordingSetupBridge.result(request.requestId))
                             assertEquals(fresh.size, io.serialTx.size())
+                            val busyId = "test-busy-private-request"
+                            val busy = requestSource(busyId, 0, old, casterA, ownerA, passwordA)
+                            val rejectedWhileBusy = requireNotNull(RecordingSetupBridge.result(busy.requestId))
+                            assertFalse(rejectedWhileBusy.accepted)
+                            requestSource(busyId, 0, old, casterA, ownerA, passwordA)
+                            assertEquals(rejectedWhileBusy, RecordingSetupBridge.result(busy.requestId))
+                            assertNull(RecordingSetupBridge.result(request.requestId))
                         }
                         Handover.ROTATED_ROLLBACK -> {
                             assertTrue(secretPrefs.edit().putString("${casterA.secretId}.revision", "test-a-2").commit())
@@ -858,9 +865,17 @@ class Rc20RecordingMatrixTest {
                     val journal = ReflectionHelpers.getField<Lazy<RuntimeDiagnostics>>(
                         service, "runtimeDiagnostics\$delegate").value
                     assertTrue(journal.flushForSnapshot())
-                    val switchFailures = DiagnosticsStore(service.filesDir).runtimeFiles()
+                    val records = DiagnosticsStore(service.filesDir).runtimeFiles()
                         .flatMap { file -> file.readLines().map(::JSONObject) }
-                        .filter { it.optString("type") == "download-switch-proof-failed" }
+                    val switchFailures = records.filter { it.optString("type") == "download-switch-proof-failed" }
+                    if (mode == Handover.STOP_WITH_PENDING_PROOF) {
+                        val busy = records.filter { it.optString("type") == "live-setup-request-rejected" }
+                        assertEquals("Fresh pre-dial rejection needs one diagnostic", 1, busy.size)
+                        assertEquals("WARNING", busy.single().getString("severity"))
+                        assertFalse(busy.single().toString().contains("test-busy-private-request"))
+                        assertFalse(busy.single().toString().contains("switch is already in progress"))
+                        assertFalse(records.any { it.optString("repeatedCode") == "live-setup-request-rejected" })
+                    }
                     assertEquals(if (mode == Handover.REJECT_RESTORE || mode == Handover.ROTATED_ROLLBACK) 1 else 0,
                         switchFailures.size)
                     for (entry in switchFailures) {

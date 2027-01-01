@@ -273,6 +273,7 @@ import org.rtkcollector.app.ui.dashboard.setupDiagnosticCodes
 import org.rtkcollector.app.ui.console.DeviceConsoleScreen
 import org.rtkcollector.app.ui.common.ProfileSingleLineTextField
 import org.rtkcollector.app.ui.diagnostics.AppDiagnosticsScreen
+import org.rtkcollector.app.ui.diagnostics.DiagnosticsScreenErrors
 import org.rtkcollector.app.ui.alarms.AlarmSettingsScreen
 import org.rtkcollector.app.ui.alarms.AlarmPreview
 import org.rtkcollector.app.alarms.AlarmAudioPlayer
@@ -533,7 +534,7 @@ fun RtkCollectorApp(
     fun reportFailure(code: DiagnosticCode, failure: Throwable) =
         reportOperatorDecision(reportVerbose, code, DiagnosticSeverity.ERROR, operatorFailureCause(failure))
     var diagnosticsRevision by remember { mutableStateOf(0) }
-    var diagnosticsError by remember { mutableStateOf<String?>(null) }
+    var diagnosticsErrors by remember { mutableStateOf(DiagnosticsScreenErrors()) }
     val diagnosticsScope = rememberCoroutineScope()
     var diagnosticLevel by remember { mutableStateOf(diagnosticsSettings.level) }
     var diagnosticsStatus by remember { mutableStateOf(DiagnosticsStatus(false, false, 0, 0, 0, 0,
@@ -552,7 +553,6 @@ fun RtkCollectorApp(
     }
     LaunchedEffect(screen, diagnosticsRevision) {
         if (screen == AppScreen.APP_DIAGNOSTICS) {
-            var statusUnavailable = false
             do {
                 runCatching {
                     withContext(Dispatchers.IO) {
@@ -561,15 +561,11 @@ fun RtkCollectorApp(
                             diagnosticsSettings.performanceMonitoringEnabled, diagnosticsSettings.level)
                     }
                 }.onSuccess {
-                    statusUnavailable = false
+                    diagnosticsErrors = diagnosticsErrors.afterStatusRead(true, diagnosticsStore::noteWriteFailure)
                     diagnosticsStatus = it
                 }.onFailure {
                     if (it is kotlinx.coroutines.CancellationException) throw it
-                    if (!statusUnavailable) {
-                        statusUnavailable = true
-                        diagnosticsStore.noteWriteFailure()
-                    }
-                    diagnosticsError = it.message
+                    diagnosticsErrors = diagnosticsErrors.afterStatusRead(false, diagnosticsStore::noteWriteFailure)
                 }
                 delay(2_000)
             } while (true)
@@ -580,16 +576,16 @@ fun RtkCollectorApp(
         diagnosticsScope.launch {
             runCatching { withContext(Dispatchers.IO) { action() } }
                 .onSuccess { file ->
-                    diagnosticsError = null
+                    diagnosticsErrors = diagnosticsErrors.copy(action = null)
                     if (file != null) runCatching { shareDiagnosticZip(context, file) }
                         .onFailure {
-                            diagnosticsError = it.message
+                            diagnosticsErrors = diagnosticsErrors.copy(action = it.message ?: "Could not share diagnostics.")
                             reportFailure(DiagnosticCode.DIAG_SHARE_FAILED, it)
                         }
                     diagnosticsRevision++
                 }.onFailure { error ->
                     if (error is kotlinx.coroutines.CancellationException) throw error
-                    diagnosticsError = error.message ?: error.javaClass.simpleName
+                    diagnosticsErrors = diagnosticsErrors.copy(action = error.message ?: error.javaClass.simpleName)
                     if (sinkOperation) diagnosticsStore.noteWriteFailure()
                     else if (error !is DiagnosticSnapshotUnavailable) reportFailure(DiagnosticCode.DIAG_ACTION_FAILED, error)
                 }
@@ -3890,11 +3886,11 @@ fun RtkCollectorApp(
                     }
                     AppDiagnosticsScreen(
                         status = diagnosticsStatus,
-                        lastError = diagnosticsError,
+                        lastError = diagnosticsErrors.message,
                         onInvalidTiming = { reportWarning(DiagnosticCode.DIAG_CONTROL_INVALID, DiagnosticCause.INVALID) },
                         onControlFailure = { error ->
                             reportFailure(DiagnosticCode.DIAG_ACTION_FAILED, error)
-                            diagnosticsError = "Could not complete the Advanced settings action."
+                            diagnosticsErrors = diagnosticsErrors.copy(action = "Could not complete the Advanced settings action.")
                         },
                         rtklibFileFormat = fileFormat,
                         onRtklibFileFormatChange = { format ->

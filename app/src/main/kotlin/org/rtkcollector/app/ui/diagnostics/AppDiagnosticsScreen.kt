@@ -53,6 +53,20 @@ import org.rtkcollector.app.recording.StopTimingDraft
 import kotlinx.coroutines.delay
 import org.rtkcollector.core.rtklib.RtklibFileFormat
 
+internal data class DiagnosticsScreenErrors(
+    val action: String? = null,
+    private val statusUnavailable: Boolean = false,
+) {
+    val message: String?
+        get() = action ?: if (statusUnavailable) "Could not read diagnostics status." else null
+
+    fun afterStatusRead(available: Boolean, noteFailure: () -> Unit): DiagnosticsScreenErrors {
+        if (statusUnavailable == !available) return this
+        if (!available) noteFailure()
+        return copy(statusUnavailable = !available)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppDiagnosticsScreen(

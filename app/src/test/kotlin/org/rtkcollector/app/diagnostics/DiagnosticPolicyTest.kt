@@ -2,6 +2,7 @@ package org.rtkcollector.app.diagnostics
 
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import org.rtkcollector.app.ui.diagnostics.DiagnosticsScreenErrors
 
 class DiagnosticPolicyTest {
     @Test fun `defaults and migration preserve operator opt in`() {
@@ -20,5 +21,21 @@ class DiagnosticPolicyTest {
         assertNull(DiagnosticLevel.MINIMAL.advisory)
         assertNull(DiagnosticLevel.VERBOSE.advisory)
         assertEquals("Debug logging enabled", DiagnosticLevel.DEBUG.advisory)
+    }
+
+    @Test fun statusReadsNeverOverwriteAnActionErrorOrLeaveAStaleWarning() {
+        var failures = 0
+        val noteFailure = { failures++; Unit }
+        val initial = DiagnosticsScreenErrors(action = "Could not export logs.")
+        val failed = initial.afterStatusRead(available = false, noteFailure)
+        assertEquals(initial.action, failed.message)
+        val stillFailed = failed.afterStatusRead(available = false, noteFailure)
+        assertEquals(1, failures)
+        assertEquals("Could not read diagnostics status.", stillFailed.copy(action = null).message)
+        val recovered = stillFailed.afterStatusRead(available = true, noteFailure)
+        assertEquals(initial.action, recovered.message)
+        assertNull(recovered.copy(action = null).message)
+        recovered.afterStatusRead(available = false, noteFailure)
+        assertEquals(2, failures)
     }
 }

@@ -186,6 +186,12 @@ distinct failures and open the editor only after persistence. Copy of a
 stale row reports absence; failed settings-set saves don't publish the
 uncommitted list in the UI. [Hosted checks](https://github.com/holubp/rtkcollector/actions/runs/53182271389)
 are pending.
+Advanced settings keeps diagnostic status read failures separate from action
+errors: a recovered poll clears its own warning, and a continuing failure
+increments the store counter only on the first observation. It does not write
+an event into the failed sink. `DiagnosticPolicyTest` covers the failure,
+repeat, recovery and subsequent failure transitions; hosted verification
+is pending.
 
 **In progress (controller):** 8efb731f wires backup preparation/chooser, import validation, protected reset, NMEA share selection and station refresh to typed Verbose diagnostics. [53104199021](https://github.com/holubp/rtkcollector/actions/runs/53104199021) passed the five scoped suites (8, 54, 39, 2 and 7 cases per distribution respectively, no skips). Continue with the remaining inventory owners, including import apply, settings persistence, console, firmware and session tasks.
 

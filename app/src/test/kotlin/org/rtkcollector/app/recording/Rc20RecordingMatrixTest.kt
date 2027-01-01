@@ -406,11 +406,28 @@ class Rc20RecordingMatrixTest {
                 if (blocked != null) assertEquals(1L, blocked.release.count)
                 assertEquals(solver, sink.correctionSeen.get())
                 val metadata = JSONObject(String(checkNotNull(artifact("session.json")), Charsets.UTF_8))
-                assertEquals(metadata.toString(), when {
+                val expectedOutcome = when {
                     failPos -> "CLOSE_FAILED"
                     blockPosClose || blockedOpen != null -> "EVIDENCE_INCOMPLETE"
                     else -> "FINALIZED"
-                }, metadata.getString("stopOutcome"))
+                }
+                val actualOutcome = metadata.getString("stopOutcome")
+                val diagnostic = if (actualOutcome == "CLOSE_FAILED" && actualOutcome != expectedOutcome) {
+                    val journal = org.rtkcollector.app.diagnostics.DiagnosticsStore(service.filesDir)
+                    org.rtkcollector.app.diagnostics.RuntimeDiagnostics(journal) { true }.flushForSnapshot()
+                    val essential = service.filesDir.resolve("diagnostics/essential").listFiles().orEmpty().filter { it.isFile }
+                    val failures = (essential + journal.runtimeFiles()).flatMap { file ->
+                        file.useLines { lines -> lines.mapNotNull { line ->
+                            runCatching { JSONObject(line) }.getOrNull()?.takeIf {
+                                it.optString("message") == "Session artifact close failed."
+                            }?.optJSONObject("attributes")?.let {
+                                "${it.optString("artifact")}:${it.optString("operation")}:${it.optString("exceptionClass")}"
+                            }
+                        }.toList() }
+                    }
+                    "unexpected close failure; journal artifacts=$failures, closed test documents=${io.closedDocuments.sorted()}"
+                } else "recording Stop outcome"
+                assertEquals(diagnostic, expectedOutcome, actualOutcome)
                 if (blockPosClose || blockedOpen != null) {
                     val location = checkNotNull(io.sessionUri)
                     val blockedFile = if (blockPosClose) "rtklib-solution.pos" else checkNotNull(blockedOpen)

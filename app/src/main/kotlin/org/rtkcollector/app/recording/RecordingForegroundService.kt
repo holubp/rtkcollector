@@ -38,6 +38,7 @@ import org.rtkcollector.app.diagnostics.RecoveryTimeline
 import org.rtkcollector.app.diagnostics.DiagnosticCause
 import org.rtkcollector.app.diagnostics.DiagnosticCode
 import org.rtkcollector.app.diagnostics.DiagnosticSeverity
+import org.rtkcollector.app.diagnostics.OperatorDiagnosticOwner
 import org.rtkcollector.app.diagnostics.operatorFailureCause
 import org.rtkcollector.app.diagnostics.reportOperatorDecision
 import org.rtkcollector.app.diagnostics.RuntimeDiagnostics
@@ -620,6 +621,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private var alarmStateBroadcaster: AlarmStateBroadcaster? = null
     private var alarmController: RecordingAlarmController? = null
     @Volatile private var alarmGeneration = -1L
+    @Volatile private var alarmDeliveryDiagnosticOwner = OperatorDiagnosticOwner()
     private val alarmSettingsFence = AlarmSettingsFence()
     @Volatile private var alarmSettingsSnapshot = AlarmSettingsSnapshot.defaults()
     @Volatile private var alarmDestroyed = false
@@ -919,7 +921,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         if (generation >= 0) postAlarmSettings(generation, pending.revision, next)
                     }
                 },
-                onFailure = { reportAlarmSettingsUnavailable(pending.revision) })
+                onFailure = { reportAlarmSettingsUnavailable(pending.revision, it) })
         }
     }
 
@@ -928,11 +930,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         alarmSettingsSubscription = null
     }
 
-    private fun reportAlarmSettingsUnavailable(revision: Long) {
-        if (alarmDestroyed || revision != alarmSettingsFence.requestedRevision || alarmSettingsFence.validatedRevision != 0L) return
+    private fun reportAlarmSettingsUnavailable(revision: Long, failure: Throwable) {
+        if (alarmDestroyed || revision != alarmSettingsFence.requestedRevision) return
+        serviceDiagnostic(DiagnosticCode.ALARM_SETTINGS_SERVICE_UNAVAILABLE,
+            DiagnosticSeverity.ERROR, operatorFailureCause(failure), DiagnosticLevel.VERBOSE)
+        if (alarmSettingsFence.validatedRevision != 0L) return
         alarmPresentation.update(alarmGeneration) { it.copy(delivery = "Alarm settings unavailable; recording is unaffected.") }
         broadcastAlarmState()
-        recordRuntimeDiagnostic(DiagnosticCategory.SERVICE, "ERROR", { "Alarm settings could not be loaded." })
     }
 
     private fun postAlarmSettings(generation: Long, revision: Long, settings: AlarmSettingsSnapshot) {
@@ -948,6 +952,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         finishRecoveryPlayback(null, RecoveryStage.PLAYER_CANCELLED, SystemClock.elapsedRealtime())
         alarmController?.userStop(alarmGeneration)
         alarmGeneration = alarmGenerationSequence.incrementAndGet()
+        alarmDeliveryDiagnosticOwner = OperatorDiagnosticOwner()
         recoveryEvidence.begin(alarmGeneration)
         val revision = alarmSettingsFence.bind(alarmGeneration)
         alarmReceiverLost.set(false); alarmProtocolLost.set(false); alarmPositionSequence.set(0)
@@ -1130,7 +1135,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     override fun alarmSpeechProgress(id: AlarmCueId, dueAt: Long, preparation: Long, stage: AlarmSpeechStage, at: Long) {
-        if (id.episode.cause != RecordingAlarmEvidence.CONNECTION || !ownsAlarmGeneration(id.episode.generation)) return
+        if (!ownsAlarmGeneration(id.episode.generation)) return
+        if (stage == AlarmSpeechStage.FAILED && currentAlarmCue(id, dueAt)) {
+            serviceDiagnostic(DiagnosticCode.ALARM_SPEECH_FAILED, DiagnosticSeverity.ERROR, DiagnosticCause.UNAVAILABLE)
+        }
+        if (id.episode.cause != RecordingAlarmEvidence.CONNECTION) return
         val attempt = recoveryEvidence.at(id.episode.generation, dueAt) ?: return
         val milestone = when (stage) {
             AlarmSpeechStage.REQUESTED -> RecoveryStage.SPEECH_REQUESTED
@@ -1246,9 +1255,22 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     "foreground", "foreground playback", "service exit") } ?: "delivery"
                 alarmPresentation.update(state.generation) { it.copy(delivery = "Alarm $safeLane delivery unavailable.") }
                 broadcastAlarmState()
-                // The notification worker already owns the typed failure, including when Home is absent.
-                if (safeLane != "notification") recordRuntimeDiagnostic(DiagnosticCategory.SERVICE, "ERROR",
-                    { "Alarm $safeLane delivery unavailable; recording remains independent." })
+                // The notification worker owns that failure, including when Home is absent.
+                if (safeLane != "notification") {
+                    val code = when (safeLane) {
+                        "foreground", "foreground playback" -> DiagnosticCode.ALARM_FOREGROUND_PROMOTION_FAILED
+                        "audio (timeout)" -> DiagnosticCode.ALARM_PLAYBACK_TIMEOUT
+                        else -> DiagnosticCode.ALARM_AUDIO_DELIVERY_FAILED
+                    }
+                    val cause = if (code == DiagnosticCode.ALARM_PLAYBACK_TIMEOUT) DiagnosticCause.TIMEOUT
+                        else DiagnosticCause.UNAVAILABLE
+                    val floor = if (code == DiagnosticCode.ALARM_PLAYBACK_TIMEOUT) DiagnosticLevel.MINIMAL
+                        else DiagnosticLevel.VERBOSE
+                    runCatching {
+                        runtimeDiagnostics.report(alarmDeliveryDiagnosticOwner.event(
+                            state.revision, code, DiagnosticSeverity.ERROR, cause), floor)
+                    }
+                }
             }
         }
     }

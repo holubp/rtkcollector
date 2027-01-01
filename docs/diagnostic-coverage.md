@@ -2,8 +2,9 @@
 
 Task 05 source inventory at `65ea5bb4`, against the [plan](superpowers/plans/2026-12-31-rc23-recovery-diagnostics-warnings.md#05-define-coverage-and-privacy-at-the-source)
 and [approved design](superpowers/specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md#3-diagnostics-and-performance).
-This is a read-only source assessment apart from this document: codes are proposed,
-not implemented; existing tests are source references, not run results.
+This inventory documents the originating decisions and their target codes.
+See the plan ledger for implemented paths and executed evidence. A test name
+in a table is a coverage reference, not a passing receipt.
 
 ## Conventions
 
@@ -117,9 +118,9 @@ not implemented; existing tests are source references, not run results.
   prose, backup plaintext export consent, disabled settings, informational
   clipboard confirmation, and routine measurement/diagnostic counters do not
   generate warning events.
-- `diagnostics/DiagnosticPolicy.kt::DiagnosticLevel.advisory` currently exposes
-  both Verbose and Debug. Activity `RtkCollectorApp` supplies it to
-  `ui/dashboard/HomeDashboard.kt::HomeDashboard`. Target: only Debug, idle and
+- `diagnostics/DiagnosticPolicy.kt::DiagnosticLevel.advisory` exposes only
+  Debug. Activity `RtkCollectorApp` supplies it to
+  `ui/dashboard/HomeDashboard.kt::HomeDashboard` while idle or
   recording, `DEBUG_LOGGING_ADVISORY` D/I display-only (level change is a
   separate lifecycle event, not an exported warning from Home). Test Task 05
   `DiagnosticPolicyTest.onlyDebugHasAdvisory` and Home render, including a real

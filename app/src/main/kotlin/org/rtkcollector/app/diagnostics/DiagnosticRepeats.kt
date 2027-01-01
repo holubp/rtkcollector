@@ -88,6 +88,10 @@ internal class DiagnosticRepeats(
     @Synchronized
     fun hasReady(): Boolean = ready.isNotEmpty()
 
+    // Called under the journal's admission lock to observe the actual reservation.
+    @Synchronized
+    internal fun pendingFirsts(): Pair<Int, Int> = readyFirsts to firstCapacity
+
     @Synchronized
     fun nextDueMs(): Long? = runs.values.minOfOrNull { it.due }
 

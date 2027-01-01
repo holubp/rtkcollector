@@ -137,6 +137,10 @@ internal class RuntimeDiagnosticWork(private val essential: Boolean = true) {
                 store.noteDropped()
                 return false
             }
+            store.observeJournal?.let { observer ->
+                val (occupancy, capacity) = repeats.pendingFirsts()
+                observer.admitted(occupancy, capacity)
+            }
             reservePump(repeats.hasReady())
         }
         return !launch || submitPump(store, submit)
@@ -198,11 +202,10 @@ internal class RuntimeDiagnosticWork(private val essential: Boolean = true) {
 
     private fun write(batches: List<DiagnosticBatch>, store: DiagnosticsStore) {
         batches.forEach { batch ->
-            runCatching {
-                if (batch.additional > 0L) store.appendRepeatSummary(batch, essential)
-                else if (essential) store.appendEssential(batch.first.toRecord())
-                else store.appendRuntime(true, batch.first.toRecord())
-            }.onFailure { store.noteWriteFailure() }
+            val stored = runCatching { store.appendDiagnosticBatch(batch, essential) }
+                .onFailure { store.noteWriteFailures(maxOf(1L, batch.additional)) }
+                .getOrDefault(false)
+            store.observeJournal?.written(batch, stored)
         }
     }
 

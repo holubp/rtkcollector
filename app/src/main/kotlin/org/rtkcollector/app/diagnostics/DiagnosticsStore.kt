@@ -20,6 +20,7 @@ class DiagnosticsStore(
     private val shared = stores.computeIfAbsent(diagnosticsDir.absolutePath) { SharedState() }
     internal val diagnosticWork get() = shared.work
     internal val optionalDiagnosticWork get() = shared.optionalWork
+    internal var observeJournal: DiagnosticJournalObserver? = null
     private var retention = DiagnosticsRetention(maxRuntimeBytes)
 
     fun appendRuntime(enabled: Boolean, record: RuntimeDiagnosticRecord): Unit = synchronized(shared) {
@@ -40,8 +41,9 @@ class DiagnosticsStore(
         appendBounded(essentialDir, essentialDir.resolve("essential.jsonl"), json, 1_000_000L)
     }
 
-    internal fun appendRepeatSummary(batch: DiagnosticBatch, essential: Boolean = true): Unit = synchronized(shared) {
-        val json = batch.toSummaryJson()
+    internal fun appendDiagnosticBatch(batch: DiagnosticBatch, essential: Boolean): Boolean = synchronized(shared) {
+        val json = if (batch.additional == 0L) batch.first.toRecord().toJsonLine(::noteTruncated)
+            else batch.toSummaryJson()
         val stored = if (essential) appendBounded(essentialDir, essentialDir.resolve("essential.jsonl"), json, 1_000_000L)
         else {
             retention = retentionProvider?.invoke() ?: retention
@@ -50,6 +52,7 @@ class DiagnosticsStore(
         if (stored) {
             shared.repeats.addAndGet(batch.additional)
         }
+        stored
     }
 
     fun applyRetention(policy: DiagnosticsRetention): Unit = synchronized(shared) {
@@ -129,6 +132,7 @@ class DiagnosticsStore(
         if (bytes.size > minOf(fileCap, 16_384)) { noteDropped(); return false }
         val now = clock()
         try {
+            observeJournal?.beforeAppend()
             val known = shared.bounds[directory]?.takeIf {
                 it.maxBytes == maxBytes && it.days == days && now >= it.checkedAt &&
                     now - it.checkedAt < RETENTION_RECHECK_MS
@@ -149,6 +153,7 @@ class DiagnosticsStore(
             val total = known.totalBytes + bytes.size
             if (rotated || total > maxBytes) reconcile(directory, maxBytes, days, now)
             else shared.bounds[directory] = known.copy(totalBytes = total)
+            if (rotated) observeJournal?.rotated()
             return true
         } catch (failure: Exception) {
             shared.bounds.remove(directory)
@@ -189,6 +194,15 @@ class DiagnosticsStore(
         private val stores = ConcurrentHashMap<String, SharedState>()
         private const val RETENTION_RECHECK_MS = 60_000L
     }
+}
+
+// Internal test seam: admission callbacks must not block. Sink callbacks run on
+// the journal worker and may hold or fail actual storage in hosted tests.
+internal interface DiagnosticJournalObserver {
+    fun admitted(occupancy: Int, capacity: Int) = Unit
+    fun beforeAppend() = Unit
+    fun rotated() = Unit
+    fun written(batch: DiagnosticBatch, persisted: Boolean) = Unit
 }
 
 private fun File.totalBytes(): Long =

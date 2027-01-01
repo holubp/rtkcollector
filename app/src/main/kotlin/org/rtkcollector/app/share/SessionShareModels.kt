@@ -1,6 +1,10 @@
 package org.rtkcollector.app.share
 
 import org.rtkcollector.app.diagnostics.OperatorDiagnostic
+import org.rtkcollector.app.diagnostics.DiagnosticCause
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.DiagnosticSeverity
+import org.rtkcollector.app.diagnostics.reportOperatorDecision
 import org.rtkcollector.app.sessions.SessionBrowserEntry
 
 data class SessionShareState(
@@ -13,5 +17,8 @@ data class SessionShareState(
 
 internal fun selectNmeaShareEntries(
     selected: List<SessionBrowserEntry>,
-    @Suppress("UNUSED_PARAMETER") report: (OperatorDiagnostic) -> Boolean,
-): List<SessionBrowserEntry> = selected.filter(SessionBrowserEntry::canShareNmea)
+    report: (OperatorDiagnostic) -> Boolean,
+): List<SessionBrowserEntry> = selected.filter(SessionBrowserEntry::canShareNmea).also { eligible ->
+    if (eligible.isEmpty()) reportOperatorDecision(report, DiagnosticCode.SESSION_SELECTION_REQUIRED,
+        DiagnosticSeverity.WARNING, DiagnosticCause.ABSENT)
+}

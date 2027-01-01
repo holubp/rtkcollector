@@ -2,15 +2,37 @@ package org.rtkcollector.app.share
 
 import java.io.File
 import org.rtkcollector.app.diagnostics.OperatorDiagnostic
+import org.rtkcollector.app.diagnostics.DiagnosticCause
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.DiagnosticSeverity
+import org.rtkcollector.app.diagnostics.reportOperatorDecision
 
 internal const val SETTINGS_SHARE_LIFETIME_MS = 5L * 60L * 1000L
 
 internal suspend fun <T> performSettingsBackupShare(
     prepare: suspend () -> T,
     launchChooser: (T) -> Unit,
-    @Suppress("UNUSED_PARAMETER") report: (OperatorDiagnostic) -> Boolean,
+    report: (OperatorDiagnostic) -> Boolean,
 ) {
-    launchChooser(prepare())
+    val prepared = try {
+        prepare()
+    } catch (failure: Exception) {
+        if (failure is java.util.concurrent.CancellationException) throw failure
+        val cause = when (failure) {
+            is java.io.IOException -> DiagnosticCause.IO
+            is IllegalArgumentException, is IllegalStateException -> DiagnosticCause.INVALID
+            else -> DiagnosticCause.FAILED
+        }
+        reportOperatorDecision(report, DiagnosticCode.SETTINGS_BACKUP_EXPORT_FAILED, DiagnosticSeverity.ERROR, cause)
+        throw failure
+    }
+    try {
+        launchChooser(prepared)
+    } catch (failure: Exception) {
+        if (failure is java.util.concurrent.CancellationException) throw failure
+        reportOperatorDecision(report, DiagnosticCode.SETTINGS_BACKUP_SHARE_FAILED, DiagnosticSeverity.ERROR, DiagnosticCause.FAILED)
+        throw failure
+    }
 }
 
 internal fun settingsShareReadable(name: String, now: Long): Boolean {

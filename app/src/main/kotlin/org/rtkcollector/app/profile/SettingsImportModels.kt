@@ -5,6 +5,10 @@ import android.net.Uri
 import org.json.JSONException
 import org.json.JSONObject
 import org.rtkcollector.app.diagnostics.OperatorDiagnostic
+import org.rtkcollector.app.diagnostics.DiagnosticCause
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.DiagnosticSeverity
+import org.rtkcollector.app.diagnostics.reportOperatorDecision
 import org.rtkcollector.core.rtklib.RtklibFileFormat
 import java.util.UUID
 
@@ -162,8 +166,12 @@ sealed class SettingsImportValidationResult {
 
 internal fun validateSettingsImportJson(
     text: String,
-    @Suppress("UNUSED_PARAMETER") report: (OperatorDiagnostic) -> Boolean,
-): SettingsImportValidationResult = validateSettingsImportJson(text)
+    report: (OperatorDiagnostic) -> Boolean,
+): SettingsImportValidationResult = validateSettingsImportJson(text).also { result ->
+    if (result is SettingsImportValidationResult.Invalid) {
+        reportOperatorDecision(report, DiagnosticCode.SETTINGS_IMPORT_INVALID, DiagnosticSeverity.ERROR, DiagnosticCause.INVALID)
+    }
+}
 
 fun validateSettingsImportJson(text: String): SettingsImportValidationResult {
     if (text.toByteArray(Charsets.UTF_8).size > MAX_SETTINGS_IMPORT_BYTES) {

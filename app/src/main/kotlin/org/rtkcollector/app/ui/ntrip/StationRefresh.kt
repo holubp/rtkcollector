@@ -3,6 +3,10 @@ package org.rtkcollector.app.ui.ntrip
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import org.rtkcollector.app.diagnostics.OperatorDiagnostic
+import org.rtkcollector.app.diagnostics.OperatorDiagnosticOwner
+import org.rtkcollector.app.diagnostics.DiagnosticCause
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.DiagnosticSeverity
 import org.rtkcollector.app.profile.CachedStations
 import org.rtkcollector.app.profile.CasterDialSnapshot
 import org.rtkcollector.app.profile.CasterDialUnavailable
@@ -31,13 +35,29 @@ internal class StationRefresh(
     private val isCurrent: (CasterRevision) -> Boolean,
     private val wallMillis: () -> Long = System::currentTimeMillis,
     private val connector: () -> NtripSocketConnector = ::JavaNtripSocketConnector,
-    @Suppress("UNUSED_PARAMETER") report: (OperatorDiagnostic) -> Boolean = { false },
+    private val report: (OperatorDiagnostic) -> Boolean = { false },
 ) {
     fun start(keys: List<CasterRevision>, force: Boolean, onProgress: (RefreshProgress) -> Unit): AutoCloseable {
         val selected = keys.distinct()
         val stopped = AtomicBoolean()
         val active = AtomicReference<NtripSourcetableClient?>()
+        val diagnostics = OperatorDiagnosticOwner(wallMillis)
         fun emit(progress: RefreshProgress) {
+            if (progress is RefreshProgress.Result) {
+                progress.failureKind?.takeUnless { it == SourcetableFailureKind.CANCELLED }?.let { kind ->
+                    val cause = when (kind) {
+                        SourcetableFailureKind.AUTHENTICATION, SourcetableFailureKind.AUTHORIZATION -> DiagnosticCause.AUTHENTICATION
+                        SourcetableFailureKind.TLS, SourcetableFailureKind.REFUSED, SourcetableFailureKind.DNS -> DiagnosticCause.TRANSPORT
+                        SourcetableFailureKind.MALFORMED -> DiagnosticCause.INVALID
+                        SourcetableFailureKind.STALE_OWNER -> DiagnosticCause.STALE
+                        SourcetableFailureKind.TIMEOUT -> DiagnosticCause.TIMEOUT
+                        SourcetableFailureKind.INCOMPLETE -> DiagnosticCause.INCOMPLETE
+                        SourcetableFailureKind.CANCELLED, SourcetableFailureKind.OTHER -> DiagnosticCause.FAILED
+                    }
+                    runCatching { report(diagnostics.event(progress.ordinal.toLong(),
+                        DiagnosticCode.SWITCH_REFRESH_CASTER_FAILED, DiagnosticSeverity.ERROR, cause)) }
+                }
+            }
             if (!stopped.get()) runCatching { onProgress(progress) }
         }
         Thread({
@@ -76,7 +96,8 @@ internal class StationRefresh(
                     emit(RefreshProgress.Result(key, null, ordinal, todo.size,
                         failure.userMessage, SourcetableFailureKind.STALE_OWNER))
                 } catch (failure: SourcetableException) {
-                    val kind = if (!isCurrent(key)) SourcetableFailureKind.STALE_OWNER else failure.kind
+                    val kind = if (failure.kind != SourcetableFailureKind.CANCELLED && !isCurrent(key))
+                        SourcetableFailureKind.STALE_OWNER else failure.kind
                     emit(RefreshProgress.Result(key, null, ordinal, todo.size,
                         kind.userMessage, kind, failure.stage))
                 } catch (_: Exception) {

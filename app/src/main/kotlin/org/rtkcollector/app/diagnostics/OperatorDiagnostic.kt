@@ -242,6 +242,28 @@ internal enum class DiagnosticCode {
 
 internal enum class DiagnosticSeverity { INFO, WARNING, ERROR, FATAL }
 
+private val diagnosticOwnerIds = java.util.concurrent.atomic.AtomicLong()
+
+internal class OperatorDiagnosticOwner(
+    private val wallMillis: () -> Long = System::currentTimeMillis,
+) {
+    private val owner = diagnosticOwnerIds.incrementAndGet()
+    private val startNs = System.nanoTime()
+
+    fun event(incident: Long, code: DiagnosticCode, severity: DiagnosticSeverity, cause: DiagnosticCause) =
+        OperatorDiagnostic(code, owner, incident, severity, cause, wallMillis(),
+            ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0))
+}
+
+internal fun reportOperatorDecision(
+    report: (OperatorDiagnostic) -> Boolean,
+    code: DiagnosticCode,
+    severity: DiagnosticSeverity,
+    cause: DiagnosticCause,
+) {
+    runCatching { report(OperatorDiagnosticOwner().event(1, code, severity, cause)) }
+}
+
 internal enum class DiagnosticCause {
     UNKNOWN, ABSENT, REJECTED, INVALID, STALE, INCOMPATIBLE, PERMISSION,
     AUTHENTICATION, TRANSPORT, UNAVAILABLE, TIMEOUT, IO, RESOURCE_LIMIT,

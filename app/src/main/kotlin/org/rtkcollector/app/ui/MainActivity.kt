@@ -96,6 +96,11 @@ import org.rtkcollector.app.diagnostics.DiagnosticsStore
 import org.rtkcollector.app.diagnostics.DiagnosticsZipExporter
 import org.rtkcollector.app.diagnostics.RuntimeDiagnosticRecord
 import org.rtkcollector.app.diagnostics.RuntimeDiagnostics
+import org.rtkcollector.app.diagnostics.OperatorDiagnostic
+import org.rtkcollector.app.diagnostics.DiagnosticCause
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.DiagnosticSeverity
+import org.rtkcollector.app.diagnostics.reportOperatorDecision
 import org.rtkcollector.app.diagnostics.recordSessionTaskFailure
 import org.rtkcollector.app.base.AcceptedBaseCoordinate
 import org.rtkcollector.app.base.AcceptedBaseCoordinateStore
@@ -333,6 +338,8 @@ import org.rtkcollector.core.rtklib.RtklibPostprocessMode
 import org.rtkcollector.app.share.cleanSettingsShares
 import org.rtkcollector.app.share.SETTINGS_SHARE_LIFETIME_MS
 import org.rtkcollector.app.share.settingsBackupFileName
+import org.rtkcollector.app.share.performSettingsBackupShare
+import org.rtkcollector.app.share.selectNmeaShareEntries
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -779,13 +786,19 @@ fun RtkCollectorApp(
         settingsImportScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    validateSettingsImportJson(readSettingsImportText(context.contentResolver, uri))
+                    validateSettingsImportJson(readSettingsImportText(context.contentResolver, uri)) {
+                        runtimeDiagnostics.report(it, DiagnosticLevel.VERBOSE)
+                    }
                         .sanitizedForPersistedSafWriteAccess(
                             persistedSafTreeUrisWithWriteAccess = context.persistedSafTreeUrisWithWriteAccess(),
                             retainedProfileIds = profileStore.retainedSettingsProfileIds(),
                             retainedUploadProfiles = profileStore.ntripCasterUploadProfiles(),
                         )
                 }.getOrElse { error ->
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    reportOperatorDecision({ runtimeDiagnostics.report(it, DiagnosticLevel.VERBOSE) },
+                        DiagnosticCode.SETTINGS_IMPORT_INVALID, DiagnosticSeverity.ERROR,
+                        if (error is java.io.IOException) DiagnosticCause.IO else DiagnosticCause.FAILED)
                     SettingsImportValidationResult.Invalid(error.message ?: "Settings backup could not be read.")
                 }
             }
@@ -1664,7 +1677,9 @@ fun RtkCollectorApp(
     }
     fun resetFactorySettingsSet(id: String) {
         if (state.isRecording || startInProgress) return
-        runCatching { profileStore.resetProtectedSettingsSet(id) }.onSuccess { reset ->
+        runCatching {
+            profileStore.resetProtectedSettingsSet(id) { runtimeDiagnostics.report(it, DiagnosticLevel.VERBOSE) }
+        }.onSuccess { reset ->
             if (id == selectedSettingsSetId) {
                 selectedWorkflowId = profileStore.resolvedActiveSetup(reset)
                     .option(ActiveSetupOptionKey.WORKFLOW).effectiveValueId
@@ -2650,8 +2665,8 @@ fun RtkCollectorApp(
                         onSelected = { choice, revision -> applyCorrectionChoice(choice.source, choice.savedId == null, revision) },
                         onUnlistedSelection = { source, revision -> pendingUnlistedStation = source to revision },
                         onSaved = { refreshProfileUi() },
-                        onRefreshFailure = { kind, stage ->
-                            runtimeDiagnostics.recordSourcetableFailure(kind, stage)
+                        reportDiagnostic = { event ->
+                            runtimeDiagnostics.report(event, DiagnosticLevel.VERBOSE)
                         },
                     )
                 }
@@ -3367,7 +3382,9 @@ fun RtkCollectorApp(
                         }
                     },
                     onShareNmeaSelected = {
-                        val selected = sessionBrowserState.selectedEntries.filter(SessionBrowserEntry::canShareNmea)
+                        val selected = selectNmeaShareEntries(sessionBrowserState.selectedEntries) {
+                            runtimeDiagnostics.report(it, DiagnosticLevel.VERBOSE)
+                        }
                         if (selected.isEmpty()) {
                             Toast.makeText(context, "Select at least one completed recording.", Toast.LENGTH_LONG).show()
                         } else {
@@ -4566,17 +4583,12 @@ fun RtkCollectorApp(
                             exportingSettings = true
                             settingsImportScope.launch {
                                 try {
-                                    shareSettingsBackup(context, include)
+                                    shareSettingsBackup(context, include) {
+                                        runtimeDiagnostics.report(it, DiagnosticLevel.VERBOSE)
+                                    }
                                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                                     throw cancelled
                                 } catch (error: Exception) {
-                                    withContext(Dispatchers.IO) {
-                                        runtimeDiagnostics.record(RuntimeDiagnosticRecord(
-                                            System.currentTimeMillis(), DiagnosticCategory.APP, "ERROR",
-                                            "Settings backup export failed.",
-                                            attributes = mapOf("exception" to error.javaClass.simpleName),
-                                        ), minimumLevel = DiagnosticLevel.VERBOSE)
-                                    }
                                     Toast.makeText(context, "Cannot export settings backup: ${error.message}", Toast.LENGTH_LONG).show()
                                 } finally { exportingSettings = false }
                             }
@@ -4930,30 +4942,41 @@ private fun settingsShareDirectory(context: Context): File = synchronized(settin
     directory
 }
 
-private suspend fun shareSettingsBackup(context: Context, includePlaintextPasswords: Boolean) {
+private suspend fun shareSettingsBackup(
+    context: Context,
+    includePlaintextPasswords: Boolean,
+    report: (OperatorDiagnostic) -> Boolean,
+) {
     var pending: File? = null
     try {
-        val uri = withContext(Dispatchers.IO) {
-            val backup = buildSettingsBackup(context, includePlaintextPasswords)
-            val text = backup.portableJson()
-            val file = settingsShareDirectory(context).resolve(
-                settingsBackupFileName(System.currentTimeMillis(), includePlaintextPasswords))
-            check(file.createNewFile()) { "Settings share file already exists. Try again." }
-            pending = file
-            file.writeText(text, Charsets.UTF_8)
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        }
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "application/json"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        val shared = requireNotNull(pending)
-        check(Handler(Looper.getMainLooper()).postDelayed({
-            runCatching { shared.delete() }
-        }, SETTINGS_SHARE_LIFETIME_MS)) { "Could not schedule settings backup cleanup." }
-        context.startActivity(Intent.createChooser(intent, "Share RtkCollector settings"))
-        pending = null
+        performSettingsBackupShare(
+            prepare = {
+                withContext(Dispatchers.IO) {
+                    val backup = buildSettingsBackup(context, includePlaintextPasswords)
+                    val text = backup.portableJson()
+                    val file = settingsShareDirectory(context).resolve(
+                        settingsBackupFileName(System.currentTimeMillis(), includePlaintextPasswords))
+                    check(file.createNewFile()) { "Settings share file already exists. Try again." }
+                    pending = file
+                    file.writeText(text, Charsets.UTF_8)
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                }
+            },
+            launchChooser = { uri ->
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/json"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val shared = requireNotNull(pending)
+                check(Handler(Looper.getMainLooper()).postDelayed({
+                    runCatching { shared.delete() }
+                }, SETTINGS_SHARE_LIFETIME_MS)) { "Could not schedule settings backup cleanup." }
+                context.startActivity(Intent.createChooser(intent, "Share RtkCollector settings"))
+                pending = null
+            },
+            report = report,
+        )
     } finally {
         pending?.delete()
     }

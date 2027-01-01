@@ -55,7 +55,7 @@ internal fun NtripSwitchingRoute(
     onSelected: (CorrectionChoice, CasterRevision) -> Unit,
     onUnlistedSelection: (NtripMountpointProfile, CasterRevision) -> Unit,
     onSaved: () -> Unit,
-    onRefreshFailure: (String, String) -> Unit = { _, _ -> },
+    reportDiagnostic: (org.rtkcollector.app.diagnostics.OperatorDiagnostic) -> Boolean = { false },
 ) {
     val context = LocalContext.current
     val bandStore = remember(context) { runCatching { ObservedStationBands.get(context) }.getOrNull() }
@@ -189,10 +189,8 @@ internal fun NtripSwitchingRoute(
         val handler = android.os.Handler(android.os.Looper.getMainLooper())
         val force = trigger != usedRefreshTrigger
         val lease = if (visible && !cancelledRefresh && keys.isNotEmpty()) StationRefresh(store.stationCache(),
-            { store.requireCasterDial(it) }, { store.ifCurrentCaster(it) { true } == true }).start(keys, force) { event ->
-            if (event is RefreshProgress.Result) {
-                event.failureKind?.let { onRefreshFailure(it.name, event.failureStage?.name ?: "REFRESH") }
-            }
+            { store.requireCasterDial(it) }, { store.ifCurrentCaster(it) { true } == true },
+            report = reportDiagnostic).start(keys, force) { event ->
             handler.post {
                 if (!alive) return@post
                 when (event) {

@@ -4,6 +4,10 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import org.rtkcollector.app.diagnostics.OperatorDiagnostic
+import org.rtkcollector.app.diagnostics.DiagnosticCause
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.DiagnosticSeverity
+import org.rtkcollector.app.diagnostics.reportOperatorDecision
 import org.rtkcollector.core.rtklib.RtklibFileFormat
 import org.rtkcollector.receiver.ublox.UbloxM8tProfiles
 import org.rtkcollector.app.secrets.NtripSecretStore
@@ -308,8 +312,19 @@ class ProfileStores(context: Context) {
 
     internal fun resetProtectedSettingsSet(
         id: String,
-        @Suppress("UNUSED_PARAMETER") report: (OperatorDiagnostic) -> Boolean,
-    ): RecordingSettingsSet = resetProtectedSettingsSet(id)
+        report: (OperatorDiagnostic) -> Boolean,
+    ): RecordingSettingsSet = try {
+        resetProtectedSettingsSet(id)
+    } catch (failure: Exception) {
+        if (failure is java.util.concurrent.CancellationException) throw failure
+        val cause = when {
+            failure is IllegalArgumentException -> DiagnosticCause.ABSENT
+            failure is java.io.IOException -> DiagnosticCause.IO
+            else -> DiagnosticCause.FAILED
+        }
+        reportOperatorDecision(report, DiagnosticCode.PROFILE_FACTORY_RESET_FAILED, DiagnosticSeverity.ERROR, cause)
+        throw failure
+    }
 
     fun afterStopOrFailedStart(settingsSet: RecordingSettingsSet): ActiveSetupSelections = withRecoveredConfiguration {
         activeSelections(settingsSet).afterStopOrFailedStart().also { saveActiveSelections(it) }

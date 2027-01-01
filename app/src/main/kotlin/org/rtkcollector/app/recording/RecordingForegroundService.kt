@@ -6108,29 +6108,41 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
         }) return
         if (isPrimaryScreenSource(sourceId, activeReceiverFamily)) {
-            synchronized(coordinateAveragingController) {
+            val result = synchronized(coordinateAveragingController) {
                 if (running.get()) {
-                    coordinateAveragingController.onPrimarySolution(receivedCandidate, nowMillis)?.let { result ->
-                        updateCoordinateAverageState(result)
-                    }
-                }
+                    coordinateAveragingController.onPrimarySolution(receivedCandidate, nowMillis)
+                        ?.also(::updateCoordinateAverageState)
+                } else null
             }
+            reportAverageRejection(result)
         }
         if (candidate != null) mockRead.offer(candidate, mockTime)
         applyTickStateDelta(BestSolutionTickLogic.compute(currentSolutionEvidence(nowMillis), nowMillis, screenSolutionPolicy), nowMillis)
     }
 
     private fun startCoordinateAveraging() {
-        synchronized(coordinateAveragingController) {
+        val result = synchronized(coordinateAveragingController) {
             if (!running.get()) {
                 coordinateAveragingController.endSession()
                 updateCoordinateAverageState(null)
                 state = state.copy(baseAverageWarning = "Cannot start averaging: recording is not active.")
+                null
             } else {
-                updateCoordinateAverageState(coordinateAveragingController.start(System.currentTimeMillis()))
+                coordinateAveragingController.start(System.currentTimeMillis()).also(::updateCoordinateAverageState)
             }
         }
+        if (result == null) {
+            serviceDiagnostic(DiagnosticCode.AVERAGE_RECORDING_REQUIRED, DiagnosticSeverity.WARNING,
+                DiagnosticCause.UNAVAILABLE, DiagnosticLevel.VERBOSE)
+        } else reportAverageRejection(result)
         broadcastState()
+    }
+
+    private fun reportAverageRejection(result: CoordinateAverageAddResult?) {
+        if (result == null || result.accepted) return
+        val code = if (result.fixClassChanged) DiagnosticCode.AVERAGE_FIX_CHANGED else DiagnosticCode.AVERAGE_FIX_UNAVAILABLE
+        val cause = if (result.fixClassChanged) DiagnosticCause.INCOMPATIBLE else DiagnosticCause.UNAVAILABLE
+        serviceDiagnostic(code, DiagnosticSeverity.WARNING, cause, DiagnosticLevel.VERBOSE)
     }
 
     private fun stopCoordinateAveraging() {

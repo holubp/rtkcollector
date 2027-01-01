@@ -17,6 +17,7 @@ class CoordinateAveragingControllerTest {
         controller.onPrimarySolution(candidate(50.0, 14.0, 302.0, fixClass = FixClass.NONE), 1_000)
         val result = controller.start(1_000)
         assertFalse(result.accepted)
+        assertFalse(result.fixClassChanged)
         assertFalse(controller.active)
     }
 
@@ -54,6 +55,8 @@ class CoordinateAveragingControllerTest {
         val result = requireNotNull(controller.onPrimarySolution(candidate(50.1, 14.1, 303.0, fixClass = FixClass.RTK_FLOAT), 1_000))
 
         assertFalse(result.accepted)
+        assertTrue(result.fixClassChanged)
+        assertEquals(null, controller.onPrimarySolution(candidate(50.2, 14.2, 304.0, fixClass = FixClass.RTK_FLOAT), 1_000))
         assertFalse(controller.active)
         assertNotNull(controller.lastStopReason)
     }

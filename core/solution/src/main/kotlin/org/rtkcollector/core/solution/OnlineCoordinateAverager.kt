@@ -14,6 +14,7 @@ data class CoordinateAverageSample(
 data class CoordinateAverageAddResult(
     val accepted: Boolean,
     val reason: String? = null,
+    val fixClassChanged: Boolean = false,
 )
 
 data class CoordinateAverageSummary(
@@ -51,7 +52,8 @@ class OnlineCoordinateAverager(
 
     fun add(sample: CoordinateAverageSample): CoordinateAverageAddResult {
         if (sample.fixClass != requiredFixClass) {
-            return CoordinateAverageAddResult(false, "Fix class changed from $requiredFixClass to ${sample.fixClass}.")
+            return CoordinateAverageAddResult(false, "Fix class changed from $requiredFixClass to ${sample.fixClass}.",
+                fixClassChanged = true)
         }
         count += 1
         val nextLatMean = updateMean(sample.latDeg, latMean, count)

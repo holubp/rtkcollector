@@ -1031,6 +1031,36 @@ class RecordingAlarmServiceTest {
         }
     }
 
+    @Test fun `disconnected persistent write only journals a typed rejection in Verbose`() {
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val directory = java.nio.file.Files.createTempDirectory("persistent-write-rejected")
+        val store = org.rtkcollector.app.diagnostics.DiagnosticsStore(directory.toFile())
+        var verbose = false
+        val diagnostics = org.rtkcollector.app.diagnostics.RuntimeDiagnostics(
+            store, submit = { _, task -> task.run() }, enabled = { verbose },
+        )
+        val request = Intent(service, RecordingForegroundService::class.java)
+            .setAction(RecordingForegroundService.ACTION_WRITE_PERSISTENT_RECEIVER_CONFIG)
+            .putStringArrayListExtra(RecordingForegroundService.EXTRA_PERSISTENT_COMMANDS,
+                arrayListOf("private-command-canary"))
+        try {
+            field("runtimeDiagnostics\$delegate").set(service, lazyOf(diagnostics))
+            service.onStartCommand(request, 0, 1)
+            assertTrue(diagnostics.flushForSnapshot())
+            assertTrue(store.runtimeFiles().isEmpty())
+            verbose = true
+            service.onStartCommand(request, 0, 2)
+            assertTrue(diagnostics.flushForSnapshot())
+            val rows = store.runtimeFiles().flatMap { it.readLines() }.map { org.json.JSONObject(it) }
+            val code = org.rtkcollector.app.diagnostics.DiagnosticCode.PERSISTENT_WRITE_REJECTED.wireCode
+            val event = rows.single { it.optString("type") == code }
+            assertEquals("UNAVAILABLE", event.getJSONObject("attributes").getString("causeCode"))
+            assertFalse(rows.any { it.toString().contains("private-command-canary") })
+            assertNull(field("persistentWriteThread").get(service))
+        } finally { controller.destroy(); awaitStop(service) }
+    }
+
     @Test fun `final metadata write failure retains null-message exception and correlation`() {
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
         val service = controller.get()

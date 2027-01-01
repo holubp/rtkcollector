@@ -26,7 +26,11 @@ found a 3,211,410 bytes/s median Verbose allocation increase against the
 1 MiB/s budget. 93ceb136 reduces export copies and duplicate parsing; the
 [hosted retest](https://github.com/holubp/rtkcollector/actions/runs/53151038553)
 passed the ordinary Kotlin suites and reduced the increase to 1,365,273 bytes/s;
-the timed allocation gate still fails.
+that retest still failed the allocation limit. The unchanged comparator
+[passed at 7c799acd](https://github.com/holubp/rtkcollector/actions/runs/53153695545):
+638,125 bytes/s of median Verbose allocation overhead against a 1 MiB/s limit,
+with all 15 timed trials and six fault cases in the artifact. The aggregate
+and final candidate still need qualification.
 No device result or release is claimed.
 
 ## Post-RC21 alarms and warnings

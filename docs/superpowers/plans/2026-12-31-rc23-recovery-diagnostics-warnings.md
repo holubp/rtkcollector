@@ -298,11 +298,13 @@ separately required by Tasks 13 and 18.
 
 ### 17. Quantify logging overhead and recording isolation
 
-**In progress (controller):** 077f315a implements the fail-closed comparator; 4d38aa71 adds the deterministic schedule, independent fingerprints and frame checks, passed in both variants on [53103867068](https://github.com/holubp/rtkcollector/actions/runs/53103867068). The two held-sink/storage-fault tests passed in both variants on [53104685282](https://github.com/holubp/rtkcollector/actions/runs/53104685282). f93a0ae4 adds the timed producer and required hosted comparison; 2afb13fa fixes a compile-target file API mismatch. All fifteen timed reports and six fault reports still need hosted verification.
+**In progress (controller):** 077f315a implements the fail-closed comparator; 4d38aa71 adds the deterministic schedule, independent fingerprints and frame checks, passed in both variants on [53103867068](https://github.com/holubp/rtkcollector/actions/runs/53103867068). The two held-sink/storage-fault tests passed in both variants on [53104685282](https://github.com/holubp/rtkcollector/actions/runs/53104685282). f93a0ae4 adds the timed producer and required hosted comparison; 2afb13fa fixes a compile-target file API mismatch.
 
 [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) reached the timed step after the ordinary Kotlin suites passed with the recovery fixture updates from 59d41190. The timed artifact contains all 15 trials and six fault files. The unchanged comparator rejected the candidate: median Verbose allocation rate was 3,211,410 bytes/s above Minimal versus the 1,048,576 bytes/s limit. Compare allocation in the export of primed journals first (250 KB Minimal, 2.5 MB Verbose/Debug); retain rotation/export load, redaction and every acceptance limit.
 
 [53151038553](https://github.com/holubp/rtkcollector/actions/runs/53151038553) measured 1,365,273 bytes/s above Minimal after removing duplicate export parsing and encoding (93ceb136); the unchanged allocation gate still failed.
+
+[53153695545](https://github.com/holubp/rtkcollector/actions/runs/53153695545) passed the unchanged comparator at `7c799acd` with strict streaming export parsing. The SHA-bound artifact includes 15 timed trials, six fault cases and the comparison. Verbose paired median deltas: append p99 -1,082 ns, inter-read p99 +7,014 ns, CPU +0.10 percentage points, allocation +638,125 bytes/s. Debug allocation was +638,154 bytes/s. This qualifies the measured slice, not the aggregate at this SHA, a later candidate, or physical-device performance.
 
 **Files:** RT:`+DiagnosticCaptureLoadTest.kt`, DT:`+DiagnosticLoadFixture.kt`, `tools/+compare_diagnostic_load.py`, `tools/test_check_android_test_compilation.py`, `.github/workflows/android.yml`.
 

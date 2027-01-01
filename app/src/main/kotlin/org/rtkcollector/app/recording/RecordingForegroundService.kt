@@ -4226,34 +4226,24 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     private fun writePersistentReceiverConfig(intent: Intent) {
-        if (!running.get() || state.lifecycle != RecordingLifecycleState.RECORDING) {
+        fun reject(message: String, cause: DiagnosticCause) {
             state = state.copy(
-                lastError = "Cannot write receiver configuration: recording service is not connected.",
+                lastError = message,
                 errorCategory = RecordingErrorCategory.RECEIVER_COMMAND,
                 errorSeverity = RecordingErrorSeverity.DEGRADED,
             )
-            recordRuntimeDiagnostic(
-                category = DiagnosticCategory.RECEIVER_COMMAND,
-                severity = RecordingErrorSeverity.DEGRADED.name,
-                message = { state.lastError ?: "Cannot write receiver configuration." },
-            )
+            serviceDiagnostic(DiagnosticCode.PERSISTENT_WRITE_REJECTED, DiagnosticSeverity.WARNING,
+                cause, DiagnosticLevel.VERBOSE)
             broadcastState()
+        }
+        if (!running.get() || state.lifecycle != RecordingLifecycleState.RECORDING) {
+            reject("Cannot write receiver configuration: recording service is not connected.", DiagnosticCause.UNAVAILABLE)
             return
         }
         val captureRuntime = runtime
         val usbTransport = transport
         if (captureRuntime == null || usbTransport == null) {
-            state = state.copy(
-                lastError = "Cannot write receiver configuration: active receiver connection is unavailable.",
-                errorCategory = RecordingErrorCategory.RECEIVER_COMMAND,
-                errorSeverity = RecordingErrorSeverity.DEGRADED,
-            )
-            recordRuntimeDiagnostic(
-                category = DiagnosticCategory.RECEIVER_COMMAND,
-                severity = RecordingErrorSeverity.DEGRADED.name,
-                message = { state.lastError ?: "Cannot write receiver configuration." },
-            )
-            broadcastState()
+            reject("Cannot write receiver configuration: active receiver connection is unavailable.", DiagnosticCause.UNAVAILABLE)
             return
         }
         val commands = intent.getStringArrayListExtra(EXTRA_PERSISTENT_COMMANDS)
@@ -4261,36 +4251,22 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             .map(String::trim)
             .filter(String::isNotBlank)
         if (commands.isEmpty()) {
-            state = state.copy(
-                lastError = "Cannot write receiver configuration: no commands were provided.",
-                errorCategory = RecordingErrorCategory.RECEIVER_COMMAND,
-                errorSeverity = RecordingErrorSeverity.DEGRADED,
-            )
-            recordRuntimeDiagnostic(
-                category = DiagnosticCategory.RECEIVER_COMMAND,
-                severity = RecordingErrorSeverity.DEGRADED.name,
-                message = { state.lastError ?: "Cannot write receiver configuration." },
-            )
-            broadcastState()
+            reject("Cannot write receiver configuration: no commands were provided.", DiagnosticCause.INVALID)
             return
         }
         val targetBaud = if (intent.hasExtra(EXTRA_PERSISTENT_TARGET_BAUD)) {
-            validateBaud(intent.getIntExtra(EXTRA_PERSISTENT_TARGET_BAUD, activeSerialBaud), "persistent target baud")
+            try {
+                validateBaud(intent.getIntExtra(EXTRA_PERSISTENT_TARGET_BAUD, activeSerialBaud), "persistent target baud")
+            } catch (error: IllegalArgumentException) {
+                reject("Cannot write receiver configuration: target baud must be between 9600 and 921600.",
+                    DiagnosticCause.INVALID)
+                return
+            }
         } else {
             null
         }
         if (!persistentWriteInProgress.compareAndSet(false, true)) {
-            state = state.copy(
-                lastError = "Persistent receiver configuration write is already in progress.",
-                errorCategory = RecordingErrorCategory.RECEIVER_COMMAND,
-                errorSeverity = RecordingErrorSeverity.DEGRADED,
-            )
-            recordRuntimeDiagnostic(
-                category = DiagnosticCategory.RECEIVER_COMMAND,
-                severity = RecordingErrorSeverity.DEGRADED.name,
-                message = { state.lastError ?: "Persistent receiver configuration write is already in progress." },
-            )
-            broadcastState()
+            reject("Persistent receiver configuration write is already in progress.", DiagnosticCause.REJECTED)
             return
         }
         val worker = Thread({
@@ -4361,8 +4337,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 errorCategory = RecordingErrorCategory.RECEIVER_COMMAND,
                 errorSeverity = RecordingErrorSeverity.DEGRADED,
             )
-            serviceDiagnostic(DiagnosticCode.PERSISTENT_WRITE_FAILED, DiagnosticSeverity.WARNING,
-                org.rtkcollector.app.diagnostics.operatorFailureCause(error), DiagnosticLevel.VERBOSE)
+            serviceDiagnostic(DiagnosticCode.PERSISTENT_WRITE_FAILED, DiagnosticSeverity.ERROR,
+                operatorFailureCause(error))
             broadcastState()
         }
     }

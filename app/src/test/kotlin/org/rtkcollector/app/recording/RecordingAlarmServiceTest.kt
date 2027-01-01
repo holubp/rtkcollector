@@ -3123,6 +3123,34 @@ class RecordingAlarmServiceTest {
         } finally { active.set(false); owner.destroy() }
     }
 
+    @Test fun `background recording journals restricted battery policy with audible alarms off`() {
+        val owner = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = owner.get()
+        val running = field("running").get(service) as java.util.concurrent.atomic.AtomicBoolean
+        val power = requireNotNull(service.getSystemService(android.os.PowerManager::class.java))
+        val settings = org.rtkcollector.app.diagnostics.DiagnosticsSettings(service)
+        val journal = org.rtkcollector.app.diagnostics.DiagnosticsStore(service.filesDir)
+        val code = org.rtkcollector.app.diagnostics.DiagnosticCode.BATTERY_OPTIMISATION_ACTIVE.wireCode
+        try {
+            shadowOf(power).setIgnoringBatteryOptimizations(service.packageName, false)
+            settings.level = org.rtkcollector.app.diagnostics.DiagnosticLevel.VERBOSE
+            shadowOf(Looper.getMainLooper()).idle()
+            running.set(true)
+            field("alarmGeneration").setLong(service, 23)
+            ReflectionHelpers.callInstanceMethod<Unit>(service, "sampleAlarmEnvironment",
+                ClassParameter.from(Long::class.javaPrimitiveType!!, android.os.SystemClock.elapsedRealtime()))
+            awaitUsbCondition("battery policy was not logged without the Activity or alarm audio") {
+                journal.runtimeFiles().any { file -> file.readLines().any { line ->
+                    runCatching { org.json.JSONObject(line).optString("type") == code }.getOrDefault(false)
+                } }
+            }
+        } finally {
+            running.set(false)
+            settings.level = org.rtkcollector.app.diagnostics.DiagnosticLevel.MINIMAL
+            owner.destroy()
+        }
+    }
+
     @Test fun `revoked USB access after a completed prompt gives reconnect guidance without reprompting`() {
         val owner = Robolectric.buildService(RecordingForegroundService::class.java).create()
         val service = owner.get()

@@ -434,6 +434,15 @@ prefix; an over-deadline tail must not produce recovery speech even when
 decoded before the next watchdog tick; correlate the first valid post-fault
 frame with the current communication incident, not the pre-fault initialization
 attempt. The hosted checks and field tests are separate from this source review.
+At `b5d7a212`, the watchdog and verifier use the decided protocol cursor
+rather than the end of a read that still holds a partial frame. The handoff
+rejects input at or beyond its deadline by original receipt, and promotion
+uses the recorded incident owning the qualified first-stream receipt.
+[Hosted checks](https://github.com/holubp/rtkcollector/actions/runs/53199137259)
+are pending. The prior `78d7cad0` run passed both Kotlin suites, timed load,
+native, visual, debug APK and both release variants; assurance still failed.
+The later diagnostics-tier run failed the separate background-battery
+fixture on API 33 in both variants; do not treat that run as a full pass.
 
 **In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. 2afb13fa fixes a constructor-order mismatch. The ordinary suites in [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) passed after 59d41190 corrected the three service fixtures; the combined run failed the separate allocation gate. c432a6a5 preserves one acknowledgement across provisional re-detach. The replay now tests each observed invalid-byte count against the 15 s deadline, a late frame from the old attempt and fresh no-fix recovery. Actual receiver field checks and independent review remain open.
 

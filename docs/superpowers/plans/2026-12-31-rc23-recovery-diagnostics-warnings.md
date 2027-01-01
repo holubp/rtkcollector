@@ -166,6 +166,13 @@ formal payload conflict below still need closure.
 
 ### 08. Close operator-facing coverage gaps
 
+Profile editor validation now emits closed findings after a stable change
+(`3bf77397`), Advanced settings reports invalid timing or action failure
+(`a68e8552`), and session sharing reports export, chooser and missing-source
+outcomes (`05756a65`). Planned Home selector diagnostics at `40e6b0b5`
+do not use active recording state. These are additions to the source
+inventory; hosted coverage and the rest of the owner audit are still open.
+
 **In progress (controller):** 8efb731f wires backup preparation/chooser, import validation, protected reset, NMEA share selection and station refresh to typed Verbose diagnostics. [53104199021](https://github.com/holubp/rtkcollector/actions/runs/53104199021) passed the five scoped suites (8, 54, 39, 2 and 7 cases per distribution respectively, no skips). Continue with the remaining inventory owners, including import apply, settings persistence, console, firmware and session tasks.
 
 941dd346 and 65f0ef08 add import-apply outcomes, profile actions, firmware and console owners. [53107383670](https://github.com/holubp/rtkcollector/actions/runs/53107383670) verified both variants' six import outcome cases, 37 overlay cases and 13 alarm presentation cases; the combined run failed unrelated service fixtures. [477a9c46](https://github.com/holubp/rtkcollector/actions/runs/53109580483) adds typed Start, state-query and permission diagnostics. The next batch replaces free-form session task and native postprocess logging and classifies NMEA regeneration failures; hosted verification and remaining inventory owners are still open.
@@ -282,6 +289,10 @@ passed the delayed-IN and interrupted-corruption tests after both fixes, on
 API 33 and 35 for Sideload and Google Play. They reproduced the 5 s RTKLIB
 alarm receipt cap in both variants before `ccbd7d97`. This is not qualification
 of the subsequent recovery-proof and diagnostics changes.
+[Reports at `d78c8cd6`](https://github.com/holubp/rtkcollector/actions/runs/53173514532)
+passed the RTKLIB delayed-fix regression on both API levels and distributions,
+including alarm expiry at the original observation deadline. The only test
+failures in that run were the expected pre-fix mixed BESTNAV/GGA assertions.
 
 **In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. 2afb13fa fixes a constructor-order mismatch. The ordinary suites in [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) passed after 59d41190 corrected the three service fixtures; the combined run failed the separate allocation gate. c432a6a5 preserves one acknowledgement across provisional re-detach. The replay now tests each observed invalid-byte count against the 15 s deadline, a late frame from the old attempt and fresh no-fix recovery. Actual receiver field checks and independent review remain open.
 

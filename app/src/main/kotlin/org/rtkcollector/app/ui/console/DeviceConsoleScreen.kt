@@ -75,6 +75,7 @@ fun DeviceConsoleScreen(
     createController: (UsbBaudProfile, Int, (DeviceConsoleState) -> Unit) -> DeviceConsoleController,
     onConnectFailure: (UsbBaudProfile, Throwable) -> Unit,
     onBack: () -> Unit,
+    onCopyFailure: (Throwable) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -244,7 +245,10 @@ fun DeviceConsoleScreen(
                                 context.getSystemService(ClipboardManager::class.java)
                                     .setPrimaryClip(ClipData.newPlainText("RtkCollector device console output", output))
                             }
-                        }) { Toast.makeText(context, "Copy failed. Select a smaller section.", Toast.LENGTH_LONG).show() }
+                        }) { failure ->
+                            onCopyFailure(failure)
+                            Toast.makeText(context, "Copy failed. Select a smaller section.", Toast.LENGTH_LONG).show()
+                        }
                     }, enabled = !busy && state.output.isNotBlank()) { Text("Copy page") }
                     TextButton(onClick = { controller?.clearOutput() }, enabled = state.output.isNotBlank()) {
                         Text("Clear output")

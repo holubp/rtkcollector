@@ -2397,9 +2397,14 @@ fun RtkCollectorApp(
                     confirmButton = {
                         TextButton(
                             onClick = {
-                                context.getSystemService(ClipboardManager::class.java)
-                                    .setPrimaryClip(ClipData.newPlainText("RtkCollector session error", detail))
-                                Toast.makeText(context, "Error details copied.", Toast.LENGTH_SHORT).show()
+                                runCatching {
+                                    context.getSystemService(ClipboardManager::class.java)
+                                        .setPrimaryClip(ClipData.newPlainText("RtkCollector session error", detail))
+                                }.onSuccess { Toast.makeText(context, "Error details copied.", Toast.LENGTH_SHORT).show() }
+                                    .onFailure {
+                                        reportFailure(DiagnosticCode.SESSION_ARTIFACT_FAILED, it)
+                                        Toast.makeText(context, "Could not copy error details.", Toast.LENGTH_LONG).show()
+                                    }
                             },
                         ) {
                             Text("Copy")
@@ -3809,9 +3814,14 @@ fun RtkCollectorApp(
                         }
                     },
                     onCopyPath = { path ->
-                        context.getSystemService(ClipboardManager::class.java)
-                            .setPrimaryClip(ClipData.newPlainText("RtkCollector session path", path))
-                        Toast.makeText(context, "Session path copied", Toast.LENGTH_SHORT).show()
+                        runCatching {
+                            context.getSystemService(ClipboardManager::class.java)
+                                .setPrimaryClip(ClipData.newPlainText("RtkCollector session path", path))
+                        }.onSuccess { Toast.makeText(context, "Session path copied", Toast.LENGTH_SHORT).show() }
+                            .onFailure {
+                                reportFailure(DiagnosticCode.SESSION_ARTIFACT_FAILED, it)
+                                Toast.makeText(context, "Could not copy the session path.", Toast.LENGTH_LONG).show()
+                            }
                     },
                     onBack = { screen = sessionBrowserEntryPoint.returnScreen() },
                 )
@@ -3971,6 +3981,7 @@ fun RtkCollectorApp(
                                 Toast.makeText(context, "Approve USB access, then tap Connect again.", Toast.LENGTH_LONG).show()
                             }
                         },
+                        onCopyFailure = { reportFailure(DiagnosticCode.CONSOLE_COPY_FAILED, it) },
                         onBack = { screen = AppScreen.SETTINGS },
                     )
                 }

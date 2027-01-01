@@ -816,9 +816,15 @@ confirms that digest, with zero map approval or unmapped implementation
 findings. Its only requirement approval finding is the proposed
 CORR-UPLOAD-001 digest. The 321 distinct stale receipts (317 implementation,
 four supporting and two overlapping requirement digest findings) are all
-`not-run`; 149 matrix rows are stale. Refresh them after the production
-snapshot is fixed, without turning any pending evidence into a pass.
-The existing Play data review receipt is still blocked.
+`not-run`; 149 matrix rows were stale. The
+[hosted context at `8993c981`](https://github.com/holubp/rtkcollector/actions/runs/53209114161)
+confirms no approval or coverage drift. The 323 affected digest fields
+were rebound from this context; all receipt states, artifact references
+and timestamps are unchanged. Recheck the computed matrix in hosted
+assurance and repeat affected bindings if production changes. The existing
+Play data review receipt is still blocked. Draft operator release notes
+are in [1.0-RC23.md](../../releases/1.0-RC23.md); they do not assert
+qualification or publication.
 
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`

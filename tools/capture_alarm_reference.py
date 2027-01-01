@@ -4,6 +4,7 @@
 import argparse
 import json
 from pathlib import Path
+import subprocess
 
 from playwright.sync_api import sync_playwright
 
@@ -17,6 +18,85 @@ SCREENS = (
     ("p30", True, "p30-landscape"),
     ("tablet", False, "tablet-portrait"),
 )
+
+RC23_SCREENS = ((360, 640), (360, 780), (780, 360), (800, 1280), (320, 640))
+RC23_STATES = ("empty", "shown", "mixed", "minimized", "pinned", "unread", "icon-gallery", "reset")
+RC23_ORIGINAL_SHA = "08565af0080532d73dcdd554cbeb1ef397aa604b17d2d040dfbd3d966e72f435"
+RC23_REFERENCE_SHA = "067f787aee3d063c8da7e7a233e383c63a884ffa319dda84164a1aee103d00c6"
+
+
+def capture_rc23(browser, out, source_sha):
+    reference = Path("docs/superpowers/specs/references/rc23-warnings.html").resolve()
+    reference_sha = verify(reference, RC23_REFERENCE_SHA)
+    for width, height in RC23_SCREENS:
+        for theme in ("light", "dark"):
+            for scale in (1.0, 1.5):
+                viewport = f"{width}x{height}-{theme}-{scale:.1f}"
+                directory = out / "rc23" / viewport
+                directory.mkdir(parents=True, exist_ok=True)
+                for state in RC23_STATES:
+                    page = browser.new_page(viewport={"width": 1440, "height": 1700}, device_scale_factor=1)
+                    page.route("https://**/*", lambda route: route.abort())
+                    page.route("http://**/*", lambda route: route.abort())
+                    page.add_init_script("window.setInterval = () => 0")
+                    page.goto(reference.as_uri(), wait_until="load")
+                    page.evaluate("""([width, height, theme, scale, state]) => {
+                      selectScreen(width === 800 ? 'tablet' : height === 360 ? 'p30' : 'compact', height === 360);
+                      phone.style.width = width + 'px'; phone.style.height = height + 'px';
+                      phone.style.setProperty('--zoom', '1'); zoom = 1; layout();
+                      reset(); setVariant(false); board.scrollTop = 160;
+                      if (theme === 'dark') {
+                        phone.style.setProperty('--paper', '#211f26');
+                        phone.style.color = '#f1ecf3';
+                        const style = document.createElement('style');
+                        style.textContent = '#phone .card,#phone #tiles div{background:#393440;color:#eee} #phone .metric span,#phone .dataLine span,#phone .brand small{color:#d2cbd8} #phone #alerts{background:rgba(60,55,64,.85)} #phone .message{color:#fff;text-shadow:none} #phone .message small{color:#eee}';
+                        document.head.append(style);
+                      }
+                      if (state === 'shown' || state === 'mixed' || state === 'minimized') {
+                        example(state);
+                      } else if (state === 'pinned') {
+                        setCondition('pinned', true); hide('pinned');
+                      } else if (state === 'unread') {
+                        for (const key of ['data','battery','fixlost','quiet','disconnect','capacity']) setCondition(key,true);
+                        panel.scrollTop = 0;
+                        setCondition('debug', true);
+                        unread.add('debug'); measure();
+                      } else if (state === 'icon-gallery') {
+                        phone.innerHTML = '<div id="reference-gallery" style="padding:16px;display:grid;grid-template-columns:repeat(3,1fr);gap:12px;align-content:start"></div>';
+                        const gallery = by('reference-gallery');
+                        for (const name of ['unplug','map-pin-off','radio-tower','battery-warning','moon','file-text','triangle-alert','bell-off']) {
+                          const item = document.createElement('div'); item.dataset.icon = name;
+                          item.innerHTML = svg(name) + '<div>' + name + '</div>'; gallery.append(item);
+                        }
+                      } else if (state === 'reset') {
+                        phone.innerHTML = '<div style="padding:24px"><button id="reference-reset-control" aria-label="Reset to built-in" style="width:48px;height:48px">' + svg('reference-reset') + '</button></div>';
+                      }
+                      if (scale !== 1) {
+                        const sizes = [phone, ...phone.querySelectorAll('*')].map(el => [el, parseFloat(getComputedStyle(el).fontSize)]);
+                        for (const [el, size] of sizes) el.style.fontSize = (size * scale) + 'px';
+                      }
+                    }""", [width, height, theme, scale, state])
+                    settled(page)
+                    info = page.evaluate("""() => {
+                      const origin = phone.getBoundingClientRect();
+                      const box = el => { if (!el || el.hidden || getComputedStyle(el).visibility === 'hidden') return null;
+                        const r = el.getBoundingClientRect(); return {x:r.x-origin.x,y:r.y-origin.y,w:r.width,h:r.height}; };
+                      return {screen:box(phone), footer:box(phone.querySelector('footer')),
+                        overlay:box(phone.querySelector('#dock')), panel:box(phone.querySelector('#alerts')),
+                        hideAll:box(phone.querySelector('#hideAll')), restore:box(phone.querySelector('#hiddenCount')),
+                        unread:box(phone.querySelector('#more')), reset:box(phone.querySelector('#reference-reset-control')),
+                        openCount:phone.querySelector('#hideAll b')?.textContent || null,
+                        minimizedCount:phone.querySelector('#hiddenCount b')?.textContent || null,
+                        rows:[...phone.querySelectorAll('.message')].map(el => ({key:el.dataset.key,bounds:box(el),
+                          ack:box(el.querySelector('.ack')), close:box(el.querySelector('.close'))})),
+                        icons:[...phone.querySelectorAll('[data-icon]')].map(el => ({key:el.dataset.icon,bounds:box(el.querySelector('svg'))}))};
+                    }""")
+                    info.update({"source_sha": source_sha, "original_reference_sha256": RC23_ORIGINAL_SHA,
+                                 "reference_sha256": reference_sha, "viewport": viewport, "state": state,
+                                 "theme": theme, "font_scale": scale, "width": width, "height": height})
+                    page.locator('#phone').screenshot(path=directory / f"{state}.png", animations="disabled")
+                    (directory / f"{state}.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+                    page.close()
 
 
 def metrics(page):
@@ -94,7 +174,11 @@ def capture(page, out, preset, landscape, name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--source-sha", help="candidate Git SHA for pairing with native evidence")
     args = parser.parse_args()
+    source_sha = args.source_sha or subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    if len(source_sha) != 40 or any(c not in "0123456789abcdef" for c in source_sha):
+        parser.error("--source-sha must be a full lowercase 40-character Git SHA")
     args.out.mkdir(parents=True, exist_ok=True)
     reference = Path("docs/superpowers/specs/references/post-rc21-alarms.html").resolve()
     manifest = {"sha256": verify(reference, REFERENCE_SHA), "viewports": {}}
@@ -109,6 +193,7 @@ def main():
             page.goto(reference.as_uri(), wait_until="load")
             manifest["viewports"][name] = capture(page, args.out, preset, landscape, name)
             page.close()
+        capture_rc23(browser, args.out, source_sha)
         browser.close()
     (args.out / "alarm-reference-metrics.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 

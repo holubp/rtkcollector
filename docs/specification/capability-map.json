@@ -1387,6 +1387,11 @@
       "reason": "UI-DASH-006 through UI-DASH-008 visual comparison input; not Android execution evidence."
     },
     {
+      "pattern": "docs/superpowers/specs/references/rc23-warnings.html",
+      "category": "documentation",
+      "reason": "Approved variant A derivative and independent reset reference; not Android execution evidence."
+    },
+    {
       "pattern": "docs/diagnostic-coverage.md",
       "category": "documentation",
       "reason": "Operator diagnostic source inventory; not execution evidence."

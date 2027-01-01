@@ -131,13 +131,21 @@ jobs:
           # Pushes populate only their branch cache. PR and release qualification are read-only.
           cache-read-only: ${{ github.event_name != 'push' }}
 
+      - name: Compute development Robolectric SDK cache key
+        id: robolectric-cache-key
+        if: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/codex/') || startsWith(github.ref, 'refs/heads/dev/') || startsWith(github.ref, 'refs/heads/test/')) }}
+        shell: bash
+        run: |
+          digest="$(sha256sum app/build.gradle.kts)"
+          echo "digest=${digest%% *}" >> "$GITHUB_OUTPUT"
+
       - name: Restore development Robolectric SDK artifacts
         id: robolectric-cache
         if: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/codex/') || startsWith(github.ref, 'refs/heads/dev/') || startsWith(github.ref, 'refs/heads/test/')) }}
         uses: actions/cache/restore@v5
         with:
           path: ~/.m2/repository/org/robolectric/android-all-instrumented
-          key: robolectric-sdk-${{ runner.os }}-${{ hashFiles('app/build.gradle.kts') }}
+          key: robolectric-sdk-${{ runner.os }}-${{ steps.robolectric-cache-key.outputs.digest }}
 
       - name: Test Android test-compilation gate
         run: python3 -m unittest discover -s tools -p 'test_check_android_test_compilation.py' -v

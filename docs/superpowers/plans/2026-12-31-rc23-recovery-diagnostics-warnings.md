@@ -410,6 +410,15 @@ the first qualified post-fault receipt separately from latest freshness.
 are pending. Next: ensure a newer live no-fix supersedes the same source
 without using solver or other-source timestamps as a blanket veto; complete
 the split frame only in the bounded alarm tap.
+`d882cc38` advances the live watermark for checked device reports by
+source and completed read offset even when the candidate or its first-byte
+time is absent. RTKLIB does not advance this receiver watermark. At
+`78d7cad0`, a bounded alarm-only tail can finish a frame whose first byte
+was provisional. Frames starting live are excluded from the handoff; raw
+and ordinary advisory routing are unchanged. The regression splits BESTNAV
+at the actual seal and adds new live GGA in the same read. [Hosted checks](https://github.com/holubp/rtkcollector/actions/runs/53184809064)
+include both repairs and corrected base export fixtures (`f816023a` supplies
+the required altitude; the earlier failure happened before cache or delivery).
 
 **In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. 2afb13fa fixes a constructor-order mismatch. The ordinary suites in [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) passed after 59d41190 corrected the three service fixtures; the combined run failed the separate allocation gate. c432a6a5 preserves one acknowledgement across provisional re-detach. The replay now tests each observed invalid-byte count against the 15 s deadline, a late frame from the old attempt and fresh no-fix recovery. Actual receiver field checks and independent review remain open.
 

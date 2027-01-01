@@ -1087,6 +1087,8 @@ fun RtkCollectorApp(
         val fixedForRecording = state.isRecording && (running == null || keys.any { it in running.lockedOptions })
         val fixedForNextStart = !state.isRecording && set != null && keys.any(set::isOptionLocked)
         if (!fixedForRecording && !fixedForNextStart) return false
+        reportWarning(DiagnosticCode.SETUP_FIXED_OPTION_REJECTED,
+            if (fixedForRecording && running == null) DiagnosticCause.STALE else DiagnosticCause.REJECTED)
         val message = if (fixedForRecording) {
             "Fixed for this recording. Stop recording to change it."
         } else {
@@ -1170,6 +1172,7 @@ fun RtkCollectorApp(
     }
     fun selectNtripMountpoint(profile: NtripMountpointProfile): Boolean {
         if (startInProgress) {
+            reportWarning(DiagnosticCode.SETUP_CHANGE_RECORDING_BLOCKED, DiagnosticCause.REJECTED)
             Toast.makeText(context, "Wait for recording to start before changing setup.", Toast.LENGTH_SHORT).show()
             return false
         }
@@ -1193,6 +1196,7 @@ fun RtkCollectorApp(
                 System.currentTimeMillis()) == MountpointListing.NOT_LISTED
         ) {
             if (!rejectFixedOption(ActiveSetupOptionKey.NTRIP_MOUNTPOINT)) {
+                reportWarning(DiagnosticCode.MOUNTPOINT_SUSPECT_INVALID, DiagnosticCause.UNAVAILABLE)
                 pendingUnlistedStation = profile to cached.key
             }
         } else applyCorrectionChoice(profile, requiredRevision = revision)
@@ -1209,6 +1213,7 @@ fun RtkCollectorApp(
     fun selectedCommandProfileOrToast(): CommandProfile? {
         val selectedSet = settingsSets.firstOrNull { it.id == selectedSettingsSetId }
         if (selectedSet == null) {
+            reportWarning(DiagnosticCode.SETTINGS_SET_MISSING, DiagnosticCause.ABSENT)
             Toast.makeText(context, "Selected settings set was not found.", Toast.LENGTH_LONG).show()
             return null
         }
@@ -1216,6 +1221,7 @@ fun RtkCollectorApp(
             it.id == profileStore.activeProfileId(selectedSet, ActiveSetupOptionKey.RECEIVER_COMMAND)
         }
         if (profile == null) {
+            reportWarning(DiagnosticCode.COMMAND_PROFILE_MISSING, DiagnosticCause.ABSENT)
             Toast.makeText(context, "Selected command profile was not found.", Toast.LENGTH_LONG).show()
         }
         return profile
@@ -2575,6 +2581,7 @@ fun RtkCollectorApp(
                             },
                             onSettingsSet = {
                                 if (!canChangeActiveSetup(state.isRecording, startInProgress)) {
+                                    reportWarning(DiagnosticCode.SETUP_CHANGE_RECORDING_BLOCKED, DiagnosticCause.REJECTED)
                                     Toast.makeText(context, "Stop recording before changing settings set.", Toast.LENGTH_LONG).show()
                                 } else {
                                     dashboardSelector = DashboardSelector.SETTINGS_SET
@@ -2582,6 +2589,7 @@ fun RtkCollectorApp(
                             },
                             onWorkflow = {
                                 if (state.isRecording) {
+                                    reportWarning(DiagnosticCode.SETUP_CHANGE_RECORDING_BLOCKED, DiagnosticCause.REJECTED)
                                     Toast.makeText(context, "Stop recording before changing workflow.", Toast.LENGTH_LONG).show()
                                 } else if (rejectFixedOption(ActiveSetupOptionKey.WORKFLOW)) {
                                     Unit
@@ -2591,6 +2599,7 @@ fun RtkCollectorApp(
                             },
                             onDevice = {
                                 if (state.isRecording) {
+                                    reportWarning(DiagnosticCode.SETUP_CHANGE_RECORDING_BLOCKED, DiagnosticCause.REJECTED)
                                     Toast.makeText(context, "Stop recording before changing device filter.", Toast.LENGTH_LONG).show()
                                 } else {
                                     dashboardSelector = DashboardSelector.DEVICE
@@ -2598,6 +2607,7 @@ fun RtkCollectorApp(
                             },
                             onInitProfiles = {
                                 if (state.isRecording) {
+                                    reportWarning(DiagnosticCode.SETUP_CHANGE_RECORDING_BLOCKED, DiagnosticCause.REJECTED)
                                     Toast.makeText(context, "Stop recording before changing init/shutdown profiles.", Toast.LENGTH_LONG).show()
                                 } else if (rejectFixedOption(ActiveSetupOptionKey.RECEIVER_COMMAND)) {
                                     Unit
@@ -2607,6 +2617,7 @@ fun RtkCollectorApp(
                             },
                             onUpload = {
                                 if (state.isRecording) {
+                                    reportWarning(DiagnosticCode.SETUP_CHANGE_RECORDING_BLOCKED, DiagnosticCause.REJECTED)
                                     Toast.makeText(context, "Stop recording before changing NTRIP upload.", Toast.LENGTH_LONG).show()
                                 } else if (rejectFixedOption(ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD)) {
                                     Unit
@@ -2616,6 +2627,7 @@ fun RtkCollectorApp(
                             },
                             onStorage = {
                                 if (state.isRecording) {
+                                    reportWarning(DiagnosticCode.SETUP_CHANGE_RECORDING_BLOCKED, DiagnosticCause.REJECTED)
                                     Toast.makeText(context, "Stop recording before changing storage.", Toast.LENGTH_LONG).show()
                                 } else if (rejectFixedOption(ActiveSetupOptionKey.STORAGE)) {
                                     Unit

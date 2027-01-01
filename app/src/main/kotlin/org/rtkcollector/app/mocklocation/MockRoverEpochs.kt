@@ -11,7 +11,13 @@ import java.nio.ByteOrder
 import kotlin.math.roundToLong
 
 /** Advisory receipt index. Epochs use Unix-origin GPST internally, never for Android Location.time. */
-class MockRoverEpochs(private val nowMs: () -> Long) {
+class MockRoverEpochs private constructor(
+    private val nowMs: () -> Long,
+    private val maxAgeMs: Long,
+    private val maxEpochs: Int,
+    private val pruneExpiredOnArrival: Boolean,
+) {
+    constructor(nowMs: () -> Long) : this(nowMs, MOCK_MAX_AGE_MS, 256, true)
     internal class Receipt(val generation: Long, val receivedMs: Long, val epochMs: Long) {
         @Volatile var valid = true
             private set
@@ -40,10 +46,10 @@ class MockRoverEpochs(private val nowMs: () -> Long) {
             }
             frontier = epoch
             if (generation <= 0 || generation != newestGeneration || receivedMs < 0) return
-            receipts.values.removeAll {
-                (receivedMs - it.receivedMs > MAX_AGE_MS).also { expired -> if (expired) it.revoke() }
+            if (pruneExpiredOnArrival) receipts.values.removeAll {
+                (receivedMs - it.receivedMs > maxAgeMs).also { expired -> if (expired) it.revoke() }
             }
-            if (receipts.size == MAX_EPOCHS) receipts.remove(receipts.keys.first())?.revoke()
+            if (receipts.size == maxEpochs) receipts.remove(receipts.keys.first())?.revoke()
             receipts[epoch] = Receipt(generation, receivedMs, epoch)
         }
     }
@@ -54,7 +60,7 @@ class MockRoverEpochs(private val nowMs: () -> Long) {
     @Synchronized
     internal fun lookupReceipt(epochMs: Long, generation: Long): Receipt? =
         receipts[epochMs]?.takeIf {
-            it.generation == generation && nowMs() - it.receivedMs in 0..MAX_AGE_MS
+            it.generation == generation && nowMs() - it.receivedMs in 0..maxAgeMs
         }
 
     /** Use only the metadata carried by this native snapshot, never the callback's current connection. */
@@ -95,11 +101,15 @@ class MockRoverEpochs(private val nowMs: () -> Long) {
 
     private fun unixGpst(week: Int, towMillis: Long) = GPS_EPOCH_MILLIS + week * WEEK_MILLIS + towMillis
 
-    private companion object {
-        const val GPS_EPOCH_MILLIS = 315_964_800_000L
-        const val WEEK_SECONDS = 604_800L
-        const val WEEK_MILLIS = WEEK_SECONDS * 1000
-        const val MAX_AGE_MS = BestSolutionSelector.DEFAULT_MAX_AGE_MILLIS
-        const val MAX_EPOCHS = 256
+    companion object {
+        private const val GPS_EPOCH_MILLIS = 315_964_800_000L
+        private const val WEEK_SECONDS = 604_800L
+        private const val WEEK_MILLIS = WEEK_SECONDS * 1000
+        private const val MOCK_MAX_AGE_MS = BestSolutionSelector.DEFAULT_MAX_AGE_MILLIS
+
+        // Bound memory even for a 50 Hz receiver. Lookup enforces age; insertion
+        // does not scan thousands of receipts for each high-rate observation.
+        internal fun forAlarm(maxAgeMs: Long, nowMs: () -> Long) =
+            MockRoverEpochs(nowMs, maxAgeMs, 4096, false)
     }
 }

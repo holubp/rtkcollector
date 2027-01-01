@@ -2456,7 +2456,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             delay = cancellation::awaitDelay),
             // This indexes solver provenance even when Android mock publication is disabled.
             alarmRoverReceipts = if (activeSessionMetadata?.rtklibEnabled == true)
-                MockRoverEpochs(SystemClock::elapsedRealtime) else null)
+                MockRoverEpochs.forAlarm(AlarmSettingsSnapshot.MAX_POSITION_LOSS_DELAY_MILLIS,
+                    SystemClock::elapsedRealtime) else null)
     }
 
     private fun receiverCaptureRuntime(usb: AndroidUsbSerialTransport, recorder: SessionRawRecorder, eventSink: CaptureEventSink,

@@ -29,7 +29,7 @@ data class AlarmSettingsSnapshot(val categories: Map<AlarmCategory, AlarmCategor
     val ntripRecoverySeconds: Int = 10, val disableTtsInBaseMode: Boolean = true,
     val disableBeepingInBaseMode: Boolean = false, val voiceId: String? = null) {
     init {
-        require(positionLossDelayMillis in 1_000..60_000)
+        require(positionLossDelayMillis in 1_000..MAX_POSITION_LOSS_DELAY_MILLIS)
         require(categories.keys.containsAll(AlarmCategory.entries))
         require(isValidAlarmVoiceRate(voiceRate))
         require(ntripRecoverySeconds in 1..120)
@@ -43,6 +43,7 @@ data class AlarmSettingsSnapshot(val categories: Map<AlarmCategory, AlarmCategor
         })
     }
     companion object {
+        internal const val MAX_POSITION_LOSS_DELAY_MILLIS = 60_000L
         fun defaultSound(category: AlarmCategory) = AlarmDefaults.category(category).sound
         fun defaults() = AlarmSettingsSnapshot(AlarmCategory.entries.associateWith(AlarmDefaults::category))
     }

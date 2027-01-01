@@ -11,6 +11,27 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class MockRoverEpochsTest {
+    @Test fun alarmIndexRetainsTheConfiguredWindowAtFiftyHzWithoutExtendingMock() {
+        var clock = 0L
+        val alarms = MockRoverEpochs.forAlarm(60_000L) { clock }
+        val mock = MockRoverEpochs { clock }
+        val first = rawx(2300, 0.0)
+        val firstEpoch = gpst(2300, 0)
+        mock.record(first, 1, clock)
+        alarms.record(first, 1, clock)
+        for (i in 1..3000) {
+            clock = i * 20L
+            alarms.record(rawx(2300, clock / 1000.0), 1, clock)
+        }
+        assertEquals(0L, alarms.receipt(firstEpoch, 1))
+        assertNull(mock.receipt(firstEpoch, 1))
+        clock++
+        assertNull(alarms.receipt(firstEpoch, 1))
+        alarms.record(rawx(2300, 60.001), 2, clock)
+        assertNull(alarms.receipt(gpst(2300, 60_000), 1))
+        assertEquals(clock, alarms.receipt(gpst(2300, 60_001), 2))
+    }
+
     @Test fun duplicateBetweenLookupAndOfferCannotResurrectReceipt() {
         val epochs = MockRoverEpochs { 0 }
         val feed = MockFixFeed(SolutionSourcePolicy.RTKLIB_ONLY)

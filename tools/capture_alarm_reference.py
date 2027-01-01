@@ -43,7 +43,12 @@ def capture_rc23(browser, out, source_sha):
                     page.evaluate("""([width, height, theme, scale, state]) => {
                       selectScreen(width === 800 ? 'tablet' : height === 360 ? 'p30' : 'compact', height === 360);
                       phone.style.width = width + 'px'; phone.style.height = height + 'px';
+                      // Ignore the interactive simulator's fit-to-stage transform,
+                      // including later ResizeObserver updates and subpixel centering.
+                      Object.assign(phone.style, {position:'fixed', left:'0', top:'0',
+                        transform:'none', outline:'none', boxShadow:'none', borderRadius:'0'});
                       phone.style.setProperty('--zoom', '1'); zoom = 1; layout();
+                      board.style.setProperty('--clearance', Math.ceil(height * .2 + 8) + 'px');
                       reset(); setVariant(false); board.scrollTop = 160;
                       if (theme === 'dark') {
                         phone.style.setProperty('--paper', '#211f26');
@@ -96,6 +101,8 @@ def capture_rc23(browser, out, source_sha):
                     info.update({"source_sha": source_sha, "original_reference_sha256": RC23_ORIGINAL_SHA,
                                  "reference_sha256": reference_sha, "viewport": viewport, "state": state,
                                  "theme": theme, "font_scale": scale, "width": width, "height": height})
+                    if (info["screen"]["w"], info["screen"]["h"]) != (width, height):
+                        raise ValueError(f"{viewport}/{state}: simulator capture rescaled or clipped")
                     page.locator('#phone').screenshot(path=directory / f"{state}.png", animations="disabled")
                     (directory / f"{state}.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
                     page.close()

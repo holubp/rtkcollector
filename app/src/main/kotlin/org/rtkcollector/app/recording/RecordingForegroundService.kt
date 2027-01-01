@@ -4242,7 +4242,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
             if (!current()) return
             if (!retire()) {
-                rejectCorrectionSwitch(pending, "The rejected connection did not close; no restoration socket was opened.")
+                rejectCorrectionSwitch(pending, "The rejected connection did not close; no restoration socket was opened.",
+                    proofFailed = true)
                 return
             }
             var mayRecoverPrevious = false
@@ -4257,12 +4258,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 startNtripController(previous, recorder, activeNtripSendToReceiver, firstProof = restoration,
                     restoringCommitted = true)
                 if (restoration.await(CorrectionProbe.TIMEOUT_MS) || restoration.cancelAndCheckAccepted()) {
-                    rejectCorrectionSwitch(pending, "New source did not prove usable; previous source restored.", restored = true)
+                    rejectCorrectionSwitch(pending, "New source did not prove usable; previous source restored.",
+                        restored = true, proofFailed = true)
                     return
                 }
                 if (!current()) return
                 if (!retire()) {
-                    rejectCorrectionSwitch(pending, "Previous source could not be restored; its connection is still closing.")
+                    rejectCorrectionSwitch(pending, "Previous source could not be restored; its connection is still closing.",
+                        proofFailed = true)
                     return
                 }
                 mayRecoverPrevious = restoration.permitsOrdinaryRecovery()
@@ -4272,7 +4275,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             val recoveryConfig = previous?.takeIf { mayRecoverPrevious && it.authorizeDial() }
             synchronized(ntripOperationLock) { activeNtripRuntimeConfig = recoveryConfig }
             displayPhase(CorrectionHandoverPhase.DISCONNECTED, "Previous source could not be restored.")
-            rejectCorrectionSwitch(pending, "New source was not accepted and previous source is disconnected.")
+            rejectCorrectionSwitch(pending, "New source was not accepted and previous source is disconnected.",
+                proofFailed = true)
             if (recoveryConfig != null && current()) {
                 // Recover only the last accepted source, with the ordinary runtime retry policy.
                 if (Thread.currentThread().isInterrupted) return
@@ -4284,9 +4288,15 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
     }
 
-    private fun rejectCorrectionSwitch(pending: PendingSource, reason: String, restored: Boolean = false) {
+    private fun rejectCorrectionSwitch(pending: PendingSource, reason: String, restored: Boolean = false,
+        proofFailed: Boolean = false) {
         if (!running.get() || activeSetupSessionId != pending.request.sessionId) return
         lastSetupReceipt = RecordingSetupBridge.rejectSource(pending, reason) ?: return
+        if (!stopping.get()) {
+            serviceDiagnostic(if (proofFailed) DiagnosticCode.DOWNLOAD_SWITCH_PROOF_FAILED
+                else DiagnosticCode.LIVE_SETUP_REQUEST_REJECTED, DiagnosticSeverity.WARNING,
+                DiagnosticCause.REJECTED, DiagnosticLevel.VERBOSE)
+        }
         ntripHandover.updateAndGet {
             CorrectionHandoverPresentation(reason, phase = if (restored || state.correctionsActive || it.phase == null) null
                 else CorrectionHandoverPhase.DISCONNECTED)

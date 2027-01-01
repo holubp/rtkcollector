@@ -261,6 +261,14 @@ both Kotlin suites passed. Their XML shows the enabled/Off check passed
 on API 29/33 in both variants, including byte-exact recording and no leak
 of the observer exception text.
 
+The [loopback RED at `8e17e111`](https://github.com/holubp/rtkcollector/actions/runs/53205423888)
+showed no operation-level diagnostic after proof rejection, both when the
+old source was restored and when its owner had changed. Both variants
+passed successful handover and deliberate Stop controls. The service now
+reports the typed outcome only after it accepts the rejection receipt,
+independently of transport errors and without using the operator message.
+Hosted recheck is pending.
+
 **Formal conflict (revision approved, implementation pending):** The old CORR-UPLOAD-001
 requires exact invalid RTCM bytes as Base64 in `events.jsonl`; SEC-DIAGNOSTICS-001
 forbids payloads in session events. On 2027-01-01 human:holubp chose

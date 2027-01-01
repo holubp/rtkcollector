@@ -186,6 +186,10 @@ distinct failures and open the editor only after persistence. Copy of a
 stale row reports absence; failed settings-set saves don't publish the
 uncommitted list in the UI. [Hosted checks](https://github.com/holubp/rtkcollector/actions/runs/53182271389)
 are pending.
+[Hosted run for `a01b0721`](https://github.com/holubp/rtkcollector/actions/runs/53202801845)
+adds Add/Copy owner-to-ZIP assertions: no optional entries at Minimal,
+exact typed IO error and absent-copy warning at Verbose, and no private
+profile text or URI. The test drives the real runtime journal and exporter.
 Advanced settings keeps diagnostic status read failures separate from action
 errors: a recovered poll clears its own warning, and a continuing failure
 increments the store counter only on the first observation. It does not write
@@ -237,6 +241,15 @@ same background failure is observed again, using the original incident and
 timestamp. An accepted report deduplicates; recovery retires the incident.
 [Hosted verification](https://github.com/holubp/rtkcollector/actions/runs/53183892325)
 is pending.
+
+The initial Mock GPS request can fail at `beginMockSession` when the
+optional observer did not start. The dashboard synthesizes Unavailable but
+the normal observer that logs it is absent. [Behavioral RED checkpoint
+`a01b0721`](https://github.com/holubp/rtkcollector/actions/runs/53202801845)
+extends the service isolation fixture to require exactly one exported typed
+warning for enabled Mock GPS, none for Off, no raw failure text and unchanged
+receiver recording. Keep diagnosis at request admission, not dashboard
+rendering or receiver capture.
 
 **Formal conflict (open):** CORR-UPLOAD-001 requires exact invalid RTCM bytes
 as Base64 in `events.jsonl`; SEC-DIAGNOSTICS-001 forbids payloads in session
@@ -484,6 +497,9 @@ rearms only on lost continuity, using the existing bounded waits on the
 initializer. The paired overflow fixture requires a genuine rearm and the
 original receipt of the next valid frame. Recheck Stop/ownership and exact
 raw continuity in hosted tests; hardware validation remains independent.
+[Combined fix run at `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892)
+also includes the revised sparse-frame and password-dialog fixtures; results
+remain pending.
 
 **In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. 2afb13fa fixes a constructor-order mismatch. The ordinary suites in [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) passed after 59d41190 corrected the three service fixtures; the combined run failed the separate allocation gate. c432a6a5 preserves one acknowledgement across provisional re-detach. The replay now tests each observed invalid-byte count against the 15 s deadline, a late frame from the old attempt and fresh no-fix recovery. Actual receiver field checks and independent review remain open.
 

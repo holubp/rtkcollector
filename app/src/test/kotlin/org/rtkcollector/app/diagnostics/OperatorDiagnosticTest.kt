@@ -33,6 +33,7 @@ class OperatorDiagnosticTest {
         val failure = java.io.IOException(canary)
         val codes = listOf(DiagnosticCode.BASE_COORDINATE_SAVE_FAILED, DiagnosticCode.BASE_COORDINATE_COPY_FAILED,
             DiagnosticCode.BASE_COORDINATE_DELETE_FAILED, DiagnosticCode.BASE_COORDINATE_IMPORT_FAILED,
+            DiagnosticCode.BASE_COORDINATE_EXPORT_FAILED, DiagnosticCode.BASE_COORDINATE_SHARE_FAILED,
             DiagnosticCode.SETUP_SELECTION_SAVE_FAILED)
         codes.forEach { reportOperatorDecision(recorded::add, it, DiagnosticSeverity.ERROR, operatorFailureCause(failure)) }
         assertEquals(codes, recorded.map { it.code })

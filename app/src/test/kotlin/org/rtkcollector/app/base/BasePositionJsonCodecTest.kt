@@ -1,11 +1,50 @@
 package org.rtkcollector.app.base
 
+import java.io.File
+import java.io.IOException
 import org.json.JSONObject
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import org.rtkcollector.app.share.prepareBasePositionShare
 
 class BasePositionJsonCodecTest {
+    @Test
+    fun shareUsesUniquePrivateSnapshotsAndExpiresOnlyOldShares(@TempDir cache: File) {
+        val coordinate = BasePositionJsonCodec.decode("""{"latDeg":49.9,"lonDeg":15.1}""",
+            fallbackId = "imported-private-id", fallbackName = "Private station")
+        val first = prepareBasePositionShare(cache, coordinate)
+        val updated = coordinate.copy(latDeg = 50.1)
+        val second = prepareBasePositionShare(cache, updated)
+        assertEquals(cache.resolve("base-position-share"), first.parentFile)
+        assertTrue(first.name.endsWith(".base-position.json"))
+        assertFalse(first.name.contains(coordinate.id))
+        assertNotEquals(first, second)
+        assertEquals(coordinate, BasePositionJsonCodec.decode(first.readText(), "", ""))
+        assertEquals(updated, BasePositionJsonCodec.decode(second.readText(), "", ""))
+
+        assertTrue(first.setLastModified(1_000L))
+        val unrelated = requireNotNull(first.parentFile).resolve("other.txt").apply { writeText("keep") }
+        assertTrue(unrelated.setLastModified(1_000L))
+        prepareBasePositionShare(cache, updated)
+        assertFalse(first.exists())
+        assertTrue(second.exists())
+        assertTrue(unrelated.exists())
+    }
+
+    @Test
+    fun blockedShareDirectoryDoesNotOverwriteExistingData(@TempDir cache: File) {
+        val sentinel = cache.resolve("base-position-share").apply { writeText("existing data") }
+        val coordinate = BasePositionJsonCodec.decode("""{"latDeg":49.9,"lonDeg":15.1}""", "base", "Base")
+        assertThrows(IOException::class.java) { prepareBasePositionShare(cache, coordinate) }
+        assertEquals("existing data", sentinel.readText())
+    }
+
     @Test
     fun roundTripsFullAcceptedCoordinate() {
         val coordinate = AcceptedBaseCoordinate(

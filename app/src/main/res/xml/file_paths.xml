@@ -15,4 +15,7 @@
     <cache-path
         name="settings_backups"
         path="settings-backups/" />
+    <cache-path
+        name="base_position_share"
+        path="base-position-share/" />
 </paths>

@@ -347,6 +347,7 @@ import org.rtkcollector.app.share.SETTINGS_SHARE_LIFETIME_MS
 import org.rtkcollector.app.share.settingsBackupFileName
 import org.rtkcollector.app.share.performSettingsBackupShare
 import org.rtkcollector.app.share.discoverNmeaShareSources
+import org.rtkcollector.app.share.prepareBasePositionShare
 import org.rtkcollector.app.share.selectNmeaShareEntries
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
@@ -355,7 +356,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.rtkcollector.app.receiver.awaitUm980Reply
 import java.io.File
-import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -3405,7 +3405,28 @@ fun RtkCollectorApp(
                                 }
                             },
                             onExport = {
-                                shareBasePositionJson(context, coordinate)
+                                diagnosticsScope.launch {
+                                    val file = try {
+                                        withContext(Dispatchers.IO) { prepareBasePositionShare(context.cacheDir, coordinate) }
+                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                        throw cancelled
+                                    } catch (failure: Exception) {
+                                        reportFailure(DiagnosticCode.BASE_COORDINATE_EXPORT_FAILED, failure)
+                                        if (screen == AppScreen.BASE_COORDINATE_EDITOR && baseCoordinateEditorId == coordinate.id) {
+                                            Toast.makeText(context, "Could not prepare the base coordinate export.", Toast.LENGTH_LONG).show()
+                                        }
+                                        return@launch
+                                    }
+                                    if (screen != AppScreen.BASE_COORDINATE_EDITOR || baseCoordinateEditorId != coordinate.id) {
+                                        withContext(Dispatchers.IO) { runCatching { file.delete() } }
+                                        return@launch
+                                    }
+                                    runCatching { shareBasePositionJson(context, file) }.onFailure {
+                                        reportFailure(DiagnosticCode.BASE_COORDINATE_SHARE_FAILED, it)
+                                        Toast.makeText(context, "Could not open the base coordinate share chooser.", Toast.LENGTH_LONG).show()
+                                        withContext(Dispatchers.IO) { runCatching { file.delete() } }
+                                    }
+                                }
                             },
                         )
                     }
@@ -5456,11 +5477,7 @@ private fun shareNmea(context: Context, nmeaFile: File) {
     scheduleTemporaryNmeaCleanup(listOf(nmeaFile))
 }
 
-private fun shareBasePositionJson(context: Context, coordinate: AcceptedBaseCoordinate) {
-    val directory = context.cacheDir.resolve("base-position-share")
-    directory.mkdirs()
-    val file = directory.resolve("${coordinate.id}.base-position.json")
-    file.writeText(BasePositionJsonCodec.encode(coordinate), StandardCharsets.UTF_8)
+private fun shareBasePositionJson(context: Context, file: File) {
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "application/json"

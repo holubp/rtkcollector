@@ -16,7 +16,7 @@ import org.rtkcollector.app.share.prepareBasePositionShare
 class BasePositionJsonCodecTest {
     @Test
     fun shareUsesUniquePrivateSnapshotsAndExpiresOnlyOldShares(@TempDir cache: File) {
-        val coordinate = BasePositionJsonCodec.decode("""{"latDeg":49.9,"lonDeg":15.1}""",
+        val coordinate = BasePositionJsonCodec.decode("""{"latDeg":49.9,"lonDeg":15.1,"mslAltitudeM":280.5}""",
             fallbackId = "imported-private-id", fallbackName = "Private station")
         val first = prepareBasePositionShare(cache, coordinate)
         val updated = coordinate.copy(latDeg = 50.1)
@@ -40,7 +40,7 @@ class BasePositionJsonCodecTest {
     @Test
     fun blockedShareDirectoryDoesNotOverwriteExistingData(@TempDir cache: File) {
         val sentinel = cache.resolve("base-position-share").apply { writeText("existing data") }
-        val coordinate = BasePositionJsonCodec.decode("""{"latDeg":49.9,"lonDeg":15.1}""", "base", "Base")
+        val coordinate = BasePositionJsonCodec.decode("""{"latDeg":49.9,"lonDeg":15.1,"mslAltitudeM":280.5}""", "base", "Base")
         assertThrows(IOException::class.java) { prepareBasePositionShare(cache, coordinate) }
         assertEquals("existing data", sentinel.readText())
     }

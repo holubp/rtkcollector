@@ -285,6 +285,8 @@ message type. Solution-only recording already disallows caster upload.
 
 **In progress (controller):** 077f315a implements the fail-closed comparator; 4d38aa71 adds the deterministic schedule, independent fingerprints and frame checks, passed in both variants on [53103867068](https://github.com/holubp/rtkcollector/actions/runs/53103867068). The two held-sink/storage-fault tests passed in both variants on [53104685282](https://github.com/holubp/rtkcollector/actions/runs/53104685282). f93a0ae4 adds the timed producer and required hosted comparison; 2afb13fa fixes a compile-target file API mismatch. All fifteen timed reports and six fault reports still need hosted verification.
 
+[53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) reached the timed step after the ordinary Kotlin suites passed with the recovery fixture updates from 59d41190. The timed artifact contains all 15 trials and six fault files. The unchanged comparator rejected the candidate: median Verbose allocation rate was 3,211,410 bytes/s above Minimal versus the 1,048,576 bytes/s limit. Compare allocation in the export of primed journals first (250 KB Minimal, 2.5 MB Verbose/Debug); retain rotation/export load, redaction and every acceptance limit.
+
 **Files:** RT:`+DiagnosticCaptureLoadTest.kt`, DT:`+DiagnosticLoadFixture.kt`, `tools/+compare_diagnostic_load.py`, `tools/test_check_android_test_compilation.py`, `.github/workflows/android.yml`.
 
 **Interfaces:** real capture/admission and diagnostics paths with synthetic transport and clocked load -> per-mode JSON samples under `app/build/reports/rc23-load/`; `python3 tools/compare_diagnostic_load.py app/build/reports/rc23-load` on hosted runner. Bind inputs, run order and results to candidate SHA.

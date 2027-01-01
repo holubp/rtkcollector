@@ -22,7 +22,7 @@ class SessionTaskDiagnosticsTest {
 
         val text = tempDir.resolve("diagnostics/runtime/runtime.jsonl").toFile().readText()
         assertTrue(text.contains("\"category\":\"RTKLIB\""))
-        assertTrue(text.contains("\"code\":\"postprocess-rtklib-failed\""))
+        assertTrue(text.contains("\"type\":\"postprocess-rtklib-failed\""))
         assertTrue(text.contains("\"causeCode\":\"IO\""))
         assertFalse(text.contains("native detail"))
         assertFalse(text.contains("/private/session-name"))

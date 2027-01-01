@@ -88,8 +88,40 @@ class ProvisionalReceiverProofTest {
             }
             val claimed = requireNotNull(proof.claim(attempt, 1_000))
             assertEquals(100L, claimed.receivedMs)
+            assertEquals(1_200L, claimed.latestReceivedMs)
             assertEquals(1_200L, claimed.positions.single().receivedMs)
             assertNull(claimed.positions.single().candidate)
+        }
+    }
+
+    @Test fun promotionWaitsForFixedAdmittedPrefixWithoutChasingConcurrentReads() {
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05"), SessionMode.ROVER)
+        val frames = listOf(
+            MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L),
+            MockGpsServiceTest.bestnavAtUtc(1_710_000_001_000L, hasFix = false),
+        )
+        var now = 100L
+        val cursor = RoverAdmission()
+        val tasks = ArrayDeque<Runnable>()
+        ProvisionalReceiverProof("um980", 7L, cursor, { tasks.addLast(it) }, { now }, {
+            now += it
+            // The producer can admit another read while the verifier catches up.
+            cursor.admit(10, 7L)
+            tasks.removeFirst().run()
+            true
+        }).use { proof ->
+            val attempt = proof.arm(policy)
+            proof.offer(attempt, cursor.admit(frames[0].size, 7L), now, frames[0])
+            tasks.removeFirst().run()
+            now += 20
+            proof.offer(attempt, cursor.admit(frames[1].size, 7L), now, frames[1])
+            val expectedEnd = cursor.observedEnd()
+            val through = requireNotNull(proof.preparePromotion(attempt, 1_000) { true })
+            assertEquals(expectedEnd, through)
+            assertEquals(expectedEnd + 10, cursor.observedEnd())
+            val claimed = requireNotNull(proof.claim(attempt, 1_000, through))
+            assertNull(claimed.positions.single().candidate)
+            assertEquals(120L, claimed.positions.single().receivedMs)
         }
     }
 

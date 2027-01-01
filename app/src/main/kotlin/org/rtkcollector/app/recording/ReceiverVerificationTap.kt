@@ -21,7 +21,12 @@ internal class ReceiverVerificationTap(
         val validMs: Long, val gap: Long, val invalidStart: Long, val invalidSinceMs: Long?,
         val recoveryPositions: List<Position>, val firstRecoveryStream: RecoveryStream?)
     data class RecoveryStream(val afterOffset: Long, val receivedMs: Long)
-    data class Proof(val receivedMs: Long, val positions: List<Position>)
+    data class Proof(
+        val receivedMs: Long,
+        val latestReceivedMs: Long,
+        val checkedThrough: Long,
+        val positions: List<Position>,
+    )
     data class Position(
         val source: String, val afterOffset: Long, val frameStart: Long,
         val receivedMs: Long?, val candidate: SolutionCandidate?,
@@ -214,10 +219,6 @@ internal class ReceiverVerificationTap(
                     null
                 }
                 if (match != null && current.get() === owner) {
-                    if (!continuous) {
-                        val first = owner.proof.get()?.receivedMs ?: chunk.receivedMs
-                        owner.proof.set(Proof(first, owner.positions.values.toList()))
-                    }
                     val boundary = owner.positionBoundary
                     if (continuous && boundary != null && owner.firstRecoveryStream == null &&
                         chunk.admission.rxStart + match >= boundary) {
@@ -226,6 +227,15 @@ internal class ReceiverVerificationTap(
                     owner.validStart = chunk.admission.rxStart + match
                     owner.validEnd = owner.nextOffset
                     owner.validMs = chunk.receivedMs
+                }
+                if (!continuous && !owner.overflow.get() && current.get() === owner) {
+                    val previous = owner.proof.get()
+                    if (match != null) {
+                        owner.proof.set(Proof(previous?.receivedMs ?: chunk.receivedMs,
+                            chunk.receivedMs, owner.nextOffset, owner.positions.values.toList()))
+                    } else if (previous != null) {
+                        owner.proof.set(previous.copy(checkedThrough = owner.nextOffset))
+                    }
                 }
                 if (continuous && !owner.overflow.get()) {
                     if (match != null) {

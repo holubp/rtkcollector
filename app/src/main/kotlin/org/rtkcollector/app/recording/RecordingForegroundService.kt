@@ -2495,7 +2495,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val proof = read.verification.proof
         val recoveryAttempt = recoveryEvidence.current()
         markRecovery(RecoveryStage.ACCESS_GRANTED, attempt = recoveryAttempt, once = false)
-        val verifiedAttempt = try {
+        val (verifiedAttempt, promotionThrough) = try {
             provisionalStatus(revision, current, "initializing", "USB available; initializing receiver.")
             if (!configureProvisional(plan, captureRuntime, usb, proof, current) { stage ->
                 onStage(stage)
@@ -2522,14 +2522,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }) return false
             provisionalStatus(revision, current, "awaiting-stream",
                 "Receiver profile applied; waiting for a fresh receiver stream.")
-            var receipt: ReceiverVerificationTap.Proof? = null
+            var through: Long? = null
             while (current()) {
                 when (proof.await(attempt, 500, current)) {
                     RateProof.VERIFIED -> {
-                        receipt = proof.witness(attempt)?.takeIf {
-                            SystemClock.elapsedRealtime() - it.receivedMs in 0 until policy.silenceMs
-                        }
-                        if (receipt != null) break
+                        through = proof.preparePromotion(attempt, policy.silenceMs, current)
+                        if (through != null) break
                         attempt = proof.arm(policy)
                     }
                     RateProof.INCONCLUSIVE -> if (current() && proof.attemptFailed(attempt)) {
@@ -2540,8 +2538,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     RateProof.ABSENT -> Unit // The independent watchdog handles silence and corruption.
                 }
             }
-            if (receipt == null) return false
-            attempt
+            attempt to (through ?: return false)
         } catch (failure: Throwable) {
             if (!stopForFatalRawStorageFailure(failure) && current()) {
                 retryProvisional(revision, current, "Receiver initialization failed; retrying. ${failure.message.orEmpty()}",
@@ -2551,7 +2548,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
         var continuation: (() -> Unit)? = null
         fun install(witness: ReceiverVerificationTap.Proof) {
-            val verifiedAt = witness.receivedMs
+            val firstVerifiedAt = witness.receivedMs
             activeSerialBaud = activeTargetBaud
             transport = usb
             runtime = captureRuntime
@@ -2561,8 +2558,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             provisionalRead = null
             startupPublication?.let { state = it(state) }
             read.verification.firstRx?.let { markRecovery(RecoveryStage.FIRST_RX, it.receivedMs, recoveryAttempt) }
-            markRecovery(RecoveryStage.FIRST_VALID_STREAM, verifiedAt, recoveryAttempt)
-            setReceiverStreamVerified(read, verifiedAt, witness.positions)
+            markRecovery(RecoveryStage.FIRST_VALID_STREAM, firstVerifiedAt, recoveryAttempt)
+            setReceiverStreamVerified(read, witness.latestReceivedMs, witness.positions, firstVerifiedAt)
             usbRecoveryNeeded.set(false)
             startupPublication = null
             // Claim once under the read fence; dispatch startup work outside it.
@@ -2572,7 +2569,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         var installed = false
         var lostProof = false
         usbReadFence.publish(revision, current) {
-            val witness = proof.claim(verifiedAttempt, policy.silenceMs)
+            val witness = proof.claim(verifiedAttempt, policy.silenceMs, promotionThrough)
             if (witness == null) {
                 lostProof = true
                 return@publish

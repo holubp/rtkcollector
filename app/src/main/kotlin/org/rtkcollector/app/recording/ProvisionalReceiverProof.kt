@@ -26,11 +26,28 @@ internal class ProvisionalReceiverProof(
     fun witness(attempt: Long): ReceiverVerificationTap.Proof? =
         tap.witness(attempt).takeIf { attempt > 0 && token.get() == attempt }
 
-    /** Claim once while the service still owns the handle promotion fence. */
-    fun claim(attempt: Long, maxAgeMs: Long): ReceiverVerificationTap.Proof? {
+    /** Wait on the initializer, against a fixed prefix, without delaying USB input. */
+    fun preparePromotion(attempt: Long, maxAgeMs: Long, current: () -> Boolean): Long? {
+        val through = admission.observedEnd()
+        val started = elapsedMs()
+        while (current() && token.get() == attempt && !tap.attemptFailed(attempt)) {
+            val witness = tap.witness(attempt)
+            if (witness != null && witness.checkedThrough >= through) {
+                return through.takeIf { elapsedMs() - witness.latestReceivedMs in 0 until maxAgeMs }
+            }
+            val remaining = PROMOTION_WAIT_MS - (elapsedMs() - started)
+            if (remaining <= 0 || !delay(minOf(POLL_MS, remaining))) break
+        }
+        return null
+    }
+
+    /** Claim once while the service still owns the handle promotion fence. Never wait here. */
+    fun claim(attempt: Long, maxAgeMs: Long, through: Long = admission.observedEnd()): ReceiverVerificationTap.Proof? {
         if (attempt <= 0 || !token.compareAndSet(attempt, -1)) return null
         return try {
-            tap.witness(attempt)?.takeIf { elapsedMs() - it.receivedMs in 0 until maxAgeMs }
+            tap.witness(attempt)?.takeIf {
+                it.checkedThrough >= through && elapsedMs() - it.latestReceivedMs in 0 until maxAgeMs
+            }
         } finally {
             tap.close()
         }
@@ -72,6 +89,7 @@ internal class ProvisionalReceiverProof(
 
     private companion object {
         const val POLL_MS = 20L
+        const val PROMOTION_WAIT_MS = 500L
         const val MAX_WAIT_MS = 300_000L
     }
 }

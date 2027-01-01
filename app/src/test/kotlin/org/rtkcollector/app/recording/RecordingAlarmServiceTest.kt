@@ -2541,7 +2541,18 @@ class RecordingAlarmServiceTest {
         verifySameHandleRecoveryPosition(bestnavFirst = true)
     }
 
-    private fun verifySameHandleRecoveryPosition(bestnavFirst: Boolean?) {
+    private enum class RecoverySplit { STALE_FIRST_BYTE, PREFIX_BEFORE_LOSS }
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `split stale and pre-loss GGA frames cannot suppress the waiting cue`() {
+        verifySameHandleRecoveryPosition(bestnavFirst = null, split = RecoverySplit.STALE_FIRST_BYTE)
+        verifySameHandleRecoveryPosition(bestnavFirst = null, split = RecoverySplit.PREFIX_BEFORE_LOSS)
+    }
+
+    private fun verifySameHandleRecoveryPosition(bestnavFirst: Boolean?, split: RecoverySplit? = null) {
+        val store = AlarmSettingsStore(org.robolectric.RuntimeEnvironment.getApplication())
+        if (split != null) store.write(AlarmSettingsSnapshot.defaults().copy(positionLossDelayMillis = 1_000))
         val io = StartupIo("same-handle-proof")
         startupIo = io
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
@@ -2553,6 +2564,8 @@ class RecordingAlarmServiceTest {
                 modeCommands = if (bestnavFirst == null) listOf("GNGGA COM1 1")
                     else listOf("BESTNAVB COM1 1", "GNGGA COM1 1"), shutdownCommands = emptyList()))
         val speechEffects = field("alarmEffects").get(service)
+        val gga = "\$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\r\n".encodeToByteArray()
+        val prefixSize = 20
         fun state() = field("state").get(service) as RecordingServiceState
         try {
             field("alarmEffects").set(service, null)
@@ -2572,6 +2585,13 @@ class RecordingAlarmServiceTest {
             val read = requireNotNull(field("receiverRead").get(service))
             val verification = ReflectionHelpers.getField<ReceiverHandleVerification>(read, "verification")
             check.invoke(service, recorder)
+            if (split == RecoverySplit.PREFIX_BEFORE_LOSS) {
+                io.incoming.add(gga.copyOf(prefixSize))
+                awaitUsbCondition("pre-loss frame prefix did not enter the verifier") {
+                    (verification.progress()?.end ?: 0L) >= (initial.size + prefixSize).toLong()
+                }
+                check.invoke(service, recorder)
+            }
             // Deliberately disallow reopening in this fixture: the same transport resumes.
             field("activeUsbVid").set(service, null)
             shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(11))
@@ -2588,22 +2608,41 @@ class RecordingAlarmServiceTest {
             awaitUsbCondition("receiver alarm was not acknowledged") {
                 alarms.snapshot().activeEpisodes.any { it.id == lost.id && it.acknowledged }
             }
-            val gga = "\$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\r\n".encodeToByteArray()
             val valid = if (bestnavFirst == null) gga else {
                 val bestnav = MockGpsServiceTest.bestnavAtUtc(MockRoverEpochsTest.gpst(2300, 1000) - 18_000L)
                 if (bestnavFirst) bestnav + gga else gga + bestnav
             }
-            if (bestnavFirst == null) valid.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
-            else io.incoming.add(valid)
+            val extra = when (split) {
+                RecoverySplit.STALE_FIRST_BYTE -> {
+                    io.incoming.add(gga.copyOf(prefixSize))
+                    awaitUsbCondition("first bytes of the stale split fix never reached the verifier") {
+                        (verification.progress()?.end ?: 0L) >= (initial.size + prefixSize).toLong()
+                    }
+                    shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(1_300))
+                    io.incoming.add(gga.copyOfRange(prefixSize, gga.size))
+                    0
+                }
+                RecoverySplit.PREFIX_BEFORE_LOSS -> {
+                    io.incoming.add(gga.copyOfRange(prefixSize, gga.size))
+                    // This independent post-loss no-fix frame qualifies the stream.
+                    io.incoming.add(noFixStreamProof)
+                    noFixStreamProof.size
+                }
+                null -> {
+                    if (bestnavFirst == null) valid.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
+                    else io.incoming.add(valid)
+                    0
+                }
+            }
             awaitUsbCondition("receiver verifier did not see the valid fix") {
-                (verification.progress()?.validEnd ?: 0L) >= (initial.size + valid.size).toLong()
+                (verification.progress()?.validEnd ?: 0L) >= (initial.size + valid.size + extra).toLong()
             }
             val at = requireNotNull(verification.progress()).validMs
             val rmc = "\$GPRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W*6A\r\n".encodeToByteArray()
             shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(250))
             rmc.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
             awaitUsbCondition("receiver verifier did not see the second stream frame") {
-                (verification.progress()?.validEnd ?: 0L) >= (initial.size + valid.size + rmc.size).toLong()
+                (verification.progress()?.validEnd ?: 0L) >= (initial.size + valid.size + extra + rmc.size).toLong()
             }
             assertTrue(requireNotNull(verification.progress()).validMs > at)
             check.invoke(service, recorder)
@@ -2612,15 +2651,18 @@ class RecordingAlarmServiceTest {
             }
             val recovered = alarms.snapshot().cues.single { it.id.phase == CuePhase.RECOVERY &&
                 it.id.episode.cause == RecordingAlarmEvidence.CONNECTION }
-            assertFalse("a qualified fix must suppress the waiting variant", recovered.id.receiverWaiting)
-            assertEquals("GPS receiver reconnected.", (recovered.material as AlarmCueMaterial.Phrase).text)
+            assertEquals(split != null, recovered.id.receiverWaiting)
+            assertEquals(if (split == null) "GPS receiver reconnected." else
+                "GPS receiver reconnected. Waiting for position.", (recovered.material as AlarmCueMaterial.Phrase).text)
             assertSame(read, field("receiverRead").get(service))
             val delay = (field("alarmSettingsSnapshot").get(service) as AlarmSettingsSnapshot).positionLossDelayMillis
             val generation = alarms.snapshot().generation
             assertFalse(alarms.snapshot().activeEpisodes.any { it.id.cause == RecordingAlarmEvidence.POSITION })
-            alarms.post(AlarmCommand.Tick(generation, at + delay))
-            awaitUsbCondition("position grace never expired without another fix") {
-                alarms.snapshot().activeEpisodes.any { it.id.cause == RecordingAlarmEvidence.POSITION }
+            if (split == null) {
+                alarms.post(AlarmCommand.Tick(generation, at + delay))
+                awaitUsbCondition("position grace never expired without another fix") {
+                    alarms.snapshot().activeEpisodes.any { it.id.cause == RecordingAlarmEvidence.POSITION }
+                }
             }
             service.onStartCommand(confirmedStopForTest(service), 0, 3)
             awaitStop(service)
@@ -2632,12 +2674,16 @@ class RecordingAlarmServiceTest {
             assertTrue("the first RX receipt cannot follow verified recovery", firstRx <= at)
             assertEquals(at, records.single { it.getString("type") == "recovery-first-valid-stream" }
                 .getLong("elapsedRealtimeMillis"))
+            if (split != null) {
+                assertTrue(records.none { it.getString("type") == "recovery-first-selected-fix" })
+            }
         } finally {
             field("alarmEffects").set(service, speechEffects)
             controller.destroy()
             awaitStop(service)
             RecordingSetupBridge.stop(snapshot.sessionId)
             startupIo = null
+            if (split != null) store.write(AlarmSettingsSnapshot.defaults())
         }
     }
 

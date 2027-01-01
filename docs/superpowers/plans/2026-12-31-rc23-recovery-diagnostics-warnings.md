@@ -277,6 +277,11 @@ retirement interval if cancel is still executing. Green evidence is pending.
 Subsequent fixes separate the alarm retention window from Mock GPS
 (`ccbd7d97`), retain selected receiver source and first-byte age (`9a3f21d4`),
 and anchor same-handle recovery to its first proven receipt (`00f0d4a9`).
+[Hosted results at `3413bf42`](https://github.com/holubp/rtkcollector/actions/runs/53173174895)
+passed the delayed-IN and interrupted-corruption tests after both fixes, on
+API 33 and 35 for Sideload and Google Play. They reproduced the 5 s RTKLIB
+alarm receipt cap in both variants before `ccbd7d97`. This is not qualification
+of the subsequent recovery-proof and diagnostics changes.
 
 **In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. 2afb13fa fixes a constructor-order mismatch. The ordinary suites in [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) passed after 59d41190 corrected the three service fixtures; the combined run failed the separate allocation gate. c432a6a5 preserves one acknowledgement across provisional re-detach. The replay now tests each observed invalid-byte count against the 15 s deadline, a late frame from the old attempt and fresh no-fix recovery. Actual receiver field checks and independent review remain open.
 

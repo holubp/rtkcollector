@@ -213,6 +213,12 @@ finalization assertion.
 confirmed the intended missing-evidence assertion on API 33 and 35 in both
 distributions.
 
+Notification diagnostics at `8aefcfea` retry a refused report when the
+same background failure is observed again, using the original incident and
+timestamp. An accepted report deduplicates; recovery retires the incident.
+[Hosted verification](https://github.com/holubp/rtkcollector/actions/runs/53183892325)
+is pending.
+
 **Formal conflict (open):** CORR-UPLOAD-001 requires exact invalid RTCM bytes
 as Base64 in `events.jsonl`; SEC-DIAGNOSTICS-001 forbids payloads in session
 events. Preserve the existing narrow Base64 upload-audit exception pending
@@ -487,6 +493,15 @@ Paired Verbose medians: append p99 +3,577 ns, inter-read p99 -747 ns,
 CPU +0.05 percentage points and allocation +638,324 bytes/s
 (+637,991 for Debug). The Kotlin lane passed; the assurance lane did not.
 Repeat the gate on the exact final candidate.
+
+[53180838467](https://github.com/holubp/rtkcollector/actions/runs/53180838467)
+passed the Kotlin lane, native and visual comparison at `a057e41a`.
+The unchanged timed comparator again accepted 15 trials and six fault
+cases with 98,880 checked receiver bytes per trial. Verbose paired median
+deltas were append p99 -2,614 ns, inter-read p99 -166 ns, CPU +0.05 percentage
+points and allocation +638,088 bytes/s (Debug +637,584 bytes/s). Assurance
+did not pass; this predates the final cancellation and position handoff
+changes.
 
 **Files:** RT:`+DiagnosticCaptureLoadTest.kt`, DT:`+DiagnosticLoadFixture.kt`, `tools/+compare_diagnostic_load.py`, `tools/test_check_android_test_compilation.py`, `.github/workflows/android.yml`.
 

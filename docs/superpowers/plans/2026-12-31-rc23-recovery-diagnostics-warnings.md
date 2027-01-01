@@ -453,8 +453,14 @@ At `b5d7a212`, the watchdog and verifier use the decided protocol cursor
 rather than the end of a read that still holds a partial frame. The handoff
 rejects input at or beyond its deadline by original receipt, and promotion
 uses the recorded incident owning the qualified first-stream receipt.
-[Hosted checks](https://github.com/holubp/rtkcollector/actions/runs/53199137259)
-are pending. The prior `78d7cad0` run passed both Kotlin suites, timed load,
+[Hosted XML](https://github.com/holubp/rtkcollector/actions/runs/53199137259)
+passes the tail deadline, intervening-incident journal and corruption replay
+cases in both distributions. The full Kotlin job failed the earlier battery
+fixture on API 33 and the sparse-partial fixture on API 33/35 in both
+variants. The latter was waiting for a nonzero invalid count from an undecided
+prefix. The revised fixture waits for the processed cursor, expects zero
+confirmed corruption, and checks raw bytes and no reopen; hosted validation
+is pending. The prior `78d7cad0` run passed both Kotlin suites, timed load,
 native, visual, debug APK and both release variants; assurance still failed.
 The later diagnostics-tier run failed the separate background-battery
 fixture on API 33 in both variants; do not treat that run as a full pass.

@@ -2524,27 +2524,34 @@ class RecordingAlarmServiceTest {
                 modeCommands = listOf("GNGGA COM1 1"), shutdownCommands = emptyList()))
         fun state() = field("state").get(service) as RecordingServiceState
         try {
-            armStreamProof(service, io)
+            val initial = armStreamProof(service, io)
             startWithUsb(service, snapshot)
             awaitUsbCondition("initial expected frame never verified") { state().rawRecordingActive }
             val health = requireNotNull(field("recordingHealthMonitor").get(service))
+            val read = requireNotNull(field("receiverRead").get(service))
+            val verification = ReflectionHelpers.getField<ReceiverHandleVerification>(read, "verification")
+            val path = requireNotNull(state().sessionPath)
             val main = shadowOf(Looper.getMainLooper())
             main.idleFor(java.time.Duration.ofSeconds(8))
-            io.incoming.add(noFixStreamProof.copyOf(18))
-            awaitUsbCondition("health observer never saw partial input") {
-                ReflectionHelpers.getField<Long>(health, "receiverBytesSinceLastProtocolFrame") > 0
+            val partial = noFixStreamProof.copyOf(18)
+            io.incoming.add(partial)
+            awaitUsbCondition("protocol verifier never saw partial input", advanceClock = false) {
+                verification.progress()?.end == (initial.size + partial.size).toLong()
             }
+            assertEquals(initial.size.toLong(), requireNotNull(verification.progress()).checkedProtocolEnd)
             // More than 15 s since the valid frame, but less than the 10 s
             // silence timeout since the single partial receiver read.
             main.idleFor(java.time.Duration.ofSeconds(8))
             val recorder = requireNotNull(field("activeRecorder").get(service))
             RecordingForegroundService::class.java.getDeclaredMethod("checkReceiverHealth", recorder.javaClass)
                 .apply { isAccessible = true }.invoke(service, recorder)
+            assertEquals(0L, ReflectionHelpers.getField<Long>(health, "receiverBytesSinceLastProtocolFrame"))
             assertTrue(state().rawRecordingActive)
             assertEquals(1, io.successfulOpens.get())
             assertNull(field("usbReconnectThread").get(service))
             service.onStartCommand(confirmedStopForTest(service), 0, 3)
             awaitStop(service)
+            assertArrayEquals(initial + partial, java.io.File(path, "receiver-rx.raw").readBytes())
         } finally {
             controller.destroy()
             awaitStop(service)

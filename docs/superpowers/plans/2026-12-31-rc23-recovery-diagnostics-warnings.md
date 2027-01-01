@@ -30,7 +30,7 @@
 
 ## Checkpoints and ownership
 
-**10/18 completed (01-04, 06-07, 10-12, 14).** One ledger for four separately testable slices sharing the same service, alarm and CI contracts. All are required. Task 01 gates product work. After it, 02-04 (Home), 05-09 (diagnostics), 10-13 (USB) and 14 (settings) can proceed independently except where noted. 15 joins 13+14; 16 joins 08+09+13+15; 17 measures the integrated result; 18 closes all slices. Serialize edits to shared files, especially HomeDashboard, MainActivity, RecordingForegroundService, AlarmModels and android.yml. Do not assign competing writers to one worktree.
+**11/18 completed (01-04, 06-07, 10-12, 14, 16).** One ledger for four separately testable slices sharing the same service, alarm and CI contracts. All are required. Task 01 gates product work. After it, 02-04 (Home), 05-09 (diagnostics), 10-13 (USB) and 14 (settings) can proceed independently except where noted. 15 joins 13+14; 16 joins 08+09+13+15; 17 measures the integrated result; 18 closes all slices. Serialize edits to shared files, especially HomeDashboard, MainActivity, RecordingForegroundService, AlarmModels and android.yml. Do not assign competing writers to one worktree.
 
 Keep new pure JVM tests free of Android runtime dependencies. Extend existing Robolectric suites for device/UI cases, including reset via ReorderControlsTest. If a new Robolectric class becomes necessary, include its compatibility-only exclusion in `app/build.gradle.kts` in the same commit, as required by `tools/check_android_test_compilation.py`; never exclude it from hosted tests.
 
@@ -179,17 +179,21 @@ provider query stays distinct from a missing file and doesn't discard other
 readable selections. Preflight runs off main. Base-coordinate export at
 `073b567b` adds a narrowly scoped FileProvider cache root, off-main snapshot
 preparation and separate typed failures for preparation and opening the chooser.
-[Hosted checks](https://github.com/holubp/rtkcollector/actions/runs/53181772747)
-are pending; actual Android chooser validation remains separate.
+[Hosted XML at `d0b3ebd1`](https://github.com/holubp/rtkcollector/actions/runs/53200189979)
+passes the unique snapshot, stale cleanup and blocked-directory cases in both
+variants; actual Android chooser delivery remains unverified.
 At `62f473c7`, Add and Copy across all ten editable profile lists report
 distinct failures and open the editor only after persistence. Copy of a
 stale row reports absence; failed settings-set saves don't publish the
-uncommitted list in the UI. [Hosted checks](https://github.com/holubp/rtkcollector/actions/runs/53182271389)
-are pending.
+uncommitted list in the UI. The
+[hosted XML at `d0b3ebd1`](https://github.com/holubp/rtkcollector/actions/runs/53200189979)
+passes the shared creation, absent source and typed failure assertions in
+both variants.
 [Hosted run for `a01b0721`](https://github.com/holubp/rtkcollector/actions/runs/53202801845)
 adds Add/Copy owner-to-ZIP assertions: no optional entries at Minimal,
 exact typed IO error and absent-copy warning at Verbose, and no private
-profile text or URI. The test drives the real runtime journal and exporter.
+profile text or URI. The test drives the real runtime journal and exporter;
+both distribution reports pass this case.
 Advanced settings keeps diagnostic status read failures separate from action
 errors: a recovered poll clears its own warning, and a continuing failure
 increments the store counter only on the first observation. It does not write
@@ -239,8 +243,8 @@ and additionally hit one Sideload saved-password reveal timeout.
 Notification diagnostics at `8aefcfea` retry a refused report when the
 same background failure is observed again, using the original incident and
 timestamp. An accepted report deduplicates; recovery retires the incident.
-[Hosted verification](https://github.com/holubp/rtkcollector/actions/runs/53183892325)
-is pending.
+[Hosted XML at `d0b3ebd1`](https://github.com/holubp/rtkcollector/actions/runs/53200189979)
+passes the sink-refusal, deduplication and recovery test in both variants.
 
 The initial Mock GPS request can fail at `beginMockSession` when the
 optional observer did not start. The dashboard synthesizes Unavailable but
@@ -248,8 +252,11 @@ the normal observer that logs it is absent. [Behavioral RED checkpoint
 `a01b0721`](https://github.com/holubp/rtkcollector/actions/runs/53202801845)
 extends the service isolation fixture to require exactly one exported typed
 warning for enabled Mock GPS, none for Off, no raw failure text and unchanged
-receiver recording. Keep diagnosis at request admission, not dashboard
-rendering or receiver capture.
+receiver recording. Both distributions reproduced the missing warning
+on API 29/33 while navigation and byte checks passed. The repair reports
+at initial request admission only when Mock GPS is enabled and no observer
+exists. Existing observation still owns backend failures when available.
+Hosted GREEN is pending.
 
 **Formal conflict (open):** CORR-UPLOAD-001 requires exact invalid RTCM bytes
 as Base64 in `events.jsonl`; SEC-DIAGNOSTICS-001 forbids payloads in session
@@ -498,8 +505,9 @@ initializer. The paired overflow fixture requires a genuine rearm and the
 original receipt of the next valid frame. Recheck Stop/ownership and exact
 raw continuity in hosted tests; hardware validation remains independent.
 [Combined fix run at `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892)
-also includes the revised sparse-frame and password-dialog fixtures; results
-remain pending.
+passed both full Kotlin suites, including the split-frame, genuine continuity
+gap, sparse-frame and password-dialog cases (executed XML in both variants).
+Timed load and the final exact-candidate gate are separate.
 Astra rechecked `b4a265ce` and closed the split-frame finding in source:
 the existing attempt remains intact, a stale witness cannot promote, expiry
 and ownership are rechecked at claim, and the initializer waits without
@@ -553,7 +561,14 @@ whole-candidate assurance result.
 
 ### 16. Make the field timeline reconstructible
 
-**In progress (controller):** 2afb13fa wires capture and alarm milestones into the live service and session journal, preserving monotonic receipt times and sealed-writer behavior. 14b86633 adds applied-alarm evidence, owner-bound playback attempt identifiers and cancellation; end-to-end replay and scope review remain.
+**Complete (automated checkpoint):** [Both hosted suites at `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892)
+pass the two-interruption Minimal/Debug replay on API 29/33, the wall-clock
+rollback and synthesis/result ordering cases, the blocked journal/audio
+isolation cases, and the intervening incident's first verified stream.
+The physical and acoustic measurements remain mandatory in Task 18.
+2afb13fa wires capture and alarm milestones into the live service and session
+journal. 14b86633 adds applied-alarm evidence, owner-bound playback attempt
+identifiers and cancellation.
 
 The [hosted replay at `6ac18ffa`](https://github.com/holubp/rtkcollector/actions/runs/53176143216)
 passed both distributions on API 29/33. It reconstructs two service
@@ -567,7 +582,7 @@ At `1a2feef9` the same live fixture also runs at Debug and asserts that
 the two interruptions' provisional phases are in optional runtime logs
 only, with essential stage and exact raw assertions unchanged.
 [Hosted verification](https://github.com/holubp/rtkcollector/actions/runs/53185410099)
-executed and passed both named Minimal and Debug cases on API 29 and 35
+executed and passed both named Minimal and Debug cases on API 29 and 33
 in both distributions (test report XML); the combined job failed the
 separate battery test on API 33. The exact candidate and physical checks
 remain open.
@@ -576,9 +591,9 @@ remain open.
 
 **Interfaces:** `RecoveryTimeline.mark(stage: RecoveryStage, generation: Long, attempt: Long, elapsedMs: Long)` -> 06 bounded evidence with session correlation, wall and monotonic time. No raw fields or speech content.
 
-- [ ] RED `minimalCanExplainBothInterruptions`: reconstruct access, rate attempt/result, command completion, first RX, first valid stream, first selected fix, alarm onset/Ack/clear, player start/outcome from Minimal and capture milestones from session events. Missing fix at Stop stays unknown. Simulate wall-clock jump.
-- [ ] Wire stages at their owners (13, 15, player callbacks), not at UI refresh. Separate queue, synthesis, player-confirmed start, finish, failure and cancellation; unknown start stays unknown. No claim about physical insertion or acoustic output. Verbose adds retry timing and cause, Debug adds bounded stage detail. Never retain writers after seal.
-- [ ] GREEN `feat: correlate receiver recovery and speech delivery evidence`; require no duplicate first milestones, no logging at every fix and no effect on RX with unavailable audio or diagnostic worker.
+- [x] RED `minimalCanExplainBothInterruptions`: reconstruct access, rate attempt/result, command completion, first RX, first valid stream, first selected fix, alarm onset/Ack/clear, player start/outcome from Minimal and capture milestones from session events. Missing fix at Stop stays unknown. Simulate wall-clock jump.
+- [x] Wire stages at their owners (13, 15, player callbacks), not at UI refresh. Separate queue, synthesis, player-confirmed start, finish, failure and cancellation; unknown start stays unknown. No claim about physical insertion or acoustic output. Verbose adds retry timing and cause, Debug adds bounded stage detail. Never retain writers after seal.
+- [x] GREEN `feat: correlate receiver recovery and speech delivery evidence`; require no duplicate first milestones, no logging at every fix and no effect on RX with unavailable audio or diagnostic worker.
 
 ### 17. Quantify logging overhead and recording isolation
 

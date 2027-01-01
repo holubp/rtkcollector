@@ -4342,13 +4342,20 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun beginMockSession(snapshot: RunningSetupSnapshot) {
         val request = snapshot.mockRequest(readMockExtrasPolicy())
-        synchronized(mockAdmissionLock) {
+        val observerUnavailable = synchronized(mockAdmissionLock) {
             if (!running.get() || stopping.get() || alarmDestroyed) return
             dashboardPublicationEpoch.incrementAndGet()
+            val controller = mockGps
             mockSession = RecordingMockSession(
                 request, snapshot.config.solutionPolicy.mockPolicy, snapshot.config.rtklib.enabled,
-                mockGps, SystemClock::elapsedRealtime,
+                controller, SystemClock::elapsedRealtime,
             ).also { it.admit(request) }
+            request.enabled && controller == null
+        }
+        // A missing observer cannot report the unavailable state it normally owns.
+        if (observerUnavailable) {
+            serviceDiagnostic(DiagnosticCode.MOCK_PROVIDER_UNAVAILABLE, DiagnosticSeverity.WARNING,
+                DiagnosticCause.UNAVAILABLE, DiagnosticLevel.VERBOSE)
         }
     }
 

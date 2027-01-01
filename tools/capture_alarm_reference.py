@@ -85,10 +85,12 @@ def capture_rc23(browser, out, source_sha):
                         overlay:box(phone.querySelector('#dock')), panel:box(phone.querySelector('#alerts')),
                         hideAll:box(phone.querySelector('#hideAll')), restore:box(phone.querySelector('#hiddenCount')),
                         unread:box(phone.querySelector('#more')), reset:box(phone.querySelector('#reference-reset-control')),
+                        resetGlyph:box(phone.querySelector('#reference-reset-control svg')),
                         openCount:phone.querySelector('#hideAll b')?.textContent || null,
                         minimizedCount:phone.querySelector('#hiddenCount b')?.textContent || null,
                         rows:[...phone.querySelectorAll('.message')].map(el => ({key:el.dataset.key,bounds:box(el),
-                          ack:box(el.querySelector('.ack')), close:box(el.querySelector('.close'))})),
+                          ack:box(el.querySelector('.ack')), close:box(el.querySelector('.close')),
+                          face:box(el.querySelector('.close')), glyph:box(el.querySelector('.close svg'))})),
                         icons:[...phone.querySelectorAll('[data-icon]')].map(el => ({key:el.dataset.icon,bounds:box(el.querySelector('svg'))}))};
                     }""")
                     info.update({"source_sha": source_sha, "original_reference_sha256": RC23_ORIGINAL_SHA,

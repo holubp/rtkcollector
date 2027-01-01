@@ -95,6 +95,53 @@ def rc23_pixels(path, width, height):
     return rows, bpp
 
 
+def sample(image, bounds, u, v):
+    rows, bpp = image
+    x = int(bounds["x"] + bounds["w"] * u)
+    y = int(bounds["y"] + bounds["h"] * v)
+    if not (0 <= y < len(rows) and 0 <= x < len(rows[0]) // bpp):
+        raise ValueError("visual sample outside the screenshot")
+    values = rows[y][x * bpp:(x + 1) * bpp]
+    return tuple(values[:3]) if bpp >= 3 else (values[0],) * 3
+
+
+def color_distance(a, b):
+    return max(abs(x - y) for x, y in zip(a, b))
+
+
+def silhouette(image, bounds):
+    n = 24
+    colors = {(x, y): sample(image, bounds, (x + .5) / n, (y + .5) / n)
+              for y in range(n) for x in range(n)}
+    corners = [colors[index] for index in ((0, 0), (0, n - 1), (n - 1, 0), (n - 1, n - 1))]
+    background = min(corners, key=lambda a: sum(color_distance(a, b) for b in corners))
+    contrast = {point: color_distance(color, background) for point, color in colors.items()}
+    peak = max(contrast.values())
+    if peak < 24:
+        raise ValueError("visual silhouette has no visible glyph")
+    return {point for point, delta in contrast.items() if delta >= max(18, peak * .35)}
+
+
+def compare_silhouettes(ref, actual, label):
+    for left, right in ((ref, actual), (actual, ref)):
+        if not left or not right:
+            raise ValueError(f"{label}: missing silhouette")
+        matches = sum(any((x + dx, y + dy) in right
+                          for dx in range(-2, 3) for dy in range(-2, 3)) for x, y in left)
+        if matches / len(left) < .82:
+            raise ValueError(f"{label}: glyph silhouette differs")
+
+
+def check_close_face(image, control, label):
+    # Compare corner and axis samples against the surrounding panel.
+    # Corner ink at this radius implies a square, not the smaller circular face.
+    axis = sample(image, control, .5, .21)
+    corner = sample(image, control, .21, .21)
+    outside = sample(image, control, .08, .08)
+    if color_distance(axis, outside) < 3 or color_distance(corner, outside) >= color_distance(axis, outside):
+        raise ValueError(f"{label}: close face is not a distinct circle")
+
+
 def compare_rc23_pair(browser, compose, stem, source_commit, expected=None):
     """Reject incomplete, unrelated or geometrically inconsistent evidence."""
     ref = json.loads((browser / stem).with_suffix(".json").read_text())
@@ -119,8 +166,28 @@ def compare_rc23_pair(browser, compose, stem, source_commit, expected=None):
             raise ValueError(f"{stem}: warning count differs")
     ref_png = (browser / stem).with_suffix(".png")
     actual_png = (compose / stem).with_suffix(".png")
-    for image_path in (ref_png, actual_png):
-        rc23_pixels(image_path, ref["width"], ref["height"])
+    browser_image, native_image = [rc23_pixels(image_path, ref["width"], ref["height"])
+                                   for image_path in (ref_png, actual_png)]
+    if expected is not None:
+        if expected["state"] == "reset":
+            compare_silhouettes(silhouette(browser_image, ref["resetGlyph"]),
+                                silhouette(native_image, actual["resetGlyph"]), "reset")
+        if expected["state"] == "icon-gallery":
+            by_key = {item["key"]: item["bounds"] for item in actual["icons"]}
+            if not ref["icons"] or {item["key"] for item in ref["icons"]} != set(by_key):
+                raise ValueError(f"{stem}: icon gallery differs")
+            for icon in ref["icons"]:
+                compare_silhouettes(silhouette(browser_image, icon["bounds"]),
+                                    silhouette(native_image, by_key[icon["key"]]), icon["key"])
+        if expected["state"] in ("shown", "mixed"):
+            visible = [row for row in actual["rows"] if row.get("close") and row["close"]["h"] >= 47]
+            if not visible:
+                raise ValueError(f"{stem}: no complete close target")
+            for row in visible:
+                target = row["close"]
+                if target["w"] < 47:
+                    raise ValueError(f"{stem}: close target too narrow")
+                check_close_face(native_image, target, stem)
     return {
         "reference": png(ref_png),
         "native": png(actual_png),

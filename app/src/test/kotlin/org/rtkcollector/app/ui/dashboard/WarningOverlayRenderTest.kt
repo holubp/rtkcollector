@@ -102,7 +102,8 @@ class WarningOverlayRenderTest {
                 if (variant.value == "reset") {
                     Box(Modifier.fillMaxSize().padding(24.dp)) {
                         org.rtkcollector.app.ui.profiles.ResetLocalOverridesButton("Factory setup", {},
-                            modifier = Modifier.testTag("rc23-reset"))
+                            modifier = Modifier.testTag("rc23-reset"),
+                            glyphModifier = Modifier.testTag("rc23-reset-glyph"))
                     }
                 } else if (variant.value == "icon-gallery") {
                     Column(Modifier.fillMaxSize().padding(16.dp)) {
@@ -147,12 +148,15 @@ class WarningOverlayRenderTest {
                 val bounds = tag("warning-row-${row.key.source}") ?: return@forEach
                 rowData.put(JSONObject().put("key", row.key.source).put("bounds", value(bounds))
                     .put("ack", value(description("Acknowledge ${row.title}")))
+                    .put("face", value(tag("warning-close-face-${row.key.source}")))
+                    .put("glyph", value(tag("warning-close-glyph-${row.key.source}")))
                     .put("close", value(description(if (row.pinned) "Collapse details for ${row.title}" else "Hide ${row.title}"))))
             }
             val info = JSONObject().put("screen", box(origin, origin)).put("footer", value(tag("home-bottom-controls")))
                 .put("overlay", value(tag("warning-overlay"))).put("panel", value(tag("warning-panel")))
                 .put("hideAll", value(hideAll)).put("restore", value(restore)).put("unread", value(unreadBounds))
-                .put("reset", value(tag("rc23-reset"))).put("openCount", if (open > 0) open.toString() else JSONObject.NULL)
+                .put("reset", value(tag("rc23-reset"))).put("resetGlyph", value(tag("rc23-reset-glyph")))
+                .put("openCount", if (open > 0) open.toString() else JSONObject.NULL)
                 .put("minimizedCount", if (minimized > 0) minimized.toString() else JSONObject.NULL)
                 .put("rows", rowData).put("icons", iconData).put("source_sha", source)
                 .put("original_reference_sha256", "08565af0080532d73dcdd554cbeb1ef397aa604b17d2d040dfbd3d966e72f435")

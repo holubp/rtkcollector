@@ -622,12 +622,13 @@ private fun ProfileSelectorRow(
 }
 
 @Composable
-internal fun ResetLocalOverridesButton(name: String, onReset: () -> Unit, modifier: Modifier = Modifier) {
+internal fun ResetLocalOverridesButton(name: String, onReset: () -> Unit, modifier: Modifier = Modifier,
+    glyphModifier: Modifier = Modifier) {
     IconButton(onClick = onReset, modifier = modifier.semantics {
         contentDescription = "Reset local overrides for $name"
     }) {
         Icon(painterResource(R.drawable.ic_rc23_reset), contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+            tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp).then(glyphModifier))
     }
 }
 

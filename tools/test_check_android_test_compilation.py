@@ -15,7 +15,7 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
         import struct
         import zlib
 
-        from compare_alarm_anchors import compare_rc23_pair
+        from compare_alarm_anchors import check_close_face, compare_rc23_pair, compare_silhouettes
 
         def image(path, blank=False):
             def chunk(kind, data):
@@ -66,6 +66,24 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
             (native / f"{stem}.png").unlink()
             with self.assertRaises((ValueError, FileNotFoundError)):
                 compare_rc23_pair(ref, native, stem, sha)
+
+        def face(square):
+            return ([
+                bytearray(230 if (max(abs(x - 24), abs(y - 24)) <= 18 if square
+                                  else (x - 24) ** 2 + (y - 24) ** 2 <= 18 ** 2) else 120
+                          for x in range(48))
+                for y in range(48)
+            ], 1)
+
+        check_close_face(face(False), box(0, 0), "round")
+        with self.assertRaisesRegex(ValueError, "circle"):
+            check_close_face(face(True), box(0, 0), "square")
+        round_arrow = {(x, y) for x in range(24) for y in range(24)
+                       if 64 <= (x - 12) ** 2 + (y - 12) ** 2 <= 100}
+        uturn = {point for point in round_arrow if point[1] < 12} | {(3, y) for y in range(12, 21)}
+        compare_silhouettes(round_arrow, round_arrow, "reset")
+        with self.assertRaisesRegex(ValueError, "silhouette"):
+            compare_silhouettes(round_arrow, uturn, "reset")
 
     def test_assurance_requires_both_discovery_roots(self) -> None:
         root = Path(__file__).resolve().parents[1]

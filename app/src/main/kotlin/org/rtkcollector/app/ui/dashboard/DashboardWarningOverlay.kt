@@ -340,7 +340,7 @@ private fun WarningActions(
     }
     IconButton(onClick = { if (expanding) onExpand(row.key) else onAction(row.key, WarningAction.Hide) },
         modifier = Modifier.size(48.dp).semantics { contentDescription = "$label ${row.title}" }) {
-        Box(Modifier.size(36.dp).background(
+        Box(Modifier.size(36.dp).testTag("warning-close-face-${row.key.source}").background(
             MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
             androidx.compose.foundation.shape.CircleShape), contentAlignment = Alignment.Center) {
             val icon = when {
@@ -348,7 +348,7 @@ private fun WarningActions(
                 row.pinned -> R.drawable.ic_rc23_chevron_up
                 else -> R.drawable.ic_rc23_x
             }
-            Icon(painterResource(icon), null, Modifier.size(16.dp))
+            Icon(painterResource(icon), null, Modifier.size(16.dp).testTag("warning-close-glyph-${row.key.source}"))
         }
     }
 }

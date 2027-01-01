@@ -698,6 +698,7 @@ fun ProfileEditorScreen(
     actions: List<ProfileEditorAction> = emptyList(),
     readSavedPassword: (() -> StoredNtripPassword)? = null,
     onValidationFinding: (ProfileEditorFinding) -> Unit = {},
+    onSavedPasswordUnavailable: () -> Unit = {},
 ) {
     val activeActions = if (data.readOnly) emptyList() else actions
     val destructiveActions = activeActions.filter { it.destructive }
@@ -752,7 +753,7 @@ fun ProfileEditorScreen(
     }
     BackHandler(onBack = leaveEditor)
     if (revealingSavedPassword && readSavedPassword != null) {
-        SavedPasswordDialog(readSavedPassword) { revealingSavedPassword = false }
+        SavedPasswordDialog(readSavedPassword, onSavedPasswordUnavailable) { revealingSavedPassword = false }
     }
     if (showUnsavedPrompt) {
         AlertDialog(
@@ -1082,13 +1083,14 @@ fun ProfileEditorScreen(
 }
 
 @Composable
-private fun SavedPasswordDialog(read: () -> StoredNtripPassword, onDismiss: () -> Unit) {
+private fun SavedPasswordDialog(read: () -> StoredNtripPassword, onUnavailable: () -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val lifecycle = remember(context) {
         generateSequence(context) { (it as? ContextWrapper)?.baseContext }
             .filterIsInstance<LifecycleOwner>().firstOrNull()?.lifecycle
     }
     val dismiss by rememberUpdatedState(onDismiss)
+    val reportUnavailable by rememberUpdatedState(onUnavailable)
     var result by remember { mutableStateOf<StoredNtripPassword?>(null) }
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
@@ -1111,6 +1113,9 @@ private fun SavedPasswordDialog(read: () -> StoredNtripPassword, onDismiss: () -
             return@LaunchedEffect
         }
         result = password
+        if (password == StoredNtripPassword.Unreadable || password == StoredNtripPassword.Missing) {
+            runCatching { reportUnavailable() }
+        }
         delay(30_000L)
         result = null
         dismiss()

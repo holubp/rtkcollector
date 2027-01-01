@@ -4029,6 +4029,9 @@ fun RtkCollectorApp(
                         }
                         ProfileEditorScreen(
                             data = data,
+                            onSavedPasswordUnavailable = {
+                                reportWarning(DiagnosticCode.CASTER_SAVED_PASSWORD_UNAVAILABLE, DiagnosticCause.UNAVAILABLE)
+                            },
                             onValidationFinding = { finding ->
                                 when (finding) {
                                     ProfileEditorFinding.INVALID_MOUNTPOINT,

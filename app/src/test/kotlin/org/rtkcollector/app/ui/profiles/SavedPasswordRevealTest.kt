@@ -24,13 +24,15 @@ class SavedPasswordRevealTest {
     @Test
     fun revealsOnlyOnRequestAndNeverSubmitsSavedText() {
         val reads = AtomicInteger()
+        val diagnostics = AtomicInteger()
         val demo = "demo value for reveal test"
         var saved: Map<String, String> = emptyMap()
         compose.setContent {
             MaterialTheme {
                 ProfileEditorScreen(ProfileEditorData("Edit caster", credentialEditorFields("Password", true)),
                     onBack = {}, onSave = { saved = it },
-                    readSavedPassword = { reads.incrementAndGet(); StoredNtripPassword.Available(demo) })
+                    readSavedPassword = { reads.incrementAndGet(); StoredNtripPassword.Available(demo) },
+                    onSavedPasswordUnavailable = { diagnostics.incrementAndGet() })
             }
         }
         compose.onNodeWithText("Password saved").assertIsDisplayed()
@@ -46,5 +48,26 @@ class SavedPasswordRevealTest {
         compose.onNodeWithText(demo).assertDoesNotExist()
         compose.onNodeWithText("Save").performClick()
         compose.runOnIdle { assertEquals("", saved["password"]) }
+        assertEquals(0, diagnostics.get())
+    }
+
+    @Test
+    fun unreadableSavedPasswordReportsOnlyTheRequestedFailure() {
+        val diagnostics = AtomicInteger()
+        compose.setContent {
+            MaterialTheme {
+                ProfileEditorScreen(ProfileEditorData("Edit caster", credentialEditorFields("Password", true)),
+                    onBack = {}, onSave = {},
+                    readSavedPassword = { throw IllegalStateException("private store failure canary") },
+                    onSavedPasswordUnavailable = { diagnostics.incrementAndGet() })
+            }
+        }
+        assertEquals(0, diagnostics.get())
+        compose.onNodeWithText("Show saved password").performClick()
+        compose.waitUntil(5_000) { diagnostics.get() == 1 }
+        compose.onNodeWithText("The saved password cannot be read. Enter a replacement to repair it.").assertIsDisplayed()
+        compose.onNodeWithText("private store failure canary").assertDoesNotExist()
+        compose.onNodeWithText("Hide").performClick()
+        assertEquals(1, diagnostics.get())
     }
 }

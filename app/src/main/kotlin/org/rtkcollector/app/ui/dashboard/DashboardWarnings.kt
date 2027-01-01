@@ -35,13 +35,32 @@ data class DashboardWarning(
 data class WarningBulk(val expanded: List<WarningKey>, val minimized: List<WarningKey>)
 
 class DashboardWarnings {
-    fun bulk() = WarningBulk(visible.map { it.key }, hiddenKeys.toList())
+    fun bulk(): WarningBulk {
+        val expanded = mutableListOf<WarningKey>()
+        val minimized = mutableListOf<WarningKey>()
+        for (warning in currentByKey.values) {
+            if (warning.pinned && warning.detail.isNullOrBlank()) continue
+            if (warning.key in hiddenKeys || (warning.pinned && !warning.detailsExpanded)) {
+                minimized.add(warning.key)
+            } else {
+                expanded.add(warning.key)
+            }
+        }
+        return WarningBulk(expanded, minimized)
+    }
 
-    fun minimize(keys: List<WarningKey>) = keys.forEach(::hide)
+    fun minimize(keys: List<WarningKey>) {
+        val snapshot = keys.toSet()
+        bulk().expanded.filter { it in snapshot }.forEach(::hide)
+    }
 
     fun restore(keys: List<WarningKey>): WarningKey? {
-        restoreHidden()
-        return keys.firstOrNull()
+        val snapshot = keys.toSet()
+        val restored = bulk().minimized.filter { it in snapshot }
+        restored.forEach { key ->
+            if (!hiddenKeys.remove(key)) setDetailsExpanded(key, true)
+        }
+        return restored.firstOrNull()
     }
 
     private val currentByKey = LinkedHashMap<WarningKey, DashboardWarning>()

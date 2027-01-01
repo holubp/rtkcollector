@@ -181,6 +181,11 @@ readable selections. Preflight runs off main. Base-coordinate export at
 preparation and separate typed failures for preparation and opening the chooser.
 [Hosted checks](https://github.com/holubp/rtkcollector/actions/runs/53181772747)
 are pending; actual Android chooser validation remains separate.
+At `62f473c7`, Add and Copy across all ten editable profile lists report
+distinct failures and open the editor only after persistence. Copy of a
+stale row reports absence; failed settings-set saves don't publish the
+uncommitted list in the UI. [Hosted checks](https://github.com/holubp/rtkcollector/actions/runs/53182271389)
+are pending.
 
 **In progress (controller):** 8efb731f wires backup preparation/chooser, import validation, protected reset, NMEA share selection and station refresh to typed Verbose diagnostics. [53104199021](https://github.com/holubp/rtkcollector/actions/runs/53104199021) passed the five scoped suites (8, 54, 39, 2 and 7 cases per distribution respectively, no skips). Continue with the remaining inventory owners, including import apply, settings persistence, console, firmware and session tasks.
 
@@ -330,7 +335,7 @@ making Stop depend on an unbounded native wait.
 The receipt-eviction regression feeds a full newer BESTNAV no-fix one byte
 at a time in each verifier mode. [Pre-fix](https://github.com/holubp/rtkcollector/actions/runs/53179839295)
 at `8d21967a` and [post-fix](https://github.com/holubp/rtkcollector/actions/runs/53179911273)
-at `625cdd72` are pending. The fix records newer source and offset without
+at `625cdd72` failed and passed respectively in both variants. The fix records newer source and offset without
 inventing a timestamp or presenting an older solution as current.
 The [pre-fix](https://github.com/holubp/rtkcollector/actions/runs/53180108581)
 at `7b2bf150` and [post-fix](https://github.com/holubp/rtkcollector/actions/runs/53180243976)
@@ -357,6 +362,15 @@ at `69e87846` and [post-fix](https://github.com/holubp/rtkcollector/actions/runs
 at `2894936c` are pending. The latter also tests throwing cancel and transient
 close failure. Scoped Astra review of the five repairs was requested at that
 commit; no exact final review or hardware validation is implied.
+**Scoped Astra follow-up at `2894936c`:** Provisional corruption continuity,
+receipt eviction and atomic same-handle admission are closed in source.
+Do not promote: native queue closure still needs to wait for submission
+return even after a completion is visible, and both cancel outcomes need
+registration until completion or definitive close. Promotion also needs
+to reject proof before a more recent confirmed fault and to carry a
+position admitted after the prepared prefix through promotion exactly once.
+The two remaining groups still require repair, hosted regressions, and
+independent verification.
 
 **In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. 2afb13fa fixes a constructor-order mismatch. The ordinary suites in [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) passed after 59d41190 corrected the three service fixtures; the combined run failed the separate allocation gate. c432a6a5 preserves one acknowledgement across provisional re-detach. The replay now tests each observed invalid-byte count against the 15 s deadline, a late frame from the old attempt and fresh no-fix recovery. Actual receiver field checks and independent review remain open.
 

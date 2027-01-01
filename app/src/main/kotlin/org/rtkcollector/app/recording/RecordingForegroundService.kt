@@ -3506,7 +3506,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     // Called only under the read fence with proof belonging to this physical read.
     private fun setReceiverStreamVerified(read: ReceiverAdvisoryRead, receivedAt: Long,
-        proofPositions: List<ReceiverVerificationTap.Position> = emptyList()): List<RecordingHealthEvent> {
+        proofPositions: List<ReceiverVerificationTap.Position> = emptyList(),
+        firstVerifiedAt: Long = receivedAt): List<RecordingHealthEvent> {
         read.lastVerifiedMs = receivedAt
         val events = recordingHealthMonitor.recordValidReceiverProtocolFrame(receivedAt, activeReceiverFamily) +
             recordingHealthMonitor.confirmReceiverRead()
@@ -3531,7 +3532,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         if (recovering) {
             alarmController?.post(AlarmCommand.CauseRecovered(alarmGeneration, RecordingAlarmEvidence.CONNECTION,
                 maxOf(receivedAt, position?.receivedElapsedMillis ?: receivedAt),
-                positionExpected = positionExpected, streamProofPosition = position, streamVerifiedAt = receivedAt))
+                positionExpected = positionExpected, streamProofPosition = position, streamVerifiedAt = firstVerifiedAt,
+                streamProofAfterLossBoundary = selected != null && selected.afterOffset >= 0 &&
+                    selected.frameStart >= selected.afterOffset))
         } else if (position != null) {
             alarmController?.post(AlarmCommand.Position(alarmGeneration, position))
         }
@@ -3567,6 +3570,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val observed = usbReadFence.publish(revision, current) {
             val provisional = provisionalRead
             val read = provisional ?: receiverRead
+            val progress = read?.verification?.progress()
             val raw = read?.verification?.latestRx
             if (read != null && raw != null && read.lastRawEnd != raw.end) {
                 val first = if (read.recoveryAfterOffset >= 0) read.verification.firstSameHandleRecoveryRx()
@@ -3579,7 +3583,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     events += setReceiverStreamVerified(read, raw.receivedMs)
                 }
             }
-            val progress = read?.verification?.progress()
             val now = SystemClock.elapsedRealtime()
             if (read != null && read.verification.droppedInput() && !read.gapReported) {
                 read.gapReported = true
@@ -3599,8 +3602,16 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         val positions = if (alarmReceiverLost.get() || alarmProtocolLost.get()) {
                             progress.recoveryPositions.filter { it.afterOffset == read.recoveryAfterOffset }
                         } else emptyList()
-                        events += setReceiverStreamVerified(read, progress.validMs, positions)
-                        markRecovery(RecoveryStage.FIRST_VALID_STREAM, progress.validMs)
+                        val firstVerified = progress.firstRecoveryStream?.takeIf {
+                            it.afterOffset == read.recoveryAfterOffset
+                        }?.receivedMs ?: progress.validMs
+                        // Progress is published after the raw tap records this receipt.
+                        // Re-read it before retiring the interruption's verification window.
+                        read.verification.firstSameHandleRecoveryRx()?.let {
+                            markRecovery(RecoveryStage.FIRST_RX, it.receivedMs)
+                        }
+                        markRecovery(RecoveryStage.FIRST_VALID_STREAM, firstVerified)
+                        events += setReceiverStreamVerified(read, progress.validMs, positions, firstVerified)
                     } else {
                         recordingHealthMonitor.recordCheckedReceiverProtocolBreak(progress.validMs)
                     }

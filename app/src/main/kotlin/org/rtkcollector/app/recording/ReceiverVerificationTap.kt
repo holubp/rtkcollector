@@ -19,7 +19,8 @@ internal class ReceiverVerificationTap(
 ) : AutoCloseable {
     data class Progress(val end: Long, val receivedMs: Long, val validStart: Long, val validEnd: Long,
         val validMs: Long, val gap: Long, val invalidStart: Long, val invalidSinceMs: Long?,
-        val recoveryPositions: List<Position>)
+        val recoveryPositions: List<Position>, val firstRecoveryStream: RecoveryStream?)
+    data class RecoveryStream(val afterOffset: Long, val receivedMs: Long)
     data class Proof(val receivedMs: Long, val positions: List<Position>)
     data class Position(
         val source: String, val afterOffset: Long, val frameStart: Long,
@@ -43,6 +44,7 @@ internal class ReceiverVerificationTap(
         var validMs = Long.MIN_VALUE
         var gap = 0L
         var positionBoundary: Long? = null
+        var firstRecoveryStream: RecoveryStream? = null
         val inputReceipts = ArrayDeque<InputReceipt>()
         val positions = mutableMapOf<String, Position>()
         var invalidStart = firstOffset
@@ -169,6 +171,7 @@ internal class ReceiverVerificationTap(
                         val boundary = if (continuous) recoveryPositionAfter else owner.firstOffset
                         if (boundary != owner.positionBoundary) {
                             owner.positionBoundary = boundary
+                            owner.firstRecoveryStream = null
                             owner.positions.clear()
                             owner.inputReceipts.clear()
                         }
@@ -215,6 +218,11 @@ internal class ReceiverVerificationTap(
                         val first = owner.proof.get()?.receivedMs ?: chunk.receivedMs
                         owner.proof.set(Proof(first, owner.positions.values.toList()))
                     }
+                    val boundary = owner.positionBoundary
+                    if (continuous && boundary != null && owner.firstRecoveryStream == null &&
+                        chunk.admission.rxStart + match >= boundary) {
+                        owner.firstRecoveryStream = RecoveryStream(boundary, chunk.receivedMs)
+                    }
                     owner.validStart = chunk.admission.rxStart + match
                     owner.validEnd = owner.nextOffset
                     owner.validMs = chunk.receivedMs
@@ -231,7 +239,8 @@ internal class ReceiverVerificationTap(
                     val positions = if (owner.positionBoundary == recoveryPositionAfter && owner.positions.isNotEmpty())
                         owner.positions.values.toList() else emptyList()
                     owner.progress.set(Progress(owner.nextOffset, chunk.receivedMs, owner.validStart, owner.validEnd,
-                        owner.validMs, owner.gap, owner.invalidStart, owner.invalidSinceMs, positions))
+                        owner.validMs, owner.gap, owner.invalidStart, owner.invalidSinceMs, positions,
+                        owner.firstRecoveryStream?.takeIf { it.afterOffset == recoveryPositionAfter }))
                 }
                 owner.lastReceipt = chunk.receivedMs
             }

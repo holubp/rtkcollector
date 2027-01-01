@@ -2598,8 +2598,15 @@ class RecordingAlarmServiceTest {
             awaitUsbCondition("receiver verifier did not see the valid fix") {
                 (verification.progress()?.validEnd ?: 0L) >= (initial.size + valid.size).toLong()
             }
-            check.invoke(service, recorder)
             val at = requireNotNull(verification.progress()).validMs
+            val rmc = "\$GPRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W*6A\r\n".encodeToByteArray()
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(250))
+            rmc.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
+            awaitUsbCondition("receiver verifier did not see the second stream frame") {
+                (verification.progress()?.validEnd ?: 0L) >= (initial.size + valid.size + rmc.size).toLong()
+            }
+            assertTrue(requireNotNull(verification.progress()).validMs > at)
+            check.invoke(service, recorder)
             awaitUsbCondition("the connection did not recover") {
                 alarms.snapshot().activeEpisodes.none { it.id.cause == RecordingAlarmEvidence.CONNECTION }
             }
@@ -2623,6 +2630,8 @@ class RecordingAlarmServiceTest {
                 .getLong("elapsedRealtimeMillis")
             assertTrue("the first RX receipt cannot come from before this interruption", firstRx > episode.startedAt)
             assertTrue("the first RX receipt cannot follow verified recovery", firstRx <= at)
+            assertEquals(at, records.single { it.getString("type") == "recovery-first-valid-stream" }
+                .getLong("elapsedRealtimeMillis"))
         } finally {
             field("alarmEffects").set(service, speechEffects)
             controller.destroy()

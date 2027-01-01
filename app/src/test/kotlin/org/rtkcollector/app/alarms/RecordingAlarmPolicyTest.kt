@@ -66,6 +66,23 @@ class RecordingAlarmPolicyTest {
             .any { it.id.cause.category == AlarmCategory.POSITION_LOST })
     }
 
+    @Test fun equalClockPositionNeedsTheCurrentReceiverByteBoundary() {
+        for (byteBoundaryProved in listOf(false, true)) {
+            val p = started()
+            val key = RecordingAlarmEvidence.CONNECTION
+            val lossAt = 100L
+            val loss = p.accept(AlarmCommand.CauseRaised(1, key, "Detached", lossAt,
+                receiverFault = ReceiverFault.DISCONNECTED))
+            p.accept(AlarmCommand.Acknowledge(1, setOf(loss.activeEpisodes.single().id), lossAt))
+            // An ordinary advisory update from the same clock tick cannot establish ordering.
+            valid(p, time = lossAt)
+            val recovered = p.accept(AlarmCommand.CauseRecovered(1, key, lossAt, positionExpected = true,
+                streamProofPosition = AlarmPositionEvidence("NMEA-GGA", 2, lossAt, true),
+                streamProofAfterLossBoundary = byteBoundaryProved))
+            assertEquals(!byteBoundaryProved, recovered.cues.single().id.receiverWaiting)
+        }
+    }
+
     @Test fun fixAt4999And5000() {
         for (elapsed in listOf(4_999L, 5_000L)) {
             val p = started()

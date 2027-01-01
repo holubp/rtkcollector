@@ -14,6 +14,7 @@ class RecordingAlarmPolicy {
     private var lastValid: Long? = null
     private var positionGraceAfterRx: Long? = null
     private var receiverFaultSince: Long? = null
+    private var lastValidAfterSameTickFault = false
     private var episodeRevision = 0L
     private val sequences = mutableMapOf<String, Long>()
     private val causes = linkedMapOf<AlarmCauseKey, AlarmEpisode>()
@@ -44,6 +45,7 @@ class RecordingAlarmPolicy {
             now = command.nowElapsedMillis; stopped = false; terminal = false; lastValid = null
             positionGraceAfterRx = null
             receiverFaultSince = null
+            lastValidAfterSameTickFault = false
             causes.clear(); evidence.clear(); acknowledged.clear(); sequences.clear()
             transfers = TransferDirection.entries.associateWith(::NtripAlarmTracker)
             transferPaused.clear()
@@ -83,6 +85,7 @@ class RecordingAlarmPolicy {
                     (command.key !in causes || command.newEpisode ||
                         receiverFault == ReceiverFault.DISCONNECTED && causes[command.key]?.receiverFault != receiverFault)) {
                     receiverFaultSince = maxOf(receiverFaultSince ?: 0, command.nowElapsedMillis)
+                    lastValidAfterSameTickFault = false
                 }
                 raise(command.key, command.detail, false, receiverFault = receiverFault)
                 // This uploader's eligible RTCM is audited from the USB receiver only.
@@ -97,7 +100,7 @@ class RecordingAlarmPolicy {
                 val receiverWasLost = causes.containsKey(command.key) && command.key.category == AlarmCategory.CONNECTION_LOST
                 if (receiverWasLost && command.key == RecordingAlarmEvidence.CONNECTION && command.positionExpected) {
                     command.streamProofPosition?.takeIf { it.receivedElapsedMillis <= command.nowElapsedMillis }
-                        ?.let(::acceptPosition)
+                        ?.let { acceptPosition(it, orderedAfterFault = command.streamProofAfterLossBoundary) }
                 }
                 val wait = command.key == RecordingAlarmEvidence.CONNECTION && command.positionExpected &&
                     !freshPositionAfterReceiverFault()
@@ -234,13 +237,16 @@ class RecordingAlarmPolicy {
                 waitForPosition, positionArmed)
         }
     }
-    private fun acceptPosition(e: AlarmPositionEvidence) {
+    private fun acceptPosition(e: AlarmPositionEvidence, orderedAfterFault: Boolean = false) {
         if (e.sequence <= (sequences[e.sourceId] ?: -1L) || e.receivedElapsedMillis < (lastValid ?: 0)) return
         if (sequences.size < 16 || sequences.containsKey(e.sourceId)) sequences[e.sourceId] = e.sequence
         now = maxOf(now, e.receivedElapsedMillis)
+        val fault = receiverFaultSince
+        val sameTickProof = orderedAfterFault && e.receivedElapsedMillis == fault
         if (!e.valid || now - e.receivedElapsedMillis >= settings.positionLossDelayMillis ||
-            receiverFaultSince?.let { e.receivedElapsedMillis <= it } == true) return
+            fault != null && e.receivedElapsedMillis <= fault && !sameTickProof) return
         lastValid = e.receivedElapsedMillis
+        lastValidAfterSameTickFault = sameTickProof
         val position = causes[positionKey]?.id
         val closedWait = !receiverLost() && freshPositionAfterReceiverFault() &&
             cuePolicy.positionReturned(position, position != null && position in acknowledged, now,
@@ -249,7 +255,8 @@ class RecordingAlarmPolicy {
     }
 
     private fun freshPositionAfterReceiverFault() = lastValid?.let {
-        it > (receiverFaultSince ?: Long.MAX_VALUE) && now - it < settings.positionLossDelayMillis
+        (lastValidAfterSameTickFault || it > (receiverFaultSince ?: Long.MAX_VALUE)) &&
+            now - it < settings.positionLossDelayMillis
     } == true
 
     private fun receiverLost(): Boolean = causes.keys.any { it.category == AlarmCategory.CONNECTION_LOST }

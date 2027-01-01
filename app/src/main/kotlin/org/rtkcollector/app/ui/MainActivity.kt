@@ -523,6 +523,10 @@ fun RtkCollectorApp(
     }
     fun reportWarning(code: DiagnosticCode, cause: DiagnosticCause) =
         reportOperatorDecision(reportVerbose, code, DiagnosticSeverity.WARNING, cause)
+    fun showRecordingSetupBlocked(message: String) {
+        reportWarning(DiagnosticCode.SETUP_CHANGE_RECORDING_BLOCKED, DiagnosticCause.REJECTED)
+        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+    }
     fun reportFailure(code: DiagnosticCode, failure: Throwable) =
         reportOperatorDecision(reportVerbose, code, DiagnosticSeverity.ERROR, operatorFailureCause(failure))
     var diagnosticsRevision by remember { mutableStateOf(0) }
@@ -2608,16 +2612,14 @@ fun RtkCollectorApp(
                             },
                             onSettingsSet = {
                                 if (!canChangeActiveSetup(state.isRecording, startInProgress)) {
-                                    reportWarning(DiagnosticCode.SETUP_CHANGE_RECORDING_BLOCKED, DiagnosticCause.REJECTED)
-                                    Toast.makeText(context, "Stop recording before changing settings set.", Toast.LENGTH_LONG).show()
+                                    showRecordingSetupBlocked("Stop recording before changing settings set.")
                                 } else {
                                     dashboardSelector = DashboardSelector.SETTINGS_SET
                                 }
                             },
                             onWorkflow = {
                                 if (state.isRecording) {
-                                    reportWarning(DiagnosticCode.SETUP_CHANGE_RECORDING_BLOCKED, DiagnosticCause.REJECTED)
-                                    Toast.makeText(context, "Stop recording before changing workflow.", Toast.LENGTH_LONG).show()
+                                    showRecordingSetupBlocked("Stop recording before changing workflow.")
                                 } else if (rejectFixedOption(ActiveSetupOptionKey.WORKFLOW)) {
                                     Unit
                                 } else {
@@ -2626,16 +2628,14 @@ fun RtkCollectorApp(
                             },
                             onDevice = {
                                 if (state.isRecording) {
-                                    reportWarning(DiagnosticCode.SETUP_CHANGE_RECORDING_BLOCKED, DiagnosticCause.REJECTED)
-                                    Toast.makeText(context, "Stop recording before changing device filter.", Toast.LENGTH_LONG).show()
+                                    showRecordingSetupBlocked("Stop recording before changing device filter.")
                                 } else {
                                     dashboardSelector = DashboardSelector.DEVICE
                                 }
                             },
                             onInitProfiles = {
                                 if (state.isRecording) {
-                                    reportWarning(DiagnosticCode.SETUP_CHANGE_RECORDING_BLOCKED, DiagnosticCause.REJECTED)
-                                    Toast.makeText(context, "Stop recording before changing init/shutdown profiles.", Toast.LENGTH_LONG).show()
+                                    showRecordingSetupBlocked("Stop recording before changing init/shutdown profiles.")
                                 } else if (rejectFixedOption(ActiveSetupOptionKey.RECEIVER_COMMAND)) {
                                     Unit
                                 } else {
@@ -2644,8 +2644,7 @@ fun RtkCollectorApp(
                             },
                             onUpload = {
                                 if (state.isRecording) {
-                                    reportWarning(DiagnosticCode.SETUP_CHANGE_RECORDING_BLOCKED, DiagnosticCause.REJECTED)
-                                    Toast.makeText(context, "Stop recording before changing NTRIP upload.", Toast.LENGTH_LONG).show()
+                                    showRecordingSetupBlocked("Stop recording before changing NTRIP upload.")
                                 } else if (rejectFixedOption(ActiveSetupOptionKey.NTRIP_CASTER_UPLOAD)) {
                                     Unit
                                 } else {
@@ -2654,8 +2653,7 @@ fun RtkCollectorApp(
                             },
                             onStorage = {
                                 if (state.isRecording) {
-                                    reportWarning(DiagnosticCode.SETUP_CHANGE_RECORDING_BLOCKED, DiagnosticCause.REJECTED)
-                                    Toast.makeText(context, "Stop recording before changing storage.", Toast.LENGTH_LONG).show()
+                                    showRecordingSetupBlocked("Stop recording before changing storage.")
                                 } else if (rejectFixedOption(ActiveSetupOptionKey.STORAGE)) {
                                     Unit
                                 } else {
@@ -2733,21 +2731,21 @@ fun RtkCollectorApp(
                         canReapplySettingsSet = settingsSets.any { it.id == selectedSettingsSetId },
                         onActiveSettingsSet = {
                             if (!canChangeActiveSetup(state.isRecording, startInProgress)) {
-                                Toast.makeText(context, "Stop recording before loading a different settings set.", Toast.LENGTH_LONG).show()
+                                showRecordingSetupBlocked("Stop recording before loading a different settings set.")
                             } else {
                                 screen = AppScreen.SETTINGS_SET_SELECTOR
                             }
                         },
                         onDeviceFilter = {
                             if (state.isRecording) {
-                                Toast.makeText(context, "Stop recording before changing device filter.", Toast.LENGTH_LONG).show()
+                                showRecordingSetupBlocked("Stop recording before changing device filter.")
                             } else {
                                 dashboardSelector = DashboardSelector.DEVICE
                             }
                         },
                         onReapplySettingsSet = {
                             if (!canChangeActiveSetup(state.isRecording, startInProgress)) {
-                                Toast.makeText(context, "Stop recording before re-applying the settings set.", Toast.LENGTH_LONG).show()
+                                showRecordingSetupBlocked("Stop recording before re-applying the settings set.")
                             } else {
                                 showReapplySettingsDialog = true
                             }
@@ -2755,7 +2753,7 @@ fun RtkCollectorApp(
                         onSettingsSets = { screen = AppScreen.SETTINGS_SETS },
                         onWorkflowSelection = {
                             if (state.isRecording) {
-                                Toast.makeText(context, "Stop recording before changing workflow.", Toast.LENGTH_LONG).show()
+                                showRecordingSetupBlocked("Stop recording before changing workflow.")
                             } else if (rejectFixedOption(ActiveSetupOptionKey.WORKFLOW)) {
                                 Unit
                             } else {
@@ -2774,7 +2772,7 @@ fun RtkCollectorApp(
                         onCommands = { screen = AppScreen.COMMANDS },
                         onReceiverProfile = {
                             if (state.isRecording) {
-                                Toast.makeText(context, "Stop recording before changing init/shutdown profiles.", Toast.LENGTH_LONG).show()
+                                showRecordingSetupBlocked("Stop recording before changing init/shutdown profiles.")
                             } else {
                                 dashboardSelector = DashboardSelector.INIT_PROFILES
                                 screen = AppScreen.HOME
@@ -2888,7 +2886,7 @@ fun RtkCollectorApp(
                     ),
                     onSelect = { id ->
                         if (!canChangeActiveSetup(state.isRecording, startInProgress)) {
-                            Toast.makeText(context, "Stop recording before changing settings set.", Toast.LENGTH_LONG).show()
+                            showRecordingSetupBlocked("Stop recording before changing settings set.")
                         } else {
                             activateSettingsSet(id)
                         }
@@ -2979,7 +2977,7 @@ fun RtkCollectorApp(
                     },
                     onEdit = { id ->
                         if (state.isRecording) {
-                            Toast.makeText(context, "Stop recording before changing caster upload profile.", Toast.LENGTH_LONG).show()
+                            showRecordingSetupBlocked("Stop recording before changing caster upload profile.")
                         } else {
                             profileEditorTarget = ProfileEditorTarget(ProfileKind.NTRIP_CASTER_UPLOAD, id)
                             screen = AppScreen.PROFILE_EDITOR
@@ -3418,7 +3416,7 @@ fun RtkCollectorApp(
                         .withFactoryBadges(DisplayFamily.SETTINGS_SET),
                     onSelect = { id ->
                         if (state.isRecording) {
-                            Toast.makeText(context, "Stop recording before changing workflow.", Toast.LENGTH_LONG).show()
+                            showRecordingSetupBlocked("Stop recording before changing workflow.")
                             screen = AppScreen.HOME
                         } else {
                             activateSettingsSet(id)
@@ -3473,7 +3471,7 @@ fun RtkCollectorApp(
                     ).withFactoryBadges(DisplayFamily.COMMANDS),
                     onSelect = { id ->
                         if (state.isRecording) {
-                            Toast.makeText(context, "Stop recording before changing init/shutdown profiles.", Toast.LENGTH_LONG).show()
+                            showRecordingSetupBlocked("Stop recording before changing init/shutdown profiles.")
                             screen = AppScreen.HOME
                         } else if (rejectFixedOption(ActiveSetupOptionKey.RECEIVER_COMMAND)) {
                             screen = AppScreen.HOME
@@ -3503,7 +3501,7 @@ fun RtkCollectorApp(
                     }.withFactoryBadges(DisplayFamily.STORAGE),
                     onSelect = { id ->
                         if (state.isRecording) {
-                            Toast.makeText(context, "Stop recording before changing storage.", Toast.LENGTH_LONG).show()
+                            showRecordingSetupBlocked("Stop recording before changing storage.")
                             screen = AppScreen.HOME
                         } else if (rejectFixedOption(ActiveSetupOptionKey.STORAGE)) {
                             screen = AppScreen.HOME
@@ -4209,8 +4207,7 @@ fun RtkCollectorApp(
                                     }
                                 } else if (!canChangeActiveSetup(state.isRecording, startInProgress) &&
                                     target.kind == ProfileKind.SETTINGS_SET && target.id == selectedSettingsSetId) {
-                                    reportWarning(DiagnosticCode.SETUP_CHANGE_RECORDING_BLOCKED, DiagnosticCause.REJECTED)
-                                    Toast.makeText(context, "Stop recording before editing the active settings set.", Toast.LENGTH_LONG).show()
+                                    showRecordingSetupBlocked("Stop recording before editing the active settings set.")
                                 } else {
                                     val reuse = casterBaseline?.let { (revision, initial) ->
                                         if ("clearPassword" in values && values["clearPassword"] != "true" &&
@@ -4807,7 +4804,7 @@ fun RtkCollectorApp(
                         TextButton(
                             onClick = {
                                 if (!canChangeActiveSetup(state.isRecording, startInProgress)) {
-                                    Toast.makeText(context, "Stop recording before re-applying the settings set.", Toast.LENGTH_LONG).show()
+                                    showRecordingSetupBlocked("Stop recording before re-applying the settings set.")
                                 } else {
                                     reapplySelectedSettingsSet()
                                 }

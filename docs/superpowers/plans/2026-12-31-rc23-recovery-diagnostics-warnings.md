@@ -180,6 +180,13 @@ formal payload conflict below still need closure.
 
 ### 09. Close background coverage gaps
 
+**Battery restriction:** Development commit `e581c40a` samples the platform
+policy on the existing zero-backlog environment worker without requiring
+an Activity or enabled audible alarms. The shared policy owner suppresses
+duplicate UI/background reports, retries admission refusal and does not
+clear on an unknown policy result. [Hosted verification](https://github.com/holubp/rtkcollector/actions/runs/53172206299)
+is pending; the background regression was submitted separately at `6eca88b7`.
+
 **Formal conflict (open):** CORR-UPLOAD-001 requires exact invalid RTCM bytes
 as Base64 in `events.jsonl`; SEC-DIAGNOSTICS-001 forbids payloads in session
 events. Preserve the existing narrow Base64 upload-audit exception pending
@@ -276,6 +283,13 @@ by Tasks 13 and 18.
 ### 15. Speak the right recovery once
 
 **In progress (Nash, controller):** e45fd406 integrates typed cue identities, first accepted playback notification, deadline cancellation and position follow-up policy. [53104685282](https://github.com/holubp/rtkcollector/actions/runs/53104685282) passed 17 cue-queue and 31 alarm-policy cases per distribution with no skips. Recheck after the integrated receiver/fix adapter and telemetry from Tasks 13/16, including actual playback outcomes and hardware.
+
+At `0f1ab661`, [hosted test reports](https://github.com/holubp/rtkcollector/actions/runs/53170176942)
+show 138 RecordingAlarmServiceTest cases in each distribution with zero
+failures, errors or skips. This includes checked position suppressing the
+same-handle waiting cue and correction-handover commit fencing tentative
+RTKLIB positions, each on API 33 and 35. This is not a device-audibility or
+whole-candidate assurance result.
 
 **Files:** A:`{RecordingAlarmEvidence,RecordingAlarmPolicy,RecordingAlarmController,AlarmModels,AlarmCuePolicy,AlarmCueQueue,AlarmEffectsRuntime,AlarmNotificationPublisher,AlarmStateBroadcaster}.kt`, R:`RecordingForegroundService.kt`, U:`dashboard/AlarmWarningMapping.kt`, AT:`{RecordingAlarmPolicyTest,RecordingAlarmControllerTest,AlarmCueQueueTest,AlarmEffectsRuntimeTest}.kt`, RT:`RecordingAlarmServiceTest.kt`.
 

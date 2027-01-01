@@ -4,6 +4,8 @@
 import argparse
 import hashlib
 import json
+import struct
+import zlib
 from pathlib import Path
 
 NAMES = ("compact-portrait", "p30-portrait", "p30-landscape", "tablet-portrait")
@@ -28,13 +30,92 @@ def close(a, b, tolerance, label):
         raise ValueError(f"{label}: {a} versus {b} (tolerance {tolerance})")
 
 
+def rc23_pixels(path, width, height):
+    """Decode bounded 8-bit screenshots without external image dependencies."""
+    data = path.read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n" or len(data) > 16_000_000:
+        raise ValueError(f"invalid PNG: {path}")
+    compressed = bytearray()
+    channels = {0: 1, 2: 3, 4: 2, 6: 4}
+    offset, bpp = 8, None
+    while offset + 12 <= len(data):
+        length, kind = struct.unpack_from(">I4s", data, offset)
+        end = offset + length + 12
+        if end > len(data):
+            raise ValueError(f"truncated PNG: {path}")
+        chunk = data[offset + 8:end - 4]
+        if kind == b"IHDR":
+            w, h, depth, colour, compression, filtering, interlace = struct.unpack(">IIBBBBB", chunk)
+            if (w, h) != (width, height) or not (1 <= w <= 1600 and 1 <= h <= 1600):
+                raise ValueError(f"PNG dimensions mismatch: {path}")
+            if depth != 8 or compression or filtering or interlace or colour not in channels:
+                raise ValueError(f"unsupported screenshot PNG: {path}")
+            bpp = channels[colour]
+        elif kind == b"IDAT":
+            compressed.extend(chunk)
+        elif kind == b"IEND":
+            break
+        offset = end
+    if bpp is None or not compressed or kind != b"IEND":
+        raise ValueError(f"incomplete PNG: {path}")
+    stride = width * bpp
+    expected = (stride + 1) * height
+    decoder = zlib.decompressobj()
+    raw = decoder.decompress(compressed, expected + 1)
+    if len(raw) != expected or not decoder.eof:
+        raise ValueError(f"invalid screenshot raster: {path}")
+    rows = []
+    previous = bytearray(stride)
+    for y in range(height):
+        start = y * (stride + 1)
+        method = raw[start]
+        row = bytearray(raw[start + 1:start + 1 + stride])
+        if method > 4:
+            raise ValueError(f"invalid PNG filtering: {path}")
+        if method:
+            for x in range(stride):
+                left = row[x - bpp] if x >= bpp else 0
+                up = previous[x]
+                if method == 4:
+                    corner = previous[x - bpp] if x >= bpp else 0
+                    p = left + up - corner
+                    distances = (abs(p - left), abs(p - up), abs(p - corner))
+                    predictor = (left, up, corner)[distances.index(min(distances))]
+                else:
+                    predictor = left if method == 1 else up if method == 2 else (left + up) // 2
+                row[x] = (row[x] + predictor) & 255
+        rows.append(row)
+        previous = row
+    if all(row == rows[0][:bpp] * width for row in rows):
+        raise ValueError(f"blank screenshot: {path}")
+    return rows, bpp
+
+
 def compare_rc23_pair(browser, compose, stem, source_commit):
-    """Load one browser/native pair with the existing PNG integrity check."""
+    """Reject incomplete, unrelated or geometrically inconsistent evidence."""
     ref = json.loads((browser / stem).with_suffix(".json").read_text())
     actual = json.loads((compose / stem).with_suffix(".json").read_text())
+    for record in (ref, actual):
+        if record.get("source_sha") != source_commit:
+            raise ValueError(f"{stem}: evidence source SHA mismatch")
+        for field in ("viewport", "state", "width", "height", "theme", "font_scale"):
+            if record.get(field) is None or record[field] != ref[field]:
+                raise ValueError(f"{stem}: incompatible {field}")
+        for left, right in [(record.get("hideAll"), record.get("restore"))] + [
+            (row.get("ack"), row.get("close")) for row in record.get("rows", [])
+        ]:
+            if left and right and left["x"] + left["w"] > right["x"] + 1 and abs(left["y"] - right["y"]) < 24:
+                raise ValueError(f"{stem}: controls overlap or reversed")
+    for field in ("openCount", "minimizedCount"):
+        if str(ref.get(field)) != str(actual.get(field)):
+            raise ValueError(f"{stem}: warning count differs")
+    ref_png = (browser / stem).with_suffix(".png")
+    actual_png = (compose / stem).with_suffix(".png")
+    for image_path in (ref_png, actual_png):
+        rc23_pixels(image_path, ref["width"], ref["height"])
     return {
-        "reference": png((browser / stem).with_suffix(".png")),
-        "native": png((compose / stem).with_suffix(".png")),
+        "reference": png(ref_png),
+        "native": png(actual_png),
     }
 
 

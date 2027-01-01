@@ -22,6 +22,8 @@ class RecordingHealthMonitor(
     private var lastReceiverBytesAtMillis: Long = 0L
     private var lastReceiverProtocolFrameAtMillis: Long = 0L
     private var receiverBytesSinceLastProtocolFrame: Long = 0L
+    private var protocolBytesBeforeReopen: Long = 0L
+    private var unresolvedProtocolSinceMillis: Long? = null
     private var lastCorrectionBytesAtMillis: Long = 0L
     private var lastReceiverStallEventAtMillis: Long? = null
     private var lastReceiverProtocolStallEventAtMillis: Long? = null
@@ -46,6 +48,8 @@ class RecordingHealthMonitor(
         lastReceiverBytesAtMillis = nowMillis
         lastReceiverProtocolFrameAtMillis = nowMillis
         receiverBytesSinceLastProtocolFrame = 0L
+        protocolBytesBeforeReopen = 0L
+        unresolvedProtocolSinceMillis = null
         lastCorrectionBytesAtMillis = nowMillis
         lastReceiverStallEventAtMillis = null
         lastReceiverProtocolStallEventAtMillis = null
@@ -81,6 +85,7 @@ class RecordingHealthMonitor(
         // No recovery event: only a valid frame can clear an existing alarm.
         lastReceiverProtocolFrameAtMillis = nowMillis
         receiverBytesSinceLastProtocolFrame = 0L
+        if (protocolBytesBeforeReopen == 0L) unresolvedProtocolSinceMillis = null
     }
 
     @Synchronized
@@ -89,12 +94,15 @@ class RecordingHealthMonitor(
         // carried across attempts and only fresh checked evidence can end it.
         lastReceiverBytesAtMillis = nowMillis
         lastReceiverStallEventAtMillis = null
-        if (receiverBytesSinceLastProtocolFrame == 0L) lastReceiverProtocolFrameAtMillis = nowMillis
+        protocolBytesBeforeReopen += receiverBytesSinceLastProtocolFrame
+        receiverBytesSinceLastProtocolFrame = 0L
+        lastReceiverProtocolFrameAtMillis = nowMillis
     }
 
     @Synchronized
     fun recordReceiverProtocolBytes(byteCount: Int, nowMillis: Long) {
         if (byteCount > 0) {
+            if (unresolvedProtocolSinceMillis == null) unresolvedProtocolSinceMillis = lastReceiverProtocolFrameAtMillis
             receiverBytesSinceLastProtocolFrame += byteCount.toLong()
         }
     }
@@ -106,6 +114,8 @@ class RecordingHealthMonitor(
     ): List<RecordingHealthEvent> {
         lastReceiverProtocolFrameAtMillis = nowMillis
         receiverBytesSinceLastProtocolFrame = 0L
+        protocolBytesBeforeReopen = 0L
+        unresolvedProtocolSinceMillis = null
         lastReceiverProtocolStallEventAtMillis = null
         return if (receiverProtocolStalled) {
             receiverProtocolStalled = false
@@ -121,10 +131,9 @@ class RecordingHealthMonitor(
         protocolFramesExpected: Boolean,
         receiverFamily: String,
     ): List<RecordingHealthEvent> {
-        if (!protocolFramesExpected || receiverBytesSinceLastProtocolFrame <= 0L) {
-            return emptyList()
-        }
-        val staleForMillis = (nowMillis - lastReceiverProtocolFrameAtMillis).coerceAtLeast(0L)
+        if (!protocolFramesExpected) return emptyList()
+        val sinceMillis = unresolvedProtocolSinceMillis ?: return emptyList()
+        val staleForMillis = (nowMillis - sinceMillis).coerceAtLeast(0L)
         if (staleForMillis < receiverProtocolStallMillis ||
             !shouldRepeat(lastReceiverProtocolStallEventAtMillis, nowMillis)
         ) {
@@ -136,7 +145,7 @@ class RecordingHealthMonitor(
             RecordingHealthEvent.ReceiverProtocolStalled(
                 receiverFamily = receiverFamily,
                 staleForMillis = staleForMillis,
-                bytesSinceLastValidFrame = receiverBytesSinceLastProtocolFrame,
+                bytesSinceLastValidFrame = protocolBytesBeforeReopen + receiverBytesSinceLastProtocolFrame,
             ),
         )
     }

@@ -140,7 +140,7 @@ class ReceiverStreamPolicyTest {
         val family = "generic-nmea-rtcm"
         val policy = streamPolicy(family, emptyList(), SessionMode.ROVER)
         val gga = "\$GNGGA,120000,5000.000,N,01400.000,E,0,00,99.9,,,,,,*57\r\n"
-        assertTrue(ReceiverProtocolHealth.isValidNmea(gga.trimEnd().toByteArray(Charsets.US_ASCII)))
+        assertTrue(ReceiverProtocolHealth.isValidNmea(gga.toByteArray(Charsets.US_ASCII)))
         val fix = NmeaGgaParser().acceptText(gga).single()
         assertEquals(0, fix.fixQuality)
         assertNull(fix.toCandidate(family, 15_001L))

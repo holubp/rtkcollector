@@ -2506,6 +2506,9 @@ class RecordingAlarmServiceTest {
             awaitUsbCondition("receiver stall did not raise its alarm") {
                 alarms.snapshot().activeEpisodes.any { it.id.cause == RecordingAlarmEvidence.CONNECTION }
             }
+            val timeline = field("recoveryEvidence").get(service) as org.rtkcollector.app.diagnostics.RecoveryEvidenceOwner
+            val episode = requireNotNull(timeline.current())
+            val path = requireNotNull(state().sessionPath)
             val lost = alarms.snapshot().activeEpisodes.single { it.id.cause == RecordingAlarmEvidence.CONNECTION }
             assertTrue(alarms.post(AlarmCommand.Acknowledge(lost.id.generation, setOf(lost.id),
                 android.os.SystemClock.elapsedRealtime())))
@@ -2534,6 +2537,14 @@ class RecordingAlarmServiceTest {
             awaitUsbCondition("position grace never expired without another fix") {
                 alarms.snapshot().activeEpisodes.any { it.id.cause == RecordingAlarmEvidence.POSITION }
             }
+            service.onStartCommand(confirmedStopForTest(service), 0, 3)
+            awaitStop(service)
+            val records = java.io.File(path, "events.jsonl").readLines().map { org.json.JSONObject(it) }
+                .filter { it.optString("incidentId") == episode.number.toString() }
+            val firstRx = records.single { it.getString("type") == "recovery-first-rx" }
+                .getLong("elapsedRealtimeMillis")
+            assertTrue("the first RX receipt cannot come from before this interruption", firstRx > episode.startedAt)
+            assertTrue("the first RX receipt cannot follow verified recovery", firstRx <= at)
         } finally {
             field("alarmEffects").set(service, speechEffects)
             controller.destroy()

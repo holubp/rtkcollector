@@ -1079,9 +1079,10 @@ class RecordingAlarmServiceTest {
             service.onStartCommand(confirmedStopForTest(service), 0, 1)
             awaitStop(service)
             assertTrue("final writer must be invoked, not fail during provenance serialization", invoked.get())
-            val entry = directory.resolve("app/diagnostics/essential/essential.jsonl").toFile().readLines()
+            val record = directory.resolve("app/diagnostics/essential/essential.jsonl").toFile().readLines()
                 .map { org.json.JSONObject(it) }.single { it.getString("message") == "Session stop metadata could not be persisted." }
-                .getJSONObject("attributes")
+            assertEquals("stop-finalization-failed", record.getString("type"))
+            val entry = record.getJSONObject("attributes")
             assertEquals("java.io.IOException", entry.getString("exceptionClass"))
             assertEquals("session.json", entry.getString("artifact")); assertEquals("write", entry.getString("operation"))
             assertEquals("metadata-test", entry.getString("sessionId")); assertTrue(entry.has("processInstanceId"))

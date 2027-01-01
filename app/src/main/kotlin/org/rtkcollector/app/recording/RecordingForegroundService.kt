@@ -4537,7 +4537,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             runCatching { transport?.close() }
             runCatching { reconnectTransport?.close() }
             var rawRetired = !rawReaderOwnsStorage.get() || tryStopCapture(CAPTURE_SHUTDOWN_WAIT_MILLIS)
+            var reportedDelay = false
             while (!startupOwner.awaitStopped(1_000)) {
+                if (!reportedDelay) {
+                    reportedDelay = true
+                    serviceDiagnostic(DiagnosticCode.STOP_FINALIZATION_DEFERRED, DiagnosticSeverity.WARNING,
+                        DiagnosticCause.TIMEOUT)
+                }
                 if (!rawRetired) rawRetired = tryStopCapture(CAPTURE_SHUTDOWN_RETRY_MILLIS)
                 startupOwner.currentLease?.let { lease -> startupOwner.retainForCleanup(lease) {
                     state = if (state.errorSeverity == RecordingErrorSeverity.FATAL)
@@ -4571,6 +4577,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 }
             }.onFailure { error ->
                 stopContext.request(RecordingStopReason.SHUTDOWN_COMMAND_FAILURE)
+                serviceDiagnostic(DiagnosticCode.STOP_SHUTDOWN_COMMAND_FAILED, DiagnosticSeverity.WARNING,
+                    if (shutdownStopped) operatorFailureCause(error) else DiagnosticCause.TIMEOUT)
                 sessionDiagnostics?.record("shutdown-command-failed", "Receiver shutdown command failed.",
                     "ERROR", stopContext.correlationId, critical = true)
                 state = state.copy(
@@ -4633,11 +4641,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     errorSeverity = RecordingErrorSeverity.DEGRADED,
                 )
             }
-            recordRuntimeDiagnostic(
-                category = DiagnosticCategory.SERVICE,
-                severity = RecordingErrorSeverity.DEGRADED.name,
-                message = { "Writer finalization deferred until $pendingComponents stops." },
-            )
+            serviceDiagnostic(DiagnosticCode.STOP_FINALIZATION_DEFERRED, DiagnosticSeverity.WARNING,
+                DiagnosticCause.TIMEOUT)
             runCatching { broadcastState() }
             Thread(
                 {
@@ -4751,7 +4756,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         closeResults.mapNotNull { it.exceptionOrNull() }.forEach { failure ->
             recordRuntimeDiagnostic(DiagnosticCategory.USB, "ERROR", { "USB handle close failed; cleanup will retry." },
                 { failureDiagnosticAttributes(failure, artifact = "usb-connection", operation = "close") +
-                    ProcessDiagnosticIdentity.attributes(android.os.Process.myPid()) })
+                    ProcessDiagnosticIdentity.attributes(android.os.Process.myPid()) },
+                code = DiagnosticCode.STOP_USB_CLOSE_FAILED)
         }
         if (!retired && timeoutMillis > 0) {
             try { Thread.sleep(timeoutMillis.coerceAtMost(1_000)) }
@@ -4913,6 +4919,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     category = DiagnosticCategory.STORAGE,
                     severity = state.errorSeverity.name,
                     message = { "Session writer close failed." },
+                    code = DiagnosticCode.STOP_FINALIZATION_FAILED,
                 )
             }
             val outcome = if (finalization.outcome == "FINALIZED" &&
@@ -4954,7 +4961,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 recordRuntimeDiagnostic(DiagnosticCategory.STORAGE, "ERROR", { "Session stop metadata could not be persisted." },
                     { failureDiagnosticAttributes(failure, artifact = "session.json", operation = "write") +
                         ProcessDiagnosticIdentity.attributes(android.os.Process.myPid()) +
-                        mapOf("sessionId" to (activeSessionMetadata?.sessionUuid ?: "unknown")) })
+                        mapOf("sessionId" to (activeSessionMetadata?.sessionUuid ?: "unknown")) },
+                    code = DiagnosticCode.STOP_FINALIZATION_FAILED)
             }
         }
         writerLease?.close()
@@ -5486,6 +5494,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         severity: String,
         message: () -> String,
         attributes: () -> Map<String, String> = { emptyMap() },
+        code: DiagnosticCode? = null,
     ) {
         runCatching {
             val required = when (severity) { "DEBUG" -> DiagnosticLevel.DEBUG; "INFO" -> DiagnosticLevel.VERBOSE; else -> DiagnosticLevel.MINIMAL }
@@ -5497,6 +5506,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     severity = severity,
                     message = message(),
                     attributes = attributes(),
+                    code = code?.wireCode ?: "runtime-diagnostic",
                 ), required,
             )
         }

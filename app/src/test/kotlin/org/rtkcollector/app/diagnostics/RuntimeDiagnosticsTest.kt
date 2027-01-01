@@ -91,6 +91,27 @@ class RuntimeDiagnosticsTest {
         }
     }
 
+    @Test fun `idle journal timer persists repeats without another event or explicit flush`() {
+        val store = DiagnosticsStore(tempDir.toFile())
+        val summaryWritten = CountDownLatch(1)
+        store.observeJournal = object : DiagnosticJournalObserver {
+            override fun written(batch: DiagnosticBatch, persisted: Boolean) {
+                if (persisted && batch.additional > 0) summaryWritten.countDown()
+            }
+        }
+        val journal = RuntimeDiagnostics(store) { true }
+        val first = OperatorDiagnostic(DiagnosticCode.USB_RX_STALLED, 1, 1, DiagnosticSeverity.WARNING,
+            DiagnosticCause.TIMEOUT, atMs = System.currentTimeMillis(), elapsedMs = System.nanoTime() / 1_000_000L)
+        assertTrue(journal.report(first))
+        assertTrue(journal.report(first.copy(elapsedMs = first.elapsedMs + 1)))
+        assertTrue(summaryWritten.await(DIAGNOSTIC_REPEAT_WINDOW_MS + 5_000, TimeUnit.MILLISECONDS),
+            "The deadline must flush a repeat even if no new diagnostic arrives")
+        val status = store.status(true, false)
+        assertEquals(1L, status.summarizedRepeats)
+        assertEquals(0L, status.droppedRecords)
+        assertEquals(0L, status.writeFailures)
+    }
+
     @Test fun `essential journal retains bounded stop request provenance`() {
         val store = DiagnosticsStore(tempDir.toFile())
         val log = RuntimeDiagnostics(store, directWrites = true, level = { DiagnosticLevel.MINIMAL }) { false }

@@ -1,15 +1,127 @@
 package org.rtkcollector.app.diagnostics
 
+import org.json.JSONObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.io.File
 import java.nio.file.Path
 
 class DiagnosticsStoreTest {
     @TempDir
     lateinit var tempDir: Path
+
+    @Test
+    fun equalTimestampsRetainNewest() {
+        val now = 1_767_225_600_000L
+        val root = tempDir.toFile()
+        val dir = root.resolve("diagnostics/runtime")
+        check(dir.mkdirs())
+        // Historical rollover files from the 50 MB policy. One whole generation
+        // must go after the shrink; lexical order picks -1 before the oldest (-3).
+        val names = listOf("runtime-3.jsonl", "runtime-2.jsonl", "runtime-1.jsonl", "runtime.jsonl")
+        val rowsPerGeneration = 1_400
+        for ((index, name) in names.withIndex()) {
+            val file = dir.resolve(name)
+            file.bufferedWriter().use { writer ->
+                repeat(rowsPerGeneration) { row ->
+                    // Payload timestamps can go backward; rotation order cannot.
+                    writer.appendLine(RuntimeDiagnosticRecord(
+                        ((names.lastIndex - index) * rowsPerGeneration + row).toLong(),
+                        DiagnosticCategory.APP, "INFO", "x".repeat(900),
+                        elapsedRealtimeMillis = 1,
+                    ).toJsonLine())
+                }
+            }
+            check(file.setLastModified(now))
+        }
+        val sessionEvents = root.resolve("sessions/session-a/events.jsonl")
+        check(checkNotNull(sessionEvents.parentFile).mkdirs())
+        sessionEvents.writeText("{}\n")
+        val store = DiagnosticsStore(root, maxRuntimeBytes = 50_000_000L, clock = { now })
+        val filesBefore = store.runtimeFiles()
+        assertEquals(setOf(now), filesBefore.map { it.lastModified() }.toSet())
+        assertTrue(filesBefore.sumOf { it.length() } in 5_000_001L..50_000_000L)
+        assertTrue(filesBefore.filterNot { it.name == names.first() }.sumOf { it.length() } <= 5_000_000L)
+
+        store.applyRetention(DiagnosticsRetention(5_000_000L))
+
+        val filesAfter = store.runtimeFiles()
+        val timestamps = filesAfter.flatMap { file ->
+            assertTrue(file.readBytes().last() == '\n'.code.toByte(), "Incomplete JSONL in ${file.name}")
+            file.useLines { lines -> lines.map { JSONObject(it).getLong("timestampMillis") }.toList() }
+        }.sorted()
+        assertEquals((0L until 3L * rowsPerGeneration).toList(), timestamps)
+        val status = store.status(true, false)
+        assertEquals(filesAfter.sumOf { it.length() }, status.runtimeBytes)
+        assertTrue(status.runtimeBytes <= 5_000_000L)
+        assertEquals(filesAfter.size, status.runtimeFiles)
+        assertEquals("{}\n", sessionEvents.readText())
+    }
+
+    @Test
+    fun essentialOptionalAndPerformanceHaveIndependentCaps() {
+        val store = DiagnosticsStore(tempDir.toFile(), maxRuntimeBytes = 4_096, maxPerformanceBytes = 1_024,
+            clock = { 1_767_225_600_000L })
+        repeat(900) { index ->
+            store.appendEssential(RuntimeDiagnosticRecord(index.toLong(), DiagnosticCategory.APP, "NOTICE",
+                "e".repeat(1_800)))
+        }
+        val essentialBefore = store.snapshot(tempDir.resolve("before").toFile(), performance = false)
+        val firstStatus = store.status(false, false)
+        assertTrue(firstStatus.essentialBytes in 1L..1_000_000L)
+        assertEquals(0L, firstStatus.runtimeBytes)
+        assertEquals(0L, firstStatus.performanceBytes)
+
+        repeat(48) { index ->
+            store.appendRuntime(true, RuntimeDiagnosticRecord(index.toLong(), DiagnosticCategory.APP, "INFO", "r".repeat(400)))
+            store.appendPerformance(true, PerformanceDiagnosticSample(index.toLong(), 1, 2, 3, 4, 5, 6, 7, null))
+        }
+
+        val runtimeSnapshot = store.snapshot(tempDir.resolve("app").toFile(), performance = false)
+        val performanceSnapshot = store.snapshot(tempDir.resolve("perf").toFile(), performance = true)
+        val status = store.status(true, true)
+        assertEquals(firstStatus.essentialBytes, status.essentialBytes)
+        assertTrue(status.runtimeBytes in 1L..4_096L)
+        assertTrue(status.performanceBytes in 1L..1_024L)
+        val (essential, optional) = runtimeSnapshot.partition { it.first.startsWith("essential/") }
+        assertTrue(optional.all { it.first.startsWith("runtime/") })
+        assertTrue(performanceSnapshot.all { it.first.startsWith("performance/") })
+        fun timestampIds(files: List<Pair<String, File>>): List<Long> =
+            files.flatMap { (_, copy) ->
+                copy.useLines { lines -> lines.map { JSONObject(it).getLong("timestampMillis") }.toList() }
+            }.sorted()
+        val essentialIds = timestampIds(essentialBefore)
+        assertEquals(essentialIds, timestampIds(essential))
+        assertFalse(0L in essentialIds)
+        assertEquals(899L, essentialIds.last())
+        for (files in listOf(optional, performanceSnapshot)) {
+            val ids = timestampIds(files)
+            assertFalse(0L in ids)
+            assertEquals(47L, ids.last())
+        }
+    }
+
+    @Test
+    fun snapshotSurvivesActiveFileReuseAndDeletion() {
+        val now = 1_767_225_600_000L
+        val store = DiagnosticsStore(tempDir.toFile(), maxRuntimeBytes = 1_024, clock = { now })
+        fun append(id: Long) = store.appendRuntime(true,
+            RuntimeDiagnosticRecord(id, DiagnosticCategory.APP, "INFO", "r".repeat(600)))
+
+        append(1)
+        val (_, copiedFile) = store.snapshot(tempDir.resolve("copy").toFile(), performance = false).single()
+        val originalContents = store.runtimeFiles().single().readText()
+        assertEquals(1L, JSONObject(originalContents.trim()).getLong("timestampMillis"))
+        append(2)
+        assertTrue(store.runtimeFiles().single().readText() != originalContents)
+        assertEquals(originalContents, copiedFile.readText())
+        store.deleteDiagnostics()
+        assertTrue(store.runtimeFiles().isEmpty())
+        assertEquals(originalContents, copiedFile.readText())
+    }
 
     @Test
     fun `rotation uses byte cap with complete json records`() {

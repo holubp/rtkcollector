@@ -1,14 +1,93 @@
 package org.rtkcollector.app.diagnostics
 
+import org.json.JSONObject
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.io.File
 import java.nio.file.Path
 import java.util.zip.ZipFile
 
 class DiagnosticsZipExporterTest {
     @TempDir
     lateinit var tempDir: Path
+
+    @Test
+    fun exportDuringBurstAndRotation() {
+        val now = 1_767_225_600_000L
+        val store = DiagnosticsStore(tempDir.resolve("files").toFile(), maxRuntimeBytes = 1_024, clock = { now })
+        val canary = "rc23-private-canary"
+        fun append(id: Long, padding: Int) = store.appendRuntime(true, RuntimeDiagnosticRecord(
+            id, DiagnosticCategory.NTRIP, "INFO", "password=$canary " + "x".repeat(padding),
+        ))
+        fun persistRepeatSummary(additional: Long, firstMs: Long, lastMs: Long) =
+            store.appendEssentialJson(JSONObject()
+                .put("type", "diagnostic-repeat-summary")
+                .put("additional", additional)
+                .put("firstRepeatMs", firstMs)
+                .put("lastRepeatMs", lastMs)
+                .toString())
+
+        append(1, 600)
+        store.noteDropped()
+        val requestStatus = store.status(true, false)
+        val cache = object : File(tempDir.resolve("cache").toString()) {
+            private var advancedBurst = false
+            override fun getUsableSpace(): Long {
+                if (!advancedBurst) {
+                    advancedBurst = true
+                    // Preflight is before the copy. Model worker progress here
+                    // without timing dependencies or Task 06 aggregation internals.
+                    append(2, 720)
+                    persistRepeatSummary(187, 1, 187)
+                    store.noteDropped()
+                    store.noteWriteFailure()
+                }
+                return Long.MAX_VALUE
+            }
+        }
+
+        val zip = DiagnosticsZipExporter(cache).exportRuntimeLogs(store, requestStatus)
+        val atExport = store.status(true, false)
+        assertTrue(atExport.runtimeBytes != requestStatus.runtimeBytes)
+        append(3, 680)
+        persistRepeatSummary(3, 189, 191)
+        store.noteDropped()
+        store.noteWriteFailure()
+        store.deleteDiagnostics()
+
+        ZipFile(zip).use { opened ->
+            val entries = opened.entries().asSequence().filterNot { it.isDirectory }.toList()
+            val contents = entries.associate { entry ->
+                assertFalse(entry.name.contains(canary), entry.name)
+                val body = opened.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                assertFalse(body.contains(canary), entry.name)
+                entry.name to body
+            }
+            assertEquals(entries.size, contents.size, "Duplicate entry names")
+            fun records(prefix: String) = contents.filterKeys { it.startsWith(prefix) }.values.flatMap { jsonl ->
+                assertTrue(jsonl.endsWith("\n"), "Missing final JSONL newline")
+                jsonl.trimEnd('\n').lineSequence().map { JSONObject(it) }.toList()
+            }
+            val runtime = records("runtime/")
+            assertEquals(listOf(2L), runtime.map { it.getLong("timestampMillis") })
+            val repeats = records("essential/").filter { it.getString("type") == "diagnostic-repeat-summary" }
+            assertEquals(1, repeats.size)
+            assertEquals(187L, repeats.single().getLong("additional"))
+            assertEquals(1L, repeats.single().getLong("firstRepeatMs"))
+            assertEquals(187L, repeats.single().getLong("lastRepeatMs"))
+
+            val summary = JSONObject(contents.getValue("diagnostic-summary.json"))
+            assertEquals(2L, summary.getLong("droppedRecords"))
+            assertEquals(1L, summary.getLong("writeFailures"))
+            assertEquals(0, summary.getInt("exportOmittedRecords"))
+            assertEquals(atExport.runtimeBytes, summary.getLong("runtimeBytes"))
+            assertEquals(atExport.essentialBytes, summary.getLong("essentialBytes"))
+            assertEquals(contents.keys.count { it.startsWith("runtime/") }, summary.getInt("runtimeFiles"))
+        }
+    }
 
     @Test fun `legacy retained logs are sanitized at export without rewriting originals`() {
         val root = tempDir.resolve("legacy").toFile()

@@ -21,28 +21,32 @@ internal class ExpectedReceiverStream(private val family: String, private val po
 
     fun accept(bytes: ByteArray): Boolean = lastMatchStart(bytes) != null
 
-    fun lastMatchStart(bytes: ByteArray, receipt: Long = 0L, positionStartsAt: Int = Int.MIN_VALUE,
-        proofFix: ((SolutionCandidate?) -> Unit)? = null): Int? {
+    fun lastMatchStart(bytes: ByteArray, positionStartsAt: Int = Int.MIN_VALUE,
+        receiptAt: (Int) -> Long? = { null },
+        positionReport: ((String, Int, Long, SolutionCandidate?) -> Unit)? = null): Int? {
         if (policy.opaque) return null
         val ubx = ublox
-        if (ubx != null) return latestExpected(ubx.accept(bytes), proofFix, positionStartsAt, start = { it.startInInput }, kind = { record ->
+        if (ubx != null) return latestExpected(ubx.accept(bytes), positionReport, positionStartsAt, receiptAt, start = { it.startInInput }, kind = { record ->
             when (record.kind) {
                 "ubx" -> ubloxKind(record.bytes)
                 "nmea" -> nmeaKind(record.bytes, record.text)
                 "rtcm3" -> baseKind(record.bytes)
                 else -> null
             }
-        }, reportsPosition = { record ->
-            record.kind == "ubx" && record.bytes[3].toInt() == 7 ||
-                record.kind == "nmea" && isGga(record.text)
-        }, position = { record ->
+        }, positionSource = { record ->
+            when {
+                record.kind == "ubx" && record.bytes[3].toInt() == 7 -> "UBX-NAV-PVT"
+                record.kind == "nmea" && isGga(record.text) -> "NMEA-GGA"
+                else -> null
+            }
+        }, position = { record, receipt ->
             when (record.kind) {
                 "ubx" -> UbloxNavPvtParser.parse(record.bytes, receipt)?.toSolutionCandidate()
                 "nmea" -> nmeaFix(record.text, receipt)
                 else -> null
             }
         })
-        return latestExpected(mixed!!.accept(bytes), proofFix, positionStartsAt, start = { it.startInInput }, kind = { record ->
+        return latestExpected(mixed!!.accept(bytes), positionReport, positionStartsAt, receiptAt, start = { it.startInInput }, kind = { record ->
             when (record.kind) {
                 "unicore_binary" -> when (Um980BinaryParser.messageId(record.bytes)) {
                     2118 -> StreamKind.UM980_BINARY_NAVIGATION.takeIf { record.bytes.size >= 100 }
@@ -60,11 +64,14 @@ internal class ExpectedReceiverStream(private val family: String, private val po
                 "rtcm3" -> baseKind(record.bytes)
                 else -> null
             }
-        }, reportsPosition = { record ->
-            record.kind == "unicore_binary" && Um980BinaryParser.messageId(record.bytes) == 2118 ||
-                record.kind == "unicore_ascii" && record.text?.startsWith("#BESTNAVA,") == true ||
-                record.kind == "nmea" && isGga(record.text)
-        }, position = { record ->
+        }, positionSource = { record ->
+            when {
+                record.kind == "unicore_binary" && Um980BinaryParser.messageId(record.bytes) == 2118 ||
+                    record.kind == "unicore_ascii" && record.text?.startsWith("#BESTNAVA,") == true -> "UM980-BESTNAV"
+                record.kind == "nmea" && isGga(record.text) -> "NMEA-GGA"
+                else -> null
+            }
+        }, position = { record, receipt ->
             when (record.kind) {
                 "unicore_binary" -> Um980BinaryParser.parseBestnavb(record.bytes)?.toBestnavCandidate(receipt)
                 "unicore_ascii" -> record.text?.let { Um980AsciiSolutionParser().parseLine(it) }?.toBestnavCandidate(receipt)
@@ -76,25 +83,26 @@ internal class ExpectedReceiverStream(private val family: String, private val po
 
     private inline fun <Frame> latestExpected(
         records: List<Frame>,
-        noinline proofFix: ((SolutionCandidate?) -> Unit)?,
+        noinline positionReport: ((String, Int, Long, SolutionCandidate?) -> Unit)?,
         positionStartsAt: Int,
+        receiptAt: (Int) -> Long?,
         start: (Frame) -> Int,
         kind: (Frame) -> StreamKind?,
-        reportsPosition: (Frame) -> Boolean,
-        position: (Frame) -> SolutionCandidate?,
+        positionSource: (Frame) -> String?,
+        position: (Frame, Long) -> SolutionCandidate?,
     ): Int? {
         var streamStart: Int? = null
         for (index in records.lastIndex downTo 0) {
             val record = records[index]
             val recordKind = kind(record) ?: continue
             if (!policy.accepts(recordKind)) continue
-            if (streamStart == null) streamStart = start(record)
-            if (proofFix == null) return streamStart
-            // Observation and status records can follow the navigation frame in one USB read.
-            if (start(record) < positionStartsAt || !reportsPosition(record)) continue
-            // A newer position report with no fix supersedes an earlier good fix.
-            proofFix(runCatching { position(record) }.getOrNull())
-            return streamStart
+            val offset = start(record)
+            if (streamStart == null) streamStart = offset
+            if (positionReport == null) return streamStart
+            if (offset < positionStartsAt) continue
+            val source = positionSource(record) ?: continue
+            val receivedMs = receiptAt(offset) ?: continue
+            positionReport(source, offset, receivedMs, runCatching { position(record, receivedMs) }.getOrNull())
         }
         return streamStart
     }

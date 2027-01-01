@@ -42,7 +42,19 @@ class ReceiverVerificationTapTest {
             worker.drain()
             val witness = requireNotNull(tap.witness(ATTEMPT))
             assertEquals(120L, witness.receivedMs)
-            assertEquals(48.0 + 7.038 / 60.0, requireNotNull(witness.fix).latDeg, 0.000001)
+            assertEquals(48.0 + 7.038 / 60.0, requireNotNull(witness.positions.single().candidate).latDeg, 0.000001)
+        }
+        ReceiverVerificationTap("um980", worker).use { tap ->
+            tap.arm(GENERATION, ATTEMPT, 0, policy)
+            tap.offer(ATTEMPT, span(0, observation), 100, observation)
+            worker.drain()
+            assertTrue(requireNotNull(tap.witness(ATTEMPT)).positions.isEmpty())
+            tap.offer(ATTEMPT, span(observation.size.toLong(), fix), 140, fix)
+            worker.drain()
+            val witness = requireNotNull(tap.witness(ATTEMPT))
+            assertEquals(100L, witness.receivedMs, "later navigation must not move original stream proof")
+            assertEquals(140L, witness.positions.single().receivedMs)
+            assertEquals("UM980-BESTNAV", witness.positions.single().source)
         }
     }
 
@@ -64,7 +76,8 @@ class ReceiverVerificationTapTest {
             worker.drain()
             val witness = requireNotNull(tap.witness(ATTEMPT))
             assertEquals(120L, witness.receivedMs)
-            assertEquals(50.0, requireNotNull(witness.fix).latDeg, 0.000001)
+            assertEquals(100L, witness.positions.single().receivedMs, "the age starts with the first received byte")
+            assertEquals(50.0, requireNotNull(witness.positions.single().candidate).latDeg, 0.000001)
             tap.arm(GENERATION, ATTEMPT + 1, frame.size.toLong(), policy)
             assertNull(tap.witness(ATTEMPT))
             assertNull(tap.witness(ATTEMPT + 1))

@@ -104,7 +104,7 @@ class RecordingAlarmPolicy {
                 remove(command.key, announceRecovery = command.announceRecovery, waitForPosition = wait,
                     positionArmed = lastValid != null)
                 if (receiverWasLost && !receiverLost() && lastValid != null) {
-                    positionGraceAfterRx = command.nowElapsedMillis
+                    positionGraceAfterRx = command.streamVerifiedAt ?: command.nowElapsedMillis
                 }
             }
             is AlarmCommand.Transfer -> if (!terminal) {

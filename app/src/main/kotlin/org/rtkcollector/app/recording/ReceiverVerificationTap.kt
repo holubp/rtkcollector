@@ -19,9 +19,13 @@ internal class ReceiverVerificationTap(
 ) : AutoCloseable {
     data class Progress(val end: Long, val receivedMs: Long, val validStart: Long, val validEnd: Long,
         val validMs: Long, val gap: Long, val invalidStart: Long, val invalidSinceMs: Long?,
-        val recoveryFix: RecoveryFix?)
-    data class Proof(val receivedMs: Long, val fix: SolutionCandidate?)
-    data class RecoveryFix(val afterOffset: Long, val receivedMs: Long, val candidate: SolutionCandidate)
+        val recoveryPositions: List<Position>)
+    data class Proof(val receivedMs: Long, val positions: List<Position>)
+    data class Position(
+        val source: String, val afterOffset: Long, val frameStart: Long,
+        val receivedMs: Long, val candidate: SolutionCandidate?,
+    )
+    private data class InputReceipt(val start: Long, val receivedMs: Long)
 
     private class Attempt(val generation: Long, val id: Long, val firstOffset: Long,
         val streamPolicy: ReceiverStreamPolicy?) {
@@ -38,8 +42,9 @@ internal class ReceiverVerificationTap(
         var validEnd = firstOffset
         var validMs = Long.MIN_VALUE
         var gap = 0L
-        var pendingFix: SolutionCandidate? = null
-        var recoveryFix: RecoveryFix? = null
+        var positionBoundary: Long? = null
+        val inputReceipts = ArrayDeque<InputReceipt>()
+        val positions = mutableMapOf<String, Position>()
         var invalidStart = firstOffset
         var invalidSinceMs: Long? = null
     }
@@ -72,7 +77,7 @@ internal class ReceiverVerificationTap(
         val owner = current.get() ?: return
         if (owner.id != attempt || owner.generation != admission.usbGeneration ||
             admission.rxStart < owner.firstOffset ||
-            (!continuous && (owner.overflow.get() || owner.proof.get() != null))) return
+            (!continuous && (owner.overflow.get() || owner.streamPolicy == null && owner.proof.get() != null))) return
         if (bytes.size !in 1..MAX_CHUNK_BYTES || admission.rxEnd - admission.rxStart != bytes.size.toLong()) {
             owner.overflow.set(true)
             return
@@ -132,7 +137,7 @@ internal class ReceiverVerificationTap(
                 pending.decrementAndGet()
                 val owner = chunk.owner
                 if (current.get() !== owner ||
-                    (!continuous && (owner.overflow.get() || owner.proof.get() != null))) return@repeat
+                    (!continuous && (owner.overflow.get() || owner.streamPolicy == null && owner.proof.get() != null))) return@repeat
                 // A read already in flight at arm time is deliberately excluded.
                 // Start with an empty framer at the first read tagged by this attempt.
                 if (!continuous && owner.lastReceipt == Long.MIN_VALUE) owner.nextOffset = chunk.admission.rxStart
@@ -146,7 +151,8 @@ internal class ReceiverVerificationTap(
                     owner.validEnd = chunk.admission.rxStart
                     owner.validMs = Long.MIN_VALUE
                     owner.invalidSinceMs = null
-                    owner.recoveryFix = null
+                    owner.positions.clear()
+                    owner.inputReceipts.clear()
                     owner.gap++
                     owner.overflow.set(false)
                 }
@@ -160,16 +166,26 @@ internal class ReceiverVerificationTap(
                         0.takeIf { chunk.receivedMs - checkNotNull(owner.firstOpaqueReceipt) >= window }
                     } else if (owner.streamPolicy != null) {
                         val stream = owner.stream ?: ExpectedReceiverStream(family, owner.streamPolicy).also { owner.stream = it }
-                        if (!continuous) stream.lastMatchStart(chunk.bytes, chunk.receivedMs) { owner.pendingFix = it }
+                        val boundary = if (continuous) recoveryPositionAfter else owner.firstOffset
+                        if (boundary != owner.positionBoundary) {
+                            owner.positionBoundary = boundary
+                            owner.positions.clear()
+                            owner.inputReceipts.clear()
+                        }
+                        if (boundary == null || chunk.admission.rxEnd <= boundary) stream.lastMatchStart(chunk.bytes)
                         else {
-                            val afterOffset = recoveryPositionAfter
-                            if (afterOffset == null || chunk.admission.rxEnd <= afterOffset) {
-                                stream.lastMatchStart(chunk.bytes)
-                            } else {
-                                val startsAt = (afterOffset - chunk.admission.rxStart)
-                                    .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
-                                stream.lastMatchStart(chunk.bytes, chunk.receivedMs, startsAt) { fix ->
-                                    owner.recoveryFix = fix?.let { RecoveryFix(afterOffset, chunk.receivedMs, it) }
+                            if (owner.inputReceipts.size == MAX_POSITION_RECEIPTS) owner.inputReceipts.removeFirst()
+                            val inputStart = chunk.admission.rxStart
+                            owner.inputReceipts.addLast(InputReceipt(inputStart, chunk.receivedMs))
+                            val startsAt = (boundary - inputStart)
+                                .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+                            stream.lastMatchStart(chunk.bytes, startsAt, receiptAt = { offset ->
+                                if (offset >= 0) chunk.receivedMs
+                                else owner.inputReceipts.lastOrNull { it.start <= inputStart + offset }?.receivedMs
+                            }) { source, offset, receivedMs, candidate ->
+                                val frameStart = inputStart + offset
+                                if (frameStart > (owner.positions[source]?.frameStart ?: Long.MIN_VALUE)) {
+                                    owner.positions[source] = Position(source, boundary, frameStart, receivedMs, candidate)
                                 }
                             }
                         }
@@ -186,7 +202,8 @@ internal class ReceiverVerificationTap(
                         owner.validEnd = owner.nextOffset
                         owner.validMs = Long.MIN_VALUE
                         owner.invalidSinceMs = null
-                        owner.recoveryFix = null
+                        owner.positions.clear()
+                        owner.inputReceipts.clear()
                         owner.gap++
                         // Force a new framing interval at the next admitted chunk.
                         owner.nextOffset = -1
@@ -194,7 +211,10 @@ internal class ReceiverVerificationTap(
                     null
                 }
                 if (match != null && current.get() === owner) {
-                    if (!continuous) owner.proof.set(Proof(chunk.receivedMs, owner.pendingFix))
+                    if (!continuous) {
+                        val first = owner.proof.get()?.receivedMs ?: chunk.receivedMs
+                        owner.proof.set(Proof(first, owner.positions.values.toList()))
+                    }
                     owner.validStart = chunk.admission.rxStart + match
                     owner.validEnd = owner.nextOffset
                     owner.validMs = chunk.receivedMs
@@ -208,9 +228,10 @@ internal class ReceiverVerificationTap(
                         owner.invalidSinceMs = chunk.receivedMs
                         owner.invalidStart = chunk.admission.rxStart
                     }
+                    val positions = if (owner.positionBoundary == recoveryPositionAfter && owner.positions.isNotEmpty())
+                        owner.positions.values.toList() else emptyList()
                     owner.progress.set(Progress(owner.nextOffset, chunk.receivedMs, owner.validStart, owner.validEnd,
-                        owner.validMs, owner.gap, owner.invalidStart, owner.invalidSinceMs,
-                        owner.recoveryFix?.takeIf { it.afterOffset == recoveryPositionAfter }))
+                        owner.validMs, owner.gap, owner.invalidStart, owner.invalidSinceMs, positions))
                 }
                 owner.lastReceipt = chunk.receivedMs
             }
@@ -228,6 +249,7 @@ internal class ReceiverVerificationTap(
 
     private companion object {
         const val MAX_CHUNK_BYTES = 16 * 1024
+        const val MAX_POSITION_RECEIPTS = 128
         const val DEFAULT_RECEIVER_STALL_MILLIS =
             org.rtkcollector.core.capture.RecordingHealthMonitor.DEFAULT_RECEIVER_STALL_MILLIS
     }

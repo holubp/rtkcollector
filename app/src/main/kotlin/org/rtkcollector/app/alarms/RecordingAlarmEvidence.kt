@@ -93,12 +93,19 @@ internal class ReceiverAlarmRecovery(private val stallMillis: Long) {
 
 class AlarmSourceSelector(private val family: String, private val expectsBestnav: Boolean) {
     private var selected: String? = null
-    @Synchronized fun accept(sourceId: String): Boolean {
-        val primary = when {
+    private val primary = when {
             family.startsWith("um980", true) || family.startsWith("unicore", true) -> "UM980-BESTNAV"
             family.startsWith("ublox", true) -> "UBX-NAV-PVT"
             else -> "NMEA-GGA"
-        }
+    }
+
+    @Synchronized fun sourceForProof(sources: List<String>): String? {
+        if (primary in sources) return primary
+        if (expectsBestnav && primary == "UM980-BESTNAV") return null
+        return selected?.takeIf { it in sources } ?: sources.firstOrNull().takeIf { selected == null }
+    }
+
+    @Synchronized fun accept(sourceId: String): Boolean {
         if (expectsBestnav && primary == "UM980-BESTNAV") return sourceId == primary
         if (sourceId == primary || selected == null) selected = sourceId
         return sourceId == selected

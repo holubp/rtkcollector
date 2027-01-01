@@ -2534,7 +2534,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     RateProof.ABSENT -> Unit // The independent watchdog handles silence and corruption.
                 }
             }
-            receipt ?: return false
+            attempt to (receipt ?: return false)
         } catch (failure: Throwable) {
             if (!stopForFatalRawStorageFailure(failure) && current()) {
                 retryProvisional(revision, current, "Receiver initialization failed; retrying. ${failure.message.orEmpty()}",
@@ -2542,7 +2542,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
             return false
         }
-        val verifiedAt = witness.receivedMs
+        val (attempt, firstWitness) = witness
+        val verifiedAt = firstWitness.receivedMs
         var continuation: (() -> Unit)? = null
         fun install() {
             activeSerialBaud = activeTargetBaud
@@ -2555,7 +2556,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             startupPublication?.let { state = it(state) }
             read.verification.firstRx?.let { markRecovery(RecoveryStage.FIRST_RX, it.receivedMs, recoveryAttempt) }
             markRecovery(RecoveryStage.FIRST_VALID_STREAM, verifiedAt, recoveryAttempt)
-            setReceiverStreamVerified(read, verifiedAt, witness.fix)
+            val positions = proof.witness(attempt)?.positions.orEmpty()
+            setReceiverStreamVerified(read, verifiedAt, positions)
             usbRecoveryNeeded.set(false)
             startupPublication = null
             // Claim once under the read fence; dispatch startup work outside it.
@@ -3504,7 +3506,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     // Called only under the read fence with proof belonging to this physical read.
     private fun setReceiverStreamVerified(read: ReceiverAdvisoryRead, receivedAt: Long,
-        proofFix: SolutionCandidate? = null, proofFixAt: Long = receivedAt): List<RecordingHealthEvent> {
+        proofPositions: List<ReceiverVerificationTap.Position> = emptyList()): List<RecordingHealthEvent> {
         read.lastVerifiedMs = receivedAt
         val events = recordingHealthMonitor.recordValidReceiverProtocolFrame(receivedAt, activeReceiverFamily) +
             recordingHealthMonitor.confirmReceiverRead()
@@ -3514,14 +3516,22 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             alarmSolutionEvidence = AlarmSolutionEvidence()
         }
         val positionExpected = receiverPositionExpected()
-        val position = proofFix?.takeIf { positionExpected && alarmSourceSelector.accept(it.sourceId) }?.let {
-            alarmSolutionEvidence.accept(it, alarmPositionSequence.incrementAndGet(), proofFixAt,
+        val now = SystemClock.elapsedRealtime()
+        val fresh = if (positionExpected) proofPositions.filter {
+            now - it.receivedMs in 0 until alarmSettingsSnapshot.positionLossDelayMillis
+        } else emptyList()
+        val source = alarmSourceSelector.sourceForProof(fresh.map { it.source })
+        val selected = fresh.firstOrNull { it.source == source }
+        val position = selected?.let { report ->
+            val candidate = report.candidate?.takeIf { alarmSourceSelector.accept(it.sourceId) } ?: return@let null
+            alarmSolutionEvidence.accept(candidate, alarmPositionSequence.incrementAndGet(), report.receivedMs,
                 screenSolutionPolicy, alarmSettingsSnapshot.positionLossDelayMillis)
         }
         if (position?.valid == true) markRecovery(RecoveryStage.FIRST_SELECTED_FIX, position.receivedElapsedMillis)
         if (recovering) {
             alarmController?.post(AlarmCommand.CauseRecovered(alarmGeneration, RecordingAlarmEvidence.CONNECTION,
-                receivedAt, positionExpected = positionExpected, streamProofPosition = position))
+                maxOf(receivedAt, position?.receivedElapsedMillis ?: receivedAt),
+                positionExpected = positionExpected, streamProofPosition = position, streamVerifiedAt = receivedAt))
         } else if (position != null) {
             alarmController?.post(AlarmCommand.Position(alarmGeneration, position))
         }
@@ -3586,11 +3596,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     progress.validStart >= read.recoveryAfterOffset &&
                     progress.validMs >= read.lastVerifiedMs && progress.validMs <= now) {
                     if (now - progress.validMs < policy.silenceMs) {
-                        val fix = progress.recoveryFix?.takeIf {
-                            (alarmReceiverLost.get() || alarmProtocolLost.get()) && it.afterOffset == read.recoveryAfterOffset
-                        }
-                        events += setReceiverStreamVerified(read, progress.validMs, fix?.candidate,
-                            fix?.receivedMs ?: progress.validMs)
+                        val positions = if (alarmReceiverLost.get() || alarmProtocolLost.get()) {
+                            progress.recoveryPositions.filter { it.afterOffset == read.recoveryAfterOffset }
+                        } else emptyList()
+                        events += setReceiverStreamVerified(read, progress.validMs, positions)
                         markRecovery(RecoveryStage.FIRST_VALID_STREAM, progress.validMs)
                     } else {
                         recordingHealthMonitor.recordCheckedReceiverProtocolBreak(progress.validMs)

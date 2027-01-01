@@ -168,6 +168,8 @@ formal payload conflict below still need closure.
 
 **In progress (controller):** 8efb731f wires backup preparation/chooser, import validation, protected reset, NMEA share selection and station refresh to typed Verbose diagnostics. [53104199021](https://github.com/holubp/rtkcollector/actions/runs/53104199021) passed the five scoped suites (8, 54, 39, 2 and 7 cases per distribution respectively, no skips). Continue with the remaining inventory owners, including import apply, settings persistence, console, firmware and session tasks.
 
+941dd346 and 65f0ef08 add import-apply outcomes, profile actions, firmware and console owners. [53107383670](https://github.com/holubp/rtkcollector/actions/runs/53107383670) verified both variants' six import outcome cases, 37 overlay cases and 13 alarm presentation cases; the combined run failed unrelated service fixtures. [477a9c46](https://github.com/holubp/rtkcollector/actions/runs/53109580483) adds typed Start, state-query and permission diagnostics. The next batch replaces free-form session task and native postprocess logging and classifies NMEA regeneration failures; hosted verification and remaining inventory owners are still open.
+
 **Files:** inventory from 05; U:`{MainActivity,imports/SettingsImportScreen,profiles/ProfileScreens,sessions/SessionsScreen,console/DeviceConsoleScreen,receiver/FirmwareScreen,ntrip/NtripSwitchingRoute,ntrip/NtripSwitchingScreen,alarms/AlarmSettingsScreen}.kt`, D:`SessionTaskDiagnostics.kt`, DT:`{SessionTaskDiagnosticsTest,+OperatorUiCoverageTest}.kt`.
 
 **Interfaces:** inject `report: (OperatorDiagnostic) -> Boolean` at operation owners; delegate to 06 once per transition. The Boolean reports diagnostic admission only; it must never gate the operator action.

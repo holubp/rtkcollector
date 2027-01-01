@@ -899,7 +899,7 @@ fun RtkCollectorApp(
         sessionBrowserState = SessionBrowserState()
         screen = AppScreen.SESSIONS
     }
-    fun runSessionTask(label: String, category: DiagnosticCategory = DiagnosticCategory.APP, task: () -> Unit) {
+    fun runSessionTask(label: String, failureCode: DiagnosticCode, task: () -> Unit) {
         zipProgressText = "$label..."
         sessionProgressFraction = null
         Thread {
@@ -912,20 +912,13 @@ fun RtkCollectorApp(
                     }
                 }
                 .onFailure { error ->
+                    recordSessionTaskFailure(runtimeDiagnostics, failureCode, error)
                     runOnMain(context) {
                         zipProgressText = null
                         sessionProgressFraction = null
                         SessionOperationProgress.revision++
                         val detail = "$label failed: ${error.message ?: error::class.java.name}\n${error.stackTraceToString()}"
                         sessionTaskErrorDetail = detail
-                        recordSessionTaskFailure(
-                            store = diagnosticsStore,
-                            enabled = diagnosticsSettings.runtimeLoggingEnabled,
-                            label = label,
-                            category = category,
-                            error = error,
-                            level = diagnosticsSettings.level,
-                        )
                         Toast.makeText(context, "$label failed: ${error.message}", Toast.LENGTH_LONG).show()
                     }
                 }
@@ -934,6 +927,7 @@ fun RtkCollectorApp(
     fun runRtklibPostprocess(entries: List<SessionBrowserEntry>, mode: RtklibPostprocessMode) {
         val selected = entries.filter { it.canRegenerateRtklib && !it.isSafLocation }
         if (selected.isEmpty()) {
+            reportWarning(DiagnosticCode.POSTPROCESS_SELECTION_UNSUPPORTED, DiagnosticCause.ABSENT)
             Toast.makeText(context, "Select at least one filesystem-backed completed recording.", Toast.LENGTH_LONG).show()
             return
         }
@@ -943,10 +937,11 @@ fun RtkCollectorApp(
             RtklibPostprocessMode.UM980_SCREENED -> "UM980 3F + screened GPX"
         }
         val format = runCatching { profileStore.rtklibFileFormat() }.getOrElse {
+            reportFailure(DiagnosticCode.POSTPROCESS_FORMAT_UNAVAILABLE, it)
             Toast.makeText(context, "RTKLIB output format is unavailable.", Toast.LENGTH_LONG).show()
             return
         }
-        runSessionTask("Regenerate RTKLIB", DiagnosticCategory.RTKLIB) {
+        runSessionTask("Regenerate RTKLIB", DiagnosticCode.POSTPROCESS_RTKLIB_FAILED) {
             val backend = RtklibNativeBridge()
             var tracks = 0
             var points = 0L
@@ -982,6 +977,9 @@ fun RtkCollectorApp(
                 published += result.publishedFiles
             }
             val segmentSummary = if (processedSegments == 0) "" else " Solved $processedSegments correction segments."
+            if (replayGaps.isNotEmpty() || (mode == RtklibPostprocessMode.UM980_SCREENED && tracks == 0)) {
+                reportWarning(DiagnosticCode.POSTPROCESS_OUTPUT_GAPPED, DiagnosticCause.INCOMPLETE)
+            }
             val gapSummary = if (replayGaps.isEmpty()) "" else replayGaps.entries.take(3)
                 .joinToString(prefix = " Skipped: ", separator = "; ", postfix = ".") { (reason, count) -> "$reason ($count)" }
             if (mode == RtklibPostprocessMode.UM980_SCREENED) {
@@ -3502,7 +3500,7 @@ fun RtkCollectorApp(
                     },
                     onRecoverExports = {
                         val selected = sessionBrowserState.selectedEntries.filter(SessionBrowserEntry::canRecoverExports)
-                        runSessionTask("Recover exports") {
+                        runSessionTask("Recover exports", DiagnosticCode.SESSION_EXPORT_RECOVERY_FAILED) {
                             val count = selected.sumOf { entry ->
                                 val dir = Paths.get(entry.location)
                                 if (CompactSessionExports.isPacked(dir)) CompactSessionExports.restore(dir)
@@ -3517,6 +3515,7 @@ fun RtkCollectorApp(
                     onReexportNmeaSelected = {
                         val selected = sessionBrowserState.selectedEntries.filter(SessionBrowserEntry::canReexportNmea)
                         if (selected.isEmpty()) {
+                            reportWarning(DiagnosticCode.SESSION_SELECTION_REQUIRED, DiagnosticCause.ABSENT)
                             Toast.makeText(context, "Select at least one completed recording.", Toast.LENGTH_LONG).show()
                         } else {
                             zipProgressText = "Re-exporting NMEA..."
@@ -3555,6 +3554,7 @@ fun RtkCollectorApp(
                                             if (sentences == 0L) skipped++ else reexported++
                                         }.onFailure {
                                             failed++
+                                            reportFailure(DiagnosticCode.SESSION_NMEA_REEXPORT_FAILED, it)
                                         }
                                     } else {
                                         val sessionDirectory = Paths.get(entry.location)
@@ -3568,10 +3568,12 @@ fun RtkCollectorApp(
                                                 if (generated) reexported++ else skipped++
                                             }.onFailure {
                                                 failed++
+                                                reportFailure(DiagnosticCode.SESSION_NMEA_REEXPORT_FAILED, it)
                                             }
                                         }
                                     }
                                 }
+                                if (skipped > 0) reportWarning(DiagnosticCode.SESSION_NMEA_SOURCE_UNAVAILABLE, DiagnosticCause.ABSENT)
                                 runOnMain(context) {
                                     zipProgressText = null
                                     sessionProgressFraction = null
@@ -3588,6 +3590,7 @@ fun RtkCollectorApp(
                     onRegenerateRtklibSelected = {
                         val selected = sessionBrowserState.selectedEntries.filter(SessionBrowserEntry::canRegenerateRtklib)
                         if (selected.isEmpty()) {
+                            reportWarning(DiagnosticCode.POSTPROCESS_SELECTION_UNSUPPORTED, DiagnosticCause.ABSENT)
                             Toast.makeText(context, "Select at least one completed recording.", Toast.LENGTH_LONG).show()
                         } else {
                             pendingRtklibPostprocessEntries = selected
@@ -3595,7 +3598,7 @@ fun RtkCollectorApp(
                     },
                     onArchiveSelected = {
                         val selected = sessionBrowserState.selectedEntries.filter(SessionBrowserEntry::canArchive)
-                        runSessionTask("Archive") {
+                        runSessionTask("Archive", DiagnosticCode.SESSION_ARCHIVE_FAILED) {
                             val safTreeUri = selectedSafTreeUri(profileStore, settingsSets, selectedSettingsSetId)
                             selected.forEachIndexed { index, entry ->
                                 if (entry.isSafLocation) {
@@ -3624,7 +3627,7 @@ fun RtkCollectorApp(
                     },
                     onRestoreSelected = {
                         val selected = sessionBrowserState.selectedEntries.filter(SessionBrowserEntry::canRestore)
-                        runSessionTask("Restore") {
+                        runSessionTask("Restore", DiagnosticCode.SESSION_RESTORE_FAILED) {
                             val safTreeUri = selectedSafTreeUri(profileStore, settingsSets, selectedSettingsSetId)
                             selected.forEachIndexed { index, entry ->
                                 runOnMain(context) {
@@ -3645,7 +3648,7 @@ fun RtkCollectorApp(
                     },
                     onDeleteSelected = {
                         val selected = sessionBrowserState.selectedEntries.filter(SessionBrowserEntry::canDelete)
-                        runSessionTask("Delete") {
+                        runSessionTask("Delete", DiagnosticCode.SESSION_DELETE_FAILED) {
                             selected.forEachIndexed { index, entry ->
                                 runOnMain(context) {
                                     zipProgressText = "Delete ${index + 1}/${selected.size}"

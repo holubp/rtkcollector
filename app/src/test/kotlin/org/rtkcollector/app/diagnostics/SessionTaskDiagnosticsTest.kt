@@ -1,6 +1,7 @@
 package org.rtkcollector.app.diagnostics
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -11,22 +12,21 @@ class SessionTaskDiagnosticsTest {
     lateinit var tempDir: Path
 
     @Test
-    fun `session task failure is recorded in runtime diagnostics when enabled`() {
+    fun `debug session task failure records typed evidence once without native output or file paths`() {
         val store = DiagnosticsStore(tempDir.toFile(), maxRuntimeBytes = 4096, maxPerformanceBytes = 4096)
-
         recordSessionTaskFailure(
-            store = store,
-            enabled = true,
-            label = "Regenerate RTKLIB",
-            category = DiagnosticCategory.RTKLIB,
-            error = IllegalStateException("RTKLIB postpos failed\nnative detail"),
-            directWrites = true,
+            diagnostics = RuntimeDiagnostics(store, directWrites = true, level = { DiagnosticLevel.DEBUG }) { true },
+            code = DiagnosticCode.POSTPROCESS_RTKLIB_FAILED,
+            error = java.io.IOException("postpos failed in /private/session-name\nnative detail"),
         )
 
         val text = tempDir.resolve("diagnostics/runtime/runtime.jsonl").toFile().readText()
         assertTrue(text.contains("\"category\":\"RTKLIB\""))
-        assertTrue(text.contains("Regenerate RTKLIB failed"))
-        assertTrue(text.contains("native detail"))
+        assertTrue(text.contains("\"code\":\"postprocess-rtklib-failed\""))
+        assertTrue(text.contains("\"causeCode\":\"IO\""))
+        assertFalse(text.contains("native detail"))
+        assertFalse(text.contains("/private/session-name"))
+        assertEquals(1, text.lineSequence().count { it.isNotBlank() })
     }
 
     @Test
@@ -34,24 +34,21 @@ class SessionTaskDiagnosticsTest {
         val store = DiagnosticsStore(tempDir.toFile(), maxRuntimeBytes = 4096, maxPerformanceBytes = 4096)
 
         recordSessionTaskFailure(
-            store = store,
-            enabled = false,
-            label = "Regenerate RTKLIB",
-            category = DiagnosticCategory.RTKLIB,
+            diagnostics = RuntimeDiagnostics(store, directWrites = true) { false },
+            code = DiagnosticCode.POSTPROCESS_RTKLIB_FAILED,
             error = IllegalStateException("RTKLIB postpos failed"),
-            directWrites = true,
         )
 
-        assertEquals(0, store.status(runtimeEnabled = false, performanceEnabled = false).runtimeBytes)
-        assertTrue(store.status(false, false).essentialBytes > 0)
+        assertEquals(0L, store.status(runtimeEnabled = false, performanceEnabled = false).runtimeBytes)
+        assertEquals(0L, store.status(false, false).essentialBytes)
     }
 
     @Test
     fun `diagnostic storage failure cannot escape task failure handling`() {
         val blocked = tempDir.resolve("not-a-directory").toFile().apply { writeText("blocked") }
         val store = DiagnosticsStore(blocked)
-        recordSessionTaskFailure(store, false, "Share", DiagnosticCategory.APP,
-            IllegalStateException("original failure"), directWrites = true)
+        recordSessionTaskFailure(RuntimeDiagnostics(store, directWrites = true) { true }, DiagnosticCode.SESSION_ZIP_FAILED,
+            IllegalStateException("original failure"))
         assertTrue(store.status(false, false).writeFailures > 0)
     }
 }

@@ -4,6 +4,9 @@ import org.rtkcollector.app.profile.PreferenceCommitException
 import org.rtkcollector.app.profile.PreferenceRollbackStatus
 import org.rtkcollector.app.profile.SecretStoreImportOutcome
 import org.rtkcollector.app.profile.classifySecretStoreImportFailure
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.DiagnosticSeverity
+import org.rtkcollector.app.diagnostics.OperatorDiagnostic
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -11,6 +14,28 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class SettingsImportOutcomeTest {
+    @Test
+    fun `completed import emits only owned safe results and ignores logger rejection`() {
+        val events = mutableListOf<OperatorDiagnostic>()
+        val report: (OperatorDiagnostic) -> Boolean = { events += it; false }
+        val successful = SettingsImportOutcome(0, SecretStoreImportOutcome.STORED)
+        assertEquals(successful, captureSettingsImportOutcome(report) { successful }.getOrThrow())
+        assertTrue(events.isEmpty())
+        val degraded = SettingsImportOutcome(2, SecretStoreImportOutcome.FAILED)
+        assertEquals(degraded, captureSettingsImportOutcome(report) { degraded }.getOrThrow())
+        assertEquals(listOf(DiagnosticCode.SETTINGS_IMPORT_SAF_RESELECT, DiagnosticCode.SETTINGS_IMPORT_SECRET_DEGRADED),
+            events.map(OperatorDiagnostic::code))
+        assertTrue(events.all { it.severity == DiagnosticSeverity.WARNING })
+
+        val privatePath = "private-path-and-credential"
+        val failed = captureSettingsImportOutcome(report) { throw java.io.IOException(privatePath) }
+        assertTrue(failed.isFailure)
+        assertFalse(failed.exceptionOrNull().toString().contains(privatePath))
+        assertEquals(DiagnosticCode.SETTINGS_IMPORT_APPLY_FAILED, events.last().code)
+        assertEquals("IO", events.last().cause.name)
+        assertTrue(events.none { it.toRecord().toJsonLine().contains(privatePath) })
+    }
+
     @Test
     fun `every credential failure reports restored profiles and disabled bindings without secret values`() {
         SecretStoreImportOutcome.entries.filter { it != SecretStoreImportOutcome.STORED }.forEach { outcome ->

@@ -118,6 +118,7 @@ internal enum class DiagnosticCode {
     POSTPROCESS_OUTPUT_GAPPED,
     POSTPROCESS_RTKLIB_FAILED,
     POSTPROCESS_SELECTION_UNSUPPORTED,
+    PROFILE_DELETE_FAILED,
     PROFILE_DELETE_REFERENCED,
     PROFILE_FACTORY_RESET_FAILED,
     PROFILE_FIELD_INVALID,
@@ -262,6 +263,13 @@ internal fun reportOperatorDecision(
     cause: DiagnosticCause,
 ) {
     runCatching { report(OperatorDiagnosticOwner().event(1, code, severity, cause)) }
+}
+
+internal fun operatorFailureCause(failure: Throwable): DiagnosticCause = when (failure) {
+    is SecurityException -> DiagnosticCause.PERMISSION
+    is java.io.IOException -> DiagnosticCause.IO
+    is IllegalArgumentException -> DiagnosticCause.INVALID
+    else -> DiagnosticCause.FAILED
 }
 
 internal enum class DiagnosticCause {

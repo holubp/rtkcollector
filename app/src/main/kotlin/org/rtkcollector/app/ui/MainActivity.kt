@@ -101,6 +101,7 @@ import org.rtkcollector.app.diagnostics.DiagnosticCause
 import org.rtkcollector.app.diagnostics.DiagnosticCode
 import org.rtkcollector.app.diagnostics.DiagnosticSeverity
 import org.rtkcollector.app.diagnostics.reportOperatorDecision
+import org.rtkcollector.app.diagnostics.operatorFailureCause
 import org.rtkcollector.app.diagnostics.recordSessionTaskFailure
 import org.rtkcollector.app.base.AcceptedBaseCoordinate
 import org.rtkcollector.app.base.AcceptedBaseCoordinateStore
@@ -404,6 +405,29 @@ internal data class SettingsImportOutcome(
     val secretStoreOutcome: SecretStoreImportOutcome,
 )
 
+internal fun captureSettingsImportOutcome(
+    report: (OperatorDiagnostic) -> Boolean,
+    transaction: () -> SettingsImportOutcome,
+): Result<SettingsImportOutcome> = runCatching(transaction).fold(
+    onSuccess = { outcome ->
+        if (outcome.safTreeUriReselectionCount > 0) reportOperatorDecision(report, DiagnosticCode.SETTINGS_IMPORT_SAF_RESELECT,
+            DiagnosticSeverity.WARNING, DiagnosticCause.PERMISSION)
+        if (outcome.secretStoreOutcome != SecretStoreImportOutcome.STORED)
+            reportOperatorDecision(report, DiagnosticCode.SETTINGS_IMPORT_SECRET_DEGRADED,
+                DiagnosticSeverity.WARNING, DiagnosticCause.UNAVAILABLE)
+        Result.success(outcome)
+    },
+    onFailure = { failure ->
+        if (failure is kotlinx.coroutines.CancellationException) throw failure
+        reportOperatorDecision(report, DiagnosticCode.SETTINGS_IMPORT_APPLY_FAILED, DiagnosticSeverity.ERROR,
+            operatorFailureCause(failure))
+        val message = if (failure is org.rtkcollector.app.profile.GraphRecoveryException)
+            "Settings recovery is uncertain. Check profiles and credentials before use."
+        else "Settings backup could not be imported. Check the original backup and try again."
+        Result.failure(IllegalStateException(message))
+    },
+)
+
 /** A confirmed transaction outlives its Activity. Only its non-secret notice survives completion. */
 internal object SettingsImportOperation {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -414,20 +438,14 @@ internal object SettingsImportOperation {
     var completed by mutableStateOf<Result<SettingsImportOutcome>?>(null)
         private set
 
-    fun confirm(returnScreen: AppScreen = AppScreen.HOME, transaction: () -> SettingsImportOutcome) {
+    fun confirm(returnScreen: AppScreen = AppScreen.HOME, report: (OperatorDiagnostic) -> Boolean = { false },
+        transaction: () -> SettingsImportOutcome) {
         if (notice != null) return
         busy = true
         notice = PendingSettingsImport("Settings backup", SettingsImportValidationResult.Loading, returnScreen)
         scope.launch {
             completed = withContext(Dispatchers.IO) {
-                runCatching(transaction).recoverCatching { failure ->
-                    val message = when (failure) {
-                        is org.rtkcollector.app.profile.GraphRecoveryException ->
-                            "Settings recovery is uncertain. Check profiles and credentials before use."
-                        else -> "Settings backup could not be imported. Check the original backup and try again."
-                    }
-                    throw IllegalStateException(message)
-                }
+                captureSettingsImportOutcome(report, transaction)
             }
         }
     }
@@ -446,6 +464,8 @@ private object SessionOperationProgress {
     val fraction = mutableStateOf<Float?>(null)
     var revision by mutableStateOf(0L)
 }
+
+private class DiagnosticSnapshotUnavailable : IllegalStateException("Diagnostic logs could not finish flushing. Try sharing again.")
 
 private data class PendingStorageFolderSelection(
     val target: ProfileEditorTarget,
@@ -492,6 +512,13 @@ fun RtkCollectorApp(
     val recoveryDiagnostics = remember(runtimeDiagnostics) {
         RecoveryDiagnostics { runtimeDiagnostics.record(it, DiagnosticLevel.MINIMAL) }
     }
+    val reportVerbose = remember(runtimeDiagnostics) {
+        { event: OperatorDiagnostic -> runtimeDiagnostics.report(event, DiagnosticLevel.VERBOSE) }
+    }
+    fun reportWarning(code: DiagnosticCode, cause: DiagnosticCause) =
+        reportOperatorDecision(reportVerbose, code, DiagnosticSeverity.WARNING, cause)
+    fun reportFailure(code: DiagnosticCode, failure: Throwable) =
+        reportOperatorDecision(reportVerbose, code, DiagnosticSeverity.ERROR, operatorFailureCause(failure))
     var diagnosticsRevision by remember { mutableStateOf(0) }
     var diagnosticsError by remember { mutableStateOf<String?>(null) }
     val diagnosticsScope = rememberCoroutineScope()
@@ -512,6 +539,7 @@ fun RtkCollectorApp(
     }
     LaunchedEffect(screen, diagnosticsRevision) {
         if (screen == AppScreen.APP_DIAGNOSTICS) {
+            var statusUnavailable = false
             do {
                 runCatching {
                     withContext(Dispatchers.IO) {
@@ -519,8 +547,15 @@ fun RtkCollectorApp(
                         diagnosticsStore.status(diagnosticsSettings.runtimeLoggingEnabled,
                             diagnosticsSettings.performanceMonitoringEnabled, diagnosticsSettings.level)
                     }
-                }.onSuccess { diagnosticsStatus = it }.onFailure {
+                }.onSuccess {
+                    statusUnavailable = false
+                    diagnosticsStatus = it
+                }.onFailure {
                     if (it is kotlinx.coroutines.CancellationException) throw it
+                    if (!statusUnavailable) {
+                        statusUnavailable = true
+                        diagnosticsStore.noteWriteFailure()
+                    }
                     diagnosticsError = it.message
                 }
                 delay(2_000)
@@ -528,19 +563,22 @@ fun RtkCollectorApp(
         }
     }
 
-    fun runDiagnosticsAction(action: () -> File?) {
+    fun runDiagnosticsAction(sinkOperation: Boolean = false, action: () -> File?) {
         diagnosticsScope.launch {
             runCatching { withContext(Dispatchers.IO) { action() } }
                 .onSuccess { file ->
                     diagnosticsError = null
                     if (file != null) runCatching { shareDiagnosticZip(context, file) }
-                        .onFailure { diagnosticsError = it.message }
+                        .onFailure {
+                            diagnosticsError = it.message
+                            reportFailure(DiagnosticCode.DIAG_SHARE_FAILED, it)
+                        }
                     diagnosticsRevision++
                 }.onFailure { error ->
                     if (error is kotlinx.coroutines.CancellationException) throw error
                     diagnosticsError = error.message ?: error.javaClass.simpleName
-                    runtimeDiagnostics.record(RuntimeDiagnosticRecord(System.currentTimeMillis(), DiagnosticCategory.APP,
-                        "ERROR", "Diagnostics action failed: ${error.message}"))
+                    if (sinkOperation) diagnosticsStore.noteWriteFailure()
+                    else if (error !is DiagnosticSnapshotUnavailable) reportFailure(DiagnosticCode.DIAG_ACTION_FAILED, error)
                 }
         }
     }
@@ -556,8 +594,8 @@ fun RtkCollectorApp(
     }
     if (configurationReadiness is ConfigurationReadiness.Blocked) {
         LaunchedEffect(configurationReadiness) {
-            runtimeDiagnostics.record(RuntimeDiagnosticRecord(System.currentTimeMillis(), DiagnosticCategory.APP,
-                "ERROR", "Stored configuration recovery blocked application setup.", code = "configuration-recovery-blocked"))
+            reportOperatorDecision({ runtimeDiagnostics.report(it) }, DiagnosticCode.CONFIG_RECOVERY_BLOCKED,
+                DiagnosticSeverity.ERROR, DiagnosticCause.UNAVAILABLE)
         }
         MaterialTheme {
             Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -652,7 +690,10 @@ fun RtkCollectorApp(
                 // Save is an explicit commitment. Leaving the dialog must not block Stop or hide a completed save.
                 withContext(kotlinx.coroutines.NonCancellable) {
                     withContext(Dispatchers.IO) {
-                        runCatching { profileStore.saveDisplayOrder(draft, ids, ::liveMountpointOrder) }.getOrDefault(false)
+                        runCatching { profileStore.saveDisplayOrder(draft, ids, ::liveMountpointOrder) }
+                            .onSuccess { if (!it) reportOperatorDecision(reportVerbose, DiagnosticCode.PROFILE_ORDER_SAVE_FAILED,
+                                DiagnosticSeverity.ERROR, DiagnosticCause.STALE) }
+                            .onFailure { reportFailure(DiagnosticCode.PROFILE_ORDER_SAVE_FAILED, it) }.getOrDefault(false)
                     }.also {
                         if (it) presentationRevision++
                     }
@@ -793,7 +834,10 @@ fun RtkCollectorApp(
                             persistedSafTreeUrisWithWriteAccess = context.persistedSafTreeUrisWithWriteAccess(),
                             retainedProfileIds = profileStore.retainedSettingsProfileIds(),
                             retainedUploadProfiles = profileStore.ntripCasterUploadProfiles(),
-                        )
+                        ).also { result ->
+                            if (result is SettingsImportValidationResult.Valid && result.summary.safTreeUriReselectionCount > 0)
+                                reportWarning(DiagnosticCode.SETTINGS_IMPORT_VALIDATION_WARNING, DiagnosticCause.PERMISSION)
+                        }
                 }.getOrElse { error ->
                     if (error is kotlinx.coroutines.CancellationException) throw error
                     reportOperatorDecision({ runtimeDiagnostics.report(it, DiagnosticLevel.VERBOSE) },
@@ -1650,6 +1694,7 @@ fun RtkCollectorApp(
     fun renameProfile(kind: ProfileKind, id: String, name: String): Boolean {
         if (kind == ProfileKind.SETTINGS_SET && id == selectedSettingsSetId &&
             !canChangeActiveSetup(state.isRecording, startInProgress)) {
+            reportWarning(DiagnosticCode.PROFILE_MUTATION_RECORDING_BLOCKED, DiagnosticCause.REJECTED)
             Toast.makeText(context, "Stop recording before renaming the active settings set.", Toast.LENGTH_LONG).show()
             return false
         }
@@ -1661,6 +1706,7 @@ fun RtkCollectorApp(
                 true
             },
             onFailure = { error ->
+                reportFailure(DiagnosticCode.PROFILE_RENAME_FAILED, error)
                 Toast.makeText(context, "Cannot rename profile: ${error.message}", Toast.LENGTH_LONG).show()
                 false
             },
@@ -1669,11 +1715,14 @@ fun RtkCollectorApp(
     fun deleteProfileIfUnused(kind: ProfileKind, id: String, delete: () -> Unit) {
         if (profileUsers(ProfileEditorTarget(kind, id)).isNotEmpty() ||
             kind == ProfileKind.NTRIP_CASTER && profileStore.ntripMountpointProfiles().any { it.casterProfileId == id }) {
+            reportWarning(DiagnosticCode.PROFILE_DELETE_REFERENCED, DiagnosticCause.REJECTED)
             Toast.makeText(context, "Cannot delete: profile is used by a settings set.", Toast.LENGTH_LONG).show()
             return
         }
-        delete()
-        refreshProfileUi()
+        runCatching { delete(); refreshProfileUi() }.onFailure {
+            reportFailure(DiagnosticCode.PROFILE_DELETE_FAILED, it)
+            Toast.makeText(context, "Could not delete the profile.", Toast.LENGTH_LONG).show()
+        }
     }
     fun resetFactorySettingsSet(id: String) {
         if (state.isRecording || startInProgress) return
@@ -1693,6 +1742,7 @@ fun RtkCollectorApp(
 
     fun deleteSettingsSet(id: String) {
         if (!canChangeActiveSetup(state.isRecording, startInProgress) && id == selectedSettingsSetId) {
+            reportWarning(DiagnosticCode.PROFILE_MUTATION_RECORDING_BLOCKED, DiagnosticCause.REJECTED)
             Toast.makeText(context, "Stop recording before deleting the active settings set.", Toast.LENGTH_LONG).show()
             return
         }
@@ -1702,15 +1752,20 @@ fun RtkCollectorApp(
             return
         }
         val updated = settingsSets.filterNot { it.id == id }
-        settingsSets = updated
-        profileStore.saveSettingsSets(updated)
-        if (selectedSettingsSetId == id) {
-            selectedSettingsSetId = updated.firstOrNull()?.id.orEmpty()
-            if (selectedSettingsSetId.isNotBlank()) {
-                profileStore.saveSelectedSettingsSetId(selectedSettingsSetId)
+        runCatching {
+            profileStore.saveSettingsSets(updated)
+            settingsSets = updated
+            if (selectedSettingsSetId == id) {
+                selectedSettingsSetId = updated.firstOrNull()?.id.orEmpty()
+                if (selectedSettingsSetId.isNotBlank()) {
+                    profileStore.saveSelectedSettingsSetId(selectedSettingsSetId)
+                }
             }
+            refreshProfileUi(updated)
+        }.onFailure {
+            reportFailure(DiagnosticCode.PROFILE_DELETE_FAILED, it)
+            Toast.makeText(context, "Could not finish deleting the settings set.", Toast.LENGTH_LONG).show()
         }
-        refreshProfileUi(updated)
     }
     fun deleteProfile(kind: ProfileKind, id: String) {
         when (kind) {
@@ -2056,6 +2111,7 @@ fun RtkCollectorApp(
                             warning = if (totalSafTreeUriReselectionCount == 0) failure else "$storageMessage $failure"
                         }
                     }.onFailure {
+                        if (imported.isSuccess) reportFailure(DiagnosticCode.SETTINGS_IMPORT_REFRESH_FAILED, it)
                         warning = imported.exceptionOrNull()?.message
                             ?: imported.getOrNull()?.secretStoreOutcome?.userMessage
                             ?: "Settings could not be refreshed after import. Restart and check the restored profiles."
@@ -2069,6 +2125,7 @@ fun RtkCollectorApp(
                     recordingActive = state.isRecording || startInProgress,
                     onImport = {
                         if (!canChangeActiveSetup(state.isRecording, startInProgress)) {
+                            reportWarning(DiagnosticCode.SETTINGS_IMPORT_RECORDING_BLOCKED, DiagnosticCause.REJECTED)
                             Toast.makeText(context, "Stop recording before importing settings.", Toast.LENGTH_LONG).show()
                         } else {
                             if (valid != null) {
@@ -2076,7 +2133,7 @@ fun RtkCollectorApp(
                                 val backup = valid.sourceForConfirmation
                                 val previewCount = valid.summary.safTreeUriReselectionCount
                                 pendingSettingsImport = null
-                                importOperation.confirm(pendingImport.returnScreen) {
+                                importOperation.confirm(pendingImport.returnScreen, reportVerbose) {
                                     val result = importSettingsBackup(application, backup)
                                     result.copy(safTreeUriReselectionCount = maxOf(previewCount, result.safTreeUriReselectionCount))
                                 }
@@ -3633,7 +3690,10 @@ fun RtkCollectorApp(
                         onRtklibFileFormatChange = { format ->
                             runCatching { profileStore.saveRtklibFileFormat(format) }
                                 .onSuccess { fileFormat = format; refreshProfileUi() }
-                                .onFailure { Toast.makeText(context, "Could not save RTKLIB output format.", Toast.LENGTH_LONG).show() }
+                                .onFailure {
+                                    reportFailure(DiagnosticCode.RTKLIB_FORMAT_SAVE_FAILED, it)
+                                    Toast.makeText(context, "Could not save RTKLIB output format.", Toast.LENGTH_LONG).show()
+                                }
                         },
                         onLevelChange = { level ->
                             runtimeDiagnostics.requestRepeatFlush()
@@ -3646,7 +3706,7 @@ fun RtkCollectorApp(
                         onRetentionChange = { policy ->
                             diagnosticsStatus = diagnosticsStatus.copy(retention = policy)
                             diagnosticsSettings.retention = policy
-                            runDiagnosticsAction { diagnosticsStore.applyRetention(policy); null }
+                            runDiagnosticsAction(sinkOperation = true) { diagnosticsStore.applyRetention(policy); null }
                         },
                         onPerformanceMonitoringChange = { enabled: Boolean ->
                             diagnosticsSettings.performanceMonitoringEnabled = enabled
@@ -3654,22 +3714,18 @@ fun RtkCollectorApp(
                         },
                         onShareRuntimeLogs = {
                             runDiagnosticsAction {
-                                check(runtimeDiagnostics.flushForSnapshot()) {
-                                    "Diagnostic logs could not finish flushing. Try sharing again."
-                                }
+                                if (!runtimeDiagnostics.flushForSnapshot()) throw DiagnosticSnapshotUnavailable()
                                 diagnosticsZipExporter.exportRuntimeLogs(diagnosticsStore, diagnosticsStatus)
                             }
                         },
                         onSharePerformanceLogs = {
                             runDiagnosticsAction {
-                                check(runtimeDiagnostics.flushForSnapshot()) {
-                                    "Diagnostic logs could not finish flushing. Try sharing again."
-                                }
+                                if (!runtimeDiagnostics.flushForSnapshot()) throw DiagnosticSnapshotUnavailable()
                                 diagnosticsZipExporter.exportPerformanceLogs(diagnosticsStore, diagnosticsStatus)
                             }
                         },
                         onDeleteLogs = {
-                            runDiagnosticsAction {
+                            runDiagnosticsAction(sinkOperation = true) {
                                 diagnosticsStore.deleteDiagnostics()
                                 diagnosticsZipExporter.deleteTemporaryShares()
                                 null

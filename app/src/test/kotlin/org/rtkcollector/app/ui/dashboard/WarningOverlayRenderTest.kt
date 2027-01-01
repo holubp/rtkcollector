@@ -40,6 +40,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.rtkcollector.app.ui.ComposeRenderFixture
+import org.rtkcollector.app.diagnostics.DiagnosticLevel
 import org.json.JSONObject
 import org.json.JSONArray
 import androidx.compose.ui.geometry.Rect
@@ -49,6 +50,29 @@ import androidx.compose.ui.geometry.Rect
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class WarningOverlayRenderTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun onlyDebugAddsItsAdvisoryWhileRealFailuresRemainVisible() {
+        val level = mutableStateOf(DiagnosticLevel.VERBOSE)
+        val recording = mutableStateOf(false)
+        val error = "Receiver stream failed"
+        val state = DashboardState.planned(workflow = "Rover", mountpoint = "Base", initProfile = "Receiver", storage = "Private")
+            .copy(lastError = error, errorCategory = "USB", errorSeverity = "FATAL")
+        val fixture = ComposeRenderFixture(compose) { compose.activity.findViewById(android.R.id.content) }
+        fixture.capture("warning-debug-level", 360, 780, dark = false, fontScale = 1f) {
+            HomeDashboard(state = state.copy(isRecording = recording.value), loggingAdvisory = level.value.advisory,
+                onPrimaryAction = {}, onMenu = {}, onNtrip = {}, onUsbPermission = {}, onMockGps = {}, onWorkflow = {},
+                onSettingsSet = {}, onDevice = {}, onInitProfiles = {}, onUpload = {}, onStorage = {}, onSessions = {})
+        }
+        for (running in listOf(false, true)) {
+            compose.runOnIdle { recording.value = running }
+            for (selection in DiagnosticLevel.entries) {
+                compose.runOnIdle { level.value = selection }
+                compose.onNodeWithText(error).assertIsDisplayed()
+                val advisory = compose.onNodeWithText("Debug logging enabled")
+                if (selection == DiagnosticLevel.DEBUG) advisory.assertIsDisplayed() else advisory.assertDoesNotExist()
+            }
+        }
+    }
 
     @Test fun rc23_360x640_light_10() = captureRc23(360, 640, false, 1f)
     @Test fun rc23_360x640_light_15() = captureRc23(360, 640, false, 1.5f)

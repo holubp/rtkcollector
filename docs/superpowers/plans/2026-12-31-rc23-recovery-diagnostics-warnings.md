@@ -140,13 +140,13 @@ formal payload conflict below still need closure.
 
 ### 06. Aggregate before bounded admission and account for loss
 
-**Evidence:** Hosted run [53102803564](https://github.com/holubp/rtkcollector/actions/runs/53102803564) on ed3718cb has zero skips or failures in 7 DiagnosticRepeatsTest, 7 RuntimeDiagnosticsTest and 8 SessionDiagnosticsTest cases per distribution. Required owner-side flush edges and integrated isolation are still open.
+**Evidence:** The behavioral [RED run](https://github.com/holubp/rtkcollector/actions/runs/53161173029) on `017ad70d` failed the burst, cause-change, recovery and forced-drain assertions; it also rejected repeats and Stop while the sink was held. On `16b1e949`, the [hosted GREEN run](https://github.com/holubp/rtkcollector/actions/runs/53156181764) passed all 8 DiagnosticRepeatsTest, 7 RuntimeDiagnosticsTest and 11 SessionDiagnosticsTest cases in each distribution with zero skips, including the held-writer Stop and unavailable-journal cases. Final-candidate integration and timed isolation evidence remain separate.
 
 **Files:** D:`{+DiagnosticRepeats,RuntimeDiagnostics,SessionDiagnostics,DiagnosticsModels}.kt`, R:`SessionDiagnosticOwner.kt`, DT:`{+DiagnosticRepeatsTest,RuntimeDiagnosticsTest,SessionDiagnosticsTest}.kt`.
 
 **Interfaces:** `DiagnosticRepeats.offer(event: OperatorDiagnostic): Boolean`, `drain(nowMs: Long, force: Boolean): List<DiagnosticBatch>` on a worker; `DiagnosticBatch(first: OperatorDiagnostic, additional: Long, firstRepeatMs: Long?, lastRepeatMs: Long?)`. Expose `RuntimeDiagnostics.report(event: OperatorDiagnostic): Boolean` and worker-only `flushForSnapshot(): Boolean`.
 
-- [ ] RED `burstKeepsIndependentFailures`: at t=0 first immediate; 187 additional arrivals before 10,000 ms; different owner and null-message storage error admitted immediately; `assertEquals(187L, summary.additional)` at 10,000 with first/last times and `assertEquals(0L, status.droppedRecords)`. Recovery at 9,999 in a second case flushes before recovery. New episode starts fresh, not suppressed.
+- [x] RED `burstKeepsIndependentFailures`: at t=0 first immediate; 187 additional arrivals before 10,000 ms; different owner and null-message storage error admitted immediately; `assertEquals(187L, summary.additional)` at 10,000 with first/last times and `assertEquals(0L, status.droppedRecords)`. Recovery at 9,999 in a second case flushes before recovery. New episode starts fresh, not suppressed.
 - [ ] Coalesce by code, scope, incident, severity and normalized cause across producers sharing the same store. Preserve queue order per incident, atomic counts, bounded distinct keys and isolated essential capacity. No sleeps, disk, serialization or unbounded allocation on producers. Do not schedule one task per repeat or merely raise the 16-pending limits. Flush on timer even without new events, changed cause, recovery, confirmed Stop, level changes and export. Use bounded ordered barriers off RX/main, report incomplete flush explicitly.
 - [ ] Replace SessionDiagnostics' duplicate-as-drop accounting. Separate summarized repeats, truncated records, rejection/eviction and write failures; retain existing critical reservation, raw failure, terminal/Stop correlation and close semantics. Never merge lifecycle or independent transitions; no recursive error reports.
 - [ ] GREEN `feat: summarize identical incidents without hiding diagnostic loss`; include concurrency, queue exhaustion, failed worker, pending Stop and sealed-session tests.
@@ -352,6 +352,32 @@ Resolve and re-review these findings against the follow-up candidate:
 Follow-up implementations with validation pending: proof-frame fix `80a8ce2b`,
 RTKLIB receipt `e53d0679`, Stop ordering and metadata `101483ae`, USB consent
 and focus `142f735a`, and verification in the timed workload `5bb7a1e8`.
+
+**Independent repair audit (Astra xhigh, `c72aac79`): hold promotion.**
+The verification hooks are now present in the timed workload. A passing run
+does not resolve the following source findings:
+
+- [ ] Keep old USB read tickets and buffers through retirement. Reproduce a
+  failed native wait followed by a positive completion after the 250 ms drain,
+  with no usable replacement, and assert byte-exact capture without stale proof.
+- [ ] Preserve position evidence separately from the last qualifying frame in
+  a read. Replay BESTNAVB followed by observations in one read, and a
+  same-handle recovery while loss is set. Assert the real cue and grace deadline.
+  The mixed-read test is staged for hosted RED verification on
+  `test/rc23-mixed-proof-red` at `0c5fce3a`; it checks that the observation
+  completes stream proof while the pre-existing position is retained.
+- [ ] Bind RTKLIB alarm fixes to rover-input generation and receipt, without
+  changing mock delivery. Hold an old feed across detach and no-fix replacement
+  promotion; reject that result for alarms. Exercise accepted and rejected
+  correction handover with position output.
+- [ ] Preserve the confirmed invalid-byte receipt interval through delayed
+  watchdog consumption. Assert the 15-second deadline under continuous
+  invalid traffic and retain the sparse/partial no-false-alarm test.
+- [ ] If consent was requested and granted then revoked on the same attachment,
+  retain the one-dialog limit and show reconnect guidance when no request is pending.
+- [ ] Include audio-focus request construction in the typed focus failure
+  boundary. Exercise the platform-facing failure, not only the injected
+  acquisition callback.
 
 **Files:** `docs/{android-background-operation,user-workflows,session-format,diagnostic-coverage}.md`, `docs/superpowers/plan-status.md`, S:`{verification-matrix.md,capability-map.json,evidence-receipts.json,semantic-review.json}`, `app/build.gradle.kts`, `.github/workflows/release-debug-apk.yml`, `tools/{test_sign_sideload_apk,test_check_android_test_compilation}.py`.
 

@@ -33,6 +33,10 @@ import org.rtkcollector.app.alarms.AlarmEffectsRuntime
 import org.rtkcollector.app.alarms.AlarmSettingsFence
 import org.rtkcollector.app.alarms.RecordingAlarmController
 import org.rtkcollector.app.alarms.RecordingAlarmEvidence
+import org.rtkcollector.app.diagnostics.DiagnosticLevel
+import org.rtkcollector.app.diagnostics.DiagnosticsSettings
+import org.rtkcollector.app.diagnostics.DiagnosticsStore
+import org.rtkcollector.app.diagnostics.RuntimeDiagnostics
 import org.rtkcollector.app.profile.NtripCasterProfile
 import org.rtkcollector.app.profile.ActiveNtripConfig
 import org.rtkcollector.app.profile.ActiveRecordingConfig
@@ -625,6 +629,9 @@ class Rc20RecordingMatrixTest {
                 val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
                 val service = controller.get()
                 ReflectionHelpers.setField(service, "ntripConnector", sockets)
+                val diagnosticsSettings = DiagnosticsSettings(service)
+                val previousLevel = diagnosticsSettings.level
+                diagnosticsSettings.level = DiagnosticLevel.VERBOSE
                 val store = ProfileStores(service)
                 val base = RecordingSetupBridgeTest.snapshot()
                 val casterA = caster("caster", a.port).let {
@@ -848,6 +855,21 @@ class Rc20RecordingMatrixTest {
                         assertEquals(listOf("GET /OLD", "GET /NEXT", "GET /OLD"), dialed.toList())
                         assertEquals(evidence.spans.first().sourceRef, evidence.spans.last().sourceRef)
                     }
+                    val journal = ReflectionHelpers.getField<Lazy<RuntimeDiagnostics>>(
+                        service, "runtimeDiagnostics\$delegate").value
+                    assertTrue(journal.flushForSnapshot())
+                    val switchFailures = DiagnosticsStore(service.filesDir).runtimeFiles()
+                        .flatMap { file -> file.readLines().map(::JSONObject) }
+                        .filter { it.optString("type") == "download-switch-proof-failed" }
+                    assertEquals(if (mode == Handover.REJECT_RESTORE || mode == Handover.ROTATED_ROLLBACK) 1 else 0,
+                        switchFailures.size)
+                    for (entry in switchFailures) {
+                        assertEquals("WARNING", entry.getString("severity"))
+                        val detail = entry.toString()
+                        listOf("127.0.0.1", "OLD", "NEXT", "user-b", "test-change", "test-only-").forEach {
+                            assertFalse("Switch diagnostic included private connection data", detail.contains(it))
+                        }
+                    }
                     val text = session.resolve("session.json").toFile().readText()
                     if (rotate) {
                         assertFalse(text.contains(requireNotNull(passwordA)))
@@ -856,6 +878,7 @@ class Rc20RecordingMatrixTest {
                     val metadata = JSONObject(text)
                     assertEquals("FINALIZED", metadata.getString("stopOutcome"))
                 } finally {
+                    diagnosticsSettings.level = previousLevel
                     candidateCanReply.countDown()
                     releaseRejected.countDown()
                     controller.destroy()

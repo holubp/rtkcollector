@@ -301,8 +301,11 @@ checks remain. Both variants reached the offset assertion at `24789f8c`
 but found null: the existing fixture installed its fake uploader after the
 TX open barrier, after the advisory pipeline had already been created. The
 fixture now installs it before Start, as the real setup does before creating
-that pipeline; no product change or relaxed assertion. Hosted recheck is
-pending.
+that pipeline; no product change or relaxed assertion. The
+[hosted run at `deadfe3d`](https://github.com/holubp/rtkcollector/actions/runs/53214315656)
+passed the integrated raw-reference assertion on API 33 and 35 in both
+variants, as well as native, paired visual, and all three packaging jobs.
+The aggregate held on assurance; this is not newer-source qualification.
 
 Scoped Astra xhigh review of `8993c981` confirmed that rejected RTCM no
 longer duplicates payload bytes, and that uncertain ranges are not turned
@@ -740,6 +743,13 @@ p99 -4,069 ns, CPU +0.65 percentage points and allocation +638,146 bytes/s.
 Debug allocation was +637,970 bytes/s. No diagnostic waits or stalls were
 reported in the fault cases.
 
+The [next complete timed comparison at `deadfe3d`](https://github.com/holubp/rtkcollector/actions/runs/53214315656)
+also passed the same thresholds with 15 trials and six fault cases. Verbose
+paired medians were append p99 -672 ns, inter-read p99 -1,479 ns, CPU +0.10
+percentage points and allocation +638,046 bytes/s. Debug allocation was
++637,024 bytes/s. Changes to diagnostic export and recovery after this SHA
+require an exact-source rerun; these are not device measurements.
+
 **Files:** RT:`+DiagnosticCaptureLoadTest.kt`, DT:`+DiagnosticLoadFixture.kt`, `tools/+compare_diagnostic_load.py`, `tools/test_check_android_test_compilation.py`, `.github/workflows/android.yml`.
 
 **Interfaces:** real capture/admission and diagnostics paths with synthetic transport and clocked load -> per-mode JSON samples under `app/build/reports/rc23-load/`; `python3 tools/compare_diagnostic_load.py app/build/reports/rc23-load` on hosted runner. Bind inputs, run order and results to candidate SHA.
@@ -793,7 +803,10 @@ hosted Kotlin tests passed. The repair projects recognized event codes,
 typed fields and performance numbers off the export worker, without
 copying retained free-form text or modifying originals. It adds a second
 Debug-runtime test with an unknown field and private exception path.
-Hosted recheck, including the timed load gate, remains open.
+[Scoped hosted GREEN at `9fb65537`](https://github.com/holubp/rtkcollector/actions/runs/53217109393):
+all ten DiagnosticsZipExporterTest cases passed in both variants, with
+no skips. Other unfixed review probes kept the aggregate red, so the
+combined timed load gate and follow-up review remain open.
 
 [Hosted RED at `573e4737`](https://github.com/holubp/rtkcollector/actions/runs/53215823281)
 confirmed all three remaining findings in both distributions: no essential
@@ -804,6 +817,26 @@ interruption owner for app/session stall aggregation and receiver recovery;
 the test follows the health monitor's actual 10-second sampling interval.
 The Home producers allocate a new occurrence on reappearance and use the
 Debug glyph. Recheck all repairs through the combined hosted run and Astra.
+
+**Follow-up source verdict at `9758f504`: changes required.** The stale-proof
+hang and legacy payload counterexamples are closed in source, but qualification
+still requires the following independent boundary cases:
+
+- [ ] P1: give the first split frame the same bounded chance to complete
+  after corruption even when no previous frame has produced a witness.
+  Prove the timely tail and expiry if the tail never arrives.
+- [ ] P1: an action rendered as Stop for session A must never become Stop
+  for B or a new Start after a state delivery and before the next render.
+  Bind the rendered command and keep atomic service owner validation.
+- [ ] P2: don't retire active stall diagnostic keys just because a watchdog
+  sample arrives after the 10-second summary boundary. Capture the old
+  interruption at recovery, including replacement-handle promotion.
+- [ ] P2: retain a real typed session close-failure assessment in a Minimal
+  ZIP while keeping message/path/payload exclusions.
+- [ ] P2: preserve the absent-receiver guidance as its own Minimal
+  transition without private device identity.
+- [ ] P2: use per-occurrence identity for DND/mute advisories as well as
+  USB, battery and Debug warnings.
 
 **Assurance checkpoint, not a release candidate approval.** The
 [GitHub review context](https://github.com/holubp/rtkcollector/actions/runs/53178419625)

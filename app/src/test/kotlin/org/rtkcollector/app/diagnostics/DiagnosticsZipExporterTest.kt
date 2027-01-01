@@ -191,6 +191,25 @@ class DiagnosticsZipExporterTest {
         assertEquals(original, retained.readText())
     }
 
+    @Test fun `minimal ZIP includes typed historical session assessment`() {
+        val store = DiagnosticsStore(tempDir.resolve("assessment").toFile())
+        val session = "38b062d6-c09a-4f4b-b511-cc2dd5381768"
+        RecoveryDiagnostics { store.appendEssential(it) }.record(
+            listOf(org.rtkcollector.app.sessions.SessionCompletionAssessment("CLOSE_FAILED",
+                "Private session display label", session)),
+        )
+        val zip = DiagnosticsZipExporter(tempDir.resolve("assessment-cache").toFile())
+            .exportRuntimeLogs(store, store.status(false, false))
+        ZipFile(zip).use { opened ->
+            val record = opened.getInputStream(opened.getEntry("essential/essential.jsonl")).bufferedReader()
+                .use { JSONObject(it.readText()) }
+            assertEquals("session-recovery-assessed", record.getString("type"))
+            assertEquals("CLOSE_FAILED", record.getJSONObject("attributes").getString("reason"))
+            assertEquals(session, record.getJSONObject("attributes").getString("sessionId"))
+            assertFalse(record.toString().contains("Private session display label"))
+        }
+    }
+
     @Test fun `sharing refuses low space before allocating snapshot copies`() {
         val store = DiagnosticsStore(tempDir.resolve("files").toFile())
         store.appendEssential(RuntimeDiagnosticRecord(1, DiagnosticCategory.APP, "NOTICE", "evidence"))

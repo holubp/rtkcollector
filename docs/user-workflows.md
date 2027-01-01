@@ -1307,8 +1307,10 @@ Recently shared ZIP copies are protected from deletion for one hour so a share
 recipient can open them, including after app-screen recreation. At most three
 copies are retained; expired copies are cleaned on later sharing or log deletion.
 Sharing reserves free storage before making temporary copies and may ask you to
-free space first. Older app logs are sanitized again when shared; malformed or
-oversized retained records are replaced by an omission notice in the ZIP.
+free space first. The ZIP keeps recognized event codes, times, counts and safe
+reason fields rather than copying the original messages. Unrecognized,
+malformed or oversized records are replaced by an omission notice. The original
+logs stay on the device unchanged.
 
 Android process killing or failing storage can prevent the last event reaching
 storage. Sessions without verified finalization are labelled incomplete with

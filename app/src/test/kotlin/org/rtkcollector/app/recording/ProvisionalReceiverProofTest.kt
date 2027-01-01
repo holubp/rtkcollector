@@ -8,6 +8,34 @@ import org.rtkcollector.core.capture.RoverAdmission
 import org.rtkcollector.core.session.SessionMode
 
 class ProvisionalReceiverProofTest {
+    @Test fun firstSplitFrameCanCompleteAfterCorruptionWithoutAPriorWitness() {
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05"), SessionMode.ROVER)
+        val frame = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)
+        val cursor = RoverAdmission()
+        val tasks = ArrayDeque<Runnable>()
+        var now = 0L
+        ProvisionalReceiverProof("um980", 7L, cursor, { tasks.addLast(it) }, { now },
+            { now += it; true }).use { proof ->
+            val attempt = proof.arm(policy)
+            fun observe(bytes: ByteArray, time: Long) {
+                now = time
+                proof.offer(attempt, cursor.admit(bytes.size, 7L), now, bytes)
+                tasks.removeFirst().run()
+            }
+            val noise = ByteArray(500) { 0x55 }
+            for (second in 0L..14L) observe(noise, second * 1_000)
+            val prefix = frame.copyOfRange(0, 40)
+            observe(noise + prefix, 15_000)
+            val faultOffset = cursor.observedEnd() - prefix.size
+            assertNull(proof.witness(attempt))
+            assertEquals(ProvisionalRetryEvidence.PENDING, proof.retryEvidence(policy.silenceMs, faultOffset))
+            observe(frame.copyOfRange(prefix.size, frame.size), 15_020)
+            assertEquals(ProvisionalRetryEvidence.FRESH, proof.retryEvidence(policy.silenceMs, faultOffset))
+            val confirmed = requireNotNull(proof.claim(attempt, policy.silenceMs, afterFaultOffset = faultOffset))
+            assertEquals(faultOffset, confirmed.latestFrameStart)
+        }
+    }
+
     @Test fun expiredProofCannotKeepSilentProvisionalHandleOpen() {
         val policy = streamPolicy("um980", listOf("GNGGA COM1 1"), SessionMode.ROVER)
         val frame = "\$GNGGA,120000,5000.000,N,01400.000,E,0,00,99.9,,,,,,*57\r\n".encodeToByteArray()

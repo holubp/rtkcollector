@@ -261,6 +261,10 @@ import org.rtkcollector.app.ui.dashboard.coordinatePairOrNull
 import org.rtkcollector.app.ui.dashboard.dashboardUploadSelectorRows
 import org.rtkcollector.app.ui.dashboard.UploadSelectorOffProfileId
 import org.rtkcollector.app.ui.dashboard.dashboardStateFromRecordingIntent
+import org.rtkcollector.app.ui.dashboard.HomeRecordingCommand
+import org.rtkcollector.app.ui.dashboard.HomeAdvisoryWarnings
+import org.rtkcollector.app.ui.dashboard.homeRecordingCommand
+import org.rtkcollector.app.ui.dashboard.resolveHomeRecordingClick
 import org.rtkcollector.app.ui.dashboard.dashboardStorageConfigurationResolved
 import org.rtkcollector.app.ui.dashboard.fixedDashboardSetupItems
 import org.rtkcollector.app.ui.dashboard.factoryDashboardTiles
@@ -2434,6 +2438,7 @@ fun RtkCollectorApp(
             when (screen) {
                 AppScreen.HOME -> Column(modifier = Modifier.fillMaxSize()) {
                     val alarmAudioWarning = rememberAlarmAudibilityWarning(state.isRecording, alarmUiState.audibleEnabled)
+                    val homeAudibility = remember { HomeAdvisoryWarnings() }.audibility(alarmAudioWarning)
                     val projectedState = when (pendingSetupSelection?.option ?: if (pendingMockIdentity != null)
                         ActiveSetupOptionKey.RECORDING_OUTPUT else null) {
                         ActiveSetupOptionKey.NTRIP_MOUNTPOINT -> state.copy(status = state.status.copy(
@@ -2454,6 +2459,7 @@ fun RtkCollectorApp(
                     val displayState = if (runningDeferredCasting) homeState.copy(status = homeState.status.copy(
                         upload = plannedState.status.upload, uploadAvailable = false, uploadEnabled = false,
                     )) else homeState
+                    val displayedRecordingCommand = displayState.homeRecordingCommand(startInProgress)
                     val factoryTiles = if (state.isRecording) {
                         acceptedSetup?.let { accepted ->
                             factoryDashboardTiles(
@@ -2477,9 +2483,7 @@ fun RtkCollectorApp(
                         addAll(alarmWarningRows(alarmUiState.generation, alarmUiState.rows, alarmUiState.terminalPending))
                         alarmUiState.delivery?.let { add(DashboardWarning(WarningKey(alarmUiState.generation, "alarm-delivery", 0),
                             it, actions = listOf(WarningAction.Hide))) }
-                        alarmAudioWarning?.let { add(DashboardWarning(WarningKey(0, "alarm-audibility:${it.muted}", 0),
-                            it.message, actions = listOf(WarningAction.Hide),
-                            icon = if (it.muted) WarningIcon.MUTED else WarningIcon.DND)) }
+                        homeAudibility?.let { add(it) }
                         firmwareWarning?.let { evidence ->
                             add(DashboardWarning(WarningKey(evidence.connection.generation.toLong(), "firmware", 0),
                                 "Newer UM980 firmware listed", "${evidence.update.newer} (installed: ${evidence.update.installed}). Verify compatibility before updating.",
@@ -2546,12 +2550,13 @@ fun RtkCollectorApp(
                                 dashboardUiPreferences.saveSetupExpanded(expanded)
                             },
                             onPrimaryAction = {
-                                val stopOwner = state.stopSessionId
+                                val command = resolveHomeRecordingClick(displayedRecordingCommand,
+                                    state.homeRecordingCommand(startInProgress))
                                 if (pendingFixedBasePublication != null) {
                                     Toast.makeText(context, "Wait for the fixed-base handoff to finish.", Toast.LENGTH_SHORT).show()
-                                } else if (stopOwner != null) {
-                                    StopRecordingConfirmation.show(context, "home", expectedOwnerId = stopOwner)
-                                } else if (state.receiverBusy || startInProgress) {
+                                } else if (command is HomeRecordingCommand.Stop) {
+                                    StopRecordingConfirmation.show(context, "home", expectedOwnerId = command.sessionId)
+                                } else if (command == HomeRecordingCommand.Unavailable) {
                                     showRecordingSetupBlocked("Wait for the current receiver operation to finish.")
                                 } else if (persistentReceiverWriteInProgress.get()) {
                                     reportWarning(DiagnosticCode.START_OWNERSHIP_BUSY, DiagnosticCause.UNAVAILABLE)

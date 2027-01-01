@@ -61,8 +61,11 @@ quality logs and derived solution files are stored as separate artifacts.
 Essential lifecycle and stop diagnostics are retained locally with new sessions.
 Optional Verbose/Debug app logs have a persistent, user-selected level and size
 cap (initially 10 MB). These diagnostics are not automatically uploaded; sharing
-requires an explicit user action. Known credential forms are redacted. Recently
-shared app-log ZIPs can remain in private cache for a one-hour recipient grace,
+requires an explicit user action. App-log ZIPs export recognized diagnostic
+codes, timestamps and approved typed fields, including from earlier versions.
+They do not copy retained free-form messages, private paths or raw payloads.
+This does not rewrite the local logs or change what a session ZIP contains.
+Recently shared app-log ZIPs can remain in private cache for a one-hour recipient grace,
 with at most three retained copies; later sharing or log deletion removes expired
 copies. Deleting app logs does not delete session evidence or recordings.
 

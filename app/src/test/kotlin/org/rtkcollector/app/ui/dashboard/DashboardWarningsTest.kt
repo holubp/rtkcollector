@@ -29,6 +29,19 @@ class DashboardWarningsTest {
     }
 
     @Test
+    fun staleMutedWarningActionDoesNotHideTheNextMuteOccurrence() {
+        val source = HomeAdvisoryWarnings()
+        val model = DashboardWarnings()
+        val muted = org.rtkcollector.app.ui.alarms.AlarmAudibilityAdvisory("Alarm volume is zero", true)
+        model.update(listOfNotNull(source.audibility(muted)))
+        val before = model.bulk().expanded
+        model.update(listOfNotNull(source.audibility(null)))
+        model.update(listOfNotNull(source.audibility(muted)))
+        model.minimize(before)
+        assertEquals(WarningIcon.MUTED, model.visible.singleOrNull()?.icon)
+    }
+
+    @Test
     fun mixedSnapshotDoesNotHideNewArrival() {
         val model = DashboardWarnings()
         val a = warning(1)

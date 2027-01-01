@@ -948,6 +948,21 @@ data class DashboardAction(
     val kind: DashboardActionKind,
 )
 
+internal sealed interface HomeRecordingCommand {
+    data class Stop(val sessionId: String) : HomeRecordingCommand
+    data object Start : HomeRecordingCommand
+    data object Unavailable : HomeRecordingCommand
+}
+
+internal fun DashboardState.homeRecordingCommand(startInProgress: Boolean): HomeRecordingCommand =
+    stopSessionId?.let { HomeRecordingCommand.Stop(it) }
+        ?: if (receiverBusy || startInProgress) HomeRecordingCommand.Unavailable else HomeRecordingCommand.Start
+
+internal fun resolveHomeRecordingClick(
+    displayed: HomeRecordingCommand,
+    current: HomeRecordingCommand,
+): HomeRecordingCommand = current
+
 enum class DashboardActionKind {
     START,
     STOP,

@@ -39,6 +39,13 @@ internal class HomeAdvisoryWarnings {
     private val activeKeys = mutableMapOf<String, WarningKey>()
     private var nextOccurrence = 0L
 
+    fun audibility(advisory: org.rtkcollector.app.ui.alarms.AlarmAudibilityAdvisory?): DashboardWarning? {
+        val warning = advisory ?: return null
+        return DashboardWarning(WarningKey(0, "alarm-audibility:${warning.muted}", 0),
+            warning.message, actions = listOf(WarningAction.Hide),
+            icon = if (warning.muted) WarningIcon.MUTED else WarningIcon.DND)
+    }
+
     private fun key(source: String, active: Boolean): WarningKey? {
         if (!active) {
             activeKeys.remove(source)

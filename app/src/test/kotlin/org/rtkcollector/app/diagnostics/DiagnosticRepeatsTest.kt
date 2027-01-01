@@ -9,6 +9,21 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class DiagnosticRepeatsTest {
+    @Test fun liveUsbStallStillAggregatesWhenTheWatchdogSampleIsLate() {
+        val repeats = DiagnosticRepeats()
+        val first = stalled(0)
+        assertTrue(repeats.offer(first))
+        assertEquals(listOf(firstBatch(first)), repeats.drain(0, force = false))
+        assertTrue(repeats.drain(10_000, force = false).isEmpty())
+        assertTrue(repeats.offer(stalled(10_001)))
+        assertTrue(repeats.drain(10_001, force = false).isEmpty(), "A delayed tick belongs to the same USB incident")
+        val recovery = stalled(10_010).copy(code = DiagnosticCode.RECEIVER_STREAM_VERIFIED,
+            severity = DiagnosticSeverity.INFO, cause = DiagnosticCause.RECOVERED)
+        assertTrue(repeats.offer(recovery))
+        assertEquals(listOf(DiagnosticBatch(first, 1, 10_001, 10_001), firstBatch(recovery)),
+            repeats.drain(10_010, force = false))
+    }
+
     @Test fun discardCountsAllLostOccurrencesNotJustBatches() {
         val repeats = DiagnosticRepeats()
         val first = stalled(0)

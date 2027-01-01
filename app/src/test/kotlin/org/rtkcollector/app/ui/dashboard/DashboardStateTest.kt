@@ -22,6 +22,18 @@ import org.rtkcollector.app.mocklocation.MockGpsStatus
 
 class DashboardStateTest {
     @Test
+    fun `a rendered Stop is never reinterpreted for a later Home state`() {
+        val idle = DashboardState.planned(workflow = "Rover", mountpoint = "Off", initProfile = "USB", storage = "Private")
+        val start = idle.homeRecordingCommand(false)
+        val stopA = idle.copy(receiverBusy = true, stopSessionId = "A").homeRecordingCommand(true)
+        val stopB = idle.copy(receiverBusy = true, stopSessionId = "B").homeRecordingCommand(true)
+        assertEquals(HomeRecordingCommand.Stop("A"), resolveHomeRecordingClick(stopA, stopA))
+        assertEquals(HomeRecordingCommand.Unavailable, resolveHomeRecordingClick(stopA, stopB))
+        assertEquals(HomeRecordingCommand.Unavailable, resolveHomeRecordingClick(stopA, start))
+        assertEquals(HomeRecordingCommand.Unavailable, resolveHomeRecordingClick(start, stopB))
+    }
+
+    @Test
     fun `missing mock receipt reconciles only exact running snapshot`() {
         val request = SetupPatchRequest("request", "session", 4, 8)
         val output = RecordingPolicyProfile(id = "output", name = "Output", enableMockLocation = true, mockLocationRateHz = 5)

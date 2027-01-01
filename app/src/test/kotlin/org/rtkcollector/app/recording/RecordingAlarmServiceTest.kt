@@ -2396,6 +2396,19 @@ class RecordingAlarmServiceTest {
             assertEquals("WARNING", ambiguity.single().getString("severity"))
             assertFalse(ambiguity.single().toString().contains(first.deviceName))
             assertFalse(ambiguity.single().toString().contains(second.deviceName))
+            shadowOf(manager).removeUsbDevice(first)
+            shadowOf(manager).removeUsbDevice(second)
+            awaitUsbCondition("receiver absence not detected") {
+                state().lastError.orEmpty().contains("Receiver absent")
+            }
+            repeat(2) { retry.invoke(service, recorder) }
+            assertTrue(diagnosticRuntime.flushForSnapshot())
+            val absence = log.readLines().map { org.json.JSONObject(it) }
+                .filter { it.optString("type") == "usb-recovery-device-absent" }
+            assertEquals("Receiver absence needs one essential warning", 1, absence.size)
+            assertEquals("WARNING", absence.single().getString("severity"))
+            assertFalse(absence.single().toString().contains(original.deviceName))
+            assertEquals(1, io.successfulOpens.get())
             service.onStartCommand(confirmedStopForTest(service), 0, 3)
             awaitStop(service)
             assertArrayEquals(initial, java.io.File(path, "receiver-rx.raw").readBytes())

@@ -627,6 +627,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private var alarmSolutionEvidence = AlarmSolutionEvidence()
     private var alarmRtklibEpoch = AlarmRtklibEpochTracker()
     private var downloadTransferEvidence = TransferAlarmEvidence()
+    @Volatile private var downloadOperatorEvidence = TransferDiagnosticEvidence(TransferDirection.DOWNLOAD)
+    @Volatile private var uploadOperatorEvidence = TransferDiagnosticEvidence(TransferDirection.UPLOAD)
     private val downloadAlarmWorkerSequence = java.util.concurrent.atomic.AtomicLong()
     private var solverAlarmEvidence = SolverAlarmEvidence()
     private val solverAlarmWorkerSequence = java.util.concurrent.atomic.AtomicLong()
@@ -929,6 +931,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         receiverAlarmRecovery.reset()
         alarmRtklibEpoch = AlarmRtklibEpochTracker()
         downloadTransferEvidence = TransferAlarmEvidence()
+        downloadOperatorEvidence = TransferDiagnosticEvidence(TransferDirection.DOWNLOAD)
+        uploadOperatorEvidence = TransferDiagnosticEvidence(TransferDirection.UPLOAD)
         boundUploadAlarm = null
         solverAlarmEvidence = SolverAlarmEvidence()
         alarmSolutionEvidence = AlarmSolutionEvidence()
@@ -980,7 +984,25 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun postUploadAlarm(owner: BoundUploadAlarm, events: () -> List<TransferEvidence>) {
         if (boundUploadAlarm !== owner || casterUploadController !== owner.controller ||
             alarmGeneration != owner.generation || !running.get() || stopping.get()) return
-        runCatching { alarmController?.postTransfers(owner.generation, TransferDirection.UPLOAD, events()) }
+        val diagnostics = uploadOperatorEvidence
+        runCatching {
+            val stamped = events()
+            if (alarmGeneration == owner.generation && boundUploadAlarm === owner && !stopping.get()) {
+                publishTransferDiagnostics(diagnostics, stamped)
+                alarmController?.postTransfers(owner.generation, TransferDirection.UPLOAD, stamped)
+            }
+        }
+    }
+
+    private fun publishTransferDiagnostics(owner: TransferDiagnosticEvidence, events: List<TransferEvidence>) {
+        events.forEach { evidence ->
+            runCatching { owner.accept(evidence)?.let { runtimeDiagnostics.report(it) } }
+        }
+    }
+
+    private fun serviceDiagnostic(code: DiagnosticCode, severity: DiagnosticSeverity, cause: DiagnosticCause,
+        level: DiagnosticLevel = DiagnosticLevel.MINIMAL) {
+        reportOperatorDecision({ runtimeDiagnostics.report(it, level) }, code, severity, cause)
     }
     private fun alarmOwnsRecording() = running.get() || stopping.get() || writers != null || runtime != null
     internal fun alarmKeepsAlive(now: Long = SystemClock.elapsedRealtime()): Boolean {
@@ -1923,7 +1945,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             val uploadController = casterUploadConfig?.let { upload ->
                 lateinit var alarmOwner: BoundUploadAlarm
                 val controller = NtripCasterUploadController(
-                    eventSink = { event -> essentialLog.record("base-caster-upload", event.message,
+                    eventSink = { event -> essentialLog.record("base-caster-upload", "Caster upload state changed.",
                         fields = mapOf("kind" to event.kind, "sourceTimestampMillis" to event.timestampMillis)) },
                     progressObserver = { progress -> postUploadAlarm(alarmOwner) {
                         alarmOwner.evidence.observe(progress, alarmOwner.generation)
@@ -2044,7 +2066,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                 )
                             }) {
                                 eventSink.recordEvent(CaptureEvent(timestamp = Instant.now().toString(),
-                                    type = "base-caster-upload-started", message = config.mountpointUrl))
+                                    type = "base-caster-upload-started", message = "Caster upload started."))
                             }
                         }
                         if (startupOwner.publish(lease) {
@@ -2685,11 +2707,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         if (!configAccepted) return
         val recordingGeneration = alarmGeneration
         val transferEvidence = downloadTransferEvidence
+        val diagnostics = downloadOperatorEvidence
         val transferWorker = downloadAlarmWorkerSequence.incrementAndGet()
         val restorationProved = AtomicBoolean(false)
         val endpoint = config.transferAlarmEndpoint()
         fun postTransfer(events: List<TransferEvidence>) {
             if (running.get() && !stopping.get() && alarmGeneration == recordingGeneration) {
+                publishTransferDiagnostics(diagnostics, events)
                 alarmController?.postTransfers(recordingGeneration, TransferDirection.DOWNLOAD, events)
             }
         }
@@ -2702,8 +2726,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 if (running.get() && ntripController === controller && alarmGeneration == recordingGeneration &&
                     (startupLease == null || startupOwner.isCurrent(startupLease))) {
                     runCatching { handleNtripSnapshot(snapshot, recordingGeneration) }.onFailure { error ->
-                        recordRuntimeDiagnostic(DiagnosticCategory.NTRIP, "ERROR",
-                            { "NTRIP status display failed: ${error.javaClass.simpleName}" })
+                        serviceDiagnostic(DiagnosticCode.DOWNLOAD_STATUS_PUBLICATION_FAILED, DiagnosticSeverity.ERROR,
+                            org.rtkcollector.app.diagnostics.operatorFailureCause(error), DiagnosticLevel.VERBOSE)
                     }
                 }
             },
@@ -3152,7 +3176,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     }
                     NtripReplacementAttempt.DEFERRED -> {
                         if (lastDeferredConfig != desiredConfig) {
-                            reportNtripReplacementDeferred(desiredConfig)
+                            reportNtripReplacementDeferred()
                             lastDeferredConfig = desiredConfig
                         }
                         try {
@@ -3194,12 +3218,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun reportNtripReplacementFailure(error: Throwable) {
         val message = error.message ?: error.javaClass.simpleName
-        recordSessionEvent("ntrip-reconnect-failed", message)
-        recordRuntimeDiagnostic(
-            category = DiagnosticCategory.NTRIP,
-            severity = RecordingErrorSeverity.DEGRADED.name,
-            message = { "NTRIP reconnect request failed: $message" },
-        )
+        recordSessionEvent("ntrip-reconnect-failed", "Correction reconnect request failed.")
+        serviceDiagnostic(DiagnosticCode.DOWNLOAD_REPLACEMENT_FAILED, DiagnosticSeverity.WARNING,
+            org.rtkcollector.app.diagnostics.operatorFailureCause(error))
         state = state.copy(
             ntripState = NtripRuntimeState.RECONNECT_WAIT.name,
             lastError = message,
@@ -3227,14 +3248,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
         }
 
-    private fun reportNtripReplacementDeferred(config: NtripRuntimeConfig) {
+    private fun reportNtripReplacementDeferred() {
         val message = "NTRIP reconnect is waiting for the previous connection to stop."
-        recordSessionEvent("ntrip-reconnect-deferred", ntripDisplayUrl(config))
-        recordRuntimeDiagnostic(
-            category = DiagnosticCategory.NTRIP,
-            severity = RecordingErrorSeverity.DEGRADED.name,
-            message = { message },
-        )
+        recordSessionEvent("ntrip-reconnect-deferred", message)
+        serviceDiagnostic(DiagnosticCode.DOWNLOAD_REPLACEMENT_DEFERRED, DiagnosticSeverity.WARNING,
+            DiagnosticCause.UNAVAILABLE, DiagnosticLevel.VERBOSE)
         state = state.copy(
             ntripState = NtripRuntimeState.RECONNECT_WAIT.name,
             correctionsActive = false,
@@ -3302,12 +3320,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         correctionsActive = false,
                     ).preservingFatalError(state)
                     recordSessionEvent("ntrip-corrections-stalled", message)
-                    recordRuntimeDiagnostic(
-                        category = DiagnosticCategory.NTRIP,
-                        severity = RecordingErrorSeverity.DEGRADED.name,
-                        message = { message },
-                        attributes = { mapOf("url" to state.ntripUrl) },
-                    )
+                    serviceDiagnostic(DiagnosticCode.DOWNLOAD_PAYLOAD_STALLED, DiagnosticSeverity.WARNING, DiagnosticCause.TIMEOUT)
                     activeNtripRuntimeConfig?.let(::requestNtripReconnect)
                     broadcastState()
                     updateForegroundNotification(force = true)
@@ -3499,14 +3512,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         if (snapshot.correctionsActive) ntripHandover.updateAndGet {
             if (it.phase == CorrectionHandoverPhase.DISCONNECTED) it.copy(phase = null) else it
         }
-        if (ntripProblem) {
-            recordRuntimeDiagnostic(
-                category = DiagnosticCategory.NTRIP,
-                severity = RecordingErrorSeverity.DEGRADED.name,
-                message = { "NTRIP ${snapshot.state.name}: ${snapshot.message ?: "no detail"}" },
-                attributes = { mapOf("url" to state.ntripUrl) },
-            )
-        }
         broadcastState()
     }
 
@@ -3566,6 +3571,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             val ownerAlarmGeneration = alarmGeneration
             val ownerSolverEvidence = solverAlarmEvidence
             val workerId = solverAlarmWorkerSequence.incrementAndGet()
+            val solverFailureLogged = AtomicBoolean()
+            val solverOverloadLogged = AtomicBoolean()
             fun publishSolverAlarm(snapshot: RtklibEngineSnapshot) {
                 if (stopping.get() || !ownsCommittedSolver() || alarmGeneration != ownerAlarmGeneration) return
                 val transition = ownerSolverEvidence.observe(workerId, snapshot, savingHealth?.hasFailed() == true)
@@ -3581,8 +3588,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             fun observeCommittedSnapshot(snapshot: RtklibEngineSnapshot) {
                 if (stopping.get() || !ownsCommittedSolver() || liveSolutionWriters !== solutions) return
                 if (snapshot.state == RtklibEngineState.FAILED) {
+                    if (solverFailureLogged.compareAndSet(false, true)) serviceDiagnostic(DiagnosticCode.RTKLIB_ENGINE_FAILED,
+                        DiagnosticSeverity.ERROR, DiagnosticCause.FAILED)
                     savingHealth?.observe(solutionPaths(solutions.health(), solverRecoverable = false),
                         replacementSolverPossible = generation != null)
+                }
+                if ((snapshot.droppedRoverBytes > 0 || snapshot.droppedCorrectionBytes > 0) &&
+                    solverOverloadLogged.compareAndSet(false, true)) {
+                    serviceDiagnostic(DiagnosticCode.RTKLIB_INPUT_DEGRADED, DiagnosticSeverity.WARNING, DiagnosticCause.OVERFLOW)
                 }
                 publishSolverAlarm(snapshot)
             }
@@ -3603,6 +3616,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 observeCommittedSnapshot(worker.snapshot())
             } }
             val admission = worker.startAsync(config)
+            if (!admission.started && solverFailureLogged.compareAndSet(false, true)) serviceDiagnostic(
+                DiagnosticCode.RTKLIB_ADMISSION_FAILED, DiagnosticSeverity.ERROR, DiagnosticCause.UNAVAILABLE)
             val snapshot = worker.snapshot()
             if (generation == null) runCatching { observeCommittedSnapshot(snapshot) }
             if (generation == null) state = state.copy(rtklibState = snapshot.state.name, rtklibRoutePlan = routePlanText,
@@ -4066,8 +4081,21 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         cachedMockStatus = scoped
         if (previous.status?.phase != scoped.status?.phase || previous.status?.issue != scoped.status?.issue) {
             scoped.status?.let {
-                recordRuntimeDiagnostic(DiagnosticCategory.MOCK_LOCATION, "NOTICE",
-                    { "Mock GPS: ${it.phase.name}${it.issue?.let { issue -> " (${issue.name})" }.orEmpty()}." })
+                val issue = it.issue
+                val failure = when (issue) {
+                    MockGpsIssue.PERMISSION -> DiagnosticCode.MOCK_PERMISSION_REQUIRED to DiagnosticCause.PERMISSION
+                    MockGpsIssue.ADD, MockGpsIssue.ENABLE -> DiagnosticCode.MOCK_PROVIDER_SETUP_FAILED to DiagnosticCause.FAILED
+                    MockGpsIssue.PUBLISH -> DiagnosticCode.MOCK_PUBLISH_FAILED to DiagnosticCause.FAILED
+                    MockGpsIssue.REMOVE, MockGpsIssue.MARKER -> DiagnosticCode.MOCK_PROVIDER_CLEANUP_FAILED to DiagnosticCause.FAILED
+                    MockGpsIssue.OWNERSHIP_UNCERTAIN -> DiagnosticCode.MOCK_OWNERSHIP_UNCERTAIN to DiagnosticCause.UNAVAILABLE
+                    MockGpsIssue.UNAVAILABLE, MockGpsIssue.ACTIVATION_REQUIRED ->
+                        DiagnosticCode.MOCK_PROVIDER_UNAVAILABLE to DiagnosticCause.UNAVAILABLE
+                    null -> null
+                }
+                if (failure != null) serviceDiagnostic(failure.first, DiagnosticSeverity.WARNING, failure.second,
+                    DiagnosticLevel.VERBOSE)
+                else recordRuntimeDiagnostic(DiagnosticCategory.MOCK_LOCATION, "DEBUG",
+                    { "Mock GPS phase: ${it.phase.name}." })
             }
         }
         if (!alarmDestroyed && previous.transition() != scoped.transition()) publishDashboardSafely(state, epoch)
@@ -4753,8 +4781,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     essential.record("base-caster-upload-final", "Caster upload stopped.", critical = true,
                         fields = mapOf("state" to snapshot.state, "uploadedBytes" to snapshot.bytesUploaded,
                             "droppedBytes" to snapshot.bytesDropped, "bitrateKbps" to snapshot.bitrateKbps,
-                            "rtcmHz" to snapshot.totalRtcmHz, "stopReason" to snapshot.stopReason,
-                            "url" to snapshot.mountpointUrl, "lastError" to snapshot.lastError))
+                            "rtcmHz" to snapshot.totalRtcmHz, "stopReason" to snapshot.stopReason))
                 }
                 essential.record("stop-finalized", "Producers stopped; finalizing session.",
                     correlationId = stopContext.correlationId, critical = true)

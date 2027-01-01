@@ -173,6 +173,15 @@ outcomes (`05756a65`). Planned Home selector diagnostics at `40e6b0b5`
 do not use active recording state. These are additions to the source
 inventory; hosted coverage and the rest of the owner audit are still open.
 
+The [hosted XML](https://github.com/holubp/rtkcollector/actions/runs/53179583549)
+at `b1bfe7fc` passed NMEA share preflight in both variants: a denied
+provider query stays distinct from a missing file and doesn't discard other
+readable selections. Preflight runs off main. Base-coordinate export at
+`073b567b` adds a narrowly scoped FileProvider cache root, off-main snapshot
+preparation and separate typed failures for preparation and opening the chooser.
+[Hosted checks](https://github.com/holubp/rtkcollector/actions/runs/53181772747)
+are pending; actual Android chooser validation remains separate.
+
 **In progress (controller):** 8efb731f wires backup preparation/chooser, import validation, protected reset, NMEA share selection and station refresh to typed Verbose diagnostics. [53104199021](https://github.com/holubp/rtkcollector/actions/runs/53104199021) passed the five scoped suites (8, 54, 39, 2 and 7 cases per distribution respectively, no skips). Continue with the remaining inventory owners, including import apply, settings persistence, console, firmware and session tasks.
 
 941dd346 and 65f0ef08 add import-apply outcomes, profile actions, firmware and console owners. [53107383670](https://github.com/holubp/rtkcollector/actions/runs/53107383670) verified both variants' six import outcome cases, 37 overlay cases and 13 alarm presentation cases; the combined run failed unrelated service fixtures. [477a9c46](https://github.com/holubp/rtkcollector/actions/runs/53109580483) adds typed Start, state-query and permission diagnostics. The next batch replaces free-form session task and native postprocess logging and classifies NMEA regeneration failures; hosted verification and remaining inventory owners are still open.
@@ -313,7 +322,9 @@ invalidate older same-source position proof; same-handle boundary and first
 receipt must be latched atomically (including the opaque stream milestone).
 For provisional corruption, [pre-fix](https://github.com/holubp/rtkcollector/actions/runs/53179568160)
 at `09cd3faa` and [post-fix](https://github.com/holubp/rtkcollector/actions/runs/53179583549)
-at `b1bfe7fc` are pending. Next: confirm both results and repair the USB
+at `b1bfe7fc` failed and passed respectively on API 33 and 35 in both variants.
+Both combined runs still failed unrelated Mock GPS and credential test fixtures.
+Next: confirm other results and repair the USB
 cancel outcome without allowing replacement to displace an owned buffer or
 making Stop depend on an unbounded native wait.
 The receipt-eviction regression feeds a full newer BESTNAV no-fix one byte

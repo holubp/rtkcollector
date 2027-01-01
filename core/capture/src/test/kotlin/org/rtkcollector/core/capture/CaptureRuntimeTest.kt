@@ -20,6 +20,51 @@ class CaptureRuntimeTest {
     fun provisionalReadWithRawDisabledStillOffersProofAndAdvancesAdmission() =
         verifyProvisionalRead(recordRaw = false)
 
+    @Test
+    fun failedRawAppendCannotSupplyVerificationEvidence() {
+        val input = byteArrayOf(1, 0, 3)
+        val failure = IllegalStateException("raw sink failed")
+        val recorder = object : RawRecorder by MemoryRecorder() {
+            override fun appendReceiverBytes(bytes: ByteArray) { throw failure }
+        }
+        var offers = 0
+        val runtime = CaptureRuntime(FakeSerialTransport(reads = queueOf(input)), recorder, MemoryEvents(),
+            rxAdmission = RoverAdmission(), verificationAttemptBeforeRead = { 1L },
+            verificationAfterAppend = { _, _, _, _ -> offers++ })
+        runtime.open()
+        try {
+            val thrown = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException::class.java) {
+                runtime.readProvisionalOnce(64)
+            }
+            assertEquals(failure, thrown)
+            assertEquals(0, offers)
+        } finally {
+            runtime.close()
+        }
+    }
+
+    @Test
+    fun verificationFailureCannotStopReceiverReadsOrInvokeEventIo() {
+        val input = byteArrayOf(0x43, 0, 0xff.toByte())
+        val next = byteArrayOf(0x11)
+        val recorder = MemoryRecorder()
+        val events = MemoryEvents()
+        var attempted = 0
+        val runtime = CaptureRuntime(FakeSerialTransport(reads = queueOf(input, next)), recorder, events,
+            rxAdmission = RoverAdmission(), verificationAttemptBeforeRead = { 1L },
+            verificationAfterAppend = { _, _, _, _ -> attempted++; error("optional verifier failed") })
+        runtime.open()
+        try {
+            assertEquals(input.size, runtime.readProvisionalOnce(64))
+            assertEquals(next.size, runtime.readOnce(64))
+            assertEquals(2, attempted)
+            assertContentEquals(input + next, recorder.receiverBytes())
+            assertTrue(events.types().isEmpty())
+        } finally {
+            runtime.close()
+        }
+    }
+
     private fun verifyProvisionalRead(recordRaw: Boolean) {
         val input = byteArrayOf(0x61, 0x00, 0xff.toByte())
         val live = byteArrayOf(0x42)

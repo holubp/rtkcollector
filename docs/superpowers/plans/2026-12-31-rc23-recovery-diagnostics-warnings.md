@@ -212,6 +212,13 @@ finalization assertion.
 [Pre-fix reports](https://github.com/holubp/rtkcollector/actions/runs/53170837193)
 confirmed the intended missing-evidence assertion on API 33 and 35 in both
 distributions.
+[53185410099](https://github.com/holubp/rtkcollector/actions/runs/53185410099)
+subsequently failed the fixture at its journal assertion on API 33 in both
+variants, but passed on API 35. `0b9de57f` establishes a fresh process-wide
+restriction, verifies the platform and settings inputs, and exercises the
+existing five-second probe cadence rather than assuming one submission is
+accepted. It still requires a single new persisted typed event. No production
+changes in that commit; rerun both complete hosted suites.
 
 Notification diagnostics at `8aefcfea` retry a refused report when the
 same background failure is observed again, using the original incident and
@@ -426,7 +433,9 @@ provisional stream-wait message once recording was live. At `b836c363`,
 the verified receiver cleanup and initial RECORDING publication use one
 visible state change. [Hosted validation](https://github.com/holubp/rtkcollector/actions/runs/53185195396)
 includes an ownership fixture that inspects the verified state passed to the
-startup publication and compares the resulting raw artifact.
+startup publication and compares the resulting raw artifact. Kotlin, native,
+visual, debug APK and both release variants passed; assurance and the
+aggregate did not.
 **Scoped Astra review at `78d7cad0`:** The old proof racing the watchdog
 and live no-fix versus unrelated RTKLIB ordering are closed in source.
 Still open: checked corruption must not advance into an undecided frame
@@ -505,7 +514,10 @@ At `1a2feef9` the same live fixture also runs at Debug and asserts that
 the two interruptions' provisional phases are in optional runtime logs
 only, with essential stage and exact raw assertions unchanged.
 [Hosted verification](https://github.com/holubp/rtkcollector/actions/runs/53185410099)
-is in progress.
+executed and passed both named Minimal and Debug cases on API 29 and 35
+in both distributions (test report XML); the combined job failed the
+separate battery test on API 33. The exact candidate and physical checks
+remain open.
 
 **Files:** D:`{DiagnosticsModels,SessionDiagnostics,+RecoveryTimeline}.kt`, R:`RecordingForegroundService.kt`, A:`{AlarmEffectsRuntime,AlarmClipPlayback,Media3AlarmClip}.kt`, DT:`+RecoveryTimelineTest.kt`, RT:`{RecordingAlarmIsolationTest,SessionDiagnosticsIsolationTest}.kt`.
 

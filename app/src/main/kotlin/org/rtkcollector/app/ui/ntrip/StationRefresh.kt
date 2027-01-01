@@ -45,17 +45,8 @@ internal class StationRefresh(
         fun emit(progress: RefreshProgress) {
             if (progress is RefreshProgress.Result) {
                 progress.failureKind?.takeUnless { it == SourcetableFailureKind.CANCELLED }?.let { kind ->
-                    val cause = when (kind) {
-                        SourcetableFailureKind.AUTHENTICATION, SourcetableFailureKind.AUTHORIZATION -> DiagnosticCause.AUTHENTICATION
-                        SourcetableFailureKind.TLS, SourcetableFailureKind.REFUSED, SourcetableFailureKind.DNS -> DiagnosticCause.TRANSPORT
-                        SourcetableFailureKind.MALFORMED -> DiagnosticCause.INVALID
-                        SourcetableFailureKind.STALE_OWNER -> DiagnosticCause.STALE
-                        SourcetableFailureKind.TIMEOUT -> DiagnosticCause.TIMEOUT
-                        SourcetableFailureKind.INCOMPLETE -> DiagnosticCause.INCOMPLETE
-                        SourcetableFailureKind.CANCELLED, SourcetableFailureKind.OTHER -> DiagnosticCause.FAILED
-                    }
                     runCatching { report(diagnostics.event(progress.ordinal.toLong(),
-                        DiagnosticCode.SWITCH_REFRESH_CASTER_FAILED, DiagnosticSeverity.ERROR, cause)) }
+                        DiagnosticCode.SWITCH_REFRESH_CASTER_FAILED, DiagnosticSeverity.ERROR, kind.diagnosticCause())) }
                 }
             }
             if (!stopped.get()) runCatching { onProgress(progress) }
@@ -115,4 +106,18 @@ internal class StationRefresh(
             }
         }
     }
+}
+
+internal fun SourcetableFailureKind.diagnosticCause(): DiagnosticCause = when (this) {
+    SourcetableFailureKind.AUTHENTICATION -> DiagnosticCause.AUTHENTICATION
+    SourcetableFailureKind.AUTHORIZATION -> DiagnosticCause.AUTHORIZATION
+    SourcetableFailureKind.TLS -> DiagnosticCause.TLS_HANDSHAKE
+    SourcetableFailureKind.REFUSED -> DiagnosticCause.CONNECTION_REFUSED
+    SourcetableFailureKind.DNS -> DiagnosticCause.DNS
+    SourcetableFailureKind.MALFORMED -> DiagnosticCause.INVALID
+    SourcetableFailureKind.STALE_OWNER -> DiagnosticCause.STALE
+    SourcetableFailureKind.TIMEOUT -> DiagnosticCause.TIMEOUT
+    SourcetableFailureKind.INCOMPLETE -> DiagnosticCause.INCOMPLETE
+    SourcetableFailureKind.CANCELLED -> DiagnosticCause.CANCELLED
+    SourcetableFailureKind.OTHER -> DiagnosticCause.FAILED
 }

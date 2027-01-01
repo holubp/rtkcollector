@@ -104,6 +104,7 @@ import org.rtkcollector.app.diagnostics.DiagnosticSeverity
 import org.rtkcollector.app.diagnostics.reportOperatorDecision
 import org.rtkcollector.app.diagnostics.operatorFailureCause
 import org.rtkcollector.app.diagnostics.recordSessionTaskFailure
+import org.rtkcollector.app.ui.ntrip.diagnosticCause
 import org.rtkcollector.app.base.AcceptedBaseCoordinate
 import org.rtkcollector.app.base.AcceptedBaseCoordinateStore
 import org.rtkcollector.app.base.BaseCoordinateForm
@@ -4941,12 +4942,9 @@ private fun runOnMain(context: Context, action: () -> Unit) {
     (context as? ComponentActivity)?.runOnUiThread(action) ?: action()
 }
 
-private fun RuntimeDiagnostics.recordSourcetableFailure(category: String, stage: String) {
-    runCatching { record(RuntimeDiagnosticRecord(
-        System.currentTimeMillis(), DiagnosticCategory.NTRIP, "WARN", "Sourcetable refresh failed.",
-        attributes = mapOf("operation" to "sourcetable-$category", "stage" to stage),
-    ), minimumLevel = DiagnosticLevel.VERBOSE) }
-}
+private fun RuntimeDiagnostics.recordSourcetableFailure(
+    code: DiagnosticCode, cause: DiagnosticCause, severity: DiagnosticSeverity = DiagnosticSeverity.WARNING,
+) = reportOperatorDecision({ report(it, DiagnosticLevel.VERBOSE) }, code, severity, cause)
 
 private fun refreshNtripCasterMountpoints(
     context: Context,
@@ -4958,14 +4956,18 @@ private fun refreshNtripCasterMountpoints(
     onSuccess: (Int) -> Unit,
     onFailure: (String) -> Unit,
 ) {
+    fun reject(code: DiagnosticCode, cause: DiagnosticCause, message: String) {
+        diagnostics.recordSourcetableFailure(code, cause)
+        onFailure(message)
+    }
     val host = values["host"].orEmpty().trim()
-    val port = values["port"]?.toIntOrNull() ?: 2101
+    val port = values.getOrDefault("port", "2101").trim().toIntOrNull()
     if (host.isBlank()) {
-        onFailure("NTRIP host is blank.")
+        reject(DiagnosticCode.SOURCETABLE_REQUEST_INVALID, DiagnosticCause.ABSENT, "NTRIP host is blank.")
         return
     }
-    if (port !in 1..65535) {
-        onFailure("NTRIP port must be 1..65535.")
+    if (port == null || port !in 1..65535) {
+        reject(DiagnosticCode.SOURCETABLE_REQUEST_INVALID, DiagnosticCause.INVALID, "NTRIP port must be 1..65535.")
         return
     }
     val committed = runCatching {
@@ -4978,25 +4980,29 @@ private fun refreshNtripCasterMountpoints(
         }
     }.getOrNull()
     if (committed == null) {
-        onFailure("The caster or its password changed. Reopen its settings and try again.")
+        reject(DiagnosticCode.SOURCETABLE_OWNER_STALE, DiagnosticCause.STALE,
+            "The caster or its password changed. Reopen its settings and try again.")
         return
     }
     val (existing, revision) = committed
     val policy = runCatching { existing.securityForEditorRefresh(values, false) }
         .getOrElse { error ->
-            onFailure(error.message ?: "NTRIP TLS policy is invalid.")
+            reject(DiagnosticCode.SOURCETABLE_REQUEST_INVALID, DiagnosticCause.INVALID,
+                error.message ?: "NTRIP TLS policy is invalid.")
             return
         }
     val usernameOnly = values["usernameOnly"]?.toBooleanStrictOrNull() ?: existing.usernameOnly
     if (usernameOnly != existing.usernameOnly ||
         !sameCredentialOwner(values, existing.host, existing.port, existing.username, existing.transportMode.name)) {
-        onFailure("Save the changed caster before refreshing its mountpoints.")
+        reject(DiagnosticCode.SOURCETABLE_SAVE_REQUIRED, DiagnosticCause.STALE,
+            "Save the changed caster before refreshing its mountpoints.")
         return
     }
     val entered = runCatching {
         credentialSubmission(values, existing.host, existing.port, existing.username, existing.transportMode.name)
     }.getOrElse {
-        onFailure("Either clear the saved password or enter a replacement, not both.")
+        reject(DiagnosticCode.SOURCETABLE_REQUEST_INVALID, DiagnosticCause.INVALID,
+            "Either clear the saved password or enter a replacement, not both.")
         return
     }
 
@@ -5022,13 +5028,15 @@ private fun refreshNtripCasterMountpoints(
             }.onSuccess { count ->
                 runOnMain(context) { onSuccess(count) }
             }.onFailure { error ->
-                val (category, stage, message) = when (error) {
-                    is SourcetableException -> Triple(error.kind.name, error.stage.name, error.kind.userMessage)
-                    is org.rtkcollector.app.profile.CasterDialUnavailable ->
-                        Triple("OWNER", "PREFLIGHT", error.userMessage)
-                    else -> Triple("OTHER", "REFRESH", SourcetableFailureKind.OTHER.userMessage)
+                val (kind, message) = when (error) {
+                    is SourcetableException -> error.kind to error.kind.userMessage
+                    is org.rtkcollector.app.profile.CasterDialUnavailable -> SourcetableFailureKind.STALE_OWNER to error.userMessage
+                    else -> SourcetableFailureKind.OTHER to SourcetableFailureKind.OTHER.userMessage
                 }
-                diagnostics.recordSourcetableFailure(category, stage)
+                if (kind != SourcetableFailureKind.CANCELLED) {
+                    diagnostics.recordSourcetableFailure(DiagnosticCode.SOURCETABLE_REFRESH_FAILED,
+                        kind.diagnosticCause(), DiagnosticSeverity.ERROR)
+                }
                 runOnMain(context) { onFailure(message) }
             }
         },
@@ -5047,6 +5055,7 @@ private fun refreshNtripCasterMountpointsForProfileId(
 ) {
     val profile = profileStore.ntripCasterProfiles().firstOrNull { it.id == casterProfileId }
     if (profile == null) {
+        diagnostics.recordSourcetableFailure(DiagnosticCode.SOURCETABLE_REQUEST_INVALID, DiagnosticCause.ABSENT)
         onFailure("Select an NTRIP caster profile first.")
         return
     }

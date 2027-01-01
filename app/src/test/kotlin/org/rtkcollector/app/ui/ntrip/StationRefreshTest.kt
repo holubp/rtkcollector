@@ -99,7 +99,7 @@ class StationRefreshTest {
         assertNull(cache.read(cacheFailure))
         assertEquals(listOf("private-good-mountpoint"), cache.read(healthy)?.rows?.map { it.mountpoint })
         val expected = listOf(
-            DiagnosticCause.AUTHENTICATION, DiagnosticCause.AUTHENTICATION, DiagnosticCause.TRANSPORT,
+            DiagnosticCause.AUTHENTICATION, DiagnosticCause.AUTHENTICATION, DiagnosticCause.TLS_HANDSHAKE,
             DiagnosticCause.INVALID, DiagnosticCause.STALE, DiagnosticCause.FAILED,
         )
         assertEquals(listOf(1, 2, 3, 4, 5, 6, 6), reportsAtResult)
@@ -111,6 +111,16 @@ class StationRefreshTest {
                 "private-", auth.username, auth.password,
             )
         }
+    }
+
+    @Test
+    fun `connection and credential errors retain distinct safe causes`() {
+        assertEquals(DiagnosticCause.DNS, SourcetableFailureKind.DNS.diagnosticCause())
+        assertEquals(DiagnosticCause.CONNECTION_REFUSED, SourcetableFailureKind.REFUSED.diagnosticCause())
+        assertEquals(DiagnosticCause.TLS_HANDSHAKE, SourcetableFailureKind.TLS.diagnosticCause())
+        assertEquals(DiagnosticCause.AUTHENTICATION, SourcetableFailureKind.AUTHENTICATION.diagnosticCause())
+        assertEquals(DiagnosticCause.AUTHORIZATION, SourcetableFailureKind.AUTHORIZATION.diagnosticCause())
+        assertEquals(DiagnosticCause.CANCELLED, SourcetableFailureKind.CANCELLED.diagnosticCause())
     }
 
     @Test

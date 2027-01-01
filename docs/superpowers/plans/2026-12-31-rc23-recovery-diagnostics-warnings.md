@@ -777,6 +777,16 @@ The independent implementation dispatch for the UI slice was rejected by
 the tool's thread limit; handle the repair inline rather than bypassing
 the limit. Hosted CI and independent exact-candidate review remain required.
 
+The [hosted RED at `fdf642a0`](https://github.com/holubp/rtkcollector/actions/runs/53215198124)
+confirmed expired proof was still treated as usable at the silence boundary,
+and the real Home action was disabled for an admitted STARTING session, in
+both variants. The watchdog now uses eligible proof or a nonextendable 500 ms
+processing/tail window, sampled on the existing watchdog; raw admission is
+unchanged. Home carries a session-bound Stop target independently of
+verified recording, and the authority refuses opening against a stale owner.
+The tests cover continued split proof, no-tail retirement, and Home opening,
+cancel and confirmed dispatch. Combined hosted results remain pending.
+
 The [Minimal export RED at `78e9038b`](https://github.com/holubp/rtkcollector/actions/runs/53214958491)
 failed exactly on the legacy payload field in both distributions; other
 hosted Kotlin tests passed. The repair projects recognized event codes,
@@ -784,6 +794,16 @@ typed fields and performance numbers off the export worker, without
 copying retained free-form text or modifying originals. It adds a second
 Debug-runtime test with an unknown field and private exception path.
 Hosted recheck, including the timed load gate, remains open.
+
+[Hosted RED at `573e4737`](https://github.com/holubp/rtkcollector/actions/runs/53215823281)
+confirmed all three remaining findings in both distributions: no essential
+ambiguity warning, separate journal warnings for one stall, and recycled
+Home keys plus the wrong Debug glyph. The recovery path now emits a typed
+ambiguity warning on the stage transition. The service uses the same
+interruption owner for app/session stall aggregation and receiver recovery;
+the test follows the health monitor's actual 10-second sampling interval.
+The Home producers allocate a new occurrence on reappearance and use the
+Debug glyph. Recheck all repairs through the combined hosted run and Astra.
 
 **Assurance checkpoint, not a release candidate approval.** The
 [GitHub review context](https://github.com/holubp/rtkcollector/actions/runs/53178419625)

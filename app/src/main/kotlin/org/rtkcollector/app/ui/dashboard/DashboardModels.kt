@@ -50,6 +50,7 @@ data class DashboardState(
     val discoveryRoverLon: Double? = null,
     val discoveryRoverReceiptMs: Long? = null,
     val errorTransferIncident: TransferIncident? = null,
+    val stopSessionId: String? = null,
 ) {
     fun withCurrentMockStatus(status: MockGpsStatus, setup: SetupBridgeState?): DashboardState {
         val running = setup

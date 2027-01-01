@@ -55,8 +55,10 @@ open class StopConfirmationAuthority {
         request = null; owner = null; event = { _, _ -> }
     }
     @Synchronized fun pending(): StopConfirmationRequest? = request
-    @Synchronized fun open(controlId: String, nowMillis: Long, timing: StopConfirmationTiming): StopConfirmationRequest? {
+    @Synchronized fun open(controlId: String, nowMillis: Long, timing: StopConfirmationTiming,
+        expectedOwnerId: String? = null): StopConfirmationRequest? {
         val current = owner ?: return null
+        if (expectedOwnerId != null && expectedOwnerId != current) return null
         request?.let { return it }
         return StopConfirmationRequest(UUID.randomUUID().toString(), current, controlId.take(40),
             StopConfirmationWindow(nowMillis, timing)).also { request = it; emit("opened", it) }

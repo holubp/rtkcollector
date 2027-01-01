@@ -36,20 +36,32 @@ data class DashboardWarning(
 data class WarningBulk(val expanded: List<WarningKey>, val minimized: List<WarningKey>)
 
 internal class HomeAdvisoryWarnings {
-    fun rows(usb: String?, solutionOnly: Boolean, battery: String?, logging: String?): List<DashboardWarning> = buildList {
-        usb?.let {
-            add(DashboardWarning(WarningKey(0, "usb", 1), it, actions = listOf(WarningAction.Hide), icon = WarningIcon.USB))
+    private val activeKeys = mutableMapOf<String, WarningKey>()
+    private var nextOccurrence = 0L
+
+    private fun key(source: String, active: Boolean): WarningKey? {
+        if (!active) {
+            activeKeys.remove(source)
+            return null
         }
-        if (solutionOnly) add(DashboardWarning(WarningKey(0, "solution-only", 1),
-            org.rtkcollector.app.sessions.NO_RAW_REPLAY_LABEL, pinned = true,
-            actions = listOf(WarningAction.Hide), icon = WarningIcon.STORAGE))
-        battery?.takeIf { it.isNotBlank() }?.let {
-            add(DashboardWarning(WarningKey(0, "battery", 1), it,
+        return activeKeys.getOrPut(source) { WarningKey(0, source, ++nextOccurrence) }
+    }
+
+    fun rows(usb: String?, solutionOnly: Boolean, battery: String?, logging: String?): List<DashboardWarning> = buildList {
+        key("usb", usb != null)?.let {
+            add(DashboardWarning(it, checkNotNull(usb), actions = listOf(WarningAction.Hide), icon = WarningIcon.USB))
+        }
+        key("solution-only", solutionOnly)?.let {
+            add(DashboardWarning(it, org.rtkcollector.app.sessions.NO_RAW_REPLAY_LABEL, pinned = true,
+                actions = listOf(WarningAction.Hide), icon = WarningIcon.STORAGE))
+        }
+        key("battery", !battery.isNullOrBlank())?.let {
+            add(DashboardWarning(it, checkNotNull(battery),
                 actions = listOf(WarningAction.FixIt, WarningAction.Hide), icon = WarningIcon.BATTERY))
         }
-        logging?.let {
-            add(DashboardWarning(WarningKey(0, "logging", 1), it,
-                actions = listOf(WarningAction.FixIt, WarningAction.Hide)))
+        key("logging", logging != null)?.let {
+            add(DashboardWarning(it, checkNotNull(logging),
+                actions = listOf(WarningAction.FixIt, WarningAction.Hide), icon = WarningIcon.DEBUG))
         }
     }
 }

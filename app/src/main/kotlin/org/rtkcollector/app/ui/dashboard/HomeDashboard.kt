@@ -605,6 +605,7 @@ private fun BottomActionBar(
     val secondary = state.secondaryActions.filter {
         it.kind == DashboardActionKind.NTRIP || it.kind == DashboardActionKind.USB_PERMISSION
     }
+    val canStop = state.stopSessionId != null || state.isRecording
     Surface(shadowElevation = 3.dp) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
         val secondaryWidth = if (maxWidth < 380.dp && secondary.size > 1) 74.dp else 108.dp
@@ -620,11 +621,16 @@ private fun BottomActionBar(
         ) {
             Button(
                 onClick = onPrimaryAction,
-                enabled = !startInProgress,
+                enabled = canStop || !startInProgress && !state.receiverBusy,
                 modifier = Modifier.weight(1f).testTag("home-primary-action"),
             ) {
                 Text(
-                    text = if (startInProgress) "Starting..." else state.primaryAction.label,
+                    text = when {
+                        canStop -> "Stop"
+                        startInProgress -> "Starting..."
+                        state.receiverBusy -> "Receiver busy"
+                        else -> state.primaryAction.label
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

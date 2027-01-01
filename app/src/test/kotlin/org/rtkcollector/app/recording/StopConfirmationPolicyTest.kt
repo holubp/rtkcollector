@@ -64,6 +64,18 @@ class StopConfirmationPolicyTest {
         assertFalse(authority.consume(next.requestId, 5000, "startup"))
     }
 
+    @Test fun `stale Home session cannot open a dialog for its successor`() {
+        val authority = StopConfirmationAuthority()
+        val timing = StopConfirmationTiming()
+        authority.activate("starting-A")
+        val request = requireNotNull(authority.open("home", 0, timing, expectedOwnerId = "starting-A"))
+        authority.cancel(request.requestId)
+        authority.activate("starting-B")
+        assertNull(authority.open("home", 3_000, timing, expectedOwnerId = "starting-A"))
+        assertNull(authority.pending())
+        assertEquals("starting-B", authority.open("home", 3_000, timing, expectedOwnerId = "starting-B")?.ownerId)
+    }
+
     @Test fun `failed diagnostic delivery does not prevent confirmation`() {
         val authority = StopConfirmationAuthority()
         authority.activate("A") { _, _ -> throw IllegalStateException("diagnostics unavailable") }

@@ -55,22 +55,58 @@ class WarningOverlayRenderTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun admittedStartupOffersStopBeforeTheStreamIsVerified() {
+        val owner = "admitted-session"
         val state = dashboardStateFromRecordingIntent(Intent()
             .putExtra(RecordingForegroundService.EXTRA_STATE_LIFECYCLE, "STARTING")
-            .putExtra(RecordingForegroundService.EXTRA_STATE_SETUP_SESSION_ID, "admitted-session"))
-        var actions = 0
-        compose.setContent {
-            androidx.compose.material3.MaterialTheme {
-                HomeDashboard(state = state, startInProgress = true,
-                    onPrimaryAction = { actions++ }, onMenu = {}, onNtrip = {}, onUsbPermission = {},
-                    onMockGps = {}, onWorkflow = {}, onSettingsSet = {}, onDevice = {}, onInitProfiles = {},
-                    onUpload = {}, onStorage = {}, onSessions = {})
+            .putExtra(RecordingForegroundService.EXTRA_STATE_SETUP_SESSION_ID, owner))
+        val authority = org.rtkcollector.app.recording.RecordingStopConfirmation
+        val activity = compose.activity
+        authority.activate(owner)
+        try {
+            compose.setContent {
+                androidx.compose.material3.MaterialTheme {
+                    HomeDashboard(state = state, startInProgress = true,
+                        onPrimaryAction = {
+                            org.rtkcollector.app.ui.common.StopRecordingConfirmation.show(
+                                activity, "home", expectedOwnerId = state.stopSessionId)
+                        }, onMenu = {}, onNtrip = {}, onUsbPermission = {},
+                        onMockGps = {}, onWorkflow = {}, onSettingsSet = {}, onDevice = {}, onInitProfiles = {},
+                        onUpload = {}, onStorage = {}, onSessions = {})
+                }
             }
+            assertTrue("An unverified stream is not recording in Home", !state.isRecording)
+            assertEquals(owner, state.stopSessionId)
+            val stop = compose.onNodeWithTag("home-primary-action")
+            compose.onNodeWithText("Stop").assertIsDisplayed()
+            stop.assertIsEnabled().performClick()
+            compose.runOnIdle {
+                assertEquals(owner, authority.pending()?.ownerId)
+                val dialog = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+                dialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick()
+            }
+            compose.waitForIdle()
+            assertEquals(null, authority.pending())
+            assertEquals(null, org.robolectric.Shadows.shadowOf(activity).nextStartedService)
+            stop.performClick()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(java.time.Duration.ofSeconds(2))
+            compose.runOnIdle {
+                val dialog = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+                val confirm = dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+                assertTrue(confirm.isEnabled)
+                confirm.performClick()
+            }
+            val request = requireNotNull(authority.pending())
+            val submitted = requireNotNull(org.robolectric.Shadows.shadowOf(activity).nextStartedService)
+            val expected = RecordingForegroundService.confirmedStopIntent(activity, request.requestId)
+            assertEquals(expected.action, submitted.action)
+            assertEquals(expected.extras?.keySet(), submitted.extras?.keySet())
+            expected.extras?.keySet()?.forEach { assertEquals(expected.getStringExtra(it), submitted.getStringExtra(it)) }
+            assertEquals(owner, request.ownerId)
+        } finally {
+            compose.runOnIdle { org.rtkcollector.app.ui.common.StopRecordingConfirmation.dismissForNavigation(activity) }
+            authority.retire(owner)
         }
-        assertTrue("An unverified stream is not recording in Home", !state.isRecording)
-        compose.onNodeWithTag("home-primary-action").assertIsEnabled().performClick()
-        compose.onNodeWithText("Stop").assertIsDisplayed()
-        compose.runOnIdle { assertEquals(1, actions) }
     }
 
     @Test fun onlyDebugAddsItsAdvisoryWhileRealFailuresRemainVisible() {

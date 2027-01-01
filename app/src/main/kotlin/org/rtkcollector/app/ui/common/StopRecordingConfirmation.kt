@@ -30,7 +30,7 @@ object StopRecordingConfirmation {
         active?.takeIf { it.dialog.ownerActivity === current }?.cancel?.invoke()
     }
 
-    fun show(context: Context, controlId: String) {
+    fun show(context: Context, controlId: String, expectedOwnerId: String? = null) {
         var current = context
         while (current is ContextWrapper && current !is Activity) current = current.baseContext
         val activity = current as? Activity ?: return
@@ -42,7 +42,7 @@ object StopRecordingConfirmation {
         }
         dispatchedRequestId = null
         val request = RecordingStopConfirmation.open(controlId, now,
-            StopConfirmationSettings(activity).timing) ?: return
+            StopConfirmationSettings(activity).timing, expectedOwnerId) ?: return
         val handler = Handler(Looper.getMainLooper())
         var outcome = "cancelled"
         var submitted = false

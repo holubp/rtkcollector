@@ -2546,10 +2546,13 @@ fun RtkCollectorApp(
                                 dashboardUiPreferences.saveSetupExpanded(expanded)
                             },
                             onPrimaryAction = {
+                                val stopOwner = state.stopSessionId
                                 if (pendingFixedBasePublication != null) {
                                     Toast.makeText(context, "Wait for the fixed-base handoff to finish.", Toast.LENGTH_SHORT).show()
-                                } else if (state.isRecording) {
-                                    StopRecordingConfirmation.show(context, "home")
+                                } else if (stopOwner != null) {
+                                    StopRecordingConfirmation.show(context, "home", expectedOwnerId = stopOwner)
+                                } else if (state.receiverBusy || startInProgress) {
+                                    showRecordingSetupBlocked("Wait for the current receiver operation to finish.")
                                 } else if (persistentReceiverWriteInProgress.get()) {
                                     reportWarning(DiagnosticCode.START_OWNERSHIP_BUSY, DiagnosticCause.UNAVAILABLE)
                                     Toast.makeText(

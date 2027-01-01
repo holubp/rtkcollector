@@ -8,8 +8,10 @@ import org.rtkcollector.core.correction.NtripTransportMode
 
 fun dashboardStateFromRecordingIntent(intent: Intent): DashboardState {
     val running = intent.getBooleanExtra(RecordingForegroundService.EXTRA_STATE_RUNNING, false)
-    val receiverBusy = running || intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_LIFECYCLE) in
-        setOf("STARTING", "RECORDING", "STOPPING")
+    val lifecycle = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_LIFECYCLE)
+    val receiverBusy = running || lifecycle in setOf("STARTING", "RECORDING", "STOPPING")
+    val stopSessionId = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_SETUP_SESSION_ID)
+        ?.takeIf { it.isNotBlank() && (lifecycle == "STARTING" || lifecycle == "RECORDING" && running) }
     val lastError = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_ERROR)
     val errorCategory = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_ERROR_CATEGORY) ?: "NONE"
     val errorSeverity = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_ERROR_SEVERITY) ?: "NONE"
@@ -198,6 +200,7 @@ fun dashboardStateFromRecordingIntent(intent: Intent): DashboardState {
             errorSeverity = errorSeverity,
         ).copy(
             receiverBusy = receiverBusy,
+            stopSessionId = stopSessionId,
             errorTransferIncident = errorTransferIncident,
             discoveryRoverSession = intent.getStringExtra(RecordingForegroundService.EXTRA_STATE_SETUP_SESSION_ID),
             discoveryRoverLat = finiteDoubleExtra(intent, RecordingForegroundService.EXTRA_STATE_DISCOVERY_ROVER_LAT),
@@ -233,7 +236,7 @@ fun dashboardStateFromRecordingIntent(intent: Intent): DashboardState {
             lastError = lastError,
             errorCategory = errorCategory,
             errorSeverity = errorSeverity,
-        ).copy(receiverBusy = receiverBusy, errorTransferIncident = errorTransferIncident)
+        ).copy(receiverBusy = receiverBusy, errorTransferIncident = errorTransferIncident, stopSessionId = stopSessionId)
     }
 }
 

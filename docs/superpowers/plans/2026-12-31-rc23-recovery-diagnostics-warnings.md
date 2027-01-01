@@ -362,8 +362,10 @@ quiescent, the completion owner makes a final drain and closes the native
 connection before relinquishing an uncancelled request. A failed close can
 retry without allowing another owner. [Service pre-fix](https://github.com/holubp/rtkcollector/actions/runs/53181080963)
 at `69e87846` and [post-fix](https://github.com/holubp/rtkcollector/actions/runs/53181264376)
-at `2894936c` are pending. The latter also tests throwing cancel and transient
-close failure. Scoped Astra review of the five repairs was requested at that
+at `2894936c` cover the late-IN ownership regression. The post-fix XML
+passed both distributions on API 33 and 35 and the throwing-cancel/transient
+close case; an unrelated initial SAF audit fixture failed on API 33.
+Scoped Astra review of the five repairs was requested at that
 commit; no exact final review or hardware validation is implied.
 **Scoped Astra follow-up at `2894936c`:** Provisional corruption continuity,
 receipt eviction and atomic same-handle admission are closed in source.
@@ -384,9 +386,14 @@ the checked byte boundary. A frame must begin at or after that boundary:
 neither appended noise nor a still-young older proof can clear the alarm.
 The initializer checks it before preparing promotion and again under ownership
 at claim. [Hosted evidence](https://github.com/holubp/rtkcollector/actions/runs/53182799109)
-is pending. The position suffix after the prepared prefix still needs a bounded
-handoff to the same reader; do not make admission wait for the verifier or
-chase a moving cursor.
+is pending. At `5ce9b6c1` the same reader seals the last provisional byte
+at its first live read; the existing verifier can deliver newer position
+evidence once to the watchdog, with original position receipt and a newer-live
+evidence guard. It expires after 2 seconds and never gates raw capture or feeds
+RTKLIB or Mock GPS. The [hosted run](https://github.com/holubp/rtkcollector/actions/runs/53183416354)
+includes tests for a report split across claim, one-time consumption, expiry
+and same-clock ordering in the alarm policy. Scoped Astra re-review requested;
+neither review nor hosted tests imply physical validation.
 
 **In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. 2afb13fa fixes a constructor-order mismatch. The ordinary suites in [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) passed after 59d41190 corrected the three service fixtures; the combined run failed the separate allocation gate. c432a6a5 preserves one acknowledgement across provisional re-detach. The replay now tests each observed invalid-byte count against the 15 s deadline, a late frame from the old attempt and fresh no-fix recovery. Actual receiver field checks and independent review remain open.
 

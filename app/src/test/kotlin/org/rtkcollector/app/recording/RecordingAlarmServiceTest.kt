@@ -221,6 +221,12 @@ class RecordingAlarmServiceTest {
             awaitUsbCondition("fresh receiver input did not establish position") { attempt.has(fixStage) }
             if (observedAt != null) {
                 val alarms = field("alarmController").get(service) as RecordingAlarmController
+                val policy = ReflectionHelpers.getField<RecordingAlarmPolicy>(alarms, "policy")
+                // The service journals the admitted fix before posting it to the policy owner.
+                // A synthetic future tick must not overtake that command across batches.
+                awaitUsbCondition("alarm policy did not accept the original observation receipt", advanceClock = false) {
+                    ReflectionHelpers.getField<Long?>(policy, "lastValid") == observedAt
+                }
                 assertTrue(alarms.snapshot().activeEpisodes.none { it.id.cause == RecordingAlarmEvidence.POSITION })
                 assertTrue(alarms.post(AlarmCommand.Tick(alarms.snapshot().generation, observedAt + 10_000)))
                 awaitUsbCondition("RTKLIB alarm did not expire on the observation's original deadline") {
@@ -2718,10 +2724,10 @@ class RecordingAlarmServiceTest {
         }
     }
 
-    private fun awaitUsbCondition(label: String, condition: () -> Boolean) {
+    private fun awaitUsbCondition(label: String, advanceClock: Boolean = true, condition: () -> Boolean) {
         val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
         while (!condition() && System.nanoTime() < until) {
-            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(20))
+            if (advanceClock) shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(20))
             Thread.sleep(5)
         }
         assertTrue(label, condition())

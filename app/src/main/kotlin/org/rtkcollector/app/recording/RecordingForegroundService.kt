@@ -2560,11 +2560,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             receiverRead = read
             provisionalUsbRx = null
             provisionalRead = null
-            startupPublication?.let { state = it(state) }
             read.verification.firstRx?.let { markRecovery(RecoveryStage.FIRST_RX, it.receivedMs, recoveryAttempt) }
             markRecovery(RecoveryStage.FIRST_VALID_STREAM, firstVerifiedAt, recoveryAttempt)
             setReceiverStreamVerified(read, witness.latestReceivedMs,
-                witness.positions.filter { it.frameStart >= faultBoundary }, firstVerifiedAt)
+                witness.positions.filter { it.frameStart >= faultBoundary }, firstVerifiedAt, startupPublication)
             usbRecoveryNeeded.set(false)
             startupPublication = null
             // Claim once under the read fence; dispatch startup work outside it.
@@ -3557,7 +3556,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     // Called only under the read fence with proof belonging to this physical read.
     private fun setReceiverStreamVerified(read: ReceiverAdvisoryRead, receivedAt: Long,
         proofPositions: List<ReceiverVerificationTap.Position> = emptyList(),
-        firstVerifiedAt: Long = receivedAt): List<RecordingHealthEvent> {
+        firstVerifiedAt: Long = receivedAt,
+        publishStartup: (RecordingServiceState.() -> RecordingServiceState)? = null): List<RecordingHealthEvent> {
         read.lastVerifiedMs = receivedAt
         val events = recordingHealthMonitor.recordValidReceiverProtocolFrame(receivedAt, activeReceiverFamily) +
             recordingHealthMonitor.confirmReceiverRead()
@@ -3584,7 +3584,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         receiverAlarmRecovery.streamVerified(receivedAt)
         usbRecoveryStage = null
         if (read.mockStamp?.resumeAfterProof(read.readTag()) == true) dashboardPublicationEpoch.incrementAndGet()
-        state = state.copy(rawRecordingActive = activeRecorder?.savesObservations == true).clearRecoverableUsbError()
+        val verified = state.copy(rawRecordingActive = activeRecorder?.savesObservations == true).clearRecoverableUsbError()
+        // A visible RECORDING lifecycle must not carry the provisional stream-wait status.
+        state = publishStartup?.invoke(verified) ?: verified
         return events
     }
 

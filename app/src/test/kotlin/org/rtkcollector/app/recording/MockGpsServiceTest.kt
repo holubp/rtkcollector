@@ -180,6 +180,33 @@ class MockGpsServiceTest {
         }
     }
 
+    @Test fun verifiedStartupPublishesRecordingWithoutProvisionalReceiverStatus() {
+        Fixture(failMockObserver = true).use { f ->
+            f.beginStart()
+            f.await("receiver is waiting for its first checked frame") {
+                f.state.lifecycle == RecordingLifecycleState.STARTING &&
+                    f.state.lastError == "Receiver profile applied; waiting for a fresh receiver stream."
+            }
+            val publish = ReflectionHelpers.getField<RecordingServiceState.() -> RecordingServiceState>(
+                f.service, "startupPublication",
+            )
+            val beforePublication = java.util.concurrent.atomic.AtomicReference<RecordingServiceState>()
+            val auditedPublish: RecordingServiceState.() -> RecordingServiceState = {
+                beforePublication.set(this)
+                publish(this)
+            }
+            ReflectionHelpers.setField(f.service, "startupPublication", auditedPublish)
+            f.armProof()
+            f.awaitStarted()
+            val observed = requireNotNull(beforePublication.get())
+            assertEquals(RecordingLifecycleState.STARTING, observed.lifecycle)
+            assertNull("verified transition must clear provisional status before publishing RECORDING", observed.lastError)
+            assertNull(f.state.lastError)
+            f.stop()
+            f.assertRaw()
+        }
+    }
+
     @Test fun replayedDeviceEpochAcrossRateAndReopenKeepsOriginalUtc() {
         for (ublox in listOf(false, true)) Fixture(ublox = ublox).use { f ->
             fun frame(second: Int) = if (ublox) navPvt(second, "07.038") else fix(second, "07.038")

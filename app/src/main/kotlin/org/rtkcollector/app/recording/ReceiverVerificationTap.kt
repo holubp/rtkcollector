@@ -11,16 +11,29 @@ import java.util.concurrent.atomic.AtomicReference
 internal enum class RateProof { VERIFIED, ABSENT, INCONCLUSIVE }
 
 /** Single RX producer, with decoding confined to a serial, non-inline executor. */
-internal class ReceiverVerificationTap(private val family: String, private val worker: Executor) : AutoCloseable {
+internal class ReceiverVerificationTap(
+    private val family: String,
+    private val worker: Executor,
+    private val continuous: Boolean = false,
+) : AutoCloseable {
+    data class Progress(val end: Long, val receivedMs: Long, val validStart: Long, val validEnd: Long,
+        val validMs: Long, val gap: Long)
+
     private class Attempt(val generation: Long, val id: Long, val firstOffset: Long,
         val streamPolicy: ReceiverStreamPolicy?) {
         val overflow = AtomicBoolean()
         val verifiedAt = AtomicReference<Long?>()
+        val progress = AtomicReference<Progress?>()
         // These fields are confined to the drain task.
         var nextOffset = firstOffset
         var lastReceipt = Long.MIN_VALUE
         var decoder: FirmwareProtocol? = null
         var stream: ExpectedReceiverStream? = null
+        var firstOpaqueReceipt: Long? = null
+        var validStart = Long.MIN_VALUE
+        var validEnd = firstOffset
+        var validMs = Long.MIN_VALUE
+        var gap = 0L
     }
 
     private data class Chunk(val owner: Attempt, val admission: RxAdmission, val receivedMs: Long, val bytes: ByteArray)
@@ -30,6 +43,7 @@ internal class ReceiverVerificationTap(private val family: String, private val w
     private val pending = AtomicInteger()
     private val draining = AtomicBoolean()
     private val queue = ConcurrentLinkedQueue<Chunk>()
+    private val capacity = if (continuous) 128 else 16
 
     fun arm(generation: Long, attempt: Long, firstOffset: Long, streamPolicy: ReceiverStreamPolicy? = null) {
         if (closed.get() || firstOffset < 0 || attempt <= 0) return
@@ -46,12 +60,13 @@ internal class ReceiverVerificationTap(private val family: String, private val w
     fun offer(attempt: Long, admission: RxAdmission, receivedMs: Long, bytes: ByteArray) {
         val owner = current.get() ?: return
         if (owner.id != attempt || owner.generation != admission.usbGeneration ||
-            admission.rxStart < owner.firstOffset || owner.overflow.get() || owner.verifiedAt.get() != null) return
+            admission.rxStart < owner.firstOffset ||
+            (!continuous && (owner.overflow.get() || owner.verifiedAt.get() != null))) return
         if (bytes.size !in 1..MAX_CHUNK_BYTES || admission.rxEnd - admission.rxStart != bytes.size.toLong()) {
             owner.overflow.set(true)
             return
         }
-        if (pending.incrementAndGet() > MAX_PENDING) {
+        if (pending.incrementAndGet() > capacity) {
             pending.decrementAndGet()
             owner.overflow.set(true)
             return
@@ -77,6 +92,12 @@ internal class ReceiverVerificationTap(private val family: String, private val w
         pending.get() != 0 || draining.get() ||
             (current.get()?.let { it.id != attempt || it.overflow.get() } ?: true)
 
+    fun attemptFailed(attempt: Long): Boolean =
+        current.get()?.let { it.id != attempt || it.overflow.get() } ?: true
+
+    fun progress(): Progress? = current.get()?.takeUnless { it.overflow.get() }?.progress?.get()
+    fun droppedInput(): Boolean = current.get()?.overflow?.get() == true
+
     private fun dispatch() {
         if (!draining.compareAndSet(false, true)) return
         try {
@@ -93,31 +114,67 @@ internal class ReceiverVerificationTap(private val family: String, private val w
 
     private fun drain() {
         try {
-            repeat(MAX_PENDING) {
+            repeat(capacity) {
                 val chunk = queue.poll() ?: return
                 pending.decrementAndGet()
                 val owner = chunk.owner
-                if (current.get() !== owner || owner.overflow.get() || owner.verifiedAt.get() != null) return@repeat
+                if (current.get() !== owner ||
+                    (!continuous && (owner.overflow.get() || owner.verifiedAt.get() != null))) return@repeat
+                // A read already in flight at arm time is deliberately excluded.
+                // Start with an empty framer at the first read tagged by this attempt.
+                if (!continuous && owner.lastReceipt == Long.MIN_VALUE) owner.nextOffset = chunk.admission.rxStart
                 if (chunk.admission.rxStart != owner.nextOffset || chunk.receivedMs < owner.lastReceipt) {
-                    owner.overflow.set(true)
-                    return@repeat
+                    if (!continuous || chunk.receivedMs < owner.lastReceipt) {
+                        owner.overflow.set(true)
+                        return@repeat
+                    }
+                    owner.stream = null
+                    owner.validStart = Long.MIN_VALUE
+                    owner.validEnd = chunk.admission.rxStart
+                    owner.validMs = Long.MIN_VALUE
+                    owner.gap++
+                    owner.overflow.set(false)
                 }
                 owner.nextOffset = chunk.admission.rxEnd
-                owner.lastReceipt = chunk.receivedMs
-                val verified = runCatching {
-                    if (owner.streamPolicy != null) {
+                val match = runCatching {
+                    if (owner.streamPolicy?.opaque == true) {
+                        val window = org.rtkcollector.core.capture.RecordingHealthMonitor.DEFAULT_RECEIVER_STALL_MILLIS
+                        if (owner.firstOpaqueReceipt == null || chunk.receivedMs - owner.lastReceipt >= window) {
+                            owner.firstOpaqueReceipt = chunk.receivedMs
+                        }
+                        0.takeIf { chunk.receivedMs - checkNotNull(owner.firstOpaqueReceipt) >= window }
+                    } else if (owner.streamPolicy != null) {
                         val stream = owner.stream ?: ExpectedReceiverStream(family, owner.streamPolicy).also { owner.stream = it }
-                        stream.accept(chunk.bytes)
+                        stream.lastMatchStart(chunk.bytes)
                     } else {
                         val decoder = owner.decoder ?: FirmwareProtocol.forFamily(family)?.takeIf { it.unicore }
                             ?.also { owner.decoder = it }
-                        decoder?.accept(chunk.bytes)?.model.equals("UM980", ignoreCase = true)
+                        0.takeIf { decoder?.accept(chunk.bytes)?.model.equals("UM980", ignoreCase = true) }
                     }
                 }.getOrElse {
                     owner.overflow.set(true)
-                    false
+                    if (continuous) {
+                        owner.stream = null
+                        owner.validStart = Long.MIN_VALUE
+                        owner.validEnd = owner.nextOffset
+                        owner.validMs = Long.MIN_VALUE
+                        owner.gap++
+                        // Force a new framing interval at the next admitted chunk.
+                        owner.nextOffset = -1
+                    }
+                    null
                 }
-                if (verified && current.get() === owner) owner.verifiedAt.set(chunk.receivedMs)
+                owner.lastReceipt = chunk.receivedMs
+                if (match != null && current.get() === owner) {
+                    owner.verifiedAt.set(chunk.receivedMs)
+                    owner.validStart = chunk.admission.rxStart + match
+                    owner.validEnd = owner.nextOffset
+                    owner.validMs = chunk.receivedMs
+                }
+                if (continuous && !owner.overflow.get()) {
+                    owner.progress.set(Progress(owner.nextOffset, chunk.receivedMs, owner.validStart, owner.validEnd,
+                        owner.validMs, owner.gap))
+                }
             }
         } finally {
             draining.set(false)
@@ -132,7 +189,6 @@ internal class ReceiverVerificationTap(private val family: String, private val w
     }
 
     private companion object {
-        const val MAX_PENDING = 16
         const val MAX_CHUNK_BYTES = 16 * 1024
     }
 }

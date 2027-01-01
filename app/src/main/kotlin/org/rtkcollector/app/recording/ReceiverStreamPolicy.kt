@@ -82,7 +82,8 @@ internal fun streamPolicy(family: String, commands: List<String>, mode: SessionM
         configured[name to port] = kind to interval
     }
     val accepted = if (configured.isEmpty()) fallback else configured.values.mapTo(mutableSetOf()) { it.first }
-    val fastestSeconds = configured.values.mapNotNull { it.second }.minOrNull()
+    val fastestSeconds = configured.values.map { it.second }.takeIf { periods -> periods.all { it != null } }
+        ?.filterNotNull()?.minOrNull()
     val scheduledSilence = fastestSeconds?.let { kotlin.math.ceil(it * 2_000).toLong() } ?: 0L
     return ReceiverStreamPolicy(
         accepted = accepted,

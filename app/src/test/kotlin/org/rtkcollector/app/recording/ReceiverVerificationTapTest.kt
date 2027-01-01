@@ -113,6 +113,44 @@ class ReceiverVerificationTapTest {
         tap.offer(ATTEMPT, span(0, noise), 110, noise)
     }
 
+    @Test
+    fun continuousObserverResynchronizesAcrossDroppedInputWithoutJoiningAFrame() {
+        val worker = ManualExecutor()
+        val policy = streamPolicy("um980", emptyList(), SessionMode.ROVER)
+        val frame = "\$GNGGA,120000,5000.000,N,01400.000,E,0,00,99.9,,,,,,*57\r\n".encodeToByteArray()
+        ReceiverVerificationTap("um980", worker, continuous = true).use { tap ->
+            val prefix = frame.copyOf(12)
+            val tail = frame.copyOfRange(12, frame.size)
+            tap.arm(GENERATION, ATTEMPT, 0, policy)
+            tap.offer(ATTEMPT, span(0, prefix), 100, prefix)
+            worker.drain()
+            tap.offer(ATTEMPT, span(14, tail), 200, tail)
+            worker.drain()
+            val afterGap = checkNotNull(tap.progress())
+            assertEquals(1L, afterGap.gap)
+            assertEquals(Long.MIN_VALUE, afterGap.validMs)
+            tap.offer(ATTEMPT, span(afterGap.end, frame), 300, frame)
+            worker.drain()
+            assertEquals(afterGap.end, tap.progress()?.validStart)
+            assertEquals(300L, tap.progress()?.validMs)
+        }
+    }
+
+    @Test
+    fun opaqueProofRequiresSustainedPostBoundaryTraffic() {
+        val worker = ManualExecutor()
+        val policy = streamPolicy("opaque-bytes", emptyList(), SessionMode.ROVER)
+        ReceiverVerificationTap("opaque-bytes", worker).use { tap ->
+            tap.arm(GENERATION, ATTEMPT, 0, policy)
+            val byte = byteArrayOf(1)
+            for ((offset, now) in listOf(0L, 10_000L, 15_000L, 19_999L, 20_000L).withIndex()) {
+                tap.offer(ATTEMPT, span(offset.toLong(), byte), now, byte)
+                worker.drain()
+                assertEquals(now.takeIf { it == 20_000L }, tap.proofAt(ATTEMPT))
+            }
+        }
+    }
+
     private fun rejectsThenAcceptsFresh(offerStale: (ReceiverVerificationTap, ManualExecutor) -> Unit) {
         assertEquals(FirmwareVersion("UM980", "R4.10"), FirmwareProtocol.forFamily("um980")!!.accept(reply))
         val worker = ManualExecutor()

@@ -60,7 +60,8 @@ class RecordingHealthMonitor(
     }
 
     @Synchronized
-    fun recordReceiverRead(byteCount: Int, nowMillis: Long): List<RecordingHealthEvent> {
+    fun recordReceiverRead(byteCount: Int, nowMillis: Long,
+        silenceMillis: Long = receiverStallMillis): List<RecordingHealthEvent> {
         if (byteCount > 0) {
             lastReceiverBytesAtMillis = nowMillis
             lastReceiverStallEventAtMillis = null
@@ -72,7 +73,7 @@ class RecordingHealthMonitor(
             }
         }
         val staleForMillis = (nowMillis - lastReceiverBytesAtMillis).coerceAtLeast(0L)
-        if (staleForMillis < receiverStallMillis || !shouldRepeat(lastReceiverStallEventAtMillis, nowMillis)) {
+        if (staleForMillis < silenceMillis || !shouldRepeat(lastReceiverStallEventAtMillis, nowMillis)) {
             return emptyList()
         }
         receiverStalled = true
@@ -85,7 +86,31 @@ class RecordingHealthMonitor(
         // No recovery event: only a valid frame can clear an existing alarm.
         lastReceiverProtocolFrameAtMillis = nowMillis
         receiverBytesSinceLastProtocolFrame = 0L
-        if (protocolBytesBeforeReopen == 0L) unresolvedProtocolSinceMillis = null
+        if (!receiverProtocolStalled && protocolBytesBeforeReopen == 0L) unresolvedProtocolSinceMillis = null
+    }
+
+    @Synchronized
+    fun resetReceiverSilence(nowMillis: Long) {
+        lastReceiverBytesAtMillis = nowMillis
+        lastReceiverStallEventAtMillis = null
+    }
+
+    @Synchronized
+    fun confirmReceiverRead(): List<RecordingHealthEvent> {
+        if (!receiverStalled) return emptyList()
+        receiverStalled = false
+        lastReceiverStallEventAtMillis = null
+        return listOf(RecordingHealthEvent.ReceiverRxRecovered)
+    }
+
+    @Synchronized
+    fun noteReceiverBytes(receivedMs: Long) {
+        lastReceiverBytesAtMillis = maxOf(lastReceiverBytesAtMillis, receivedMs)
+    }
+
+    @Synchronized
+    fun beginCorrectionWindow(nowMillis: Long) {
+        lastCorrectionBytesAtMillis = nowMillis
     }
 
     @Synchronized

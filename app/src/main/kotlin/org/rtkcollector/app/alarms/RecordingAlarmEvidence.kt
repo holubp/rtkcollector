@@ -63,11 +63,13 @@ internal class ReceiverAlarmRecovery(private val stallMillis: Long) {
 
     // Use original receipt time, never the parser's execution time. A queued
     // pre-detach fix cannot prove that the newly promoted handle is receiving.
-    @Synchronized fun navigationFrame(receivedAt: Long): Boolean {
+    @Synchronized fun streamVerified(receivedAt: Long): Boolean {
         if (!lost || receivedAt <= (reopenedAt ?: return false)) return false
         reset()
         return true
     }
+
+    fun navigationFrame(receivedAt: Long): Boolean = streamVerified(receivedAt)
 
     /** Called only for positive, post-append reads on the current capture transport. */
     @Synchronized fun receiverBytes(now: Long): Boolean {

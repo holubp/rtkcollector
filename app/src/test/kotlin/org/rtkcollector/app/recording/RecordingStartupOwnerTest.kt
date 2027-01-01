@@ -112,6 +112,38 @@ class RecordingStartupOwnerTest {
         assertFalse(owner.publish(lease.get()) { fail("stale publication") })
     }
 
+    @Test fun `verified continuation does not wait for retired initialization and both retain the Stop barrier`() {
+        val owner = RecordingStartupOwner()
+        val lease = AtomicReference<RecordingStartupLease>()
+        val initialEntered = CountDownLatch(1)
+        val releaseInitial = CountDownLatch(1)
+        val verifiedEntered = CountDownLatch(1)
+        val releaseVerified = CountDownLatch(1)
+        val failed: (RecordingStartupLease, Throwable) -> Unit = { _, error -> throw error }
+        try {
+            assertTrue(owner.start("same", {
+                lease.set(it)
+                initialEntered.countDown()
+                releaseInitial.await()
+            }, failed))
+            assertTrue(initialEntered.await(5, TimeUnit.SECONDS))
+            assertTrue(owner.continueVerified(lease.get(), { verifiedEntered.countDown(); releaseVerified.await() }, failed))
+            assertTrue(verifiedEntered.await(5, TimeUnit.SECONDS))
+            assertFalse(owner.continueVerified(lease.get(), { fail("duplicate continuation") }, failed))
+            owner.cancel()
+            releaseInitial.countDown()
+            assertFalse(owner.awaitStopped(1), "verified continuation still owns startup resources")
+            releaseVerified.countDown()
+            assertTrue(owner.awaitStopped(5_000))
+            assertFalse(owner.continueVerified(lease.get(), { fail("canceled continuation") }, failed))
+        } finally {
+            owner.cancel()
+            releaseInitial.countDown()
+            releaseVerified.countDown()
+            owner.awaitStopped(5_000)
+        }
+    }
+
     @Test fun `worker launch failure releases admission and reports the actual failure`() {
         val expected = IllegalStateException("launcher failed")
         val observed = AtomicReference<Throwable>()

@@ -609,6 +609,7 @@ class RecordingAlarmServiceTest {
             }
             val gga = "\$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\r\n".toByteArray(Charsets.US_ASCII)
             try {
+                expected.write(armStreamProof(service, io))
                 startWithUsb(service, snapshot)
                 await("capture worker not started") { (field("captureThread").get(service) as? Thread)?.isAlive == true }
                 await("alarm policy not ready") { alarms().generation == field("alarmGeneration").getLong(service) }
@@ -652,9 +653,10 @@ class RecordingAlarmServiceTest {
                 assertSame(request, RecordingStopConfirmation.pending())
 
                 io.disconnected = false
+                expected.write(armStreamProof(service, io))
+                await("USB capture did not reopen", advanceRecoveryClock = true) { io.successfulOpens.get() > opens }
+                await("connection-loss alarm not recovered", advanceRecoveryClock = true) { !hasAlarm(AlarmCategory.CONNECTION_LOST) }
                 send(gga, recovering = true)
-                await("USB capture did not reopen") { io.successfulOpens.get() > opens }
-                await("connection-loss alarm not recovered") { !hasAlarm(AlarmCategory.CONNECTION_LOST) }
                 await("position alarm remained after receiver recovery") { !hasAlarm(AlarmCategory.POSITION_LOST) }
                 assertTrue(dialog.isShowing)
                 assertEquals(phase, request.window.phase(android.os.SystemClock.elapsedRealtime()))
@@ -1254,7 +1256,7 @@ class RecordingAlarmServiceTest {
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
     fun `real startup Stop remains responsive during USB open command phases and RX drain`() {
         for (phase in listOf("usb-open", "UNLOG", "CONFIG", "rx-drain", "BESTNAV")) {
-            val io = StartupIo(phase)
+            val io = StartupIo(phase).apply { answerBaudProbes = true }
             startupIo = io
             val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
             val service = controller.get()
@@ -1266,14 +1268,7 @@ class RecordingAlarmServiceTest {
                     modeCommands = listOf("BESTNAVB COM1 1"), shutdownCommands = emptyList()))
             try {
                 startWithUsb(service, snapshot)
-                if (phase == "BESTNAV") {
-                    val expires = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
-                    while (io.entered.count != 0L && System.nanoTime() < expires) {
-                        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(20))
-                        Thread.sleep(5)
-                    }
-                }
-                assertTrue("startup never reached $phase", io.entered.await(10, TimeUnit.SECONDS))
+                awaitUsbCondition("startup never reached $phase") { io.entered.count == 0L }
                 if (phase == "usb-open") {
                     val facade = Class.forName("org.rtkcollector.app.ui.MainActivityKt")
                     facade.getDeclaredMethod("writeCommandProfilePersistentlyToDevice", Context::class.java,
@@ -1350,7 +1345,7 @@ class RecordingAlarmServiceTest {
             await("raw RX waited for the initial TX audit") {
                 io.streams["receiver-rx.raw"]?.toByteArray()?.contentEquals(payload) == true
             }
-            await("startup RTCM was not classified locally") { service.rtcmFrameCount() > 0 }
+            assertEquals("provisional RTCM must not reach advisory consumers", 0L, service.rtcmFrameCount())
             assertEquals(RecordingLifecycleState.STARTING, state().lifecycle)
             assertFalse("unused correction file was opened", "correction-input.raw" in io.openedDocuments)
             val lateRx = byteArrayOf(21, 22)
@@ -1369,7 +1364,7 @@ class RecordingAlarmServiceTest {
             io.release.countDown()
             awaitStop(service)
             assertArrayEquals(payload + lateRx, io.streams.getValue("receiver-rx.raw").toByteArray())
-            assertArrayEquals(payload, io.streams.getValue("rtcm-extracted.rtcm3").toByteArray())
+            assertEquals(0, io.streams["rtcm-extracted.rtcm3"]?.size() ?: 0)
             assertEquals(0, io.streams["base-caster-upload.rtcm3"]?.size() ?: 0)
             assertEquals(0, io.serialTx.size())
         } finally {
@@ -1380,7 +1375,7 @@ class RecordingAlarmServiceTest {
 
     @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class, StartupDocumentsShadow::class])
-    fun `startup RTCM is captured and extracted across promotion without authorizing upload`() {
+    fun `startup RTCM is retained without publication and live frames keep independent outputs`() {
         val io = StartupIo("initial-audit").apply { blockOpenArtifact = "tx-to-receiver.raw" }
         startupIo = io
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
@@ -1414,21 +1409,25 @@ class RecordingAlarmServiceTest {
             io.incoming.add(early + split.copyOf(2))
             assertTrue(io.rawWriteEntered.await(5, TimeUnit.SECONDS))
             io.release.countDown()
-            await("receiver did not promote while raw append was open") { state().lifecycle == RecordingLifecycleState.RECORDING }
+            val proof = armStreamProof(service, io)
+            assertEquals("an unfinished raw append cannot prove startup", RecordingLifecycleState.STARTING, state().lifecycle)
             io.rawWriteRelease.countDown()
+            await("receiver did not promote on post-append proof") { state().lifecycle == RecordingLifecycleState.RECORDING }
+            assertTrue((field("startupOwner").get(service) as RecordingStartupOwner).awaitStopped(5_000))
             io.incoming.add(split.copyOfRange(2, split.size) + live)
             val expires = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-            while (service.rtcmFrameCount() != 3L && System.nanoTime() < expires) Thread.sleep(10)
+            while (service.rtcmFrameCount() != 1L && System.nanoTime() < expires) Thread.sleep(10)
             val observed = state()
             val artifacts = listOf("receiver-rx.raw", "rtcm-extracted.rtcm3", "base-caster-upload.rtcm3")
                 .associateWith { io.streams[it]?.size() ?: -1 }
             assertEquals("Frame count did not settle: retained artifact bytes $artifacts, " +
-                "raw read bytes ${observed.receiverRxBytes}, runtime error ${observed.lastError}", 3L,
+                "raw read bytes ${observed.receiverRxBytes}, runtime error ${observed.lastError}", 1L,
                 service.rtcmFrameCount())
             service.onStartCommand(confirmedStopForTest(service), 0, 3)
             awaitStop(service)
-            assertArrayEquals(early + split + live, io.streams.getValue("receiver-rx.raw").toByteArray())
-            assertArrayEquals(early + split + live, io.streams.getValue("rtcm-extracted.rtcm3").toByteArray())
+            assertArrayEquals(early + split.copyOf(2) + proof + split.copyOfRange(2, split.size) + live,
+                io.streams.getValue("receiver-rx.raw").toByteArray())
+            assertArrayEquals(live, io.streams.getValue("rtcm-extracted.rtcm3").toByteArray())
             assertArrayEquals(live, io.streams.getValue("base-caster-upload.rtcm3").toByteArray())
         } finally {
             io.rawWriteRelease.countDown(); io.release.countDown(); controller.destroy(); awaitStop(service)
@@ -1458,16 +1457,17 @@ class RecordingAlarmServiceTest {
             val device = (service.getSystemService(Context.USB_SERVICE) as UsbManager).deviceList.values.single()
             service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
             shadowOf(Looper.getMainLooper()).idle()
-            val expires = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-            while ("receiver-rx.raw" !in io.closedDocuments && System.nanoTime() < expires) Thread.sleep(10)
-            assertTrue("detach must independently close raw RX", "receiver-rx.raw" in io.closedDocuments)
-            assertEquals(RecordingLifecycleState.STOPPING, state().lifecycle)
-            assertEquals(RecordingErrorSeverity.FATAL, state().errorSeverity)
+            awaitUsbCondition("detach did not open a replacement while startup TX was blocked") { io.successfulOpens.get() == 2 }
+            assertFalse("detach must preserve the admitted raw writer", "receiver-rx.raw" in io.closedDocuments)
+            assertEquals(RecordingLifecycleState.STARTING, state().lifecycle)
+            assertNotEquals(RecordingErrorSeverity.FATAL, state().errorSeverity)
             assertEquals(1L, io.release.count)
             assertTrue((field("startupOwner").get(service) as RecordingStartupOwner).isBusy)
+            service.onStartCommand(confirmedStopForTest(service), 0, 3)
+            awaitUsbCondition("confirmed Stop did not close raw independently") { "receiver-rx.raw" in io.closedDocuments }
             io.release.countDown()
             awaitStop(service)
-            assertEquals(RecordingStopReason.START_FAILURE, (field("stopContext").get(service) as RecordingStopContext).initiator)
+            assertEquals(RecordingStopReason.USER, (field("stopContext").get(service) as RecordingStopContext).initiator)
             assertEquals(0, io.serialTx.size())
         } finally {
             io.release.countDown(); controller.destroy(); awaitStop(service)
@@ -1477,8 +1477,8 @@ class RecordingAlarmServiceTest {
 
     @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
-    fun `detach during initial baud transition finalizes the failed start without pressing Stop`() {
-        val io = StartupIo("CONFIG")
+    fun `detach during initial baud transition keeps the session stoppable`() {
+        val io = StartupIo("CONFIG").apply { answerBaudProbes = true }
         startupIo = io
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
         val service = controller.get()
@@ -1488,25 +1488,19 @@ class RecordingAlarmServiceTest {
                 baudSwitchCommands = listOf("CONFIG COM1 921600"), modeCommands = emptyList(), shutdownCommands = emptyList()))
         try {
             startWithUsb(service, snapshot)
-            assertTrue(io.entered.await(5, TimeUnit.SECONDS))
+            awaitUsbCondition("baud-switch write not reached") { io.entered.count == 0L }
             val device = (service.getSystemService(Context.USB_SERVICE) as UsbManager).deviceList.values.single()
             service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
             shadowOf(Looper.getMainLooper()).idle()
-            val stopping = field("state").get(service) as RecordingServiceState
-            assertEquals(RecordingLifecycleState.STOPPING, stopping.lifecycle)
-            assertEquals(RecordingErrorSeverity.FATAL, stopping.errorSeverity)
-            assertEquals(RecordingStopReason.START_FAILURE, (field("stopContext").get(service) as RecordingStopContext).initiator)
+            val starting = field("state").get(service) as RecordingServiceState
+            assertEquals(RecordingLifecycleState.STARTING, starting.lifecycle)
+            assertNotEquals(RecordingErrorSeverity.FATAL, starting.errorSeverity)
+            assertNotNull(field("captureThread").get(service))
+            service.onStartCommand(confirmedStopForTest(service), 0, 3)
             io.release.countDown()
-            val expires = System.nanoTime() + TimeUnit.SECONDS.toNanos(7)
-            fun failed() = (field("state").get(service) as RecordingServiceState).lifecycle == RecordingLifecycleState.FAILED
-            while (!failed() && System.nanoTime() < expires) {
-                shadowOf(Looper.getMainLooper()).idle()
-                Thread.sleep(10)
-            }
-            assertTrue("initial detach left a half-owned recording", failed())
             awaitStop(service)
             assertNull(field("captureThread").get(service))
-            assertEquals(RecordingStopReason.START_FAILURE, (field("stopContext").get(service) as RecordingStopContext).initiator)
+            assertEquals(RecordingStopReason.USER, (field("stopContext").get(service) as RecordingStopContext).initiator)
         } finally {
             io.release.countDown(); controller.destroy(); awaitStop(service)
             RecordingSetupBridge.stop(snapshot.sessionId); startupIo = null
@@ -1575,6 +1569,7 @@ class RecordingAlarmServiceTest {
             assertTrue(label, condition())
         }
         try {
+            val proof = armStreamProof(service, io)
             startWithUsb(service, snapshot)
             assertTrue((field("startupOwner").get(service) as RecordingStartupOwner).awaitStopped(10_000))
             val device = (service.getSystemService(Context.USB_SERVICE) as UsbManager).deviceList.values.single()
@@ -1585,7 +1580,7 @@ class RecordingAlarmServiceTest {
             await("replacement never entered TX audit") { io.entered.count == 0L }
             io.incoming.add(payload)
             await("replacement RX not retained while audit was blocked") {
-                io.streams["receiver-rx.raw"]?.toByteArray()?.contentEquals(payload) == true
+                io.streams["receiver-rx.raw"]?.toByteArray()?.contentEquals(proof + payload) == true
             }
             val opens = io.successfulOpens.get()
             service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
@@ -1595,7 +1590,7 @@ class RecordingAlarmServiceTest {
             val nextPayload = byteArrayOf(31, 32, 33)
             io.incoming.add(nextPayload)
             await("second replacement RX depends on the retired TX audit") {
-                io.streams["receiver-rx.raw"]?.toByteArray()?.contentEquals(payload + nextPayload) == true
+                io.streams["receiver-rx.raw"]?.toByteArray()?.contentEquals(proof + payload + nextPayload) == true
             }
             assertEquals(1L, io.release.count)
             assertTrue((field("usbRecoveryNeeded").get(service) as java.util.concurrent.atomic.AtomicBoolean).get())
@@ -1605,7 +1600,7 @@ class RecordingAlarmServiceTest {
             assertFalse("tx-to-receiver.raw" in io.closedDocuments)
             io.release.countDown()
             awaitStop(service)
-            assertArrayEquals(payload + nextPayload, io.streams.getValue("receiver-rx.raw").toByteArray())
+            assertArrayEquals(proof + payload + nextPayload, io.streams.getValue("receiver-rx.raw").toByteArray())
             assertEquals("UNLOG COM1\r\n", io.serialTx.toString("US-ASCII"))
         } finally {
             io.disconnected = false; io.release.countDown(); controller.destroy(); awaitStop(service)
@@ -1625,6 +1620,7 @@ class RecordingAlarmServiceTest {
                 profileBaud = 230400, serialBaud = 230400, initCommands = emptyList(),
                 baudSwitchCommands = emptyList(), modeCommands = emptyList(), shutdownCommands = emptyList()))
         try {
+            armStreamProof(service, io)
             startWithUsb(service, snapshot)
             val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
             while ((field("state").get(service) as RecordingServiceState).lifecycle != RecordingLifecycleState.RECORDING &&
@@ -1700,6 +1696,7 @@ class RecordingAlarmServiceTest {
         fun state() = field("state").get(service) as RecordingServiceState
         try {
             field("shutdownWaitMillis").setLong(service, 200L)
+            armStreamProof(service, io)
             startWithUsb(service, snapshot)
             // RECORDING is published before startup releases USB ownership. An earlier
             // Stop can cancel startup and close USB before the shutdown write.
@@ -1828,6 +1825,7 @@ class RecordingAlarmServiceTest {
         try {
             root.close()
             assertFalse(ActiveRecordingSessionRegistry.hasStartBlockingOwnership())
+            armStreamProof(service, io)
             startWithUsb(service, next)
             val startup = field("startupOwner").get(service) as RecordingStartupOwner
             assertTrue(startup.awaitStopped(10_000))
@@ -1922,12 +1920,13 @@ class RecordingAlarmServiceTest {
         val after = byteArrayOf(31, 32, 33)
         fun state() = field("state").get(service) as RecordingServiceState
         try {
+            val firstProof = armStreamProof(service, io)
             startWithUsb(service, snapshot)
             assertTrue((field("startupOwner").get(service) as RecordingStartupOwner).awaitStopped(10_000))
             assertEquals(RecordingLifecycleState.RECORDING, state().lifecycle)
             assertArrayEquals(command, io.serialTx.toByteArray())
             io.incoming.add(before)
-            awaitUsbCondition("initial raw bytes") { state().receiverRxBytes == before.size.toLong() }
+            awaitUsbCondition("initial raw bytes") { state().receiverRxBytes == (firstProof.size + before.size).toLong() }
             val device = manager.deviceList.values.single()
             val writers = requireNotNull(field("writers").get(service))
             val path = requireNotNull(state().sessionPath)
@@ -1950,15 +1949,17 @@ class RecordingAlarmServiceTest {
             assertTrue(ActiveRecordingSessionRegistry.isActive(path))
 
             shadowOf(manager).addOrUpdateUsbDevice(device, true)
+            val secondProof = armStreamProof(service, io)
             awaitUsbCondition("original bridge did not resume") {
                 io.successfulOpens.get() == 2 &&
                     !(field("usbRecoveryNeeded").get(service) as java.util.concurrent.atomic.AtomicBoolean).get()
             }
             io.incoming.add(after)
-            awaitUsbCondition("resumed raw bytes") { state().receiverRxBytes == (before.size + after.size).toLong() }
+            val expected = firstProof + before + secondProof + after
+            awaitUsbCondition("resumed raw bytes") { state().receiverRxBytes == expected.size.toLong() }
             service.onStartCommand(RecordingForegroundService.fixedBaseStopIntent(service, snapshot.sessionId), 0, 3)
             awaitStop(service)
-            assertArrayEquals(before + after, java.io.File(path, "receiver-rx.raw").readBytes())
+            assertArrayEquals(expected, java.io.File(path, "receiver-rx.raw").readBytes())
             assertArrayEquals(command + command, io.serialTx.toByteArray())
         } finally {
             io.release.countDown(); controller.destroy(); awaitStop(service)
@@ -2008,6 +2009,18 @@ class RecordingAlarmServiceTest {
             .putExtra(RecordingForegroundService.EXTRA_USB_DEVICE, device), 0, 1)
     }
 
+    internal fun armStreamProof(service: RecordingForegroundService, io: StartupIo,
+        frame: ByteArray = noFixStreamProof): ByteArray {
+        io.streamReady = {
+            field("provisionalRead").get(service)?.let { ReflectionHelpers.getField<Long?>(it, "configuredAt") } != null
+        }
+        check(io.pendingStreamProof.compareAndSet(null, frame))
+        return frame
+    }
+
+    internal val noFixStreamProof: ByteArray
+        get() = "\$GNGGA,120000,5000.000,N,01400.000,E,0,00,99.9,,,,,,*57\r\n".encodeToByteArray()
+
     private fun testUsbDevice(service: RecordingForegroundService, nativeUblox: Boolean = false): UsbDevice {
         val input = ReflectionHelpers.callConstructor(UsbEndpoint::class.java,
             ClassParameter.from(Int::class.javaPrimitiveType, 0x81), ClassParameter.from(Int::class.javaPrimitiveType, 2),
@@ -2052,6 +2065,11 @@ class RecordingAlarmServiceTest {
         val serialTx = java.io.ByteArrayOutputStream()
         @Volatile var disconnected = false
         @Volatile var beforeRead: (() -> Unit)? = null
+        @Volatile var streamReady: (() -> Boolean)? = null
+        val pendingStreamProof = java.util.concurrent.atomic.AtomicReference<ByteArray?>()
+        @Volatile var onStreamProof: ((ByteArray) -> Unit)? = null
+        @Volatile var answerBaudProbes = false
+        @Volatile var onProbeReply: ((ByteArray) -> Unit)? = null
         val closeFailures = java.util.concurrent.atomic.AtomicInteger()
         @Volatile var failClaim = false
         val streams = java.util.concurrent.ConcurrentHashMap<String, java.io.ByteArrayOutputStream>()
@@ -2125,6 +2143,8 @@ class RecordingAlarmServiceTest {
     @Implements(UsbDeviceConnection::class)
     class StartupUsbConnectionShadow : org.robolectric.shadows.ShadowUsbDeviceConnection() {
         val completed = java.util.concurrent.LinkedBlockingQueue<android.hardware.usb.UsbRequest>()
+        private var sawStreamBoundary = false
+        private var versionQueries = 0
         @Implementation override fun requestWait(timeout: Long): android.hardware.usb.UsbRequest =
             completed.poll(timeout, TimeUnit.MILLISECONDS) ?: throw java.util.concurrent.TimeoutException()
 
@@ -2144,7 +2164,15 @@ class RecordingAlarmServiceTest {
             val io = startupIo ?: return 0
             if (endpoint.direction == UsbConstants.USB_DIR_OUT) {
                 io.serialTx.write(bytes, 0, length)
-                if (String(bytes, 0, length, Charsets.US_ASCII).startsWith(io.phase)) io.block()
+                val command = String(bytes, 0, length, Charsets.US_ASCII)
+                if (command.startsWith(io.phase)) io.block()
+                if (io.answerBaudProbes && command == "VERSIONA\r\n" && ++versionQueries >= 2) {
+                    // This test receiver starts at the initial rate on each handle;
+                    // only the first target-rate query is unanswered.
+                    val reply = versionReply()
+                    io.onProbeReply?.invoke(reply)
+                    reply.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
+                }
                 return length
             }
             io.beforeRead?.invoke()
@@ -2152,6 +2180,14 @@ class RecordingAlarmServiceTest {
                 io.readFailures.incrementAndGet()
                 throw java.io.IOException("Receiver disconnected for test")
             }
+            val ready = io.streamReady?.invoke() == true
+            if (ready && sawStreamBoundary && io.incoming.isEmpty()) {
+                io.pendingStreamProof.getAndSet(null)?.let { frame ->
+                    io.onStreamProof?.invoke(frame)
+                    frame.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
+                }
+            }
+            sawStreamBoundary = ready
             io.incoming.poll()?.let { chunk ->
                 require(chunk.size <= length)
                 chunk.copyInto(bytes)
@@ -2167,6 +2203,9 @@ class RecordingAlarmServiceTest {
             } else Thread.sleep(5)
             return 0
         }
+
+        private fun versionReply(): ByteArray =
+            "#VERSIONA,79,GPS,FINE,2326,378237000,15434,0,18,889;\"UM980\",\"R4.10\"*386b1705\r\n".encodeToByteArray()
     }
 
     @Implements(DocumentsContract::class)
@@ -2345,7 +2384,10 @@ class RecordingAlarmServiceTest {
         }?.notification
         fun await(label: String, condition: () -> Boolean) {
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-            while (!condition() && System.nanoTime() < deadline) { main.idle(); Thread.sleep(10) }
+            while (!condition() && System.nanoTime() < deadline) {
+                main.idleFor(java.time.Duration.ofMillis(20))
+                Thread.sleep(10)
+            }
             if (!condition()) {
                 val usbThreads = Thread.getAllStackTraces().entries
                     .filter { it.key.name in setOf("rtkcollector-capture", "rtkcollector-usb-reconnect") }
@@ -2364,6 +2406,7 @@ class RecordingAlarmServiceTest {
             await("receiver data not published") { state().receiverRxBytes == received.size().toLong() }
         }
         try {
+            received.write(armStreamProof(service, io))
             startWithUsb(service, snapshot)
             await("startup commands not written") { state().txToReceiverBytes == initTx.size.toLong() }
             await("active profile name lost on Start") {
@@ -2381,6 +2424,7 @@ class RecordingAlarmServiceTest {
             repeat(2) { retry ->
                 await("reinit did not replay both commands") { state().txToReceiverBytes == initTx.size.toLong() * (retry + 2) }
                 await("completed reinit still owns USB recovery") { field("usbReconnectThread").get(service) == null }
+                await("replacement is waiting for stream proof") { io.streamReady?.invoke() == true }
                 inject(version)
                 advance(10_001)
             }
@@ -2389,6 +2433,7 @@ class RecordingAlarmServiceTest {
             assertTrue(alarms().cues.none { it.id.episode == first })
             assertNull(notification())
 
+            await("last replacement ready for proof") { io.streamReady?.invoke() == true }
             advance(100)
             inject(gga)
             await("fresh navigation did not clear the warning") { connection() == null && notification() == null }
@@ -2621,6 +2666,7 @@ class RecordingAlarmServiceTest {
         try {
             assertNotNull("policy must exist even if audio construction would fail", field("alarmController").get(service))
             val policy = field("alarmController").get(service) as RecordingAlarmController
+            val proof = armStreamProof(service, io)
             startWithUsb(service, snapshot)
             awaitAlarmFence("Start waited for alarm audio") {
                 state().lifecycle == RecordingLifecycleState.RECORDING && policy.snapshot().settingsRevision > 0
@@ -2634,7 +2680,7 @@ class RecordingAlarmServiceTest {
             awaitAlarmFence("audio platform lookup did not enter its lane") { block.entered.count == 0L }
             assertEquals("rtkcollector-alarm-audio", block.thread)
             io.incoming.add(bytes)
-            awaitAlarmFence("Raw append waited for the player") { state().receiverRxBytes == bytes.size.toLong() }
+            awaitAlarmFence("Raw append waited for the player") { state().receiverRxBytes == (proof.size + bytes.size).toLong() }
             val raw = java.io.File(requireNotNull(state().sessionPath), "receiver-rx.raw")
             val category = AlarmCategory.UPLOAD_START_FAILED
             awaitAlarmFence("directional policy or notification waited for audio") {
@@ -2658,7 +2704,7 @@ class RecordingAlarmServiceTest {
             assertEquals("Preview lookup returned before construction was released", 1L, previewAcquired.count)
             assertFalse(acquiring.mayAdmit())
             assertFalse("Confirmed Stop left a queued Preview eligible", pending.mayAdmit())
-            assertArrayEquals(bytes, raw.readBytes())
+            assertArrayEquals(proof + bytes, raw.readBytes())
             awaitAlarmFence("Stop did not retire the upload notification") {
                 manager.activeNotifications.none { it.tag?.startsWith("alarm-$generation-") == true }
             }
@@ -2764,7 +2810,11 @@ class RecordingAlarmServiceTest {
         val policy = field("alarmController").get(service) as RecordingAlarmController
         val pending = field("alarmSettingsPending").get(service) as java.util.concurrent.atomic.AtomicBoolean
         try {
+            val proof = armStreamProof(service, io)
             startWithUsb(service, snapshot)
+            awaitAlarmFence("stream not verified") {
+                (field("state").get(service) as RecordingServiceState).lifecycle == RecordingLifecycleState.RECORDING
+            }
             awaitAlarmFence("initial settings never applied") { policy.snapshot().settingsRevision > 0 }
             val generation = policy.snapshot().generation
             assertTrue(policy.post(AlarmCommand.CauseRaised(generation, RecordingAlarmEvidence.CONNECTION, "lost",
@@ -2810,12 +2860,12 @@ class RecordingAlarmServiceTest {
             val bytes = byteArrayOf(0x55, 0x7f, 0, 0x31)
             io.incoming.add(bytes)
             fun state() = field("state").get(service) as RecordingServiceState
-            awaitAlarmFence("settings provider blocked raw capture") { state().receiverRxBytes == bytes.size.toLong() }
+            awaitAlarmFence("settings provider blocked raw capture") { state().receiverRxBytes == (proof.size + bytes.size).toLong() }
             val raw = java.io.File(requireNotNull(state().sessionPath), "receiver-rx.raw")
             service.onStartCommand(confirmedStopForTest(service), 0, 2)
             awaitStop(service)
             assertEquals(1L, stopRead.release.count)
-            assertArrayEquals(bytes, raw.readBytes())
+            assertArrayEquals(proof + bytes, raw.readBytes())
             stopRead.release.countDown()
             awaitAlarmFence("late read did not drain") { !pending.get() }
             shadowOf(Looper.getMainLooper()).idle()

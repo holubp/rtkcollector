@@ -20,6 +20,11 @@ internal class ProvisionalReceiverProof(
 
     fun readToken(): Long = token.get().coerceAtLeast(0)
 
+    fun proofAt(attempt: Long): Long? =
+        tap.proofAt(attempt).takeIf { attempt > 0 && token.get() == attempt }
+
+    fun attemptFailed(attempt: Long): Boolean = tap.attemptFailed(attempt)
+
     fun offer(attempt: Long, admitted: RxAdmission, receivedMs: Long, bytes: ByteArray) {
         tap.offer(attempt, admitted, receivedMs, bytes)
     }

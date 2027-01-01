@@ -26,6 +26,8 @@ class ReceiverStreamPolicyTest {
         assertEquals(10_000L, mixed.silenceMs)
         assertSilenceBoundary(sparse, 60_000L)
         assertSilenceBoundary(mixed, 10_000L)
+        assertSilenceBoundary(streamPolicy("um980", listOf("BESTNAVB COM1 30", "GNGGA COM1 ONCHANGED"),
+            SessionMode.ROVER), 10_000L)
     }
 
     @Test fun sparseScheduleDoesNotExtendTheInvalidTrafficDeadline() {
@@ -134,6 +136,19 @@ class ReceiverStreamPolicyTest {
         assertFalse(base.opaque)
         assertFalse(base.accepts(StreamKind.UNSOLICITED_CORRECTIONS))
         assertFalse(rover.accepts(StreamKind.BASE_RTCM))
+    }
+
+    @Test fun checkedRtcmOnUbloxProvesBaseStreamButNotRoverStream() {
+        val frame = byteArrayOf(0xd3.toByte(), 0, 6, 0x43, 0x20, 1, 2, 3, 4, 0, 0, 0)
+        val crc = org.rtkcollector.core.correction.Rtcm3Extractor.crc24q(frame, frame.size - 3)
+        repeat(3) { frame[frame.size - 3 + it] = (crc shr (16 - 8 * it)).toByte() }
+        val base = ExpectedReceiverStream("ublox", streamPolicy("ublox", emptyList(), SessionMode.FIXED_BASE))
+        val rover = ExpectedReceiverStream("ublox", streamPolicy("ublox", emptyList(), SessionMode.ROVER))
+        assertFalse(base.accept(frame.copyOf(4)))
+        assertTrue(base.accept(frame.copyOfRange(4, frame.size)))
+        assertFalse(rover.accept(frame))
+        frame[frame.lastIndex] = (frame.last().toInt() xor 1).toByte()
+        assertFalse(base.accept(frame))
     }
 
     @Test fun checkedNoFixNavigationRecoversTheStreamWithoutAPositionCandidate() {

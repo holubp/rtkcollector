@@ -15,7 +15,7 @@ data class UbloxStreamRecord(
  * thread-safe. Confine to a single advisory-consumer thread or wrap
  * `accept()` calls in external synchronization.
  */
-class UbloxStreamParser {
+class UbloxStreamParser(private val validateRtcmFrame: ((ByteArray) -> Boolean)? = null) {
     private var pending = ByteArray(0)
     private var discardingOversizedNmea = false
 
@@ -49,6 +49,27 @@ class UbloxStreamParser {
                         records += UbloxStreamRecord("noise", data.copyOfRange(index, index + 1))
                         index += 1
                     }
+                }
+                data[index] == 0xd3.toByte() && validateRtcmFrame != null -> {
+                    if (index + 3 > data.size) {
+                        pending = data.copyOfRange(index, data.size)
+                        break
+                    }
+                    if ((data[index + 1].toInt() and 0xfc) != 0) {
+                        index++
+                        continue
+                    }
+                    val payload = ((data[index + 1].toInt() and 3) shl 8) or (data[index + 2].toInt() and 255)
+                    val end = index + payload + 6
+                    if (end > data.size) {
+                        pending = data.copyOfRange(index, data.size)
+                        break
+                    }
+                    val frame = data.copyOfRange(index, end)
+                    if (validateRtcmFrame.invoke(frame)) {
+                        records += UbloxStreamRecord("rtcm3", frame, startInInput = index - retained)
+                        index = end
+                    } else index++
                 }
                 data[index] == '$'.code.toByte() -> {
                     val end = findNmeaBoundary(data, index + 1)

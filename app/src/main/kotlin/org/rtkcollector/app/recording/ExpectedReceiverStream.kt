@@ -8,23 +8,26 @@ import org.rtkcollector.receiver.unicore.Um980StreamParser
 
 /** Framing state belongs to one verification attempt on the verifier worker. */
 internal class ExpectedReceiverStream(family: String, private val policy: ReceiverStreamPolicy) {
-    private val ublox = if (family.startsWith("ublox", true)) UbloxStreamParser() else null
-    private val mixed = if (ublox == null) Um980StreamParser(
-        validateRtcmFrame = ::validBaseFrame,
+    private val ublox = if (family.startsWith("ublox", true)) UbloxStreamParser(
+        validateRtcmFrame = if (policy.accepts(StreamKind.BASE_RTCM)) ::validRtcmCrc else null,
     ) else null
+    private val mixed = if (ublox == null) Um980StreamParser(validateRtcmFrame = ::validRtcmCrc) else null
 
-    fun accept(bytes: ByteArray): Boolean {
-        if (policy.opaque) return false
+    fun accept(bytes: ByteArray): Boolean = lastMatchStart(bytes) != null
+
+    fun lastMatchStart(bytes: ByteArray): Int? {
+        if (policy.opaque) return null
         val ubx = ublox
-        if (ubx != null) return ubx.accept(bytes).any { record ->
+        if (ubx != null) return ubx.accept(bytes).lastOrNull { record ->
             val kind = when (record.kind) {
                 "ubx" -> ubloxKind(record.bytes)
                 "nmea" -> nmeaKind(record.bytes, record.text)
+                "rtcm3" -> baseKind(record.bytes)
                 else -> null
             }
             kind != null && policy.accepts(kind)
-        }
-        return mixed!!.accept(bytes).any { record ->
+        }?.startInInput
+        return mixed!!.accept(bytes).lastOrNull { record ->
             val kind = when (record.kind) {
                 "unicore_binary" -> when (Um980BinaryParser.messageId(record.bytes)) {
                     2118 -> StreamKind.UM980_BINARY_NAVIGATION.takeIf { record.bytes.size >= 100 }
@@ -33,17 +36,17 @@ internal class ExpectedReceiverStream(family: String, private val policy: Receiv
                 }
                 "unicore_ascii" -> if (ReceiverProtocolHealth.isValidUnicoreAscii(record.bytes)) {
                     when (record.text?.substringBefore(',')) {
-                        "#BESTNAVA" -> StreamKind.UM980_ASCII_NAVIGATION
+                        "#BESTNAVA", "#BESTPOSA" -> StreamKind.UM980_ASCII_NAVIGATION
                         "#OBSVMA", "#OBSVMCMPA" -> StreamKind.UM980_OBSERVATIONS
                         else -> null
                     }
                 } else null
                 "nmea" -> nmeaKind(record.bytes, record.text)
-                "rtcm3" -> StreamKind.BASE_RTCM
+                "rtcm3" -> baseKind(record.bytes)
                 else -> null
             }
             kind != null && policy.accepts(kind)
-        }
+        }?.startInInput
     }
 
     private fun ubloxKind(bytes: ByteArray): StreamKind? {
@@ -63,10 +66,13 @@ internal class ExpectedReceiverStream(family: String, private val policy: Receiv
         }
     }
 
-    private fun validBaseFrame(bytes: ByteArray): Boolean {
-        if (bytes.size < 12) return false
+    private fun baseKind(bytes: ByteArray): StreamKind? {
+        if (bytes.size < 12) return null
         val type = ((bytes[3].toInt() and 255) shl 4) or ((bytes[4].toInt() and 255) ushr 4)
-        if (type !in 1001..1013 && type != 1033 && type !in 1071..1137 && type != 1230) return false
+        return StreamKind.BASE_RTCM.takeIf { type in 1001..1013 || type == 1033 || type in 1071..1137 || type == 1230 }
+    }
+
+    private fun validRtcmCrc(bytes: ByteArray): Boolean {
         var wireCrc = 0
         for (i in bytes.size - 3 until bytes.size) wireCrc = (wireCrc shl 8) or (bytes[i].toInt() and 255)
         return Rtcm3Extractor.crc24q(bytes, bytes.size - 3) == wireCrc

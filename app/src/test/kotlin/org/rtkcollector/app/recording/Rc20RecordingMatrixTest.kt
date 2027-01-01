@@ -249,6 +249,7 @@ class Rc20RecordingMatrixTest {
                 fun state(): RecordingServiceState = ReflectionHelpers.getField(service, "state")
                 stores.saveNtripCasterProfiles(listOf(caster))
                 val owner = if (solver) requireNotNull(stores.bindCorrectionDial(config.ntrip)) else null
+                val startupProof = helpers.armStreamProof(service, io, MockRoverEpochsTest.rawx(2300, 0.0))
                 helpers.startWithUsb(service, snapshot, owner, nativeUblox = true)
                 await {
                     state().lifecycle == RecordingLifecycleState.RECORDING &&
@@ -258,8 +259,8 @@ class Rc20RecordingMatrixTest {
                 if (blockCorrectionIndexOpen) {
                     assertTrue(io.entered.await(5, TimeUnit.SECONDS))
                     io.incoming.add(earlyRx)
-                    await { state().receiverRxBytes == earlyRx.size.toLong() }
-                    assertArrayEquals(earlyRx, io.streams.getValue("receiver-rx.raw").toByteArray())
+                    await { state().receiverRxBytes == (startupProof.size + earlyRx.size).toLong() }
+                    assertArrayEquals(startupProof + earlyRx, io.streams.getValue("receiver-rx.raw").toByteArray())
                     assertEquals(0, dials.get())
                     assertFalse(sink.correctionSeen.get())
                     io.release.countDown()
@@ -285,7 +286,7 @@ class Rc20RecordingMatrixTest {
                 val deviceFix = if (!solver && mock) MockGpsServiceTest.navPvt(19, "07.038") else byteArrayOf()
                 val roverObservation = MockRoverEpochsTest.rawx(2300, 1.0)
                 val remainingRx = receiverRtcm + roverObservation + deviceFix
-                val receiver = earlyRx + remainingRx
+                val receiver = startupProof + earlyRx + remainingRx
                 remainingRx.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
                 await(explain = {
                     "Receiver progress: ${state()}, solver rover=${sink.roverSeen.get()}, " +
@@ -305,12 +306,13 @@ class Rc20RecordingMatrixTest {
                 }
                 if (blockExtractedRtcmOpen) {
                     assertEquals(1L, io.release.count)
-                    assertEquals(listOf(0L until 64L, 64L until 92L),
+                    val start = startupProof.size.toLong()
+                    assertEquals(listOf(start until start + 64, start + 64 until start + 92),
                         sink.roverInputs.map {
                             val end = requireNotNull(it.sessionOffsetBytes)
                             (end - it.bytes.size) until end
                         })
-                    assertArrayEquals(receiver, sink.roverInputs.fold(byteArrayOf()) { bytes, input -> bytes + input.bytes })
+                    assertArrayEquals(earlyRx + remainingRx, sink.roverInputs.fold(byteArrayOf()) { bytes, input -> bytes + input.bytes })
                 }
                 assertEquals(mock && allowMock && blocked == null, location.published.isNotEmpty())
                 assertFalse(state().solutionSavingFailed)
@@ -656,6 +658,7 @@ class Rc20RecordingMatrixTest {
                     val revisionA = requireNotNull(store.casterRevision(casterA.id)) { "Missing source A caster revision" }
                     val ownerA = requireNotNull(store.resolveForDial(revisionA, editorPassword = passwordA)) { "Cannot resolve source A caster" }
                     check(ownerA.matches(snapshot.config.ntrip)) { "Source A caster does not match the test start config" }
+                    expectedRx.write(helpers.armStreamProof(service, io))
                     helpers.startWithUsb(service, snapshot, ownerA)
                     await { state().lifecycle == RecordingLifecycleState.RECORDING && state().correctionsActive &&
                         state().correctionInputBytes == fresh.size.toLong() }

@@ -187,6 +187,7 @@ class MockGpsServiceTest {
             val prior = f.runtime
             val device = f.service.getSystemService(UsbManager::class.java).deviceList.values.single()
             f.service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
+            f.armProof()
             f.await("replacement port") { f.runtime !== prior }
             f.send(frame(19))
             f.elapse(1200)
@@ -314,6 +315,7 @@ class MockGpsServiceTest {
                 val before = f.gps.published.size
                 val addsBefore = f.gps.addCalls
                 f.start()
+                val retainedBefore = f.state.receiverRxBytes
                 f.await("provider ready") { f.gps.registered }
                 for (second in 19..21) {
                     if (native) f.sendRover(second) else f.send(gga(second, "07.038"))
@@ -410,7 +412,7 @@ class MockGpsServiceTest {
                 try {
                     val expected = f.enqueue(if (native) MockRoverEpochsTest.rawx(2300, 1.0) else fix(19, "07.038"))
                     f.await("raw append blocked") { gate.entered.count == 0L }
-                    assertEquals(0L, f.state.receiverRxBytes)
+                    assertEquals(retainedBefore, f.state.receiverRxBytes)
                     ShadowSystemClock.advanceBy(Duration.ofMillis(5001))
                     gate.release.countDown()
                     f.await("raw and ordinary native outputs survived storage delay") {
@@ -476,6 +478,7 @@ class MockGpsServiceTest {
         f.await("read failure and failed reopen") { f.io.readFailures.get() > 0 && f.io.openFailures.get() > 0 }
         f.await("mock suspended") { f.status.phase == MockGpsPhase.WAITING_FOR_FIX }
         f.io.disconnected = false
+        f.armProof()
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
         f.await("USB reopened and promoted") { f.io.successfulOpens.get() > opens && f.runtime !== oldRuntime }
         assertEquals(published, f.gps.published.size)
@@ -492,6 +495,7 @@ class MockGpsServiceTest {
         val published = f.gps.published.size
         val device = f.service.getSystemService(UsbManager::class.java).deviceList.values.single()
         f.service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
+        f.armProof()
         f.await("detached runtime replaced") { f.runtime !== oldRuntime && f.status.phase == MockGpsPhase.WAITING_FOR_FIX }
         assertEquals(0, f.io.readFailures.get())
         assertEquals(published, f.gps.published.size)
@@ -583,6 +587,10 @@ class MockGpsServiceTest {
         assertFalse(f.hasCandidate("07.138"))
         f.stop()
         f.assertRaw(directory.resolve("receiver-rx.raw"))
+        assertTrue("provisional corruption did not reach the service watchdog",
+            directory.resolve("events.jsonl").readLines().any {
+                org.json.JSONObject(it).optString("type") == "receiver-protocol-stalled"
+            })
     }
 
     @Test fun retiredServiceCannotRemoveTheNextServiceRegistration() = Fixture().use { first ->
@@ -643,6 +651,7 @@ class MockGpsServiceTest {
             } else {
                 shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
             }
+            f.armProof()
             f.await("reopened after ${if (protocolStall) "protocol" else "RX"} stall") {
                 f.io.successfulOpens.get() > opens && f.runtime !== oldRuntime && f.status.phase == MockGpsPhase.WAITING_FOR_FIX
             }
@@ -705,15 +714,23 @@ class MockGpsServiceTest {
         f.sendFixAndAwait(22, "07.338", "first whole navigation after proof")
     }
 
-    @Test fun initialPromotionRetainsPartialNavigationWithMockOnAndOff() {
-        for (enabled in listOf(false, true)) Fixture(enabled = enabled, baudTransition = true).use { f ->
+    @Test fun navigationStartedBeforeProofCannotPromoteOrPublishWithMockOnOrOff() {
+        for (enabled in listOf(false, true)) Fixture(enabled = enabled, usbPhase = BESTNAV_OUTPUT, logsBestnav = true).use { f ->
             val nav = fix(19, "07.038")
+            f.beginStart()
+            assertTrue(f.io.entered.await(5, TimeUnit.SECONDS))
             f.enqueue(nav.copyOfRange(0, 25))
-            f.start()
-            f.send(nav.copyOfRange(25, nav.size))
-            f.await("navigation spanning startup drain and promotion reached primary output") { f.hasCandidate("07.038") }
-            f.elapse(500)
+            f.await("prefix admitted") { f.state.receiverRxBytes == 25L }
+            f.io.release.countDown()
+            f.await("stream boundary armed") { f.state.lastError.orEmpty().contains("fresh receiver stream") }
+            f.sendAdmitted(nav.copyOfRange(25, nav.size))
+            assertEquals(RecordingLifecycleState.STARTING, f.state.lifecycle)
+            assertFalse(f.hasCandidate("07.038"))
             assertTrue(f.gps.published.isEmpty())
+            f.armProof()
+            f.awaitStarted()
+            f.send(nav)
+            f.await("whole live navigation reaches primary output") { f.hasCandidate("07.038") }
             if (enabled) f.sendFixAndAwait(20, "07.138", "whole navigation after promotion")
             f.stop()
             f.assertRaw()
@@ -782,6 +799,7 @@ class MockGpsServiceTest {
             f.await("raw original connection advanced with TX audit blocked") { f.state.receiverRxBytes == before }
             val device = f.service.getSystemService(UsbManager::class.java).deviceList.values.single()
             f.service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
+            f.armProof()
             f.await("replacement reconfigured itself without the old audit") { f.runtime !== original }
             val after = f.enqueue(fix(20, "07.138"))
             f.await("new connection raw advances before old TX audit returns") { f.state.receiverRxBytes == after }
@@ -817,12 +835,18 @@ class MockGpsServiceTest {
             ReflectionHelpers.getField<AtomicLong>(fanout, "droppedChunks").incrementAndGet()
             val oldThrough = android.os.SystemClock.elapsedRealtime()
             f.send(noise)
+            f.await("independent health observer sees noise while advisory is blocked") {
+                ReflectionHelpers.getField<Long>(health, "receiverBytesSinceLastProtocolFrame") > 0
+            }
             val stalled = health.checkReceiverProtocol(oldThrough + 16_000, true, "um980").single()
             protocolLost.set(true)
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(8))
             val device = f.service.getSystemService(UsbManager::class.java).deviceList.values.single()
             f.service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
-            f.await("physical replacement promoted while advisory still held") { f.runtime !== prior }
+            f.await("physical replacement awaits proof while advisory still held") {
+                f.io.successfulOpens.get() == 2 && f.io.streamReady?.invoke() == true
+            }
+            assertSame(prior, f.runtime)
             val reopenedAt = ReflectionHelpers.getField<Long>(health, "lastReceiverProtocolFrameAtMillis")
             assertTrue(reopenedAt > oldThrough)
             pause.release.countDown()
@@ -835,18 +859,16 @@ class MockGpsServiceTest {
                 ReflectionHelpers.getField<Long>(health, "lastReceiverProtocolFrameAtMillis"))
             assertEquals("old noise must not count against the replacement", 0L,
                 ReflectionHelpers.getField<Long>(health, "receiverBytesSinceLastProtocolFrame"))
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(8))
-            f.send(noise)
-            f.await("new noise processed inside the replacement observation window") {
-                fanout.processedThroughMillis >= reopenedAt + 8_000
-            }
+            f.sendAdmitted(noise)
             assertEquals("old input must not force another reopen", 2, f.io.successfulOpens.get())
 
             // The transport can supply protocol proof even if mock admission currently yields no stamp.
             ReflectionHelpers.getField<RecordingMockSession>(f.service, "mockSession").disconnect()
+            f.armProof()
+            f.await("fresh unstamped frame recovered protocol") {
+                f.runtime !== prior && !protocolLost.get() && !health.isCurrent(stalled)
+            }
             assertEquals(0L, f.mockStamp().readTag())
-            f.send(fix(21, "07.238"))
-            f.await("fresh unstamped frame recovered protocol") { !protocolLost.get() && !health.isCurrent(stalled) }
             assertEquals(2, f.io.successfulOpens.get())
         } finally {
             pause.release.countDown()
@@ -868,15 +890,20 @@ class MockGpsServiceTest {
             f.await("capture read in flight") { gate.entered.count == 0L }
             val clock = android.os.SystemClock.elapsedRealtime()
             health.recordReceiverProtocolBytes(3, clock)
-            ReflectionHelpers.setField(f.readOrigin(), "processedThroughMillis", clock + 16_000)
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(16))
+            f.awaitWorker("joint stall recorded") {
+                health.isCurrent(org.rtkcollector.core.capture.RecordingHealthEvent.ReceiverRxStalled(0)) &&
+                    health.isCurrent(org.rtkcollector.core.capture.RecordingHealthEvent.ReceiverProtocolStalled("um980", 0, 3))
+            }
         } finally {
             f.io.beforeRead = null
             gate.release.countDown()
         }
-        f.await("joint stall reopened the receiver") { f.runtime !== prior }
+        f.await("joint stall reopened the receiver") { f.io.successfulOpens.get() == 2 }
         assertTrue(health.isCurrent(org.rtkcollector.core.capture.RecordingHealthEvent.ReceiverRxStalled(0)))
         assertTrue(health.isCurrent(org.rtkcollector.core.capture.RecordingHealthEvent.ReceiverProtocolStalled("um980", 0, 3)))
+        f.armProof()
+        f.await("joint stall verified the replacement") { f.runtime !== prior }
         f.sendFixAndAwait(20, "07.138", "after joint stall")
         assertEquals(2, f.io.successfulOpens.get())
         f.stop()
@@ -1149,7 +1176,10 @@ class MockGpsServiceTest {
         baudTransition: Boolean = false,
         logsBestnav: Boolean = false,
     ) : java.io.Closeable {
-        val io = RecordingAlarmServiceTest.StartupIo(usbPhase).also { RecordingAlarmServiceTest.startupIo = it }
+        val io = RecordingAlarmServiceTest.StartupIo(usbPhase).also {
+            RecordingAlarmServiceTest.startupIo = it
+            it.answerBaudProbes = baudTransition
+        }
         val helpers = RecordingAlarmServiceTest()
         private val owner = run {
             // Robolectric can reuse a sandbox with a new Application between methods.
@@ -1203,6 +1233,8 @@ class MockGpsServiceTest {
         private lateinit var raw: java.io.File
 
         init {
+            io.onProbeReply = expected::write
+            io.onStreamProof = expected::write
             RecordingAlarmServiceTest.setMockAppOp(service, allowed)
             if (playback != null) ReflectionHelpers.setField(service, "rtklibBackendFactory", { playback })
         }
@@ -1258,7 +1290,18 @@ class MockGpsServiceTest {
             .snapshot().activeEpisodes.singleOrNull { it.id.cause == RecordingAlarmEvidence.CONNECTION }?.id
 
         fun start() {
+            armProof()
             beginStart()
+            awaitStarted()
+        }
+
+        fun armProof() {
+            val frame = if (logsBestnav) bestnavAtGps(2300, tow(18), "07.038", 160, hasFix = false)
+                else helpers.noFixStreamProof
+            helpers.armStreamProof(service, io, frame)
+        }
+
+        fun awaitStarted() {
             await("capture worker ready") {
                 state.lifecycle != RecordingLifecycleState.STARTING
             }

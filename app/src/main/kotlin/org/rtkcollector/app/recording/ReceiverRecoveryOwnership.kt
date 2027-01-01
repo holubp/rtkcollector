@@ -155,6 +155,11 @@ internal class ReceiverReadRecoveryFence {
     private var revision = 0L
     @Synchronized fun beforeRead(): Long = revision
     @Synchronized fun detached(publish: () -> Unit) { revision++; publish() }
+    @Synchronized fun invalidate(readRevision: Long, allowed: () -> Boolean, publish: () -> Unit): Boolean {
+        if (readRevision != revision || !allowed()) return false
+        detached(publish)
+        return true
+    }
     @Synchronized fun publish(readRevision: Long, allowed: () -> Boolean = { true }, publish: () -> Unit): Boolean {
         if (readRevision != revision || !allowed()) return false
         publish()
@@ -181,7 +186,10 @@ class UsbReconnectIdentity {
         return true
     }
     @Synchronized fun finishAttempt(lease: UsbConnectionLease, now: Long) {
-        if (isCurrent(lease)) { attemptOwned = false; retryAfter = now + 1_000 }
+        if (isCurrent(lease)) { attemptOwned = false; deferRetry(lease, now) }
+    }
+    @Synchronized fun deferRetry(lease: UsbConnectionLease, now: Long) {
+        if (isCurrent(lease)) retryAfter = maxOf(retryAfter, now + 1_000)
     }
     @Synchronized fun promote(lease: UsbConnectionLease, deviceId: Int, install: () -> Unit): Boolean {
         if (!isCurrent(lease)) return false

@@ -308,6 +308,15 @@ by Tasks 13 and 18.
 
 [53153695545](https://github.com/holubp/rtkcollector/actions/runs/53153695545) passed the unchanged comparator at `7c799acd` with strict streaming export parsing. The SHA-bound artifact includes 15 timed trials, six fault cases and the comparison. Verbose paired median deltas: append p99 -1,082 ns, inter-read p99 +7,014 ns, CPU +0.10 percentage points, allocation +638,125 bytes/s. Debug allocation was +638,154 bytes/s. This qualifies the measured slice, not the aggregate at this SHA, a later candidate, or physical-device performance.
 
+[53161510239](https://github.com/holubp/rtkcollector/actions/runs/53161510239)
+at `f69e68b6` passed the 15 trials and six fault cases with the production
+receiver-verification hooks active and all 98,880 expected RX bytes checked
+in every trial. Verbose paired median deltas: append p99 -10,460 ns,
+inter-read p99 -21,124 ns, CPU +0.05 percentage points and allocation
++637,095 bytes/s (+637,161 for Debug). Both release variants, debug APK,
+native replay and visual checks passed. Assurance did not pass. Rerun after
+the receiver recovery fixes; this does not prove device-level overhead.
+
 **Files:** RT:`+DiagnosticCaptureLoadTest.kt`, DT:`+DiagnosticLoadFixture.kt`, `tools/+compare_diagnostic_load.py`, `tools/test_check_android_test_compilation.py`, `.github/workflows/android.yml`.
 
 **Interfaces:** real capture/admission and diagnostics paths with synthetic transport and clocked load -> per-mode JSON samples under `app/build/reports/rc23-load/`; `python3 tools/compare_diagnostic_load.py app/build/reports/rc23-load` on hosted runner. Bind inputs, run order and results to candidate SHA.

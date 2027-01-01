@@ -90,7 +90,8 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
         script = (root / "scripts/pre_push_check.sh").read_text()
         driver = script.split("python3 -B - <<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
         modules = (
-            "test_check_android_test_compilation.py", "test_sign_sideload_apk.py",
+            "test_check_android_test_compilation.py", "test_compare_diagnostic_load.py",
+            "test_sign_sideload_apk.py",
             "test_generate_alarm_sounds.py", "test_alarm_manifest.py",
             "test_spec_assurance.py", "test_spec_check.py", "test_spec_review_handoff.py",
             "test_spec_semantic_ledger.py", "test_spec_supporting_coverage.py",

@@ -3564,14 +3564,18 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
         val positionExpected = receiverPositionExpected()
         val now = SystemClock.elapsedRealtime()
-        val fresh = if (positionExpected) proofPositions.filter {
-            now - it.receivedMs in 0 until alarmSettingsSnapshot.positionLossDelayMillis
+        val currentReports = if (positionExpected) proofPositions.filter {
+            val receipt = it.receivedMs
+            // Keep the source identity of a checked report whose age is unknown,
+            // but do not publish it as position or fall back through that source.
+            receipt == null || now - receipt in 0 until alarmSettingsSnapshot.positionLossDelayMillis
         } else emptyList()
-        val source = alarmSourceSelector.sourceForProof(fresh.map { it.source })
-        val selected = fresh.firstOrNull { it.source == source }
+        val source = alarmSourceSelector.sourceForProof(currentReports.map { it.source })
+        val selected = currentReports.firstOrNull { it.source == source }
         val position = selected?.let { report ->
+            val receipt = report.receivedMs ?: return@let null
             val candidate = report.candidate?.takeIf { alarmSourceSelector.accept(it.sourceId) } ?: return@let null
-            alarmSolutionEvidence.accept(candidate, alarmPositionSequence.incrementAndGet(), report.receivedMs,
+            alarmSolutionEvidence.accept(candidate, alarmPositionSequence.incrementAndGet(), receipt,
                 screenSolutionPolicy, alarmSettingsSnapshot.positionLossDelayMillis)
         }
         if (position?.valid == true) markRecovery(RecoveryStage.FIRST_SELECTED_FIX, position.receivedElapsedMillis)
@@ -3579,7 +3583,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             alarmController?.post(AlarmCommand.CauseRecovered(alarmGeneration, RecordingAlarmEvidence.CONNECTION,
                 maxOf(receivedAt, position?.receivedElapsedMillis ?: receivedAt),
                 positionExpected = positionExpected, streamProofPosition = position, streamVerifiedAt = firstVerifiedAt,
-                streamProofAfterLossBoundary = selected != null && selected.afterOffset >= 0 &&
+                streamProofAfterLossBoundary = position != null && selected != null && selected.afterOffset >= 0 &&
                     selected.frameStart >= selected.afterOffset))
         } else if (position != null) {
             alarmController?.post(AlarmCommand.Position(alarmGeneration, position))

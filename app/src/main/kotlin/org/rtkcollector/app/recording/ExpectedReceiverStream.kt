@@ -23,7 +23,7 @@ internal class ExpectedReceiverStream(private val family: String, private val po
 
     fun lastMatchStart(bytes: ByteArray, positionStartsAt: Int = Int.MIN_VALUE,
         receiptAt: (Int) -> Long? = { null },
-        positionReport: ((String, Int, Long, SolutionCandidate?) -> Unit)? = null): Int? {
+        positionReport: ((String, Int, Long?, SolutionCandidate?) -> Unit)? = null): Int? {
         if (policy.opaque) return null
         val ubx = ublox
         if (ubx != null) return latestExpected(ubx.accept(bytes), positionReport, positionStartsAt, receiptAt, start = { it.startInInput }, kind = { record ->
@@ -83,7 +83,7 @@ internal class ExpectedReceiverStream(private val family: String, private val po
 
     private inline fun <Frame> latestExpected(
         records: List<Frame>,
-        noinline positionReport: ((String, Int, Long, SolutionCandidate?) -> Unit)?,
+        noinline positionReport: ((String, Int, Long?, SolutionCandidate?) -> Unit)?,
         positionStartsAt: Int,
         receiptAt: (Int) -> Long?,
         start: (Frame) -> Int,
@@ -101,8 +101,11 @@ internal class ExpectedReceiverStream(private val family: String, private val po
             if (positionReport == null) return streamStart
             if (offset < positionStartsAt) continue
             val source = positionSource(record) ?: continue
-            val receivedMs = receiptAt(offset) ?: continue
-            positionReport(source, offset, receivedMs, runCatching { position(record, receivedMs) }.getOrNull())
+            val receivedMs = receiptAt(offset)
+            // A checked newer report still supersedes older evidence if its
+            // first-byte receipt was evicted. Never stamp it at completion.
+            positionReport(source, offset, receivedMs,
+                receivedMs?.let { runCatching { position(record, it) }.getOrNull() })
         }
         return streamStart
     }

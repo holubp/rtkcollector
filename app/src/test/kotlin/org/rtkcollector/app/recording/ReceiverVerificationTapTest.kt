@@ -106,6 +106,7 @@ class ReceiverVerificationTapTest {
                 }
                 val latest = positions().single()
                 assertEquals(fix.size.toLong(), latest.frameStart)
+                assertNull(latest.receivedMs, "frame completion must not fabricate a new position timestamp")
                 assertNull(latest.candidate, "a checked no-fix must supersede the earlier fix")
             }
         }

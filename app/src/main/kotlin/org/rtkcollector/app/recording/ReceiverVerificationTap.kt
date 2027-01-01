@@ -24,7 +24,7 @@ internal class ReceiverVerificationTap(
     data class Proof(val receivedMs: Long, val positions: List<Position>)
     data class Position(
         val source: String, val afterOffset: Long, val frameStart: Long,
-        val receivedMs: Long, val candidate: SolutionCandidate?,
+        val receivedMs: Long?, val candidate: SolutionCandidate?,
     )
     private data class InputReceipt(val start: Long, val receivedMs: Long)
 

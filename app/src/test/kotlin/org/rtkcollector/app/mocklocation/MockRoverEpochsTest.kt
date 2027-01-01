@@ -112,22 +112,21 @@ class MockRoverEpochsTest {
         }
     }
 
-    private fun unicore(id: Int, week: Int, tow: Int, status: Int = 160, timeRef: Int = 0): ByteArray {
-        val payload = 4 + if (id == 12) 40 else 24
-        val buffer = ByteBuffer.allocate(24 + payload + 4).order(ByteOrder.LITTLE_ENDIAN)
-        buffer.put(0, 0xaa.toByte()).put(1, 0x44).put(2, 0xb5.toByte())
-        buffer.putShort(4, id.toShort()).putShort(6, payload.toShort())
-        buffer.put(8, timeRef.toByte()).put(9, status.toByte()).putShort(10, week.toShort()).putInt(12, tow).putInt(24, 1)
-        var crc = 0u
-        for (index in 0 until buffer.capacity() - 4) {
-            crc = crc xor (buffer[index].toUInt() and 0xffu)
-            repeat(8) { crc = (crc shr 1) xor (if (crc and 1u != 0u) 0xedb88320u else 0u) }
-        }
-        buffer.putInt(buffer.capacity() - 4, crc.toInt())
-        return buffer.array()
-    }
-
     companion object {
+        internal fun unicore(id: Int, week: Int, tow: Int, status: Int = 160, timeRef: Int = 0): ByteArray {
+            val payload = 4 + if (id == 12) 40 else 24
+            val buffer = ByteBuffer.allocate(24 + payload + 4).order(ByteOrder.LITTLE_ENDIAN)
+            buffer.put(0, 0xaa.toByte()).put(1, 0x44).put(2, 0xb5.toByte())
+            buffer.putShort(4, id.toShort()).putShort(6, payload.toShort())
+            buffer.put(8, timeRef.toByte()).put(9, status.toByte()).putShort(10, week.toShort()).putInt(12, tow).putInt(24, 1)
+            var crc = 0u
+            for (index in 0 until buffer.capacity() - 4) {
+                crc = crc xor (buffer[index].toUInt() and 0xffu)
+                repeat(8) { crc = (crc shr 1) xor (if (crc and 1u != 0u) 0xedb88320u else 0u) }
+            }
+            buffer.putInt(buffer.capacity() - 4, crc.toInt())
+            return buffer.array()
+        }
         internal val rtk = SolutionCandidate(
             "RTKLIB", "receiver", SolutionEngine.RTKLIB_REALTIME, FixClass.RTK_FIXED, 1,
             latDeg = 50.0, lonDeg = 14.0, ellipsoidalHeightM = 300.0, horizontalAccuracyM = 0.15,

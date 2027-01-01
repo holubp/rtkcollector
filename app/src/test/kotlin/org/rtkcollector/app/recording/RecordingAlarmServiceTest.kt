@@ -22,6 +22,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.robolectric.annotation.Config
 import org.rtkcollector.app.alarms.*
+import org.rtkcollector.app.mocklocation.MockRoverEpochsTest
 import org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry
 import org.rtkcollector.app.sessions.SessionWriterLease
 import org.rtkcollector.app.ui.alarms.AlarmUiState
@@ -38,6 +39,7 @@ import org.rtkcollector.core.rtklib.RtklibConfig
 import org.rtkcollector.core.rtklib.RtklibEngineSnapshot
 import org.rtkcollector.core.rtklib.RtklibEngineState
 import org.rtkcollector.core.rtklib.RtklibInputChunk
+import org.rtkcollector.core.rtklib.RtklibMockProvenance
 import org.rtkcollector.core.rtklib.RtklibNativeOutputBatch
 import org.rtkcollector.core.rtklib.RtklibStartResult
 import org.rtkcollector.core.rtklib.RtklibWorker
@@ -68,7 +70,7 @@ class RecordingAlarmServiceTest {
         verifySolverFailureOwnership(SolverFailureTiming.BLOCKED_CLOSE, accept = true)
     }
 
-    @Test fun `solver position reaches the alarm with a wall clock mismatch and no dashboard publication`() {
+    @Test fun `solver position without recorded receiver provenance cannot arm a position alarm`() {
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
         val service = controller.get()
         val running = field("running").get(service) as java.util.concurrent.atomic.AtomicBoolean
@@ -102,13 +104,11 @@ class RecordingAlarmServiceTest {
             ReflectionHelpers.callInstanceMethod<Unit>(service, "startRtklibWorkerIfEnabled",
                 ClassParameter.from(Intent::class.java, intent), ClassParameter.from(LiveSolutionWriters::class.java, solutions))
             val worker = field("rtklibWorker").get(service) as RtklibWorker
-            // The emulated wall clock is behind the GNSS epoch. Receipt age
-            // still comes from elapsed realtime, without polling the dashboard.
-            assertTrue(worker.offerRoverBytes(byteArrayOf(1), System.currentTimeMillis() + 86_400_000L).accepted)
+            val epoch = System.currentTimeMillis() + 86_400_000L
+            assertTrue(worker.offerRoverBytes(byteArrayOf(1), epoch).accepted)
             val recovery = field("recoveryEvidence").get(service) as org.rtkcollector.app.diagnostics.RecoveryEvidenceOwner
-            awaitUsbCondition("solver epoch never reached the position alarm") {
-                recovery.current()?.has(org.rtkcollector.app.diagnostics.RecoveryStage.FIRST_SELECTED_FIX) == true
-            }
+            awaitUsbCondition("solver never published its latest result") { worker.snapshot().latestSolution?.timestampMillis == epoch }
+            assertFalse(requireNotNull(recovery.current()).has(org.rtkcollector.app.diagnostics.RecoveryStage.FIRST_SELECTED_FIX))
             val candidates = field("solutionCandidates").get(service) as Map<*, *>
             assertFalse(candidates.containsKey("RTKLIB"))
         } finally {
@@ -121,11 +121,11 @@ class RecordingAlarmServiceTest {
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
     fun `solver output from a detached receiver cannot prove position on its replacement`() {
         val io = StartupIo("old-solver-feed")
-        val oldInput = byteArrayOf(11, 12, 13)
-        val newInput = byteArrayOf(21, 22, 23)
+        val oldInput = MockRoverEpochsTest.unicore(138, 2300, 1000)
+        val newInput = MockRoverEpochsTest.unicore(138, 2300, 2000)
         val held = CountDownLatch(1)
         val release = CountDownLatch(1)
-        val oldEpoch = 1_710_000_000_000L
+        val oldEpoch = MockRoverEpochsTest.gpst(2300, 1000) - 18_000L
         val newEpoch = oldEpoch + 1_000L
         startupIo = io
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
@@ -156,7 +156,8 @@ class RecordingAlarmServiceTest {
                         }
                         return RtklibNativeOutputBatch(solution = org.rtkcollector.core.rtklib.RtklibSolutionSnapshot(
                             org.rtkcollector.core.rtklib.RtklibFixClass.SINGLE,
-                            timestampMillis = epoch, latDeg = 50.0, lonDeg = 14.0, ellipsoidalHeightM = 120.0))
+                            timestampMillis = epoch, latDeg = 50.0, lonDeg = 14.0, ellipsoidalHeightM = 120.0,
+                            mockProvenance = RtklibMockProvenance(requireNotNull(chunk.mockGeneration), epoch + 18_000L, epoch)))
                     }
                     override fun snapshot() = RtklibEngineSnapshot(state = RtklibEngineState.RUNNING)
                     override fun stop() = Unit

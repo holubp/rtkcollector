@@ -293,6 +293,15 @@ of the subsequent recovery-proof and diagnostics changes.
 passed the RTKLIB delayed-fix regression on both API levels and distributions,
 including alarm expiry at the original observation deadline. The only test
 failures in that run were the expected pre-fix mixed BESTNAV/GGA assertions.
+At `9a3f21d4`, [both variants](https://github.com/holubp/rtkcollector/actions/runs/53173956674)
+passed all 148 service test cases, including both mixed-message orders.
+The [next split-frame suite](https://github.com/holubp/rtkcollector/actions/runs/53175108102)
+passed the stale/pre-loss position cases; a separate RTKLIB fixture could
+advance a synthetic deadline before the reducer processed the receipt.
+That fixture now waits for the actual reduction and advisory receipt.
+Promotion now claims a still-fresh, still-owned verifier result (`42156553`).
+The RTKLIB join also rechecks when the parser indexes the observation after
+the native result (`a15a4cc4`), without waiting or adding a capture consumer.
 
 **In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. 2afb13fa fixes a constructor-order mismatch. The ordinary suites in [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) passed after 59d41190 corrected the three service fixtures; the combined run failed the separate allocation gate. c432a6a5 preserves one acknowledgement across provisional re-detach. The replay now tests each observed invalid-byte count against the 15 s deadline, a late frame from the old attempt and fresh no-fix recovery. Actual receiver field checks and independent review remain open.
 
@@ -344,8 +353,8 @@ whole-candidate assurance result.
 **In progress (controller):** 2afb13fa wires capture and alarm milestones into the live service and session journal, preserving monotonic receipt times and sealed-writer behavior. 14b86633 adds applied-alarm evidence, owner-bound playback attempt identifiers and cancellation; end-to-end replay and scope review remain.
 
 The [hosted replay at `6ac18ffa`](https://github.com/holubp/rtkcollector/actions/runs/53176143216)
-passed both distributions on API 29/33. It reconstructs two real service
-recovery attempts from Minimal and session events, including completed
+passed both distributions on API 29/33. It reconstructs two service
+recovery attempts under Robolectric from Minimal and session events, including completed
 playback on the first, cancellation at confirmed Stop on the second, no
 invented fix or player start, and unchanged receiver bytes. Both
 distributions also passed the timeline, storage-isolation and audio-isolation

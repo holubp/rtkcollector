@@ -243,6 +243,41 @@ class ProvisionalReceiverProofTest {
         }
     }
 
+    @Test fun initializationKeepsThePendingRecoveryFrameAcrossAPromotionPoll() {
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05"), SessionMode.ROVER)
+        val frame = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)
+        val cursor = RoverAdmission()
+        val tasks = ArrayDeque<Runnable>()
+        var now = 0L
+        var onDelay: (() -> Unit)? = null
+        ProvisionalReceiverProof("um980", 7L, cursor, { tasks.addLast(it) }, { now },
+            { now += it; onDelay?.invoke(); true }).use { proof ->
+            val attempt = proof.arm(policy)
+            fun observe(bytes: ByteArray, at: Long) {
+                now = at
+                proof.offer(proof.readToken(), cursor.admit(bytes.size, 7L), at, bytes)
+                tasks.removeFirst().run()
+            }
+            observe(frame, 0)
+            val noise = ByteArray(5_000) { 0x55 }
+            for (second in 1L..16L) observe(noise, second * 1_000)
+            val faultOffset = cursor.observedEnd()
+            observe(frame.copyOfRange(0, 40), 17_000)
+            assertEquals(faultOffset, requireNotNull(proof.witness(attempt)).pendingFrameStart)
+            onDelay = {
+                onDelay = null
+                observe(frame.copyOfRange(40, frame.size), now)
+            }
+            val promotion = requireNotNull(proof.awaitPromotion(attempt, policy, { faultOffset }, { now < 18_000L }) {
+                error("An intact decoder must not be rearmed")
+            })
+            assertEquals(attempt, promotion.first)
+            val claimed = requireNotNull(proof.claim(promotion.first, policy.silenceMs, promotion.second, faultOffset))
+            assertEquals(17_020L, claimed.recoveryReceivedMs(faultOffset))
+            assertEquals(cursor.observedEnd(), claimed.checkedThrough)
+        }
+    }
+
     @Test fun positionHandoffExpiresWithoutBlockingReaderOrRevivingStalePosition() {
         val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05"), SessionMode.ROVER)
         val frame = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)

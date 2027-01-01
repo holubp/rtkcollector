@@ -2516,7 +2516,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             if (!current()) return false
             val armedAt = SystemClock.elapsedRealtime()
             markRecovery(RecoveryStage.COMMANDS_COMPLETE, armedAt, recoveryAttempt, once = false)
-            var attempt = proof.arm(policy)
+            val attempt = proof.arm(policy)
             if (!usbReadFence.publish(revision, current) {
                 read.configuredAt = armedAt
                 recordingHealthMonitor.resetReceiverSilence(armedAt)
@@ -2524,23 +2524,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }) return false
             provisionalStatus(revision, current, "awaiting-stream",
                 "Receiver profile applied; waiting for a fresh receiver stream.")
-            var through: Long? = null
-            while (current()) {
-                when (proof.await(attempt, 500, current)) {
-                    RateProof.VERIFIED -> {
-                        through = proof.preparePromotion(attempt, policy.silenceMs, read.provisionalFaultAfterOffset, current)
-                        if (through != null) break
-                        attempt = proof.arm(policy)
-                    }
-                    RateProof.INCONCLUSIVE -> if (current() && proof.attemptFailed(attempt)) {
-                        recordRuntimeDiagnostic(DiagnosticCategory.USB, "NOTICE",
-                            { "Receiver stream verification lost continuity; waiting for new proof." })
-                        attempt = proof.arm(policy)
-                    }
-                    RateProof.ABSENT -> Unit // The independent watchdog handles silence and corruption.
-                }
-            }
-            attempt to (through ?: return false)
+            proof.awaitPromotion(attempt, policy, { read.provisionalFaultAfterOffset }, current) {
+                recordRuntimeDiagnostic(DiagnosticCategory.USB, "NOTICE",
+                    { "Receiver stream verification lost continuity; waiting for new proof." })
+            } ?: return false
         } catch (failure: Throwable) {
             if (!stopForFatalRawStorageFailure(failure) && current()) {
                 retryProvisional(revision, current, "Receiver initialization failed; retrying. ${failure.message.orEmpty()}",

@@ -35,6 +35,26 @@ internal class ProvisionalReceiverProof(
     fun witness(attempt: Long): ReceiverVerificationTap.Proof? =
         tap.witness(attempt).takeIf { attempt > 0 && token.get() == attempt }
 
+    fun awaitPromotion(initialAttempt: Long, policy: ReceiverStreamPolicy, faultOffset: () -> Long,
+        current: () -> Boolean, onContinuityLost: () -> Unit): Pair<Long, Long>? {
+        var attempt = initialAttempt
+        while (current()) {
+            when (await(attempt, PROMOTION_WAIT_MS, current)) {
+                RateProof.VERIFIED -> {
+                    val through = preparePromotion(attempt, policy.silenceMs, faultOffset(), current)
+                    if (through != null) return attempt to through
+                    attempt = arm(policy)
+                }
+                RateProof.INCONCLUSIVE -> if (current() && attemptFailed(attempt)) {
+                    onContinuityLost()
+                    attempt = arm(policy)
+                }
+                RateProof.ABSENT -> Unit // The independent watchdog handles silence and corruption.
+            }
+        }
+        return null
+    }
+
     /** Wait on the initializer, against a fixed prefix, without delaying USB input. */
     fun preparePromotion(attempt: Long, maxAgeMs: Long, afterFaultOffset: Long = -1L,
         current: () -> Boolean): Long? {

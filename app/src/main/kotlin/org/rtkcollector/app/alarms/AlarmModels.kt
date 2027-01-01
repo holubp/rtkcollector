@@ -52,8 +52,10 @@ fun isValidAlarmVoiceRate(rate: Float): Boolean = rate.isFinite() && rate in 0.5
 data class AlarmCauseKey(val category: AlarmCategory, val component: String, val code: String)
 data class AlarmEpisodeId(val generation: Long, val cause: AlarmCauseKey, val revision: Long)
 data class AlarmPositionEvidence(val sourceId: String, val sequence: Long, val receivedElapsedMillis: Long, val valid: Boolean)
+enum class ReceiverFault { DISCONNECTED, UNDECODABLE }
 data class AlarmEpisode(val id: AlarmEpisodeId, val detail: String, val terminal: Boolean,
-    val acknowledged: Boolean = false, val waiting: Boolean = false, val failureIncident: TransferIncident? = null)
+    val acknowledged: Boolean = false, val waiting: Boolean = false, val failureIncident: TransferIncident? = null,
+    val receiverFault: ReceiverFault? = null)
 data class AlarmRow(val token: String, val category: AlarmCategory, val detail: String,
     val acknowledged: Boolean, val waiting: Boolean, val terminal: Boolean, val solutionSaving: Boolean = false,
     val failureIncident: TransferIncident? = null) {
@@ -97,9 +99,9 @@ sealed interface AlarmCommand {
     data class Transfer(override val generation: Long, val direction: TransferDirection,
         val evidence: TransferEvidence, val continuityLost: Boolean = false) : AlarmCommand
     data class CauseRaised(override val generation: Long, val key: AlarmCauseKey, val detail: String,
-        val nowElapsedMillis: Long, val newEpisode: Boolean = false) : AlarmCommand
+        val nowElapsedMillis: Long, val newEpisode: Boolean = false, val receiverFault: ReceiverFault? = null) : AlarmCommand
     data class CauseRecovered(override val generation: Long, val key: AlarmCauseKey, val nowElapsedMillis: Long,
-        val announceRecovery: Boolean = true) : AlarmCommand
+        val announceRecovery: Boolean = true, val positionExpected: Boolean = false) : AlarmCommand
     data class Tick(override val generation: Long, val nowElapsedMillis: Long) : AlarmCommand
     data class Acknowledge(override val generation: Long, val episodes: Set<AlarmEpisodeId>, val nowElapsedMillis: Long) : AlarmCommand
     data class SettingsChanged(override val generation: Long, val settings: AlarmSettingsSnapshot, val nowElapsedMillis: Long,

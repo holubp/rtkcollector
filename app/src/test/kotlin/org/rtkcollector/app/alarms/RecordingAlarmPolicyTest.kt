@@ -15,6 +15,83 @@ class RecordingAlarmPolicyTest {
     private fun valid(policy: RecordingAlarmPolicy, time: Long = 0, sequence: Long = 1) =
         policy.accept(AlarmCommand.Position(1, AlarmPositionEvidence("main", sequence, time, true)))
 
+    @Test fun oneIncidentAcrossRetryAndCauseChanges() {
+        val p = started()
+        val key = RecordingAlarmEvidence.CONNECTION
+        val raised = p.accept(AlarmCommand.CauseRaised(1, key, "Invalid stream", 10,
+            receiverFault = ReceiverFault.UNDECODABLE))
+        val original = raised.activeEpisodes.single().id
+        val token = AlarmActions.token(original)
+        assertEquals(listOf(CuePhase.FIRST_SOUND, CuePhase.WARNING), raised.cues.map { it.id.phase })
+        assertEquals(listOf("GPS receiver communication failed. Attempting recovery."),
+            raised.cues.mapNotNull { (it.material as? AlarmCueMaterial.Phrase)?.text })
+        val opening = raised.cues.first()
+        p.accept(AlarmCommand.CueFinished(1, opening.id, 1, true, 11, opening.dueAt))
+        val warning = raised.cues.last()
+        p.accept(AlarmCommand.CueFinished(1, warning.id, 2, true, 12, warning.dueAt))
+
+        val detached = p.accept(AlarmCommand.CauseRaised(1, key, "Detached during retry", 20,
+            newEpisode = true, receiverFault = ReceiverFault.DISCONNECTED))
+        assertEquals(token, AlarmActions.token(detached.activeEpisodes.single().id))
+        assertEquals(ReceiverFault.DISCONNECTED, detached.activeEpisodes.single().receiverFault)
+        assertEquals(listOf(CuePhase.REPEAT), detached.cues.map { it.id.phase })
+        val acked = p.accept(AlarmCommand.Acknowledge(1, setOf(original), 21))
+        assertTrue(acked.activeEpisodes.single().acknowledged)
+        assertTrue(acked.cues.isEmpty())
+
+        val retry = p.accept(AlarmCommand.CauseRaised(1, key, "Retry still undecodable", 30,
+            receiverFault = ReceiverFault.UNDECODABLE))
+        val current = retry.activeEpisodes.single()
+        assertEquals(original, current.id)
+        assertEquals(token, AlarmActions.token(current.id))
+        assertEquals(ReceiverFault.UNDECODABLE, current.receiverFault)
+        assertTrue(current.acknowledged)
+        assertTrue(retry.cues.isEmpty())
+    }
+
+    @Test fun fixAt4999And5000() {
+        for (elapsed in listOf(4_999L, 5_000L)) {
+            val p = started()
+            val key = RecordingAlarmEvidence.CONNECTION
+            valid(p, time = 10)
+            val loss = p.accept(AlarmCommand.CauseRaised(1, key, "Detached", 100,
+                receiverFault = ReceiverFault.DISCONNECTED))
+            p.accept(AlarmCommand.Acknowledge(1, setOf(loss.activeEpisodes.single().id), 110))
+            val returnedAt = 10_000L
+            val returned = p.accept(AlarmCommand.CauseRecovered(1, key, returnedAt, positionExpected = true))
+            assertTrue(returned.activeEpisodes.isEmpty())
+            assertTrue(returned.visibleEpisodes.isEmpty())
+            assertNull(returned.audio)
+            val waiting = returned.cues.single()
+            assertEquals(CuePhase.RECOVERY, waiting.id.phase)
+            assertEquals("GPS receiver reconnected. Waiting for position.",
+                (waiting.material as? AlarmCueMaterial.Phrase)?.text)
+            p.accept(AlarmCommand.CueFinished(1, waiting.id, 1, true, returnedAt + 1, waiting.dueAt))
+
+            val beforeExpiry = p.accept(AlarmCommand.Tick(1, returnedAt + 4_999))
+            assertTrue(beforeExpiry.activeEpisodes.isEmpty())
+            assertTrue(beforeExpiry.cues.isEmpty())
+            if (elapsed == 5_000L) {
+                val expired = p.accept(AlarmCommand.Tick(1, returnedAt + elapsed))
+                val position = expired.visibleEpisodes.single()
+                assertEquals(AlarmCategory.POSITION_LOST, position.id.cause.category)
+                assertFalse(position.acknowledged)
+                val beep = expired.cues.single()
+                assertEquals(AlarmCueId(position.id, CuePhase.FIRST_SOUND), beep.id)
+                assertEquals(AlarmCueMaterial.Pattern(AlarmSoundChoice.BuiltIn(BuiltInAlarmSound.SINGLE_LOW)),
+                    beep.material)
+            }
+            val fixed = valid(p, time = returnedAt + elapsed, sequence = 2)
+            assertTrue(fixed.activeEpisodes.isEmpty())
+            assertEquals(listOf(CuePhase.RECOVERY), fixed.cues.map { it.id.phase })
+            assertEquals(listOf("Position acquired again."),
+                fixed.cues.mapNotNull { (it.material as? AlarmCueMaterial.Phrase)?.text })
+            val followUp = fixed.cues.single()
+            p.accept(AlarmCommand.CueFinished(1, followUp.id, 2, true, returnedAt + elapsed + 1, followUp.dueAt))
+            assertTrue(valid(p, time = returnedAt + elapsed + 2, sequence = 3).cues.isEmpty())
+        }
+    }
+
     @Test fun independentUploadRejectionDuringUsbWaitOpensOnceAndRepeatsOnlyAfterRenewedGrace() {
         val category = AlarmCategory.UPLOAD_START_FAILED
         val defaults = AlarmSettingsSnapshot.defaults()

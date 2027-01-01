@@ -11,6 +11,101 @@ class AlarmCueQueueTest {
     private fun desired(revision: Long, vararg cues: AlarmCue) =
         AlarmDesiredState(1, revision, emptyList(), null, false, cues = cues.toList())
 
+    private class ReceiverRecovery(previousFix: Boolean = true, positionExpected: Boolean = true) {
+        private val policy = RecordingAlarmPolicy()
+        val queue = AlarmCueQueue()
+        val key = RecordingAlarmEvidence.CONNECTION
+        val returned: AlarmDesiredState
+
+        init {
+            transition(AlarmCommand.Begin(1, AlarmSettingsSnapshot.defaults(), 0, managedPlayback = true))
+            if (previousFix) fix(10, sequence = 1)
+            val lost = transition(AlarmCommand.CauseRaised(1, key, "Detached", 100,
+                receiverFault = ReceiverFault.DISCONNECTED))
+            transition(AlarmCommand.Acknowledge(1, setOf(lost.activeEpisodes.single().id), 110))
+            returned = transition(AlarmCommand.CauseRecovered(1, key, 10_000, positionExpected = positionExpected))
+        }
+
+        fun transition(command: AlarmCommand) = policy.accept(command).also(queue::reconcile)
+
+        fun fix(at: Long, sequence: Long = 2) =
+            transition(AlarmCommand.Position(1, AlarmPositionEvidence("main", sequence, at, true)))
+
+        fun finish(cue: AlarmCue, attempt: Long, at: Long, played: Boolean = true) =
+            transition(AlarmCommand.CueFinished(1, cue.id, attempt, played, at, cue.dueAt))
+    }
+
+    private fun phrase(cue: AlarmCue?) = (cue?.material as? AlarmCueMaterial.Phrase)?.text
+
+    @Test fun noPositionExpectedUsesOrdinaryReceiverRecovery() {
+        val run = ReceiverRecovery(previousFix = false, positionExpected = false)
+        assertTrue(run.returned.activeEpisodes.isEmpty())
+        assertEquals(listOf("GPS receiver reconnected."), run.returned.cues.map(::phrase))
+    }
+
+    @Test fun fixDuringSynthesisReplacesWaitingBeforeDispatch() {
+        val run = ReceiverRecovery()
+        val waiting = requireNotNull(run.queue.nextPhrase(10_000) { true })
+        assertEquals("GPS receiver reconnected. Waiting for position.", phrase(waiting))
+        val fixed = run.fix(10_010)
+        assertTrue(fixed.activeEpisodes.isEmpty())
+        assertEquals(listOf("GPS receiver reconnected."), fixed.cues.map(::phrase))
+        assertNull(run.queue.nextManagedReady(10_010, waiting, preparingSpeech = false) { true })
+
+        val ordinary = requireNotNull(run.queue.nextPhrase(10_010) { true })
+        assertEquals(ordinary, run.queue.nextManagedReady(10_010, ordinary, preparingSpeech = false) { true })
+        val attempt = requireNotNull(run.queue.claim(ordinary.id))
+        assertTrue(run.queue.complete(ordinary.id, attempt, played = true))
+        assertTrue(run.finish(ordinary, attempt, 10_020).cues.isEmpty())
+    }
+
+    @Test fun fixDuringPlaybackFollowsOnlyDeliveredWaiting() {
+        for (played in listOf(true, false)) {
+            val run = ReceiverRecovery()
+            val waiting = requireNotNull(run.queue.nextPhrase(10_000) { true })
+            assertEquals("GPS receiver reconnected. Waiting for position.", phrase(waiting))
+            assertEquals(waiting, run.queue.nextManagedReady(10_000, waiting, preparingSpeech = false) { true })
+            val attempt = requireNotNull(run.queue.claim(waiting.id))
+
+            val fixed = run.fix(10_010)
+            assertTrue(fixed.activeEpisodes.isEmpty())
+            assertTrue(fixed.cues.none { phrase(it) == "Position acquired again." })
+            assertTrue(run.queue.owns(waiting.id, attempt))
+            assertNull(run.queue.nextReady(10_010) { true })
+            assertTrue(run.queue.complete(waiting.id, attempt, played))
+            val settled = run.finish(waiting, attempt, 10_020, played)
+            assertTrue(settled.activeEpisodes.isEmpty())
+            val expected = if (played) listOf("Position acquired again.") else emptyList()
+            assertEquals(expected, settled.cues.map(::phrase))
+            assertEquals(settled, run.finish(waiting, attempt, 10_021, played))
+            if (played) {
+                val followUp = requireNotNull(run.queue.nextReady(10_021) { true })
+                val followUpAttempt = requireNotNull(run.queue.claim(followUp.id))
+                assertTrue(run.queue.complete(followUp.id, followUpAttempt, played = true))
+                assertTrue(run.finish(followUp, followUpAttempt, 10_030).cues.isEmpty())
+            }
+        }
+    }
+
+    @Test fun renewedFailureOrStopRevokesWaitingAndRejectsLateDelivery() {
+        for (stop in listOf(false, true)) {
+            val run = ReceiverRecovery()
+            val waiting = requireNotNull(run.queue.nextPhrase(10_000) { true })
+            assertEquals("GPS receiver reconnected. Waiting for position.", phrase(waiting))
+            assertEquals(waiting, run.queue.nextManagedReady(10_000, waiting, preparingSpeech = false) { true })
+            val attempt = requireNotNull(run.queue.claim(waiting.id))
+            val retired = run.transition(if (stop) AlarmCommand.UserStop(1, 10_010)
+                else AlarmCommand.CauseRaised(1, run.key, "Detached again", 10_010,
+                    receiverFault = ReceiverFault.DISCONNECTED))
+            assertEquals(if (stop) emptyList() else listOf("GPS receiver disconnected."),
+                retired.cues.mapNotNull(::phrase))
+            assertFalse(run.queue.owns(waiting.id, attempt))
+            assertFalse(run.queue.complete(waiting.id, attempt, played = true))
+            assertEquals(retired, run.finish(waiting, attempt, 10_020))
+            assertTrue(run.fix(10_030).cues.none { it.id.phase == CuePhase.RECOVERY })
+        }
+    }
+
     @Test fun managedTracePlaysBothOpeningsAndWarningsBeforeThePreferredRepeat() {
         val queue = AlarmCueQueue()
         val policy = RecordingAlarmPolicy()

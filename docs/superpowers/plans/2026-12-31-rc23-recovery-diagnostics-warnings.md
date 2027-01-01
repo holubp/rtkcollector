@@ -427,6 +427,13 @@ the verified receiver cleanup and initial RECORDING publication use one
 visible state change. [Hosted validation](https://github.com/holubp/rtkcollector/actions/runs/53185195396)
 includes an ownership fixture that inspects the verified state passed to the
 startup publication and compares the resulting raw artifact.
+**Scoped Astra review at `78d7cad0`:** The old proof racing the watchdog
+and live no-fix versus unrelated RTKLIB ordering are closed in source.
+Still open: checked corruption must not advance into an undecided frame
+prefix; an over-deadline tail must not produce recovery speech even when
+decoded before the next watchdog tick; correlate the first valid post-fault
+frame with the current communication incident, not the pre-fault initialization
+attempt. The hosted checks and field tests are separate from this source review.
 
 **In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. 2afb13fa fixes a constructor-order mismatch. The ordinary suites in [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) passed after 59d41190 corrected the three service fixtures; the combined run failed the separate allocation gate. c432a6a5 preserves one acknowledgement across provisional re-detach. The replay now tests each observed invalid-byte count against the 15 s deadline, a late frame from the old attempt and fresh no-fix recovery. Actual receiver field checks and independent review remain open.
 
@@ -485,6 +492,11 @@ invented fix or player start, and unchanged receiver bytes. Both
 distributions also passed the timeline, storage-isolation and audio-isolation
 suites. This is a simulated delivery callback, not acoustic or hardware
 evidence. The optional diagnostic-level changes still need hosted verification.
+At `1a2feef9` the same live fixture also runs at Debug and asserts that
+the two interruptions' provisional phases are in optional runtime logs
+only, with essential stage and exact raw assertions unchanged.
+[Hosted verification](https://github.com/holubp/rtkcollector/actions/runs/53185410099)
+is in progress.
 
 **Files:** D:`{DiagnosticsModels,SessionDiagnostics,+RecoveryTimeline}.kt`, R:`RecordingForegroundService.kt`, A:`{AlarmEffectsRuntime,AlarmClipPlayback,Media3AlarmClip}.kt`, DT:`+RecoveryTimelineTest.kt`, RT:`{RecordingAlarmIsolationTest,SessionDiagnosticsIsolationTest}.kt`.
 

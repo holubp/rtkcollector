@@ -2037,6 +2037,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         mirrorLagReported.compareAndSet(false, true)) {
                         essentialLog.record("correction-mirror-backpressure",
                             "Optional RTCM mirror fell behind; use the authoritative correction-input.raw.")
+                        serviceDiagnostic(DiagnosticCode.CORRECTION_SIDECAR_FAILED, DiagnosticSeverity.WARNING,
+                            DiagnosticCause.UNAVAILABLE, DiagnosticLevel.VERBOSE)
                     }
                 },
             )
@@ -5026,7 +5028,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                             issue.operation?.let { put("operation", it) }
                             issue.exceptionClass?.let { put("exceptionClass", it) }
                             if (issue.causeClasses.isNotEmpty()) put("causeClasses", issue.causeClasses.joinToString(" -> ").take(256))
-                        } + ProcessDiagnosticIdentity.attributes(android.os.Process.myPid()) })
+                        } + ProcessDiagnosticIdentity.attributes(android.os.Process.myPid()) },
+                        code = DiagnosticCode.SESSION_ARTIFACT_FAILED)
                 }
                 stopContext.request(RecordingStopReason.WRITER_CLOSE_FAILURE)
                 if (!alarmDestroyed && stopContext.initiator != RecordingStopReason.USER) alarmController?.post(AlarmCommand.TerminalStop(

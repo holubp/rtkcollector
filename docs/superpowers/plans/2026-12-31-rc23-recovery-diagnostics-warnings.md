@@ -370,6 +370,14 @@ inter-read p99 -21,124 ns, CPU +0.05 percentage points and allocation
 native replay and visual checks passed. Assurance did not pass. Rerun after
 the receiver recovery fixes; this does not prove device-level overhead.
 
+[53173956674](https://github.com/holubp/rtkcollector/actions/runs/53173956674)
+passed at `9a3f21d4` after the receiver source and first-byte age fixes.
+The SHA-bound report contains 15 normal trials and six fault cases.
+Paired Verbose medians: append p99 +3,577 ns, inter-read p99 -747 ns,
+CPU +0.05 percentage points and allocation +638,324 bytes/s
+(+637,991 for Debug). The Kotlin lane passed; the assurance lane did not.
+Repeat the gate on the exact final candidate.
+
 **Files:** RT:`+DiagnosticCaptureLoadTest.kt`, DT:`+DiagnosticLoadFixture.kt`, `tools/+compare_diagnostic_load.py`, `tools/test_check_android_test_compilation.py`, `.github/workflows/android.yml`.
 
 **Interfaces:** real capture/admission and diagnostics paths with synthetic transport and clocked load -> per-mode JSON samples under `app/build/reports/rc23-load/`; `python3 tools/compare_diagnostic_load.py app/build/reports/rc23-load` on hosted runner. Bind inputs, run order and results to candidate SHA.

@@ -15,6 +15,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -30,6 +31,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import android.graphics.Bitmap
+import android.content.Intent
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -41,6 +43,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.rtkcollector.app.ui.ComposeRenderFixture
 import org.rtkcollector.app.diagnostics.DiagnosticLevel
+import org.rtkcollector.app.recording.RecordingForegroundService
 import org.json.JSONObject
 import org.json.JSONArray
 import androidx.compose.ui.geometry.Rect
@@ -50,6 +53,25 @@ import androidx.compose.ui.geometry.Rect
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class WarningOverlayRenderTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun admittedStartupOffersStopBeforeTheStreamIsVerified() {
+        val state = dashboardStateFromRecordingIntent(Intent()
+            .putExtra(RecordingForegroundService.EXTRA_STATE_LIFECYCLE, "STARTING")
+            .putExtra(RecordingForegroundService.EXTRA_STATE_SETUP_SESSION_ID, "admitted-session"))
+        var actions = 0
+        compose.setContent {
+            androidx.compose.material3.MaterialTheme {
+                HomeDashboard(state = state, startInProgress = true,
+                    onPrimaryAction = { actions++ }, onMenu = {}, onNtrip = {}, onUsbPermission = {},
+                    onMockGps = {}, onWorkflow = {}, onSettingsSet = {}, onDevice = {}, onInitProfiles = {},
+                    onUpload = {}, onStorage = {}, onSessions = {})
+            }
+        }
+        assertTrue("An unverified stream is not recording in Home", !state.isRecording)
+        compose.onNodeWithTag("home-primary-action").assertIsEnabled().performClick()
+        compose.onNodeWithText("Stop").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(1, actions) }
+    }
 
     @Test fun onlyDebugAddsItsAdvisoryWhileRealFailuresRemainVisible() {
         val level = mutableStateOf(DiagnosticLevel.VERBOSE)

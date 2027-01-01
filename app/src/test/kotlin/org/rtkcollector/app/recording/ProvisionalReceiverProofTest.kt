@@ -8,6 +8,26 @@ import org.rtkcollector.core.capture.RoverAdmission
 import org.rtkcollector.core.session.SessionMode
 
 class ProvisionalReceiverProofTest {
+    @Test fun expiredProofCannotKeepSilentProvisionalHandleOpen() {
+        val policy = streamPolicy("um980", listOf("GNGGA COM1 1"), SessionMode.ROVER)
+        val frame = "\$GNGGA,120000,5000.000,N,01400.000,E,0,00,99.9,,,,,,*57\r\n".encodeToByteArray()
+        val admission = RoverAdmission()
+        var now = 100L
+        val jobs = ArrayDeque<Runnable>()
+        ReceiverHandleVerification("um980", 7L, admission, { jobs.addLast(it) }, policy, { now },
+            { now += it; true }).use { verifier ->
+            val attempt = verifier.proof.arm(policy)
+            verifier.offer(attempt, admission.admit(frame.size, 7L), now, frame)
+            while (jobs.isNotEmpty()) jobs.removeFirst().run()
+            val deadline = now + policy.silenceMs
+            now = deadline - 1
+            assertEquals(true, verifier.hasProof())
+            now = deadline
+            assertEquals(false, verifier.hasProof(), "A stale proof must not suppress watchdog retry")
+            assertEquals(attempt, verifier.readToken(), "The watchdog owns retirement of the handle")
+        }
+    }
+
     @Test fun liveDeviceNoFixSupersedesOnlyItsOwnSourceWithoutUsingItsClockOrFixStatus() {
         val order = LiveReceiverPositionOrder()
         val pending = ReceiverVerificationTap.Position("UM980-BESTNAV", 0, 100, 5, null, 250)

@@ -47,6 +47,12 @@ internal fun cleanupFailedAlarmPlayback(abandonFocus: () -> Unit, stop: () -> Un
     try { abandonFocus() } finally { stop() }
 }
 
+internal fun requestManagedAlarmFocus(acquire: () -> Int, onFailure: (AlarmPlaybackIssue) -> Unit): Int? {
+    val result = try { acquire() } catch (_: Exception) { null }
+    if (result == null) onFailure(AlarmPlaybackIssue.FOCUS)
+    return result
+}
+
 internal fun alarmCustomSoundFallback(selection: AlarmAudioSelection): BuiltInAlarmSound? =
     if (selection.sound is AlarmSoundChoice.SystemNotification)
         (AlarmSettingsSnapshot.defaultSound(selection.episodeId.cause.category) as AlarmSoundChoice.BuiltIn).pattern

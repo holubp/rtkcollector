@@ -24,7 +24,7 @@ internal class UsbRecoveryConsent {
         this.deviceId = deviceId; requested = false; pending = null; denied = false
     }
     @Synchronized fun detached(deviceId: Int) { if (this.deviceId == deviceId) observe(null) }
-    @Synchronized fun accessAvailable() { pending = null; requested = true; denied = false }
+    @Synchronized fun accessAvailable() { pending = null; denied = false }
     @Synchronized fun request(): UsbConsentTicket? {
         val generation = generation ?: return null
         val device = deviceId ?: return null

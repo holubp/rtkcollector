@@ -444,8 +444,18 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
             finishManaged(flight, false)
             return
         }
-        if (decision.requestFocus && admitted() && request?.let(manager::requestAudioFocus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
-            focus = AlarmFocusState.AVAILABLE
+        if (decision.requestFocus && admitted()) {
+            val result = requestManagedAlarmFocus({ manager.requestAudioFocus(checkNotNull(request)) }) { issue ->
+                abandonFocus()
+                if (ownsFlightIdentity(flight)) {
+                    statusBrief = "Alarm audio focus unavailable."
+                    flight.reportIssue(issue)
+                    failManaged(flight)
+                }
+                finishManaged(flight, false)
+            } ?: return
+            if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) focus = AlarmFocusState.AVAILABLE
+        }
         if (focus != AlarmFocusState.AVAILABLE) {
             progress(AlarmEffectStatus.PENDING)
             if (flight.nativeAttempt != null) finishManaged(flight, false)

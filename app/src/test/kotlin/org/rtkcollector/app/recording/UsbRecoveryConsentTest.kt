@@ -4,6 +4,27 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class UsbRecoveryConsentTest {
+    @Test fun `preexisting access does not consume first request on same attachment`() {
+        val consent = UsbRecoveryConsent()
+        consent.begin(1); consent.observe(20)
+        repeat(3) { consent.accessAvailable() }
+        val ticket = requireNotNull(consent.request())
+        assertTrue(consent.complete(ticket, false))
+        assertTrue(consent.denied)
+        assertNull(consent.request())
+    }
+
+    @Test fun `access after denial clears denial but preserves actual request deduplication`() {
+        val consent = UsbRecoveryConsent()
+        consent.begin(1); consent.observe(20)
+        val ticket = requireNotNull(consent.request())
+        assertTrue(consent.complete(ticket, false))
+        consent.accessAvailable()
+        assertFalse(consent.denied)
+        assertNull(consent.request())
+        assertFalse(consent.complete(ticket, true))
+    }
+
     @Test fun `consent is requested only once per observed attachment including after denial`() {
         val consent = UsbRecoveryConsent()
         consent.begin(1)

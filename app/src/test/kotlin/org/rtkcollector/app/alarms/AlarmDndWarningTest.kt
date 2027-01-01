@@ -1,9 +1,31 @@
 package org.rtkcollector.app.alarms
 
+import android.app.NotificationManager
+import org.rtkcollector.app.diagnostics.DiagnosticCode
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class AlarmDndWarningTest {
+    @Test fun `diagnostic observations are independent and unknown reads do not create new incidents`() {
+        val evidence = AlarmAudibilityEvidence()
+        val codes = mutableListOf<DiagnosticCode>()
+        val both = AlarmAudioEnvironment(0, null, NotificationManager.INTERRUPTION_FILTER_PRIORITY)
+        val dndOnly = both.copy(alarmVolume = 5, alarmMuted = false)
+        val muteOnly = both.copy(interruptionFilter = NotificationManager.INTERRUPTION_FILTER_ALL)
+        evidence.observe(1, both, codes::add)
+        evidence.observe(1, AlarmAudioEnvironment(), codes::add)
+        evidence.observe(1, both, codes::add)
+        assertEquals(listOf(DiagnosticCode.ALARM_DND_RESTRICTED, DiagnosticCode.ALARM_STREAM_MUTED), codes)
+        codes.clear()
+        evidence.observe(1, dndOnly, codes::add)
+        evidence.observe(1, muteOnly, codes::add)
+        evidence.observe(1, both, codes::add)
+        assertEquals(listOf(DiagnosticCode.ALARM_STREAM_MUTED, DiagnosticCode.ALARM_DND_RESTRICTED), codes)
+        codes.clear()
+        evidence.observe(2, both, codes::add)
+        assertEquals(listOf(DiagnosticCode.ALARM_DND_RESTRICTED, DiagnosticCode.ALARM_STREAM_MUTED), codes)
+    }
+
     @Test fun `confirmed silence requires recording and acoustic alarms`() {
         for (recording in listOf(false, true)) for (acoustic in listOf(false, true)) {
             for ((volume, mute) in listOf(0 to false, 5 to true, null to true)) {

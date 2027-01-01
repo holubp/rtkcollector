@@ -168,19 +168,19 @@ class AlarmPlatformTest {
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
         audio.setStreamVolume(android.media.AudioManager.STREAM_ALARM, 0, 0)
         audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, 5, 0)
-        val silent = org.rtkcollector.app.ui.alarms.readAlarmAudioEnvironment(context)
+        val silent = readAlarmAudioEnvironment(context)
         assertEquals(0, silent.alarmVolume)
         assertTrue(alarmAudibilityWarning(true, true, silent)!!.contains("No audible alarm will be heard."))
         audio.setStreamVolume(android.media.AudioManager.STREAM_ALARM, 3, 0)
-        val restored = org.rtkcollector.app.ui.alarms.readAlarmAudioEnvironment(context)
+        val restored = readAlarmAudioEnvironment(context)
         assertEquals(3, restored.alarmVolume)
         assertEquals(audio.isStreamMute(android.media.AudioManager.STREAM_ALARM), restored.alarmMuted)
         audio.adjustStreamVolume(android.media.AudioManager.STREAM_ALARM, android.media.AudioManager.ADJUST_MUTE, 0)
-        val muted = org.rtkcollector.app.ui.alarms.readAlarmAudioEnvironment(context)
+        val muted = readAlarmAudioEnvironment(context)
         assertEquals(true, muted.alarmMuted)
         assertTrue(alarmAudibilityWarning(true, true, muted)!!.contains("No audible alarm will be heard."))
         audio.adjustStreamVolume(android.media.AudioManager.STREAM_ALARM, android.media.AudioManager.ADJUST_UNMUTE, 0)
-        val unmuted = org.rtkcollector.app.ui.alarms.readAlarmAudioEnvironment(context)
+        val unmuted = readAlarmAudioEnvironment(context)
         assertEquals(false, unmuted.alarmMuted)
     }
     @Test fun `recording notification snapshot adds Stop only for terminal alarm shell`() {

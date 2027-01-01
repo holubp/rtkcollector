@@ -506,7 +506,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
     private var diagnosticSubscription: java.io.Closeable? = null
     private var debugTicker: java.util.concurrent.ScheduledFuture<*>? = null
-    private var observedDiagnosticLevel: DiagnosticLevel? = null
+    @Volatile private var observedDiagnosticLevel: DiagnosticLevel? = null
 
     private fun refreshDiagnostics() {
         runCatching { refreshDiagnosticsUnchecked() }.onFailure { diagnosticsStore.noteWriteFailure() }
@@ -641,6 +641,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     @Volatile private var alarmServiceStartId = 0
     private val alarmPresentation = AlarmPresentationStore()
     private val alarmBroadcast get() = alarmPresentation.snapshot()
+    private val alarmAudibilityEvidence = AlarmAudibilityEvidence()
+    private var nextAlarmEnvironmentSample = 0L // Alarm policy worker only.
     private var alarmUsbRegistered = false
     private val alarmUsbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -1221,6 +1223,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
     }
     private fun checkAlarmPlaybackDeadline(now: Long) {
+        sampleAlarmEnvironment(now)
         if (managedAlarmDeadline.expire(alarmGeneration, now) {
             finishRecoveryPlayback(it, RecoveryStage.PLAYER_CANCELLED, now)
             cancelReceiverWaitingAttempt(it, now)
@@ -1237,6 +1240,30 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
         if (!alarmOwnsRecording() && !alarmKeepsAlive()) requestAlarmExit()
     }
+
+    private fun sampleAlarmEnvironment(now: Long) {
+        val generation = alarmGeneration
+        fun current(): Boolean {
+            if (generation < 0 || !ownsAlarmGeneration(generation) || !running.get() || stopping.get() ||
+                observedDiagnosticLevel?.includes(DiagnosticLevel.VERBOSE) != true) return false
+            val presentation = alarmBroadcast
+            return presentation.generation == generation && presentation.audibleEnabled
+        }
+        if (now < nextAlarmEnvironmentSample || !current()) return
+        nextAlarmEnvironmentSample = now + 5_000L
+        runCatching {
+            // A stalled platform query never queues another query or holds the alarm/capture worker.
+            alarmEnvironmentProbe.execute {
+                if (!current()) return@execute
+                val environment = readAlarmAudioEnvironment(this)
+                if (current()) alarmAudibilityEvidence.observe(generation, environment) { code ->
+                    if (current()) serviceDiagnostic(code, DiagnosticSeverity.WARNING,
+                        DiagnosticCause.UNAVAILABLE, DiagnosticLevel.VERBOSE)
+                }
+            }
+        }
+    }
+
     override fun applyAlarmForeground(desired: AlarmDesiredState, current: () -> Boolean): Boolean {
         if (!ownsAlarmGeneration(desired.generation) || !current()) return false
         val ownsRecording = alarmOwnsRecording()
@@ -6760,6 +6787,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     companion object {
+        private val alarmEnvironmentProbe = java.util.concurrent.ThreadPoolExecutor(0, 1, 30,
+            java.util.concurrent.TimeUnit.SECONDS, java.util.concurrent.SynchronousQueue<Runnable>(),
+            java.util.concurrent.ThreadFactory { Thread(it, "rtkcollector-alarm-audibility").apply { isDaemon = true } },
+            java.util.concurrent.ThreadPoolExecutor.DiscardPolicy())
         private const val ADVISORY_SHUTDOWN_WAIT_MILLIS = 1_000L
         private const val ADVISORY_SHUTDOWN_RETRY_MILLIS = 1_000L
         private const val CAPTURE_SHUTDOWN_WAIT_MILLIS = 1_500L

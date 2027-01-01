@@ -2,7 +2,6 @@ package org.rtkcollector.app.ui.alarms
 
 import android.app.NotificationManager
 import android.content.Context
-import android.media.AudioManager
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -18,6 +17,7 @@ import org.rtkcollector.app.alarms.AlarmSettingsStore
 import org.rtkcollector.app.alarms.AlarmSettingsSnapshot
 import org.rtkcollector.app.alarms.AlarmAudioEnvironment
 import org.rtkcollector.app.alarms.alarmAudibilityWarning
+import org.rtkcollector.app.alarms.readAlarmAudioEnvironment
 
 private val alarmEnvironmentQueries = Dispatchers.IO.limitedParallelism(1)
 internal val alarmSettingsUiQueries = Dispatchers.IO.limitedParallelism(1)
@@ -48,18 +48,6 @@ internal fun rememberAlarmSettings(context: Context, refreshKey: Any?): State<Re
             withContext(NonCancellable + alarmSettingsUiQueries) { runCatching { subscription?.close() } }
         }
     }
-
-/** Each failed platform read stays unknown without discarding the other evidence. */
-internal fun readAlarmAudioEnvironment(context: Context): AlarmAudioEnvironment {
-    val app = context.applicationContext
-    val filter = runCatching { app.getSystemService(NotificationManager::class.java)?.currentInterruptionFilter }.getOrNull()
-    val audio = runCatching { app.getSystemService(AudioManager::class.java) }.getOrNull()
-    return AlarmAudioEnvironment(
-        alarmVolume = runCatching { audio?.getStreamVolume(AudioManager.STREAM_ALARM) }.getOrNull(),
-        alarmMuted = runCatching { audio?.isStreamMute(AudioManager.STREAM_ALARM) }.getOrNull(),
-        interruptionFilter = filter,
-    )
-}
 
 data class AlarmAudibilityAdvisory(val message: String, val muted: Boolean)
 

@@ -136,11 +136,13 @@ class AlarmSettingsRenderTest {
         compose.onNodeWithText(AlarmCategory.CONNECTION_LOST.title).performScrollTo().performClick()
         val failure = "Communication failure phrase"
         val waiting = "Waiting for position phrase"
-        compose.onNodeWithText(failure).performScrollTo().performTextClearance().performTextInput("Custom failure")
+        compose.onNodeWithText(failure).performScrollTo().performTextClearance()
+        compose.onNodeWithText(failure).performTextInput("Custom failure")
         compose.onNodeWithContentDescription("Preview $failure").performScrollTo().performClick()
         assertEquals(AlarmPreview.Phrase("Custom failure", "missing-voice", 1.3f), previews.last())
         compose.onAllNodesWithText("Save")[2].performScrollTo().performClick()
-        compose.onNodeWithText(waiting).performScrollTo().performTextClearance().performTextInput("Custom waiting")
+        compose.onNodeWithText(waiting).performScrollTo().performTextClearance()
+        compose.onNodeWithText(waiting).performTextInput("Custom waiting")
         compose.onAllNodesWithText("Save")[3].performScrollTo().performClick()
         compose.runOnIdle { settings.value = AlarmSettingsStore(compose.activity).read() }
         compose.onNodeWithText("Custom failure").assertExists()
@@ -169,7 +171,8 @@ class AlarmSettingsRenderTest {
         compose.onNodeWithText(AlarmCategory.CONNECTION_LOST.title).performScrollTo().performClick()
         val field = compose.onNodeWithText("Communication failure phrase")
         val accepted = "a".repeat(180)
-        field.performScrollTo().performTextClearance().performTextInput(accepted)
+        field.performScrollTo().performTextClearance()
+        field.performTextInput(accepted)
         field.performTextInput("b")
         compose.onNodeWithContentDescription("Preview Communication failure phrase").performScrollTo().performClick()
         assertEquals(AlarmPreview.Phrase(accepted, null, 1f), previews.last())

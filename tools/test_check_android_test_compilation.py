@@ -406,6 +406,7 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
                     ":app:androidTestClasses",
                     "test",
                     "--no-parallel",
+                    "--continue",
                 ],
             ],
         )

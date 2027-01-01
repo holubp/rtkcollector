@@ -286,6 +286,7 @@ def run_gate(
                 ":app:androidTestClasses",
                 "test",
                 "--no-parallel",
+                "--continue",
             ],
             root,
         )

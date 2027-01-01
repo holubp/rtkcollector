@@ -177,6 +177,7 @@ fun HomeDashboard(
     val blurAvailable = Build.VERSION.SDK_INT >= 31 && hardwareAccelerated
     val warningHeightPercent = remember(context) { WarningAreaSettings(context).heightPercent }
     val warnings = remember { DashboardWarnings() }
+    val homeAdvisories = remember { HomeAdvisoryWarnings() }
     var restoredWarning by remember { mutableStateOf<WarningKey?>(null) }
     var warningsRevision by remember { mutableStateOf(0) }
     val copyErrorToClipboard = {
@@ -227,19 +228,8 @@ fun HomeDashboard(
     }
 
     val warningInput = buildList {
-        usbCompatibilityWarning?.takeUnless { it == displayedError?.message }?.let {
-            add(DashboardWarning(WarningKey(0, "usb", 1), it, actions = listOf(WarningAction.Hide), icon = WarningIcon.USB))
-        }
-        if (state.solutionOnlyStorage) add(DashboardWarning(WarningKey(0, "solution-only", 1),
-            org.rtkcollector.app.sessions.NO_RAW_REPLAY_LABEL, pinned = true, actions = listOf(WarningAction.Hide), icon = WarningIcon.STORAGE))
-        recordingReliabilityWarning?.takeIf { it.isNotBlank() }?.let {
-            add(DashboardWarning(WarningKey(0, "battery", 1), it,
-                actions = listOf(WarningAction.FixIt, WarningAction.Hide), icon = WarningIcon.BATTERY))
-        }
-        loggingAdvisory?.let {
-            add(DashboardWarning(WarningKey(0, "logging", 1), it,
-                actions = listOf(WarningAction.FixIt, WarningAction.Hide)))
-        }
+        addAll(homeAdvisories.rows(usbCompatibilityWarning?.takeUnless { it == displayedError?.message },
+            state.solutionOnlyStorage, recordingReliabilityWarning, loggingAdvisory))
         val recovery = state.mockGps.recoveryAction
         val recoveryToken = state.mockGps.recoveryToken
         if (state.mockGps.cleanupPending || recoveryToken != null && recovery in setOf("RETRY_CLEANUP", "RESET")) {

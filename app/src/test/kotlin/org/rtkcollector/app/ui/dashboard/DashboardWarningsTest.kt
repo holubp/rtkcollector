@@ -7,6 +7,28 @@ import org.junit.jupiter.api.Test
 
 class DashboardWarningsTest {
     @Test
+    fun staleHomeAdvisorySnapshotCannotHideAnotherOccurrence() {
+        val source = HomeAdvisoryWarnings()
+        val model = DashboardWarnings()
+        fun rows() = source.rows("USB receiver mismatch", false, "Battery warning", "Debug logging enabled")
+        model.update(rows())
+        val previous = model.bulk().expanded
+        model.update(rows())
+        assertEquals(previous, model.bulk().expanded, "An unchanged advisory keeps its occurrence")
+        model.update(source.rows(null, false, null, null))
+        model.update(rows())
+        model.minimize(previous)
+        assertEquals(3, model.visible.size, "A stale action may not hide a new occurrence")
+        assertTrue(model.bulk().expanded.none { it in previous })
+    }
+
+    @Test
+    fun productionDebugAdvisoryUsesDebugIcon() {
+        val row = HomeAdvisoryWarnings().rows(null, false, null, "Debug logging enabled").single()
+        assertEquals(WarningIcon.DEBUG, row.icon)
+    }
+
+    @Test
     fun mixedSnapshotDoesNotHideNewArrival() {
         val model = DashboardWarnings()
         val a = warning(1)

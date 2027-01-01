@@ -35,6 +35,25 @@ data class DashboardWarning(
 
 data class WarningBulk(val expanded: List<WarningKey>, val minimized: List<WarningKey>)
 
+internal class HomeAdvisoryWarnings {
+    fun rows(usb: String?, solutionOnly: Boolean, battery: String?, logging: String?): List<DashboardWarning> = buildList {
+        usb?.let {
+            add(DashboardWarning(WarningKey(0, "usb", 1), it, actions = listOf(WarningAction.Hide), icon = WarningIcon.USB))
+        }
+        if (solutionOnly) add(DashboardWarning(WarningKey(0, "solution-only", 1),
+            org.rtkcollector.app.sessions.NO_RAW_REPLAY_LABEL, pinned = true,
+            actions = listOf(WarningAction.Hide), icon = WarningIcon.STORAGE))
+        battery?.takeIf { it.isNotBlank() }?.let {
+            add(DashboardWarning(WarningKey(0, "battery", 1), it,
+                actions = listOf(WarningAction.FixIt, WarningAction.Hide), icon = WarningIcon.BATTERY))
+        }
+        logging?.let {
+            add(DashboardWarning(WarningKey(0, "logging", 1), it,
+                actions = listOf(WarningAction.FixIt, WarningAction.Hide)))
+        }
+    }
+}
+
 class DashboardWarnings {
     fun bulk(): WarningBulk {
         val expanded = mutableListOf<WarningKey>()

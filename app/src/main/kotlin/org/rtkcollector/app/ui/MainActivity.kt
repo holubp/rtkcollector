@@ -3473,7 +3473,7 @@ fun RtkCollectorApp(
                     onSelect = { id ->
                         if (startInProgress || rejectFixedOption(ActiveSetupOptionKey.NTRIP_MOUNTPOINT)) {
                             if (startInProgress) {
-                                Toast.makeText(context, "Wait for recording to start before changing setup.", Toast.LENGTH_LONG).show()
+                                showRecordingSetupBlocked("Wait for recording to start before changing setup.")
                             }
                             screen = AppScreen.HOME
                         } else if (profileStore.ntripMountpointProfiles().firstOrNull { it.id == id }
@@ -4532,7 +4532,7 @@ fun RtkCollectorApp(
                     },
                     onSelect = { id ->
                         if (startInProgress) {
-                            Toast.makeText(context, "Wait for recording to start before changing setup.", Toast.LENGTH_LONG).show()
+                            showRecordingSetupBlocked("Wait for recording to start before changing setup.")
                             dashboardSelector = null
                         } else if (rejectFixedOption(*selector.lockedOptionKeys().toTypedArray())) {
                             dashboardSelector = null

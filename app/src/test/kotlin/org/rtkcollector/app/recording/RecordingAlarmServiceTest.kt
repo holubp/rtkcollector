@@ -1780,6 +1780,7 @@ class RecordingAlarmServiceTest {
         val early = frame(1)
         val split = frame(2)
         val live = frame(3)
+        val rejected = frame(4).apply { this[lastIndex] = (last().toInt() xor 1).toByte() }
         try {
             startWithUsb(service, snapshot)
             assertTrue(io.entered.await(5, TimeUnit.SECONDS))
@@ -1793,7 +1794,9 @@ class RecordingAlarmServiceTest {
             io.rawWriteRelease.countDown()
             await("receiver did not promote on post-append proof") { state().lifecycle == RecordingLifecycleState.RECORDING }
             assertTrue((field("startupOwner").get(service) as RecordingStartupOwner).awaitStopped(5_000))
-            io.incoming.add(split.copyOfRange(2, split.size) + live)
+            val splitTail = split.copyOfRange(2, split.size)
+            io.incoming.add(splitTail + rejected.copyOf(5))
+            io.incoming.add(rejected.copyOfRange(5, rejected.size) + live)
             val expires = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
             while (service.rtcmFrameCount() != 1L && System.nanoTime() < expires) Thread.sleep(10)
             val observed = state()
@@ -1804,10 +1807,21 @@ class RecordingAlarmServiceTest {
                 service.rtcmFrameCount())
             service.onStartCommand(confirmedStopForTest(service), 0, 3)
             awaitStop(service)
-            assertArrayEquals(early + split.copyOf(2) + proof + split.copyOfRange(2, split.size) + live,
-                io.streams.getValue("receiver-rx.raw").toByteArray())
+            val beforeRejected = early + split.copyOf(2) + proof + splitTail
+            val raw = io.streams.getValue("receiver-rx.raw").toByteArray()
+            assertArrayEquals(beforeRejected + rejected + live, raw)
             assertArrayEquals(live, io.streams.getValue("rtcm-extracted.rtcm3").toByteArray())
             assertArrayEquals(live, io.streams.getValue("base-caster-upload.rtcm3").toByteArray())
+            val rejection = io.streams.getValue("events.jsonl").toByteArray().decodeToString().lineSequence()
+                .filter { it.isNotBlank() }.map { org.json.JSONObject(it) }
+                .single { it.getString("type") == "base-caster-upload-frame-dropped" }
+            assertEquals("invalid-rtcm-crc", rejection.getString("reason"))
+            assertEquals(1074, rejection.getInt("messageType"))
+            assertEquals(rejected.size, rejection.getInt("frameBytes"))
+            assertEquals(beforeRejected.size.toLong(), rejection.getLong("rxOffsetBytes"))
+            val offset = rejection.getInt("rxOffsetBytes")
+            assertArrayEquals(rejected, raw.copyOfRange(offset, offset + rejected.size))
+            assertFalse(rejection.has("frameBase64"))
         } finally {
             io.rawWriteRelease.countDown(); io.release.countDown(); controller.destroy(); awaitStop(service)
             RecordingSetupBridge.stop(snapshot.sessionId); startupIo = null
@@ -2718,6 +2732,8 @@ class RecordingAlarmServiceTest {
             awaitUsbCondition("receiver alarm was not acknowledged") {
                 alarms.snapshot().activeEpisodes.any { it.id == lost.id && it.acknowledged }
             }
+            // Put fresh fixture input strictly after the alarm's millisecond, even if Ack was immediate.
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(20))
             val valid = if (bestnavFirst == null) gga else {
                 val bestnav = MockGpsServiceTest.bestnavAtUtc(MockRoverEpochsTest.gpst(2300, 1000) - 18_000L)
                 if (bestnavFirst) bestnav + gga else gga + bestnav

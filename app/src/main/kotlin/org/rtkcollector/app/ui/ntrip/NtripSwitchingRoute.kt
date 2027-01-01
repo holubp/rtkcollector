@@ -49,7 +49,11 @@ internal fun dispatchSavedStationDecision(
 ) {
     when (decision) {
         SavedStationDecision.WAIT_FOR_CACHE -> waitForCache()
-        SavedStationDecision.CONFIRM_UNLISTED -> confirmUnlisted()
+        SavedStationDecision.CONFIRM_UNLISTED -> {
+            reportOperatorDecision(reportDiagnostic, DiagnosticCode.MOUNTPOINT_SUSPECT_INVALID,
+                DiagnosticSeverity.WARNING, DiagnosticCause.UNAVAILABLE)
+            confirmUnlisted()
+        }
         SavedStationDecision.SELECT -> select()
     }
 }

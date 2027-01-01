@@ -214,7 +214,10 @@ and keep dispatch and recording ownership unchanged.
 A behavior-neutral extraction of the discovery decision dispatcher now
 allows a regression for the missing warning: advisory rejection by the
 diagnostic sink must not stop confirmation, and loading or listed
-selection must not report a warning. A separate test-only change captures
+selection must not report a warning. [Hosted RED at `a98ae7f7`](https://github.com/holubp/rtkcollector/actions/runs/53210791497)
+confirmed the missing record in both distributions; the dispatcher reports
+only the unlisted outcome, before presentation. The startup picker guards
+reuse the existing typed warning owner. A separate test-only change captures
 read count, report count, dialog/loading state, lifecycle and frame clock
 on the saved-password reveal timeout. The repeated timeout is visible
 in the Sideload report at `8993c981`, with no reveal-text assertion
@@ -288,6 +291,12 @@ Both returned/rejected proof cases, success and deliberate Stop controls
 passed in the [hosted XML at `8993c981`](https://github.com/holubp/rtkcollector/actions/runs/53209114161):
 18 Rc20RecordingMatrixTest cases per distribution, no skips. The full run
 still failed the Sideload saved-password reveal fixture.
+
+The approved RTCM reference also has a stronger service check: through
+recording, advisory routing and finalization, verify a split invalid frame
+is present at the offset recorded in `events.jsonl`, but is absent from both
+RTCM outputs. The pre-promotion quarantine and subsequent valid-frame
+checks remain. Hosted verification is pending.
 
 Scoped Astra xhigh review of `8993c981` confirmed that rejected RTCM no
 longer duplicates payload bytes, and that uncertain ranges are not turned

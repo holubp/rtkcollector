@@ -96,14 +96,16 @@ class DiagnosticsZipExporterTest {
         val legacy = root.resolve("diagnostics/runtime/runtime.jsonl")
         checkNotNull(legacy.parentFile).mkdirs()
         val nested = org.json.JSONArray().put(JSONObject().put("USER", "legacy-user-marker"))
-        legacy.writeText(JSONObject().put("message",
+        legacy.writeText(JSONObject().put("schemaVersion", 1).put("type", "runtime-diagnostic")
+            .put("timestampMillis", 1).put("message",
             JSONObject().put("password", "legacy-secret-marker").toString())
             .put("nested", nested).toString() + "\n{malformed-marker\n" +
             JSONObject().put("message", "large-record-marker" + "x".repeat(17_000)).toString() + "\n" +
             JSONObject().put("message", "\u6e2c".repeat(6_000)).toString() + "\n" +
             "{\"message\":\"first\",\"message\":\"duplicate-marker\"}\n" +
             "{\"message\":\"valid\"} trailing-marker\n" +
-            JSONObject().put("message", "last intact record \u00e9")
+            JSONObject().put("schemaVersion", 1).put("type", "stop-source").put("timestampMillis", 2)
+                .put("message", "last intact record \u00e9")
                 .put("array", org.json.JSONArray().put(true).put(JSONObject.NULL).put(1.25)).toString())
         val store = DiagnosticsStore(root)
         val zip = DiagnosticsZipExporter(tempDir.resolve("cache").toFile()).exportRuntimeLogs(store, store.status(true, false))
@@ -111,15 +113,15 @@ class DiagnosticsZipExporterTest {
             val entry = opened.entries().asSequence().first { it.name.startsWith("runtime/") }
             val records = opened.getInputStream(entry).bufferedReader().use { it.readLines().map(::JSONObject) }
             val sanitized = records.first()
-            assertEquals("<redacted>", JSONObject(sanitized.getString("message")).getString("password"))
-            assertEquals("<redacted>", sanitized.getJSONArray("nested").getJSONObject(0).getString("USER"))
+            assertEquals("runtime-diagnostic", sanitized.getString("message"))
+            assertFalse(sanitized.has("nested"))
+            assertFalse(records.toString().contains("legacy-secret-marker"))
+            assertFalse(records.toString().contains("legacy-user-marker"))
             assertEquals(List(5) { "diagnostic-export-omission" },
                 records.subList(1, 6).map { it.getString("type") })
-            assertEquals("last intact record \u00e9", records.last().getString("message"))
-            val array = records.last().getJSONArray("array")
-            assertTrue(array.getBoolean(0))
-            assertTrue(array.isNull(1))
-            assertEquals(1.25, array.getDouble(2))
+            assertEquals("stop-source", records.last().getString("message"))
+            assertEquals(2L, records.last().getLong("timestampMillis"))
+            assertFalse(records.last().has("array"))
             assertEquals(7, records.size)
             val summary = opened.getInputStream(opened.getEntry("diagnostic-summary.json")).bufferedReader()
                 .use { JSONObject(it.readText()) }
@@ -164,6 +166,31 @@ class DiagnosticsZipExporterTest {
         assertEquals(original, journal.readText())
     }
 
+    @Test fun `runtime debug export keeps typed cause without retained free form details`() {
+        val store = DiagnosticsStore(tempDir.resolve("typed-retained").toFile())
+        val code = DiagnosticCode.DOWNLOAD_SWITCH_PROOF_FAILED.wireCode
+        val canary = "private-path-receiver-capture"
+        store.appendRuntime(true, RuntimeDiagnosticRecord(123L, DiagnosticCategory.NTRIP, "WARNING",
+            "Could not read /tmp/$canary/session.json",
+            attributes = mapOf("ownerId" to "35", "incidentId" to "12", "causeCode" to "REJECTED",
+                "task" to canary), code = code))
+        val retained = store.runtimeFiles().single()
+        val original = retained.readText()
+        assertTrue(original.contains(canary))
+        val archive = DiagnosticsZipExporter(tempDir.resolve("typed-cache").toFile())
+            .exportRuntimeLogs(store, store.status(true, false, DiagnosticLevel.DEBUG))
+        ZipFile(archive).use { zip ->
+            val record = zip.getInputStream(zip.getEntry("runtime/runtime.jsonl")).bufferedReader()
+                .use { JSONObject(it.readText()) }
+            assertEquals(code, record.getString("type"))
+            assertEquals("35", record.getJSONObject("attributes").getString("ownerId"))
+            assertEquals("REJECTED", record.getJSONObject("attributes").getString("causeCode"))
+            assertFalse(record.toString().contains(canary))
+            assertFalse(record.getJSONObject("attributes").has("task"))
+        }
+        assertEquals(original, retained.readText())
+    }
+
     @Test fun `sharing refuses low space before allocating snapshot copies`() {
         val store = DiagnosticsStore(tempDir.resolve("files").toFile())
         store.appendEssential(RuntimeDiagnosticRecord(1, DiagnosticCategory.APP, "NOTICE", "evidence"))
@@ -203,7 +230,9 @@ class DiagnosticsZipExporterTest {
         ZipFile(exporter.exportRuntimeLogs(store, store.status(true, false))).use { zip ->
             val entry = zip.entries().asSequence().single { it.name.startsWith("runtime/") }
             val record = JSONObject(zip.getInputStream(entry).bufferedReader().use { it.readText() })
-            assertEquals("Retained evidence", record.getString("message"))
+            assertEquals("runtime-diagnostic", record.getString("type"))
+            assertEquals(1L, record.getLong("timestampMillis"))
+            assertFalse(record.toString().contains("Retained evidence"))
         }
     }
 
@@ -232,14 +261,17 @@ class DiagnosticsZipExporterTest {
     @Test
     fun `minimal app export contains essential evidence and level without optional logs`() {
         val store = DiagnosticsStore(tempDir.resolve("minimal").toFile())
-        store.appendEssential(RuntimeDiagnosticRecord(1, DiagnosticCategory.SERVICE, "NOTICE", "stop accepted"))
+        store.appendEssential(RuntimeDiagnosticRecord(1, DiagnosticCategory.SERVICE, "NOTICE", "stop accepted",
+            code = "stop-source"))
         val zip = DiagnosticsZipExporter(tempDir.resolve("cache").toFile())
             .exportRuntimeLogs(store, store.status(false, false))
         store.deleteDiagnostics()
         ZipFile(zip).use { opened ->
             val essential = opened.entries().asSequence().firstOrNull { it.name.startsWith("essential/") }
             assertTrue(essential != null)
-            assertTrue(opened.getInputStream(essential).bufferedReader().use { it.readText() }.contains("stop accepted"))
+            val record = opened.getInputStream(essential).bufferedReader().use { JSONObject(it.readText()) }
+            assertEquals("stop-source", record.getString("type"))
+            assertFalse(record.toString().contains("stop accepted"))
             assertTrue(opened.getInputStream(opened.getEntry("diagnostic-summary.json")).bufferedReader()
                 .use { it.readText() }.contains("MINIMAL"))
         }

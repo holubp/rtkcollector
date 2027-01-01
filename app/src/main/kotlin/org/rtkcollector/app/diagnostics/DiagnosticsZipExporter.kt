@@ -14,6 +14,7 @@ import java.nio.charset.CodingErrorAction
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import java.util.UUID
+import java.util.Locale
 import org.rtkcollector.app.BuildConfig
 import java.util.concurrent.ConcurrentHashMap
 import java.io.IOException
@@ -66,13 +67,13 @@ class DiagnosticsZipExporter(private val cacheDir: File) {
         try { ZipOutputStream(zip.outputStream().buffered()).use { out ->
             out.putTextEntry(
                 "README.txt",
-                "Minimal evidence is always on. Verbose/Debug logs are optional and may span sessions. Known credential forms are redacted. Session recordings are shared separately.\n",
+                "Minimal evidence is always on. Verbose/Debug logs are optional and may span sessions. Exports retain recognized diagnostic codes and safe fields, not original messages or unrecognized fields. Session recordings are shared separately.\n",
             )
             var omitted = 0
             files.forEach { (entryName, file) ->
                 if (file.isFile) {
                     out.putNextEntry(ZipEntry(entryName))
-                    omitted += out.putSanitizedRecords(file)
+                    omitted += out.putSanitizedRecords(file, performance = entryName.startsWith("performance/"))
                     out.closeEntry()
                 }
             }
@@ -88,7 +89,7 @@ class DiagnosticsZipExporter(private val cacheDir: File) {
 }
 
 // BufferedReader.readLine is unbounded; old retained records may predate current limits.
-private fun ZipOutputStream.putSanitizedRecords(file: File): Int {
+private fun ZipOutputStream.putSanitizedRecords(file: File, performance: Boolean): Int {
     var omitted = 0
     val input = CharArray(MAX_DIAGNOSTIC_LINE)
     val readBuffer = CharArray(4096)
@@ -98,10 +99,10 @@ private fun ZipOutputStream.putSanitizedRecords(file: File): Int {
         var oversized = false
         fun emit() {
             if (length == 0 && !oversized) return
-            if (!oversized && sanitized.parse(input, length)) sanitized.writeTo(this)
+            if (!oversized && sanitized.parse(input, length, performance)) sanitized.writeTo(this)
             else {
                 write(RuntimeDiagnosticRecord(System.currentTimeMillis(), DiagnosticCategory.APP,
-                    "NOTICE", "Malformed or oversized retained diagnostic record omitted.", code = "diagnostic-export-omission")
+                    "NOTICE", "Unrecognized, malformed or oversized retained diagnostic record omitted.", code = "diagnostic-export-omission")
                     .toJsonLine().toByteArray(Charsets.UTF_8))
                 omitted++
             }
@@ -135,14 +136,15 @@ private class BoundedDiagnosticJson : Writer() {
     private val encoder = Charsets.UTF_8.newEncoder().onMalformedInput(CodingErrorAction.REPLACE)
     private var size = 0
 
-    fun parse(input: CharArray, length: Int): Boolean = runCatching {
+    fun parse(input: CharArray, length: Int, performance: Boolean): Boolean = runCatching {
         size = 0
         JsonReader(CharArrayReader(input, 0, length)).use { source ->
             source.strictness = Strictness.STRICT
             check(source.peek() == JsonToken.BEGIN_OBJECT)
             JsonWriter(this).use { destination ->
                 destination.strictness = Strictness.STRICT
-                writeSanitizedValue(source, destination, depth = 0)
+                destination.serializeNulls = true
+                writeDiagnosticProjection(source, destination, performance)
                 check(source.peek() == JsonToken.END_DOCUMENT)
             }
         }
@@ -174,44 +176,137 @@ private class BoundedDiagnosticJson : Writer() {
     }
 }
 
-private fun writeSanitizedValue(source: JsonReader, destination: JsonWriter, depth: Int) {
-    if (depth > DIAGNOSTIC_REDACTION_DEPTH) {
-        source.skipValue()
-        destination.value("<omitted>")
-        return
-    }
-    when (source.peek()) {
-        JsonToken.BEGIN_OBJECT -> {
-            source.beginObject()
-            destination.beginObject()
-            val keys = hashSetOf<String>()
-            while (source.hasNext()) {
-                val key = source.nextName()
-                check(keys.add(key))
-                destination.name(key)
-                if (isDiagnosticSecretKey(key)) {
-                    source.skipValue()
-                    destination.value("<redacted>")
-                } else writeSanitizedValue(source, destination, depth + 1)
+// Retained files may predate source redaction. Never copy a key or value merely
+// because it parses as JSON, including ordinary strings in legacy messages.
+private fun writeDiagnosticProjection(source: JsonReader, destination: JsonWriter, performance: Boolean) {
+    source.beginObject()
+    destination.beginObject()
+    val keys = hashSetOf<String>()
+    var code: String? = null
+    var recognizedVersion = false
+    var timestamp = false
+    var offsetPresent = false
+    var offset: Long? = null
+    while (source.hasNext()) {
+        val key = source.nextName()
+        check(keys.add(key))
+        val token = source.peek()
+        when {
+            key == "timestampMillis" && token == JsonToken.NUMBER -> {
+                val value = source.nextString().toLongOrNull()
+                if (value != null && value >= 0) {
+                    destination.name(key).value(value)
+                    timestamp = true
+                }
             }
-            source.endObject()
-            destination.endObject()
+            performance -> if (key in PERFORMANCE_NUMBERS && token == JsonToken.NUMBER) {
+                source.nextString().toLongOrNull()?.takeIf { it >= 0 }?.let { destination.name(key).value(it) }
+            } else source.skipValue()
+            key == "schemaVersion" && token == JsonToken.NUMBER -> {
+                recognizedVersion = source.nextString() == "1"
+                if (recognizedVersion) destination.name(key).value(1)
+            }
+            key == "type" && token == JsonToken.STRING -> {
+                code = source.nextString().takeIf(EXPORT_CODES::contains)
+                code?.let { destination.name(key).value(it) }
+            }
+            key == "rxOffsetBytes" && token == JsonToken.NULL -> {
+                source.nextNull()
+                offsetPresent = true
+            }
+            key == "rxOffsetBytes" && token == JsonToken.NUMBER -> {
+                offset = source.nextString().toLongOrNull()?.takeIf { it >= 0 }
+                offsetPresent = offset != null
+            }
+            key == "attributes" && token == JsonToken.BEGIN_OBJECT -> {
+                source.beginObject()
+                destination.name(key).beginObject()
+                val attributes = hashSetOf<String>()
+                while (source.hasNext()) {
+                    val attribute = source.nextName()
+                    check(attributes.add(attribute))
+                    writeDiagnosticField(source, destination, attribute)
+                }
+                source.endObject()
+                destination.endObject()
+            }
+            else -> writeDiagnosticField(source, destination, key)
         }
-        JsonToken.BEGIN_ARRAY -> {
-            source.beginArray()
-            destination.beginArray()
-            while (source.hasNext()) writeSanitizedValue(source, destination, depth + 1)
-            source.endArray()
-            destination.endArray()
+    }
+    source.endObject()
+    check(timestamp && (performance || recognizedVersion && code != null))
+    if (!performance) destination.name("message").value(code)
+    if (code == "base-caster-upload-frame-dropped" && offsetPresent) {
+        destination.name("rxOffsetBytes")
+        if (offset == null) destination.nullValue() else destination.value(offset)
+    }
+    destination.endObject()
+}
+
+private fun writeDiagnosticField(source: JsonReader, destination: JsonWriter, key: String) {
+    when (source.peek()) {
+        JsonToken.NUMBER -> if (key in DIAGNOSTIC_NUMBERS) {
+            source.nextString().toLongOrNull()?.let { destination.name(key).value(it) }
+        } else source.skipValue()
+        JsonToken.BOOLEAN -> if (key in DIAGNOSTIC_BOOLEANS) destination.name(key).value(source.nextBoolean())
+            else source.skipValue()
+        JsonToken.STRING -> {
+            val value = source.nextString()
+            val safe = when (key) {
+                in DIAGNOSTIC_NUMBERS -> value.toLongOrNull() != null
+                in DIAGNOSTIC_IDS -> value.toLongOrNull() != null || DIAGNOSTIC_UUID.matches(value)
+                "category" -> value in EXPORT_CATEGORIES
+                "severity" -> value in EXPORT_SEVERITIES
+                "causeCode" -> value in EXPORT_CAUSES
+                "cuePhase" -> value in EXPORT_CUE_PHASES
+                "repeatedCode" -> value in EXPORT_CODES
+                "stage" -> value in EXPORT_STARTUP_STAGES
+                "controlId" -> value in EXPORT_STOP_CONTROLS
+                "reason" -> value == "invalid-rtcm-crc" || value in EXPORT_CAUSES
+                "level" -> value in EXPORT_LEVELS
+                else -> isSafeExportFailureField(key, value)
+            }
+            if (safe) destination.name(key).value(value)
         }
-        JsonToken.STRING -> destination.value(normalizeDiagnosticJsonValue(source.nextString(), depth + 1))
-        // The strict reader has already validated this token as a JSON number.
-        JsonToken.NUMBER -> destination.jsonValue(source.nextString())
-        JsonToken.BOOLEAN -> destination.value(source.nextBoolean())
-        JsonToken.NULL -> { source.nextNull(); destination.nullValue() }
-        else -> error("Invalid diagnostic JSON value.")
+        else -> source.skipValue()
     }
 }
+
+private val EXPORT_CODES = DiagnosticCode.entries.mapTo(mutableSetOf()) { it.wireCode } +
+    RecoveryStage.entries.map { "recovery-" + it.name.lowercase(Locale.ROOT).replace('_', '-') } +
+    setOf("runtime-diagnostic", "diagnostic-repeat-summary", "diagnostic-export-omission",
+        "base-caster-upload", "base-caster-upload-started", "base-caster-upload-audit-overflow",
+        "base-caster-upload-frame-dropped", "capture-started", "correction-dial", "correction-mirror-backpressure",
+        "logging-level", "logging-level-changed", "ntrip-config-updated", "ntrip-corrections-recovered",
+        "ntrip-corrections-stalled", "ntrip-next-selection-not-updated", "ntrip-reconnect-deferred", "ntrip-reconnect-failed",
+        "ntrip-reconnect-requested", "ntrip-state-changed", "persistent-receiver-write-failed",
+        "persistent-receiver-write-started", "persistent-receiver-write-succeeded", "raw-storage-failed",
+        "receiver-protocol-recovered", "receiver-protocol-stalled", "receiver-rx-recovered", "receiver-rx-stalled",
+        "receiver-stream-verified", "receiver-tx-generation", "recording-alarm-state", "session-created",
+        "shutdown-command-failed", "shutdown-commands-finished", "shutdown-started", "solution-saving-failed",
+        "start-accepted", "start-failed", "startup-stage", "stop-confirmation", "stop-requested", "stop-source",
+        "usb-reconnect-failed", "usb-reconnect-pending", "usb-reconnect-succeeded",
+        "advisory-async-error", "advisory-consumer-error", "advisory-queue-drop-summary", "advisory-queue-dropped")
+private val EXPORT_CATEGORIES = DiagnosticCategory.entries.mapTo(mutableSetOf()) { it.name }
+private val EXPORT_CAUSES = DiagnosticCause.entries.mapTo(mutableSetOf()) { it.name }
+private val EXPORT_CUE_PHASES = org.rtkcollector.app.alarms.CuePhase.entries.mapTo(mutableSetOf()) { it.name }
+private val EXPORT_LEVELS = DiagnosticLevel.entries.mapTo(mutableSetOf()) { it.name }
+private val EXPORT_SEVERITIES = DiagnosticSeverity.entries.mapTo(mutableSetOf()) { it.name } +
+    setOf("NOTICE", "DEBUG", "WARN", "DEGRADED")
+private val EXPORT_STARTUP_STAGES = setOf("accepted", "capture-started", "failed", "canceled", "receiver-open", "storage-open",
+    "init-commands", "baud-switch", "mode-commands", "rate-attempt", "rate-verified", "rate-inconclusive")
+private val EXPORT_STOP_CONTROLS = setOf("home", "settings-recovery")
+private val PERFORMANCE_NUMBERS = setOf("receiverRxBytes", "correctionInputBytes", "txToReceiverBytes",
+    "sessionTotalBytes", "heapUsedBytes", "heapMaxBytes", "threadCount", "mockLastIntervalMs")
+private val DIAGNOSTIC_NUMBERS = setOf("elapsedRealtimeMillis", "rxEnd", "correctionEnd", "frameBytes", "messageType",
+    "additional", "firstRepeatMs", "lastRepeatMs", "droppedRecords", "writeFailures", "truncatedRecords",
+    "summarizedRepeats", "staleForMillis", "bytesSinceLastValidFrame", "receiverRxBytes", "txBytes", "correctionBytes",
+    "generation", "configurationRevision", "commandCount", "processId", "startupGeneration", "stageElapsedMillis",
+    "playbackAttempt", "cueDueElapsedMs", "alarmEpisodeRevision", "speechPreparation", "sourceTimestampMillis",
+    "uploadedBytes", "droppedBytes")
+private val DIAGNOSTIC_BOOLEANS = setOf("ntripEnabled", "rtklibEnabled", "usernamePresent")
+private val DIAGNOSTIC_IDS = setOf("sessionId", "ownerId", "incidentId", "requestId", "correlationId", "processInstanceId")
+private val DIAGNOSTIC_UUID = Regex("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
 private fun DiagnosticsStatus.toSummaryJson(kind: String): String =
     JSONObject()

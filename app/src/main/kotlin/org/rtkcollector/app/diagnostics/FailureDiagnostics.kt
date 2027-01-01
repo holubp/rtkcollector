@@ -43,6 +43,25 @@ private val safeFailureClassNames = setOf(
     "org.rtkcollector.core.session.SessionWriterCleanupException",
 )
 
+internal fun isSafeExportFailureField(key: String, value: String): Boolean {
+    if (value.isEmpty() || value.length > 256) return false
+    fun knownClass(name: String) = name == "OtherFailure" || name in safeFailureClassNames
+    return when (key) {
+        "exceptionClass", "exception" -> knownClass(value)
+        "operation" -> value in safeFailureOperations
+        "artifact" -> value in safeFailureArtifacts
+        "causeClasses" -> value.split(" -> ", limit = 5).let { it.size <= 4 && it.all(::knownClass) }
+        "cleanupFailures" -> value.split("; ", limit = 5).let { issues ->
+            issues.size <= 4 && issues.all { issue ->
+                val parts = issue.split(':', limit = 4)
+                parts.size == 3 && parts[0] in safeFailureArtifacts &&
+                    parts[1] in safeFailureOperations && knownClass(parts[2])
+            }
+        }
+        else -> false
+    }
+}
+
 private fun safeFailureClass(error: Throwable): String =
     error.javaClass.name.takeIf(safeFailureClassNames::contains) ?: when (error) {
         is java.io.IOException -> "java.io.IOException"

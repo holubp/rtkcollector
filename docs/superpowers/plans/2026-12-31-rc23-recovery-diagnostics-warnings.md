@@ -777,6 +777,14 @@ The independent implementation dispatch for the UI slice was rejected by
 the tool's thread limit; handle the repair inline rather than bypassing
 the limit. Hosted CI and independent exact-candidate review remain required.
 
+The [Minimal export RED at `78e9038b`](https://github.com/holubp/rtkcollector/actions/runs/53214958491)
+failed exactly on the legacy payload field in both distributions; other
+hosted Kotlin tests passed. The repair projects recognized event codes,
+typed fields and performance numbers off the export worker, without
+copying retained free-form text or modifying originals. It adds a second
+Debug-runtime test with an unknown field and private exception path.
+Hosted recheck, including the timed load gate, remains open.
+
 **Assurance checkpoint, not a release candidate approval.** The
 [GitHub review context](https://github.com/holubp/rtkcollector/actions/runs/53178419625)
 for `3d9ee6fd31200b192b2f0407d7c5c7526f3cf544` binds scope

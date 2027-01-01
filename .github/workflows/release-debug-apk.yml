@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: development for a dev branch, v1.0-RC17..22 for a tag, or v1.0 for main
+        description: development for a dev branch, v1.0-RC17..23 for a tag, or v1.0 for main
         required: true
         type: string
       expected_sha:
@@ -50,7 +50,7 @@ jobs:
             v1.0)
               echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
               echo "variant=release" >> "$GITHUB_OUTPUT" ;;
-            v1.0-RC17|v1.0-RC18|v1.0-RC19|v1.0-RC20|v1.0-RC21|v1.0-RC22)
+            v1.0-RC17|v1.0-RC18|v1.0-RC19|v1.0-RC20|v1.0-RC21|v1.0-RC22|v1.0-RC23)
               echo "ref=refs/tags/$RELEASE_TAG" >> "$GITHUB_OUTPUT"
               echo "variant=release" >> "$GITHUB_OUTPUT" ;;
             *) echo "Unsupported release tag" >&2; exit 1 ;;
@@ -142,7 +142,7 @@ jobs:
         run: |
           case "$RELEASE_TAG" in
             development) RTK_BUILD_LABEL=development ;;
-            v1.0|v1.0-RC17|v1.0-RC18|v1.0-RC19|v1.0-RC20|v1.0-RC21|v1.0-RC22) RTK_BUILD_LABEL="${RELEASE_TAG#v}" ;;
+            v1.0|v1.0-RC17|v1.0-RC18|v1.0-RC19|v1.0-RC20|v1.0-RC21|v1.0-RC22|v1.0-RC23) RTK_BUILD_LABEL="${RELEASE_TAG#v}" ;;
             *) exit 1 ;;
           esac
           export RTK_BUILD_LABEL RTK_BUILD_SHA="$(git rev-parse HEAD)" RTK_BUILD_UTC="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -167,6 +167,7 @@ jobs:
             v1.0-RC20) EXPECTED_VERSION_CODE=20 ;;
             v1.0-RC21) EXPECTED_VERSION_CODE=21 ;;
             v1.0-RC22) EXPECTED_VERSION_CODE=22 ;;
+            v1.0-RC23) EXPECTED_VERSION_CODE=23 ;;
             v1.0) EXPECTED_VERSION_CODE=20 ;;
             *) exit 1 ;;
           esac
@@ -183,7 +184,7 @@ jobs:
         run: |
           case "$RELEASE_TAG" in
             development) LABEL=development ;;
-            v1.0|v1.0-RC17|v1.0-RC18|v1.0-RC19|v1.0-RC20|v1.0-RC21|v1.0-RC22) LABEL="${RELEASE_TAG#v}" ;;
+            v1.0|v1.0-RC17|v1.0-RC18|v1.0-RC19|v1.0-RC20|v1.0-RC21|v1.0-RC22|v1.0-RC23) LABEL="${RELEASE_TAG#v}" ;;
             *) exit 1 ;;
           esac
           SHA="$(git rev-parse HEAD)"
@@ -282,7 +283,7 @@ jobs:
           (cd handoff && sha256sum --check SHA256SUMS)
           case "$RELEASE_TAG" in
             development) LABEL=development ;;
-            v1.0|v1.0-RC17|v1.0-RC18|v1.0-RC19|v1.0-RC20|v1.0-RC21|v1.0-RC22) LABEL="${RELEASE_TAG#v}" ;;
+            v1.0|v1.0-RC17|v1.0-RC18|v1.0-RC19|v1.0-RC20|v1.0-RC21|v1.0-RC22|v1.0-RC23) LABEL="${RELEASE_TAG#v}" ;;
             *) exit 1 ;;
           esac
           python3 .release-tooling/tools/verify_build_identity.py verify --expected handoff/identity.json --archive handoff/source.apk --kind apk --label "$LABEL" --sha "$SOURCE_SHA" --flavor sideload --build-type release
@@ -317,7 +318,7 @@ jobs:
         run: |
           case "$RELEASE_TAG" in
             development) LABEL=development ;;
-            v1.0|v1.0-RC17|v1.0-RC18|v1.0-RC19|v1.0-RC20|v1.0-RC21|v1.0-RC22) LABEL="${RELEASE_TAG#v}" ;;
+            v1.0|v1.0-RC17|v1.0-RC18|v1.0-RC19|v1.0-RC20|v1.0-RC21|v1.0-RC22|v1.0-RC23) LABEL="${RELEASE_TAG#v}" ;;
             *) exit 1 ;;
           esac
           ASSET="rtkcollector-${RELEASE_TAG}-sideload-${{ needs.select.outputs.variant }}.apk"

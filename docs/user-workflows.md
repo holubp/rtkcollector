@@ -1190,15 +1190,25 @@ phrase; only the highest-priority eligible repeating sound repeats.
 Use **Ack** on Home (or **Acknowledge** on the Android notification) to silence
 that incident while it remains unresolved. It doesn't stop recording or silence
 any other incident. **X** only hides a warning or collapses a critical warning's
-details. The bell recalls hidden warnings. You can scroll the warning panel
+details. The warning control at the bottom shows how many warnings are active
+and lets you minimize or restore them together. When some are visible and some
+are hidden, **Minimize** and **Restore** show how many each will affect. Neither
+action acknowledges an alarm or stops its sound. You can scroll the warning panel
 separately without moving the monitoring cards. Change **Warning area height**
 in Advanced settings (**20%** by default, 10-50% in five-point steps).
 
-After replaying receiver commands the app
-looks for fresh receiver navigation messages or sustained data across the
-10-second stall interval, so a one-off version reply does not rearm the alarm.
-Physically unplugging a reopened receiver is a new interruption.
-A later new failure can sound again. Deliberately pressing **Stop**
+USB access and receiver initialization do not mean the stream is back. The
+app waits for fresh, valid messages expected by the recording profile. A
+version reply can confirm the baud rate, but it does not prove that the configured
+stream has returned. A valid no-fix navigation message can confirm communication.
+With a raw-only profile, the expected observation frames can confirm it without a
+navigation fix.
+
+When communication returns and the current workflow expects a position, the
+receiver can announce that it is waiting for one. The position alarm and recovery
+are separate. The receiver waiting phrase and communication-failure phrase
+can be changed in **Alarms → Receiver disconnected**. Another interruption can
+sound again. Deliberately pressing **Stop**
 silences alarms and clears their warnings. For an unexpected terminal stop,
 **Stop alarm**, Acknowledge or a new accepted recording clears the outstanding
 alarm; this does not restart recording automatically.
@@ -1244,6 +1254,10 @@ an issue; the copy does not include credentials, settings or local file paths.
 
 Minimal logging is always on: each new session keeps essential lifecycle and
 stop evidence in its session ZIP, without enabling troubleshooting first.
+Use **Verbose** to capture additional warnings and errors when investigating
+a problem. Logs rotate oldest first within the chosen size and age limits.
+Verbose does not add a Home warning. **Debug** captures additional detail and
+does show a warning while enabled; turn it off when troubleshooting is complete.
 
 ### Preventing Accidental Stop
 

@@ -191,6 +191,15 @@ Successful stop metadata is committed only after the required close outcomes are
 known; a late event tail does not retroactively claim success.
 Log failures are best-effort diagnostics, not a reason to stop healthy capture.
 
+On USB recovery, the recording service keeps the existing session and raw
+writer while it verifies the new receiver handle. Bytes read during
+initialization are retained when raw observations are enabled. Verification
+consumes an advisory copy, so failure or backlog in the verifier is distinct
+from receiver corruption. Receiver access, baud confirmation, command
+completion and fresh stream proof are separate stages. A position fix is not
+required to verify the stream and can arrive later. Device behavior can
+differ between a powered cable reconnect and a receiver cold boot.
+
 An Activity restart does not imply service interruption. Session completion
 assessment checks service-owned active-session identity. After abrupt process
 loss, absent finalization means incomplete with unknown cause, not a fabricated

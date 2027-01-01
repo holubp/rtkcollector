@@ -104,7 +104,8 @@ sealed interface AlarmCommand {
     data class CauseRaised(override val generation: Long, val key: AlarmCauseKey, val detail: String,
         val nowElapsedMillis: Long, val newEpisode: Boolean = false, val receiverFault: ReceiverFault? = null) : AlarmCommand
     data class CauseRecovered(override val generation: Long, val key: AlarmCauseKey, val nowElapsedMillis: Long,
-        val announceRecovery: Boolean = true, val positionExpected: Boolean = false) : AlarmCommand
+        val announceRecovery: Boolean = true, val positionExpected: Boolean = false,
+        val streamProofPosition: AlarmPositionEvidence? = null) : AlarmCommand
     data class Tick(override val generation: Long, val nowElapsedMillis: Long) : AlarmCommand
     data class Acknowledge(override val generation: Long, val episodes: Set<AlarmEpisodeId>, val nowElapsedMillis: Long) : AlarmCommand
     data class SettingsChanged(override val generation: Long, val settings: AlarmSettingsSnapshot, val nowElapsedMillis: Long,

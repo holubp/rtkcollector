@@ -23,6 +23,9 @@ internal class ProvisionalReceiverProof(
     fun proofAt(attempt: Long): Long? =
         tap.proofAt(attempt).takeIf { attempt > 0 && token.get() == attempt }
 
+    fun witness(attempt: Long): ReceiverVerificationTap.Proof? =
+        tap.witness(attempt).takeIf { attempt > 0 && token.get() == attempt }
+
     fun attemptFailed(attempt: Long): Boolean = tap.attemptFailed(attempt)
 
     fun offer(attempt: Long, admitted: RxAdmission, receivedMs: Long, bytes: ByteArray) {

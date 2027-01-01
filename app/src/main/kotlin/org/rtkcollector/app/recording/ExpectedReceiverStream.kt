@@ -1,13 +1,19 @@
 package org.rtkcollector.app.recording
 
 import org.rtkcollector.core.correction.Rtcm3Extractor
+import org.rtkcollector.core.solution.SolutionCandidate
+import org.rtkcollector.receiver.ublox.UbloxNavPvtParser
 import org.rtkcollector.receiver.ublox.UbloxStreamParser
+import org.rtkcollector.receiver.unicore.NmeaGgaParser
 import org.rtkcollector.receiver.unicore.ReceiverProtocolHealth
+import org.rtkcollector.receiver.unicore.Um980AsciiSolutionParser
 import org.rtkcollector.receiver.unicore.Um980BinaryParser
 import org.rtkcollector.receiver.unicore.Um980StreamParser
+import org.rtkcollector.receiver.unicore.toBestnavCandidate
+import org.rtkcollector.receiver.unicore.toCandidate
 
 /** Framing state belongs to one verification attempt on the verifier worker. */
-internal class ExpectedReceiverStream(family: String, private val policy: ReceiverStreamPolicy) {
+internal class ExpectedReceiverStream(private val family: String, private val policy: ReceiverStreamPolicy) {
     private val ublox = if (family.startsWith("ublox", true)) UbloxStreamParser(
         validateRtcmFrame = if (policy.accepts(StreamKind.BASE_RTCM)) ::validRtcmCrc else null,
     ) else null
@@ -15,7 +21,8 @@ internal class ExpectedReceiverStream(family: String, private val policy: Receiv
 
     fun accept(bytes: ByteArray): Boolean = lastMatchStart(bytes) != null
 
-    fun lastMatchStart(bytes: ByteArray): Int? {
+    fun lastMatchStart(bytes: ByteArray, receipt: Long = 0L,
+        proofFix: ((SolutionCandidate?) -> Unit)? = null): Int? {
         if (policy.opaque) return null
         val ubx = ublox
         if (ubx != null) return ubx.accept(bytes).lastOrNull { record ->
@@ -26,7 +33,14 @@ internal class ExpectedReceiverStream(family: String, private val policy: Receiv
                 else -> null
             }
             kind != null && policy.accepts(kind)
-        }?.startInInput
+        }?.let { record ->
+            proofFix?.invoke(runCatching { when (record.kind) {
+                "ubx" -> UbloxNavPvtParser.parse(record.bytes, receipt)?.toSolutionCandidate()
+                "nmea" -> nmeaFix(record.text, receipt)
+                else -> null
+            } }.getOrNull())
+            record.startInInput
+        }
         return mixed!!.accept(bytes).lastOrNull { record ->
             val kind = when (record.kind) {
                 "unicore_binary" -> when (Um980BinaryParser.messageId(record.bytes)) {
@@ -46,8 +60,19 @@ internal class ExpectedReceiverStream(family: String, private val policy: Receiv
                 else -> null
             }
             kind != null && policy.accepts(kind)
-        }?.startInInput
+        }?.let { record ->
+            proofFix?.invoke(runCatching { when (record.kind) {
+                "unicore_binary" -> Um980BinaryParser.parseBestnavb(record.bytes)?.toBestnavCandidate(receipt)
+                "unicore_ascii" -> record.text?.let { Um980AsciiSolutionParser().parseLine(it) }?.toBestnavCandidate(receipt)
+                "nmea" -> nmeaFix(record.text, receipt)
+                else -> null
+            } }.getOrNull())
+            record.startInInput
+        }
     }
+
+    private fun nmeaFix(text: String?, receipt: Long): SolutionCandidate? =
+        text?.let { NmeaGgaParser().parseLine(it) }?.toCandidate(family, receipt)
 
     private fun ubloxKind(bytes: ByteArray): StreamKind? {
         val id = bytes.getOrNull(3)?.toInt() ?: return null

@@ -18,6 +18,31 @@ import java.util.concurrent.Executor
 
 class ReceiverVerificationTapTest {
     @Test
+    fun splitCheckedProofCarriesItsOwnPositionAndRetiresWithTheAttempt() {
+        val worker = ManualExecutor()
+        val policy = streamPolicy("um980", listOf("GNGGA COM1 1"), SessionMode.ROVER)
+        val payload = "GNGGA,120000,5000.000,N,01400.000,E,1,09,1.0,100.0,M,40.0,M,,"
+        val checksum = payload.fold(0) { crc, char -> crc xor char.code }
+        val frame = ("$" + payload + "*" + "%02X".format(checksum) + "\r\n").encodeToByteArray()
+        val first = frame.copyOf(20)
+        val second = frame.copyOfRange(20, frame.size)
+        ReceiverVerificationTap("um980", worker).use { tap ->
+            tap.arm(GENERATION, ATTEMPT, 0, policy)
+            tap.offer(ATTEMPT, span(0, first), 100, first)
+            worker.drain()
+            assertNull(tap.witness(ATTEMPT))
+            tap.offer(ATTEMPT, span(first.size.toLong(), second), 120, second)
+            worker.drain()
+            val witness = requireNotNull(tap.witness(ATTEMPT))
+            assertEquals(120L, witness.receivedMs)
+            assertEquals(50.0, requireNotNull(witness.fix).latDeg, 0.000001)
+            tap.arm(GENERATION, ATTEMPT + 1, frame.size.toLong(), policy)
+            assertNull(tap.witness(ATTEMPT))
+            assertNull(tap.witness(ATTEMPT + 1))
+        }
+    }
+
+    @Test
     fun corruptionNeverClearsConnection() {
         val policy = streamPolicy("um980", listOf("GNGGA COM1 1"), SessionMode.ROVER)
         val noFix = "\$GNGGA,120000,5000.000,N,01400.000,E,0,00,99.9,,,,,,*57\r\n".toByteArray(Charsets.US_ASCII)

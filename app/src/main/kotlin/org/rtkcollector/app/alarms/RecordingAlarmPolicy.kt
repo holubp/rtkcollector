@@ -69,23 +69,7 @@ class RecordingAlarmPolicy {
                     terminal = true; raise(command.key, command.detail, true)
                 } else causes.keys.firstOrNull()?.let { raise(it, command.detail, true) }
             }
-            is AlarmCommand.Position -> if (!terminal) {
-                val e = command.evidence
-                if (e.sequence > (sequences[e.sourceId] ?: -1L) && e.receivedElapsedMillis >= (lastValid ?: 0)) {
-                    if (sequences.size < 16 || sequences.containsKey(e.sourceId)) sequences[e.sourceId] = e.sequence
-                    now = maxOf(now, e.receivedElapsedMillis)
-                    if (e.valid && now - e.receivedElapsedMillis < settings.positionLossDelayMillis &&
-                        receiverFaultSince?.let { e.receivedElapsedMillis > it } != false) {
-                        lastValid = e.receivedElapsedMillis
-                        val position = causes[positionKey]?.id
-                        val receiverAvailable = !receiverLost()
-                        val closedWait = receiverAvailable && freshPositionAfterReceiverFault() &&
-                            cuePolicy.positionReturned(position, position != null && position in acknowledged, now,
-                                settings.categories.getValue(AlarmCategory.POSITION_LOST))
-                        remove(positionKey, announceRecovery = !closedWait)
-                    }
-                }
-            }
+            is AlarmCommand.Position -> if (!terminal) acceptPosition(command.evidence)
             is AlarmCommand.CauseRaised -> if (!terminal &&
                 (command.key != RecordingAlarmEvidence.RTKLIB || RecordingAlarmEvidence.SOLUTION_SAVING !in causes)) {
                 if (command.key == RecordingAlarmEvidence.SOLUTION_SAVING) {
@@ -111,6 +95,10 @@ class RecordingAlarmPolicy {
             is AlarmCommand.CauseRecovered -> if (!terminal && command.key != RecordingAlarmEvidence.SOLUTION_SAVING) {
                 now = maxOf(now, command.nowElapsedMillis)
                 val receiverWasLost = causes.containsKey(command.key) && command.key.category == AlarmCategory.CONNECTION_LOST
+                if (receiverWasLost && command.key == RecordingAlarmEvidence.CONNECTION && command.positionExpected) {
+                    command.streamProofPosition?.takeIf { it.receivedElapsedMillis == command.nowElapsedMillis }
+                        ?.let(::acceptPosition)
+                }
                 val wait = command.key == RecordingAlarmEvidence.CONNECTION && command.positionExpected &&
                     !freshPositionAfterReceiverFault()
                 remove(command.key, announceRecovery = command.announceRecovery, waitForPosition = wait,
@@ -246,6 +234,20 @@ class RecordingAlarmPolicy {
                 waitForPosition, positionArmed)
         }
     }
+    private fun acceptPosition(e: AlarmPositionEvidence) {
+        if (e.sequence <= (sequences[e.sourceId] ?: -1L) || e.receivedElapsedMillis < (lastValid ?: 0)) return
+        if (sequences.size < 16 || sequences.containsKey(e.sourceId)) sequences[e.sourceId] = e.sequence
+        now = maxOf(now, e.receivedElapsedMillis)
+        if (!e.valid || now - e.receivedElapsedMillis >= settings.positionLossDelayMillis ||
+            receiverFaultSince?.let { e.receivedElapsedMillis <= it } == true) return
+        lastValid = e.receivedElapsedMillis
+        val position = causes[positionKey]?.id
+        val closedWait = !receiverLost() && freshPositionAfterReceiverFault() &&
+            cuePolicy.positionReturned(position, position != null && position in acknowledged, now,
+                settings.categories.getValue(AlarmCategory.POSITION_LOST))
+        remove(positionKey, announceRecovery = !closedWait)
+    }
+
     private fun freshPositionAfterReceiverFault() = lastValid?.let {
         it > (receiverFaultSince ?: Long.MAX_VALUE) && now - it < settings.positionLossDelayMillis
     } == true

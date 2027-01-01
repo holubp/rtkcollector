@@ -4,6 +4,7 @@ import org.rtkcollector.core.capture.RoverAdmission
 import org.rtkcollector.core.capture.RxAdmission
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /** One physical handle; wait runs on its initialization owner, not its reader. */
 internal class ProvisionalReceiverProof(
@@ -16,9 +17,17 @@ internal class ProvisionalReceiverProof(
 ) : AutoCloseable {
     private val tap = ReceiverVerificationTap(family, executor)
     private val token = AtomicLong(0)
+    private data class Handoff(val appliedThrough: Long, val expiresAt: Long, val sealedThrough: Long? = null)
+    private val handoff = AtomicReference<Handoff?>()
     private var sequence = 0L // Initialization owner only.
 
-    fun readToken(): Long = token.get().coerceAtLeast(0)
+    fun readToken(): Long = token.get().let {
+        when {
+            it > 0 -> it
+            it == CLOSED || it == 0L || handoff.get()?.sealedThrough != null -> 0L
+            else -> -it
+        }
+    }
 
     fun proofAt(attempt: Long): Long? =
         tap.proofAt(attempt).takeIf { attempt > 0 && token.get() == attempt }
@@ -44,13 +53,15 @@ internal class ProvisionalReceiverProof(
 
     /** Claim once while the service still owns the handle promotion fence. Never wait here. */
     fun claim(attempt: Long, maxAgeMs: Long, through: Long = admission.observedEnd(),
-        afterFaultOffset: Long = -1L): ReceiverVerificationTap.Proof? {
-        if (attempt <= 0 || !token.compareAndSet(attempt, -1)) return null
-        return try {
-            tap.witness(attempt)?.takeIf { it.eligible(through, maxAgeMs, afterFaultOffset) }
-        } finally {
-            tap.close()
+        afterFaultOffset: Long = -1L, keepPositionHandoff: Boolean = false): ReceiverVerificationTap.Proof? {
+        if (attempt <= 0 || !token.compareAndSet(attempt, -attempt)) return null
+        val witness = tap.witness(attempt)?.takeIf { it.eligible(through, maxAgeMs, afterFaultOffset) }
+        if (witness != null && keepPositionHandoff) {
+            handoff.set(Handoff(witness.checkedThrough, elapsedMs() + POSITION_HANDOFF_MS))
+        } else {
+            close()
         }
+        return witness
     }
 
     private fun ReceiverVerificationTap.Proof.eligible(through: Long, maxAgeMs: Long, afterFaultOffset: Long): Boolean =
@@ -60,7 +71,30 @@ internal class ProvisionalReceiverProof(
     fun attemptFailed(attempt: Long): Boolean = tap.attemptFailed(attempt)
 
     fun offer(attempt: Long, admitted: RxAdmission, receivedMs: Long, bytes: ByteArray) {
-        if (token.get() == attempt) tap.offer(attempt, admitted, receivedMs, bytes)
+        if (attempt > 0 && readToken() == attempt) tap.offer(attempt, admitted, receivedMs, bytes)
+    }
+
+    /** Called by the reader before its first ordinary read. No verifier work or wait here. */
+    fun sealPositionHandoff() {
+        val current = handoff.get() ?: return
+        if (current.sealedThrough == null) {
+            handoff.compareAndSet(current, current.copy(sealedThrough = admission.observedEnd()))
+        }
+    }
+
+    /** Consumed by the health owner, never by the raw reader. */
+    fun takePositionHandoff(): List<ReceiverVerificationTap.Position> {
+        val current = handoff.get() ?: return emptyList()
+        val attempt = -token.get()
+        if (attempt <= 0 || elapsedMs() >= current.expiresAt || tap.attemptFailed(attempt)) {
+            close()
+            return emptyList()
+        }
+        val through = current.sealedThrough ?: return emptyList()
+        val proof = tap.witness(attempt)?.takeIf { it.checkedThrough >= through } ?: return emptyList()
+        if (!handoff.compareAndSet(current, null)) return emptyList()
+        close()
+        return proof.positions.filter { it.completedReadEnd > current.appliedThrough && it.completedReadEnd <= through }
     }
 
     fun arm(policy: ReceiverStreamPolicy? = null): Long {
@@ -87,13 +121,16 @@ internal class ProvisionalReceiverProof(
     }
 
     override fun close() {
-        token.set(-1)
+        token.set(CLOSED)
+        handoff.set(null)
         tap.close()
     }
 
     private companion object {
         const val POLL_MS = 20L
         const val PROMOTION_WAIT_MS = 500L
+        const val POSITION_HANDOFF_MS = 2_000L
+        const val CLOSED = Long.MIN_VALUE
         const val MAX_WAIT_MS = 300_000L
     }
 }

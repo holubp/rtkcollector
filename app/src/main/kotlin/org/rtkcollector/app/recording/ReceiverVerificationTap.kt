@@ -31,7 +31,7 @@ internal class ReceiverVerificationTap(
     )
     data class Position(
         val source: String, val afterOffset: Long, val frameStart: Long,
-        val receivedMs: Long?, val candidate: SolutionCandidate?,
+        val receivedMs: Long?, val candidate: SolutionCandidate?, val completedReadEnd: Long,
     )
     private data class InputReceipt(val start: Long, val receivedMs: Long)
 
@@ -194,7 +194,8 @@ internal class ReceiverVerificationTap(
                             }) { source, offset, receivedMs, candidate ->
                                 val frameStart = inputStart + offset
                                 if (frameStart > (owner.positions[source]?.frameStart ?: Long.MIN_VALUE)) {
-                                    owner.positions[source] = Position(source, boundary, frameStart, receivedMs, candidate)
+                                    owner.positions[source] = Position(source, boundary, frameStart, receivedMs,
+                                        candidate, owner.nextOffset)
                                 }
                             }
                         }

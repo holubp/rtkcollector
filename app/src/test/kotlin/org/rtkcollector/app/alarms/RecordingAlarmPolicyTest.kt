@@ -83,6 +83,22 @@ class RecordingAlarmPolicyTest {
         }
     }
 
+    @Test fun lateButOrderedPromotionPositionUpdatesTheUnspokenRecoveryPhrase() {
+        for (ordered in listOf(false, true)) {
+            val p = started()
+            val key = RecordingAlarmEvidence.CONNECTION
+            val lossAt = 100L
+            val loss = p.accept(AlarmCommand.CauseRaised(1, key, "Detached", lossAt,
+                receiverFault = ReceiverFault.DISCONNECTED))
+            p.accept(AlarmCommand.Acknowledge(1, setOf(loss.activeEpisodes.single().id), lossAt))
+            val waiting = p.accept(AlarmCommand.CauseRecovered(1, key, lossAt, positionExpected = true))
+            assertTrue(waiting.cues.single().id.receiverWaiting)
+            val position = AlarmPositionEvidence("NMEA-GGA", 1, lossAt, true)
+            val updated = p.accept(AlarmCommand.Position(1, position, orderedAfterReceiverFault = ordered))
+            assertEquals(!ordered, updated.cues.single().id.receiverWaiting)
+        }
+    }
+
     @Test fun fixAt4999And5000() {
         for (elapsed in listOf(4_999L, 5_000L)) {
             val p = started()

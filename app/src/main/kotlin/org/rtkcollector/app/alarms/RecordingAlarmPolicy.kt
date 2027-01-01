@@ -71,7 +71,7 @@ class RecordingAlarmPolicy {
                     terminal = true; raise(command.key, command.detail, true)
                 } else causes.keys.firstOrNull()?.let { raise(it, command.detail, true) }
             }
-            is AlarmCommand.Position -> if (!terminal) acceptPosition(command.evidence)
+            is AlarmCommand.Position -> if (!terminal) acceptPosition(command.evidence, command.orderedAfterReceiverFault)
             is AlarmCommand.CauseRaised -> if (!terminal &&
                 (command.key != RecordingAlarmEvidence.RTKLIB || RecordingAlarmEvidence.SOLUTION_SAVING !in causes)) {
                 if (command.key == RecordingAlarmEvidence.SOLUTION_SAVING) {

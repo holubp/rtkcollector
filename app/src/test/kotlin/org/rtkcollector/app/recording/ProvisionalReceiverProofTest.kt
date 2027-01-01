@@ -154,6 +154,60 @@ class ProvisionalReceiverProofTest {
         }
     }
 
+    @Test fun positionSplitAcrossClaimIsDeliveredOnceAfterTheLastProvisionalReadDecodes() {
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05"), SessionMode.ROVER)
+        val noFix = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L, hasFix = false)
+        val fix = MockGpsServiceTest.bestnavAtUtc(1_710_000_001_000L)
+        var now = 100L
+        val cursor = RoverAdmission()
+        val tasks = ArrayDeque<Runnable>()
+        ProvisionalReceiverProof("um980", 7L, cursor, { tasks.addLast(it) }, { now },
+            { now += it; true }).use { proof ->
+            val attempt = proof.arm(policy)
+            proof.offer(attempt, cursor.admit(noFix.size, 7L), now, noFix)
+            tasks.removeFirst().run()
+            val prefix = requireNotNull(proof.preparePromotion(attempt, 1_000) { true })
+            val head = fix.copyOfRange(0, 40)
+            val tail = fix.copyOfRange(40, fix.size)
+            proof.offer(attempt, cursor.admit(head.size, 7L), ++now, head)
+            val claimed = requireNotNull(proof.claim(attempt, 1_000, prefix, keepPositionHandoff = true))
+            assertNull(claimed.positions.single().candidate)
+            assertEquals(attempt, proof.readToken())
+            proof.offer(attempt, cursor.admit(tail.size, 7L), ++now, tail)
+            proof.sealPositionHandoff()
+            assertEquals(0L, proof.readToken())
+            assertEquals(emptyList<ReceiverVerificationTap.Position>(), proof.takePositionHandoff())
+            tasks.removeFirst().run()
+            val position = proof.takePositionHandoff().single()
+            assertEquals(101L, position.receivedMs, "position age is still measured from its first byte")
+            assertEquals(cursor.observedEnd(), position.completedReadEnd)
+            assertNotNull(position.candidate)
+            assertEquals(emptyList<ReceiverVerificationTap.Position>(), proof.takePositionHandoff())
+        }
+    }
+
+    @Test fun positionHandoffExpiresWithoutBlockingReaderOrRevivingStalePosition() {
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05"), SessionMode.ROVER)
+        val frame = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)
+        var now = 100L
+        val cursor = RoverAdmission()
+        val tasks = ArrayDeque<Runnable>()
+        ProvisionalReceiverProof("um980", 7L, cursor, { tasks.addLast(it) }, { now },
+            { now += it; true }).use { proof ->
+            val attempt = proof.arm(policy)
+            proof.offer(attempt, cursor.admit(frame.size, 7L), now, frame)
+            tasks.removeFirst().run()
+            assertNotNull(proof.claim(attempt, 1_000, keepPositionHandoff = true))
+            proof.offer(attempt, cursor.admit(frame.size, 7L), ++now, frame)
+            proof.sealPositionHandoff()
+            now += 2_000
+            assertEquals(emptyList<ReceiverVerificationTap.Position>(), proof.takePositionHandoff())
+            tasks.removeFirst().run()
+            assertEquals(emptyList<ReceiverVerificationTap.Position>(), proof.takePositionHandoff())
+            assertEquals(0L, proof.readToken())
+        }
+    }
+
     @Test fun retirementCancelsTheWaitAndCannotArmAgain() {
         var now = 0L
         val timeline = RoverAdmission()

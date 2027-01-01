@@ -379,6 +379,14 @@ waits for OUT submission to return even when its completion was reaped.
 [Pre-fix](https://github.com/holubp/rtkcollector/actions/runs/53182468318)
 at `3158ccdc` and [post-fix](https://github.com/holubp/rtkcollector/actions/runs/53182509501)
 at `3e922fdd` cover those two traces with exact raw bytes and no early replacement.
+At `e43b1502`, a confirmed provisional protocol fault fences the claim by
+the checked byte boundary. A frame must begin at or after that boundary:
+neither appended noise nor a still-young older proof can clear the alarm.
+The initializer checks it before preparing promotion and again under ownership
+at claim. [Hosted evidence](https://github.com/holubp/rtkcollector/actions/runs/53182799109)
+is pending. The position suffix after the prepared prefix still needs a bounded
+handoff to the same reader; do not make admission wait for the verifier or
+chase a moving cursor.
 
 **In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. 2afb13fa fixes a constructor-order mismatch. The ordinary suites in [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) passed after 59d41190 corrected the three service fixtures; the combined run failed the separate allocation gate. c432a6a5 preserves one acknowledgement across provisional re-detach. The replay now tests each observed invalid-byte count against the 15 s deadline, a late frame from the old attempt and fresh no-fix recovery. Actual receiver field checks and independent review remain open.
 

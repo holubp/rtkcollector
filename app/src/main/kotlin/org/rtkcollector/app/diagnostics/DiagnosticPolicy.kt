@@ -4,8 +4,7 @@ enum class DiagnosticLevel {
     MINIMAL, VERBOSE, DEBUG;
     fun includes(required: DiagnosticLevel): Boolean = ordinal >= required.ordinal
     val advisory: String? get() = when (this) {
-        MINIMAL -> null
-        VERBOSE -> "Verbose logging enabled"
+        MINIMAL, VERBOSE -> null
         DEBUG -> "Debug logging enabled"
     }
     companion object {

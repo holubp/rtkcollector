@@ -98,9 +98,9 @@ class FailureDiagnosticsTest {
         assertEquals("java.lang.IllegalStateException", fields["causeClasses"])
     }
 
-    @Test fun `operation details are redacted before truncation`() {
+    @Test fun `unknown artifact and operation values are omitted rather than truncated`() {
         val fields = failureDiagnosticAttributes(IOException(), "x".repeat(400), "password=private-value")
-        assertEquals(256, fields["artifact"]!!.length)
-        assertFalse(fields["operation"]!!.contains("private-value"))
+        assertFalse(fields.containsKey("artifact"))
+        assertFalse(fields.containsKey("operation"))
     }
 }

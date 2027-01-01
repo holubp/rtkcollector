@@ -3641,10 +3641,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     verifierGap = verifierGap || !read.gapReported
                     read.gapReported = false
                 }
-                if (provisional == null && progress.validEnd > read.checkedEnd &&
+                if (progress.validEnd > read.checkedEnd &&
                     progress.validStart >= read.recoveryAfterOffset &&
                     progress.validMs >= read.lastVerifiedMs && progress.validMs <= now) {
-                    if (now - progress.validMs < policy.silenceMs) {
+                    if (provisional == null && now - progress.validMs < policy.silenceMs) {
                         val positions = if (alarmReceiverLost.get() || alarmProtocolLost.get()) {
                             progress.recoveryPositions.filter { it.afterOffset == read.recoveryAfterOffset }
                         } else emptyList()
@@ -3659,6 +3659,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         markRecovery(RecoveryStage.FIRST_VALID_STREAM, firstVerified)
                         events += setReceiverStreamVerified(read, progress.validMs, positions, firstVerified)
                     } else {
+                        // Checked bytes break corruption continuity even before promotion.
                         recordingHealthMonitor.recordCheckedReceiverProtocolBreak(progress.validMs)
                     }
                 }

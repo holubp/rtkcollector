@@ -178,6 +178,24 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
         self.assertIn("uses: actions/upload-artifact@v4", field)
         self.assertNotIn("secrets.", field)
 
+    def test_robolectric_sdk_cache_is_development_only_and_does_not_skip_checks(self) -> None:
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/android.yml").read_text()
+        lane = workflow.split("\n  kotlin-tests:\n", 1)[1]
+        restore = lane.split("- name: Restore development Robolectric SDK artifacts", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("github.event_name == 'push'", restore)
+        for prefix in ("codex/", "dev/", "test/"):
+            self.assertIn(f"startsWith(github.ref, 'refs/heads/{prefix}')", restore)
+        self.assertNotIn("refs/heads/main", restore)
+        self.assertNotIn("refs/heads/integration/", restore)
+        self.assertIn("path: ~/.m2/repository/org/robolectric/android-all-instrumented", restore)
+        checks = lane.split("- name: Compile test sources and run the complete suite", 1)[1].split(
+            "- name: Save verified development Robolectric SDK artifacts", 1
+        )[0]
+        self.assertIn(":app:testGooglePlayDebugUnitTest :app:testSideloadDebugUnitTest", checks)
+        self.assertNotIn("cache-hit", checks)
+        save = lane.split("- name: Save verified development Robolectric SDK artifacts", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("success() && steps.robolectric-cache.outcome == 'success'", save)
+
     def test_aggregate_rejects_missing_or_unsuccessful_jobs(self) -> None:
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/android.yml").read_text()
         aggregate = workflow.split("\n  build:\n", 1)[1]

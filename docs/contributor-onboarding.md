@@ -187,6 +187,10 @@ In this order, you will have a working mental model in roughly 90 minutes:
   The full-host Actions job compiles both test source sets and runs every JVM
   suite before APK assembly. The independent assurance and native jobs remain
   mandatory even when the Kotlin job passes.
+- Development-branch pushes cache only Robolectric's downloaded, instrumented
+  Android SDK artifacts after both variant checks succeed. A cache miss still
+  runs the same tests. PR, integration and release runs do not use this
+  development cache; never put credentials or field evidence in it.
 - Pattern: pure logic is extracted out of the service into testable Kotlin
   classes (`RecordingStartPreflight`, `NtripUpdatePolicy`,
   `Um980BaudTransition`, `PersistentReceiverWritePolicy`). Follow this

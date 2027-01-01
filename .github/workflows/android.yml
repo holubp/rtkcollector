@@ -131,6 +131,14 @@ jobs:
           # Pushes populate only their branch cache. PR and release qualification are read-only.
           cache-read-only: ${{ github.event_name != 'push' }}
 
+      - name: Restore development Robolectric SDK artifacts
+        id: robolectric-cache
+        if: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/codex/') || startsWith(github.ref, 'refs/heads/dev/') || startsWith(github.ref, 'refs/heads/test/')) }}
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-sdk-${{ runner.os }}-${{ hashFiles('app/build.gradle.kts') }}
+
       - name: Test Android test-compilation gate
         run: python3 -m unittest discover -s tools -p 'test_check_android_test_compilation.py' -v
 
@@ -145,6 +153,13 @@ jobs:
 
       - name: Verify both NTRIP distribution variants
         run: sh gradlew :app:testGooglePlayDebugUnitTest :app:testSideloadDebugUnitTest :app:compileGooglePlayDebugKotlin :app:compileSideloadDebugKotlin --no-parallel
+
+      - name: Save verified development Robolectric SDK artifacts
+        if: ${{ success() && steps.robolectric-cache.outcome == 'success' && steps.robolectric-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v5
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: ${{ steps.robolectric-cache.outputs.cache-primary-key }}
 
       - name: Upload test reports
         if: always()

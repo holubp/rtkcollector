@@ -2527,7 +2527,12 @@ class RecordingAlarmServiceTest {
     fun `a checked but no longer fresh frame breaks corruption continuity`() =
         verifyDelayedCorruptionWatchdog(insertFrame = true)
 
-    private fun verifyDelayedCorruptionWatchdog(insertFrame: Boolean) {
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `a checked frame breaks corruption continuity before handle promotion`() =
+        verifyDelayedCorruptionWatchdog(insertFrame = true, provisional = true)
+
+    private fun verifyDelayedCorruptionWatchdog(insertFrame: Boolean, provisional: Boolean = false) {
         val io = StartupIo("delayed-health-sample")
         startupIo = io
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
@@ -2548,6 +2553,9 @@ class RecordingAlarmServiceTest {
             scheduler.submit {}.get(2, TimeUnit.SECONDS)
 
             val read = requireNotNull(field("receiverRead").get(service))
+            // Hold the watchdog in its provisional branch while the real reader
+            // and verifier deliver the two intervals in byte-admission order.
+            if (provisional) field("provisionalRead").set(service, read)
             val verification = ReflectionHelpers.getField<ReceiverHandleVerification>(read, "verification")
             val recorder = requireNotNull(field("activeRecorder").get(service))
             val checkHealth = RecordingForegroundService::class.java
@@ -2580,6 +2588,7 @@ class RecordingAlarmServiceTest {
             assertTrue("watchdog missed 15 seconds of verified continuous corruption",
                 ReflectionHelpers.getField<Boolean>(monitor, "receiverProtocolStalled"))
         } finally {
+            if (provisional) field("provisionalRead").set(service, null)
             controller.destroy()
             awaitStop(service)
             RecordingSetupBridge.stop(snapshot.sessionId)

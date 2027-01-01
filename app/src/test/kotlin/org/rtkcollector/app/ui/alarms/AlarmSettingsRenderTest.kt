@@ -89,4 +89,91 @@ class AlarmSettingsRenderTest {
         assertEquals(0.5f, settings.value.voiceRate, 0.001f)
         assertEquals(60_000L, settings.value.positionLossDelayMillis)
     }
+
+    @Test fun oldSnapshotPreservesCustomSpeechAndShowsReceiverDefaults() {
+        val prefs = compose.activity.getSharedPreferences("rtkcollector-alarms", 0)
+        val store = AlarmSettingsStore(compose.activity)
+        val settings = mutableStateOf(AlarmSettingsSnapshot.defaults())
+        compose.setContent {
+            AlarmSettingsContent(settings.value, emptyList(), true, {},
+                { edit -> settings.value = edit(settings.value) }, { _, _ -> })
+        }
+        compose.onNodeWithText(AlarmCategory.CONNECTION_LOST.title).performScrollTo().performClick()
+        for (version in listOf("", "\"version\":1,")) {
+            prefs.edit().clear().putString("snapshot", """{$version
+                "disableTtsInBaseMode":false,"disableBeepingInBaseMode":true,
+                "CONNECTION_LOST":{"visual":false,"speech":true,"speakOnRecovery":true,
+                "warningText":"Custom loss","recoveryText":"Custom return"}}
+            """.trimIndent()).commit()
+            compose.runOnIdle { settings.value = store.read() }
+            val connection = settings.value.categories.getValue(AlarmCategory.CONNECTION_LOST)
+            assertFalse(connection.visual)
+            assertTrue(connection.speech)
+            assertTrue(connection.speakOnRecovery)
+            assertEquals("Custom loss", connection.warningText)
+            assertEquals("Custom return", connection.recoveryText)
+            assertFalse(settings.value.disableTtsInBaseMode)
+            assertTrue(settings.value.disableBeepingInBaseMode)
+            compose.onNodeWithText("GPS receiver communication failed. Attempting recovery.").assertExists()
+            compose.onNodeWithText("GPS receiver reconnected. Waiting for position.").assertExists()
+            assertEquals(8, settings.value.categories.size)
+        }
+    }
+
+    @Test fun receiverPhrasesEditPreviewPersistAndResetIndependently() {
+        val prefs = compose.activity.getSharedPreferences("rtkcollector-alarms", 0)
+        prefs.edit().clear().commit()
+        val store = AlarmSettingsStore(compose.activity)
+        val initial = store.read().copy(voiceId = "missing-voice", voiceRate = 1.3f)
+        store.write(initial)
+        val settings = mutableStateOf(store.read())
+        val previews = mutableListOf<AlarmPreview>()
+        compose.setContent {
+            AlarmSettingsContent(settings.value, emptyList(), true, { previews.add(it) },
+                { edit -> store.update(edit); settings.value = store.read() }, { _, _ -> })
+        }
+        compose.onNodeWithText("Saved voice unavailable").assertExists()
+        compose.onNodeWithText(AlarmCategory.CONNECTION_LOST.title).performScrollTo().performClick()
+        val failure = "Communication failure phrase"
+        val waiting = "Waiting for position phrase"
+        compose.onNodeWithText(failure).performScrollTo().performTextClearance().performTextInput("Custom failure")
+        compose.onNodeWithContentDescription("Preview $failure").performScrollTo().performClick()
+        assertEquals(AlarmPreview.Phrase("Custom failure", "missing-voice", 1.3f), previews.last())
+        compose.onAllNodesWithText("Save")[2].performScrollTo().performClick()
+        compose.onNodeWithText(waiting).performScrollTo().performTextClearance().performTextInput("Custom waiting")
+        compose.onAllNodesWithText("Save")[3].performScrollTo().performClick()
+        compose.runOnIdle { settings.value = AlarmSettingsStore(compose.activity).read() }
+        compose.onNodeWithText("Custom failure").assertExists()
+        compose.onNodeWithText("Custom waiting").assertExists()
+        assertEquals(initial.categories, settings.value.categories)
+        assertEquals(initial.voiceId, settings.value.voiceId)
+        assertEquals(initial.voiceRate, settings.value.voiceRate, 0.001f)
+        compose.onAllNodesWithText("Reset")[2].performScrollTo().performClick()
+        compose.onNodeWithText("GPS receiver communication failed. Attempting recovery.").assertExists()
+        compose.onNodeWithText("Custom waiting").assertExists()
+        compose.onNodeWithText(waiting).performScrollTo().performTextClearance()
+        compose.onNodeWithContentDescription("Preview $waiting").performScrollTo().performClick()
+        assertEquals(AlarmPreview.Phrase("GPS receiver reconnected. Waiting for position.", "missing-voice", 1.3f), previews.last())
+        compose.onAllNodesWithText("Save")[3].performScrollTo().performClick()
+        compose.runOnIdle { settings.value = AlarmSettingsStore(compose.activity).read() }
+        compose.onNodeWithText("GPS receiver reconnected. Waiting for position.").assertExists()
+    }
+
+    @Test fun receiverPhraseEditorEnforces180Characters() {
+        val settings = mutableStateOf(AlarmSettingsSnapshot.defaults())
+        val previews = mutableListOf<AlarmPreview>()
+        compose.setContent {
+            AlarmSettingsContent(settings.value, emptyList(), true, { previews.add(it) },
+                { edit -> settings.value = edit(settings.value) }, { _, _ -> })
+        }
+        compose.onNodeWithText(AlarmCategory.CONNECTION_LOST.title).performScrollTo().performClick()
+        val field = compose.onNodeWithText("Communication failure phrase")
+        val accepted = "a".repeat(180)
+        field.performScrollTo().performTextClearance().performTextInput(accepted)
+        field.performTextInput("b")
+        compose.onNodeWithContentDescription("Preview Communication failure phrase").performScrollTo().performClick()
+        assertEquals(AlarmPreview.Phrase(accepted, null, 1f), previews.last())
+        compose.onAllNodesWithText("Save")[2].performScrollTo().performClick()
+        compose.onNodeWithText(accepted).assertExists()
+    }
 }

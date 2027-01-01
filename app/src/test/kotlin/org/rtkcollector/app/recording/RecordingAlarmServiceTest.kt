@@ -35,8 +35,10 @@ import org.rtkcollector.core.correction.NtripConnectionState
 import org.rtkcollector.core.rtklib.RtklibBackend
 import org.rtkcollector.core.rtklib.RtklibBackendFactory
 import org.rtkcollector.core.rtklib.RtklibConfig
+import org.rtkcollector.core.rtklib.RtklibEngineSnapshot
 import org.rtkcollector.core.rtklib.RtklibEngineState
 import org.rtkcollector.core.rtklib.RtklibInputChunk
+import org.rtkcollector.core.rtklib.RtklibNativeOutputBatch
 import org.rtkcollector.core.rtklib.RtklibStartResult
 import org.rtkcollector.core.rtklib.RtklibWorker
 import org.rtkcollector.core.session.SessionArtifactFile

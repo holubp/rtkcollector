@@ -11,6 +11,25 @@ import java.util.concurrent.Executor
 
 class ReceiverVerificationTapTest {
     @Test
+    fun saturatedOrClosedTapCannotPublishAQueuedValidReply() {
+        val worker = ManualExecutor()
+        val tap = ReceiverVerificationTap("um980", worker)
+        tap.arm(GENERATION, ATTEMPT, 0)
+        tap.offer(ATTEMPT, span(0, reply), 110, reply)
+        val noise = byteArrayOf(1)
+        repeat(64) { index ->
+            tap.offer(ATTEMPT, span(reply.size.toLong() + index, noise), 111L + index, noise)
+        }
+        worker.drain()
+        assertEquals(RateProof.INCONCLUSIVE, tap.proofFor(ATTEMPT))
+        tap.arm(GENERATION, ATTEMPT + 1, 512)
+        tap.offer(ATTEMPT + 1, span(512, reply), 200, reply)
+        tap.close()
+        worker.drain()
+        assertEquals(RateProof.INCONCLUSIVE, tap.proofFor(ATTEMPT + 1))
+    }
+
+    @Test
     fun lateReadCannotAnswerNewProbe() = rejectsThenAcceptsFresh { tap, _ ->
         tap.arm(GENERATION, OLD_ATTEMPT, 0)
         tap.arm(GENERATION, ATTEMPT, 0)

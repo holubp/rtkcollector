@@ -18,12 +18,12 @@ class CaptureRuntime(
     private val physicalReadGeneration: Long? = null,
     private val appendTxAudit: ((ByteArray) -> Unit)? = null,
     private val advisoryOriginBeforeRead: () -> Any? = { null },
-    // RED checkpoint: these hooks are intentionally not dispatched yet.
-    verificationAttemptBeforeRead: () -> Long = { 0L },
-    verificationAfterAppend: ((Long, RxAdmission, Long, ByteArray) -> Unit)? = null,
+    private val verificationAttemptBeforeRead: () -> Long = { 0L },
+    private val verificationAfterAppend: ((Long, RxAdmission, Long, ByteArray) -> Unit)? = null,
 ) {
     init {
         require(admittedAdvisoryFanout == null || rxAdmission != null)
+        require(verificationAfterAppend == null || rxAdmission != null)
     }
 
     fun open() {
@@ -52,16 +52,28 @@ class CaptureRuntime(
         val origin = if (publishAdvisory && admittedAdvisoryFanout != null) {
             runCatching(advisoryOriginBeforeRead)
         } else null
+        val attempt = verificationAfterAppend?.let {
+            runCatching(verificationAttemptBeforeRead).getOrNull()?.takeIf { it > 0L }
+        }
         val bytes = transport.readAvailable(maxBytes)
         if (bytes.isEmpty()) {
             return bytes
         }
 
         val admission = rxAdmission?.admit(bytes.size, physicalReadGeneration ?: stamp)
-        val received = if (publishAdvisory && (stampedAdvisoryFanout != null || admittedAdvisoryFanout != null)) {
+        val received = if (attempt != null ||
+            (publishAdvisory && (stampedAdvisoryFanout != null || admittedAdvisoryFanout != null))) {
             runCatching(elapsedMillis)
         } else null
         if (recordObservations) recorder.appendReceiverBytes(bytes)
+        if (attempt != null && admission != null) {
+            received?.getOrNull()?.let { receivedMillis ->
+                // This hook admits to a bounded tap. It must not decode or await proof.
+                runCatching {
+                    verificationAfterAppend?.invoke(attempt, admission, receivedMillis, bytes)
+                }
+            }
+        }
         if (!publishAdvisory) return bytes
         origin?.exceptionOrNull()?.let { recordEvent("advisory-origin-error", "Could not attribute receiver advisory input.", it) }
         val receivedMillis = received?.getOrDefault(0L) ?: 0L

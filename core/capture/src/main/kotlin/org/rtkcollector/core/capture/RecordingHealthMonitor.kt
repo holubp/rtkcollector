@@ -85,12 +85,11 @@ class RecordingHealthMonitor(
 
     @Synchronized
     fun receiverReopened(nowMillis: Long) {
-        // Give the new runtime its own observation window without declaring
-        // recovery or changing the correction stream's independent clock.
+        // A new handle gets an RX silence window; unresolved protocol loss is
+        // carried across attempts and only fresh checked evidence can end it.
         lastReceiverBytesAtMillis = nowMillis
-        breakProtocolContinuity(nowMillis)
         lastReceiverStallEventAtMillis = null
-        lastReceiverProtocolStallEventAtMillis = null
+        if (receiverBytesSinceLastProtocolFrame == 0L) lastReceiverProtocolFrameAtMillis = nowMillis
     }
 
     @Synchronized

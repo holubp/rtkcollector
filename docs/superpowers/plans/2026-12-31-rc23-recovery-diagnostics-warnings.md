@@ -76,11 +76,11 @@ on d1d5b1ac returned zero structural findings. Task 02 (controller): [RED](https
 at 65ea5bb4 confirmed both intended count assertions in Google Play XML.
 [Fix](https://github.com/holubp/rtkcollector/actions/runs/53097181440) 5a6a9f2c
 passed all 12 DashboardWarningsTest cases in both variants, no skips. Task 03: [RED](https://github.com/holubp/rtkcollector/actions/runs/53097190912)
-at 8e66f074 confirmed missing mixed action and old U-turn silhouette; implementation queued for hosted verification. Local reference hash
+at 8e66f074 confirmed missing mixed action and old U-turn silhouette; d748fb45 Google Play XML on [53098301857](https://github.com/holubp/rtkcollector/actions/runs/53098301857) passed all 16 overlay and 5 profile tests. Sideload and visual gates pending. Local reference hash
 matches approved design. Task 05: Russell inventoried 58 groups; controller
 added privacy and advisory tests. Tasks 10 and 14: RED fixtures integrated.
 The first batched run did not compile the Compose text action chain in 14;
-corrected in 9d253314, [rerun](https://github.com/holubp/rtkcollector/actions/runs/53098063826).
+corrected in 9d253314. [Hosted RED](https://github.com/holubp/rtkcollector/actions/runs/53098063826) confirmed 05 privacy/advisory, 10 stream policy, and 14 missing phrase defects. 05 fix 4a0809b4; typed inventory wiring still open. 10 policy/model implemented, service wiring pending. 11 RED review pending; 14 implementation isolated. 04 browser capture 69f40e5e and comparator negative fixtures 9664b9f1, awaiting hosted validation.
 
 - [x] Identify contradictions at ANDROID-USB-002..004, ALARM-001..005/011 and DIAGNOSTICS-001..005 (all ANDROID-prefixed), UI-DASH-006..008, UI-SETUP-001 and SEC-DIAGNOSTICS-001. Specify the new qualification, sparse timing, short spoken-wait exception, logging disclosures, counts and mixed controls. Cross-check UI-STOP-001, UI-DEVICE-001, ANDROID-SERVICE-003, CAPTURE-001, RECORDING-001, ALARM-006..010, ARCH-RAW and session evidence. Change only affected text.
 - [x] Map paths/tests including hosted visual and performance evidence. At the end keep `ANDROID-DIAGNOSTICS-006` build identity and `PLAY-BUILD-002` Actions-only qualification intact. Commit by path as `docs: define RC23 recovery and monitoring contracts`. Inspect hosted assurance and `specification-review-context` for missing bindings. Request exact changed digests and map together from human:holubp. Do not infer formal authorization from design approval.
@@ -127,7 +127,7 @@ corrected in 9d253314, [rerun](https://github.com/holubp/rtkcollector/actions/ru
 
 **Interfaces:** `OperatorDiagnostic(code: DiagnosticCode, owner: Long, incident: Long, severity: DiagnosticSeverity, cause: DiagnosticCause, atMs: Long, elapsedMs: Long)`; use enums and non-secret scoped IDs. `OperatorDiagnostic.toRecord(): RuntimeDiagnosticRecord` constructs only approved fields on workers.
 
-- [ ] RED `onlyDebugHasAdvisory`: Minimal/Verbose null, Debug "Debug logging enabled" idle and recording. `untrustedInputNeverBecomesDetail`: exception class and bounded cause classes survive null/cyclic failures, canaries never reach serialized records.
+- [x] RED `onlyDebugHasAdvisory`: Minimal/Verbose null, Debug "Debug logging enabled" idle and recording. `untrustedInputNeverBecomesDetail`: exception class and bounded cause classes survive null/cyclic failures, canaries never reach serialized records.
 - [ ] Inventory app-wide producers by exact file/function, typed code, level, owning transition, impacted surfaces and test. Include toasts, inline validation, callbacks, dialogs, services and notification-only cases; classify normal success/progress separately. Use the inventory to enumerate additional files for 08/09 before those tasks begin. No arbitrary message, user input, URI, identifier containing a secret, payload, coordinates, stack text, command or speech in keys or logs.
 - [ ] Make `DiagnosticLevel.advisory` Debug-only. Preserve level choices and genuine warnings. Keep Minimal essential events; optional diagnostic detail is additive, not a second emission per surface.
 - [ ] GREEN `feat: classify operator diagnostics and show only the debug advisory`; inspect idle and recording Home, including actual failures in Verbose.

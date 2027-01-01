@@ -27,11 +27,11 @@
     },
     {
       "requirement_id": "ANDROID-DIAGNOSTICS-005",
-      "requirement_digest": "sha256:45a824452b3ac9b9d81ba4aca925aa75c8b8e0000797ae709736b3afabe97c3c",
+      "requirement_digest": "sha256:34234ba665d10be72a5e0a0310cdcf4122ff2f045d7a9fbcfab9bd314fea659c",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-11-01T08:12:42Z",
-      "decision_ref": "2026-11-01-rc11-approved-plan-no-further-approval"
+      "approved_at": "2027-01-01T05:42:47Z",
+      "decision_ref": "2026-12-31-rc23-recovery-diagnostics-warnings"
     },
     {
       "requirement_id": "ANDROID-ALARM-009",
@@ -67,11 +67,11 @@
     },
     {
       "requirement_id": "ANDROID-ALARM-001",
-      "requirement_digest": "sha256:8edfae3093582ffedced184f99d94b34a905570fcb05973761b1252c1a5a80e9",
+      "requirement_digest": "sha256:58862b52a8f45df172728409e1f555be22621d0aeb471a12f93bfc3dd843f814",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-30T09:50:09Z",
-      "decision_ref": "2026-12-30-post-rc21-alarm-contracts",
+      "approved_at": "2027-01-01T05:42:47Z",
+      "decision_ref": "2026-12-31-rc23-recovery-diagnostics-warnings",
       "previous_approval": {
         "requirement_id": "ANDROID-ALARM-001",
         "requirement_digest": "sha256:c72d3d5d49c8320ed7e13df19d594d7438c49d7395e7f71879517bc83603ba98",
@@ -83,11 +83,11 @@
     },
     {
       "requirement_id": "ANDROID-ALARM-002",
-      "requirement_digest": "sha256:2e1525f7e9d046d1e8d7e7a495c4d845f7a65d9c41a519e133d2b60ff9abbc10",
+      "requirement_digest": "sha256:df6ff310702496ab41be2361fdf893dac0fea26347e7f51018057a7d5a8249b3",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-30T09:50:09Z",
-      "decision_ref": "2026-12-30-post-rc21-alarm-contracts",
+      "approved_at": "2027-01-01T05:42:47Z",
+      "decision_ref": "2026-12-31-rc23-recovery-diagnostics-warnings",
       "previous_approval": {
         "requirement_id": "ANDROID-ALARM-002",
         "requirement_digest": "sha256:fae89de68bec2ff6bdaa71cf30fe53d4dd4c1e787cdc24d5846c9fd798f8001f",
@@ -99,11 +99,11 @@
     },
     {
       "requirement_id": "ANDROID-ALARM-003",
-      "requirement_digest": "sha256:c62b2e96a5541e68209085409799c92734dda159dc64c6b0ed975c6ef16e4b84",
+      "requirement_digest": "sha256:228edab6652a43103b63ad8bcebb90b11c2f88f6a2baa043cc536e50bd957dc0",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-30T09:50:09Z",
-      "decision_ref": "2026-12-30-post-rc21-alarm-contracts",
+      "approved_at": "2027-01-01T05:42:47Z",
+      "decision_ref": "2026-12-31-rc23-recovery-diagnostics-warnings",
       "previous_approval": {
         "requirement_id": "ANDROID-ALARM-003",
         "requirement_digest": "sha256:c5af775d0cd6bd4b8942c96e7efe172675999b54d5a9a7877c2e9b8d8739cca6",
@@ -115,11 +115,11 @@
     },
     {
       "requirement_id": "ANDROID-ALARM-004",
-      "requirement_digest": "sha256:656dc86fd7f66adcb65e05177aa267e77262707010ea64803fd8f2ab447db481",
+      "requirement_digest": "sha256:d275d5029fb9668cc7e0a82c4ebb83f0fe4133ac1a0183265c7704d77d5b3513",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-30T09:50:09Z",
-      "decision_ref": "2026-12-30-post-rc21-alarm-contracts",
+      "approved_at": "2027-01-01T05:42:47Z",
+      "decision_ref": "2026-12-31-rc23-recovery-diagnostics-warnings",
       "previous_approval": {
         "requirement_id": "ANDROID-ALARM-004",
         "requirement_digest": "sha256:74f08834d16b9ec43f4b99b774545b95ca1d66a479a15523b1819f9bfa90fd15",
@@ -131,11 +131,11 @@
     },
     {
       "requirement_id": "ANDROID-ALARM-005",
-      "requirement_digest": "sha256:4fb20d61a0e1a73ec8b733bd769494a0127c663f995fdaa5100d77272fb055d9",
+      "requirement_digest": "sha256:d7b37c9916fda13d4ae1cd7d524fa8e906bcaae38fac8b70cf5f24bbf1b42f91",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-30T09:50:09Z",
-      "decision_ref": "2026-12-30-post-rc21-alarm-contracts",
+      "approved_at": "2027-01-01T05:42:47Z",
+      "decision_ref": "2026-12-31-rc23-recovery-diagnostics-warnings",
       "previous_approval": {
         "requirement_id": "ANDROID-ALARM-005",
         "requirement_digest": "sha256:d43b422b4605c027b365738869b17fd6432b2973d5c56a78d6762271e460d9f4",
@@ -195,11 +195,11 @@
     },
     {
       "requirement_id": "ANDROID-ALARM-011",
-      "requirement_digest": "sha256:9cda66201db2f753855f648c82aed721c011c21992681dc654abeb2d38261943",
+      "requirement_digest": "sha256:d83ef1fc94169043c4c5c81cd79283e0ca67c1e2f5b572bcf19544c2979c4011",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-30T09:50:09Z",
-      "decision_ref": "2026-12-30-post-rc21-alarm-contracts"
+      "approved_at": "2027-01-01T05:42:47Z",
+      "decision_ref": "2026-12-31-rc23-recovery-diagnostics-warnings"
     },
     {
       "requirement_id": "ANDROID-DIAGNOSTICS-006",
@@ -235,11 +235,11 @@
     },
     {
       "requirement_id": "ANDROID-DIAGNOSTICS-001",
-      "requirement_digest": "sha256:1d40c315f82bfd0b31dc9b28ddec60bf691bd61f64af8f13fb8a9bd010056054",
+      "requirement_digest": "sha256:81aca2db5d2b7966e27be96a70998c65f2aeeb2ba89b62a0743cfc193a9cd673",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-10-30T18:06:55Z",
-      "decision_ref": "2026-10-30-rc10-specification-baseline-approval",
+      "approved_at": "2027-01-01T05:42:47Z",
+      "decision_ref": "2026-12-31-rc23-recovery-diagnostics-warnings",
       "previous_approval": {
         "requirement_id": "ANDROID-DIAGNOSTICS-001",
         "requirement_digest": "sha256:9717937f62f64fd58b6d867dc970573c9d8a6e5d0fe050885550ea5f5c0444ef",
@@ -251,27 +251,27 @@
     },
     {
       "requirement_id": "ANDROID-DIAGNOSTICS-002",
-      "requirement_digest": "sha256:1a9b2017729f9ecc8dec04706f8d3b12c12bde1297fb8525c78ea3dde797e6ed",
+      "requirement_digest": "sha256:eda6b6b9acb8d88accf60b3c2962af7a51fb8500670df8d05818f47cfd69fbfb",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-10-30T18:06:55Z",
-      "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
+      "approved_at": "2027-01-01T05:42:47Z",
+      "decision_ref": "2026-12-31-rc23-recovery-diagnostics-warnings"
     },
     {
       "requirement_id": "ANDROID-DIAGNOSTICS-003",
-      "requirement_digest": "sha256:b26a4d241e0c4221769efd1def600d325edbf9eda6e9c1c9507c92673c83ea83",
+      "requirement_digest": "sha256:ec3578425fdd7f9193952858156282c27229f38d605b4580b9e8259d26b9c739",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-10-30T18:06:55Z",
-      "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
+      "approved_at": "2027-01-01T05:42:47Z",
+      "decision_ref": "2026-12-31-rc23-recovery-diagnostics-warnings"
     },
     {
       "requirement_id": "ANDROID-DIAGNOSTICS-004",
-      "requirement_digest": "sha256:ac5f5e4d53e1703538721f505c600ac726c24d92244ed5fb921b8c754d87f88a",
+      "requirement_digest": "sha256:bc46d67397bff21bd43ecbc1ba4d9f7205a64d4492fdc43fdcd52dfbcaf20fcd",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-10-30T18:06:55Z",
-      "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
+      "approved_at": "2027-01-01T05:42:47Z",
+      "decision_ref": "2026-12-31-rc23-recovery-diagnostics-warnings"
     },
     {
       "requirement_id": "ANDROID-JNI-001",
@@ -291,11 +291,11 @@
     },
     {
       "requirement_id": "ANDROID-USB-002",
-      "requirement_digest": "sha256:9a47a1e9106dd06346913b88c5f653e3b61e433bf2ce049541d0d1eede09d16d",
+      "requirement_digest": "sha256:f7d4f3ed901d99e4eb66ece265fe05c3f64f9bf91a770062e64a0e4b728b51dc",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-10-30T18:06:55Z",
-      "decision_ref": "2026-10-30-rc10-specification-baseline-approval",
+      "approved_at": "2027-01-01T05:42:47Z",
+      "decision_ref": "2026-12-31-rc23-recovery-diagnostics-warnings",
       "previous_approval": {
         "requirement_id": "ANDROID-USB-002",
         "requirement_digest": "sha256:4b3d3afe0a6bbaad944e246876d7601f68c19b428aa8ba222bafe2a57d900030",
@@ -307,19 +307,19 @@
     },
     {
       "requirement_id": "ANDROID-USB-003",
-      "requirement_digest": "sha256:23b7480ce07338155736d51fdb8849a8ef2c5ba7fd7953db875559ede2b2aa49",
+      "requirement_digest": "sha256:fe8f0c25bdc6a67a499364c27c5ec13ac22274b08ad1c0662a441e1bcb85a7ab",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-09-23T14:02:05Z",
-      "decision_ref": "2026-09-23-specification-assurance-approval"
+      "approved_at": "2027-01-01T05:42:47Z",
+      "decision_ref": "2026-12-31-rc23-recovery-diagnostics-warnings"
     },
     {
       "requirement_id": "ANDROID-USB-004",
-      "requirement_digest": "sha256:bd07f9dae2ef568bdfaf66900f59b04eb77f3f2ded142aba5b5482e35a6cc68b",
+      "requirement_digest": "sha256:6689838b05fb2b39b24b3bb3d0efdd6ffe637092b45bb990445573992bbedade",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-09-23T14:02:05Z",
-      "decision_ref": "2026-09-23-specification-assurance-approval"
+      "approved_at": "2027-01-01T05:42:47Z",
+      "decision_ref": "2026-12-31-rc23-recovery-diagnostics-warnings"
     },
     {
       "requirement_id": "ANDROID-CORRECTION-001",
@@ -1043,11 +1043,11 @@
     },
     {
       "requirement_id": "SEC-DIAGNOSTICS-001",
-      "requirement_digest": "sha256:d108fab59b92ac711aa3351ef90606d2bbb76d2e34ce80c8bb21dfe13026adb8",
+      "requirement_digest": "sha256:51ea3ed6168ed041421605b2576e957e6fa93db574d89d67bb7a8e3fe052dece",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-10-30T18:06:55Z",
-      "decision_ref": "2026-10-30-rc10-specification-baseline-approval",
+      "approved_at": "2027-01-01T05:42:47Z",
+      "decision_ref": "2026-12-31-rc23-recovery-diagnostics-warnings",
       "previous_approval": {
         "requirement_id": "SEC-DIAGNOSTICS-001",
         "requirement_digest": "sha256:7e4997733a03df3cdeb88d5e1814387dd44b750eec02717f78cd3af0313a52bd",
@@ -1059,11 +1059,11 @@
     },
     {
       "requirement_id": "SESSION-FILES-001",
-      "requirement_digest": "sha256:3a690c127a43715751add034b9f8bb1e3608e60584747d207a2648bee26148c2",
+      "requirement_digest": "sha256:78f839c973f5bfba63bd22c3c201d072a12cb5b33c8b553579171d6832843a43",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-27T19:58:59Z",
-      "decision_ref": "2026-12-27-rc20-contracts",
+      "approved_at": "2027-01-01T05:42:47Z",
+      "decision_ref": "2026-12-31-rc23-recovery-diagnostics-warnings",
       "previous_approval": {
         "requirement_id": "SESSION-FILES-001",
         "requirement_digest": "sha256:764c0ca6caa6dddba2edf95c58f5663ff5e615508cdecb8d62b66295acba53d7",
@@ -1203,11 +1203,11 @@
     },
     {
       "requirement_id": "UI-DASH-006",
-      "requirement_digest": "sha256:57c49510808ae236b160a5618183171449cf41da09d3de571c68c504b4bf8fe8",
+      "requirement_digest": "sha256:dc0542f345063ac3a8c112dc24549d975f49cd83ae2f669ee501fb44a00ab0f7",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-30T09:50:09Z",
-      "decision_ref": "2026-12-30-post-rc21-alarm-contracts",
+      "approved_at": "2027-01-01T05:42:47Z",
+      "decision_ref": "2026-12-31-rc23-recovery-diagnostics-warnings",
       "previous_approval": {
         "requirement_id": "UI-DASH-006",
         "requirement_digest": "sha256:a82c427fbfac116a5b1a847f16ca87ea7d8c9ae753321a871efbee8292976dd0",
@@ -1315,11 +1315,11 @@
     },
     {
       "requirement_id": "UI-SETUP-001",
-      "requirement_digest": "sha256:b8c42aba7d9604d72fed85718ce1b2ef99846963985e5f89d35c7b453a93c14d",
+      "requirement_digest": "sha256:a3bf4514925d8b85d63ed87a1e6f112aa1c59c1b81785a3707339d739b87249a",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-28T15:30:04Z",
-      "decision_ref": "2026-12-28-rc20-public-field-followup",
+      "approved_at": "2027-01-01T05:42:47Z",
+      "decision_ref": "2026-12-31-rc23-recovery-diagnostics-warnings",
       "previous_approval": {
         "requirement_id": "UI-SETUP-001",
         "requirement_digest": "sha256:21f2dec66a5563969055ab0d173f0e276f2e4b7e97da8edbc4459d136a9edb2d",
@@ -1531,11 +1531,11 @@
     },
     {
       "requirement_id": "UI-DASH-007",
-      "requirement_digest": "sha256:7409d7a67348790144211fea67a4276cff312fc6eea0a2c2d41bacb8e2ed07fe",
+      "requirement_digest": "sha256:cf60117fab3468099e661efd597d7c9b3b883f8874668c6499e342a6f3708067",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-30T09:50:09Z",
-      "decision_ref": "2026-12-30-post-rc21-alarm-contracts",
+      "approved_at": "2027-01-01T05:42:47Z",
+      "decision_ref": "2026-12-31-rc23-recovery-diagnostics-warnings",
       "previous_approval": {
         "requirement_id": "UI-DASH-007",
         "requirement_digest": "sha256:86d6af5b5716428c16a0066169feee6256ece72b031c19160b809d87b33b75fc",
@@ -1547,11 +1547,11 @@
     },
     {
       "requirement_id": "UI-DASH-008",
-      "requirement_digest": "sha256:b51212ced08e428417ffed8e442494cf94dcfd93712632fff3fa222b97fd5103",
+      "requirement_digest": "sha256:d9200acbbcc9e43babc4e8e12bbeca9cc646aca088998a1562a52db7bd5d7966",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-12-30T09:50:09Z",
-      "decision_ref": "2026-12-30-post-rc21-alarm-contracts"
+      "approved_at": "2027-01-01T05:42:47Z",
+      "decision_ref": "2026-12-31-rc23-recovery-diagnostics-warnings"
     },
     {
       "requirement_id": "WF-ROVER-001",

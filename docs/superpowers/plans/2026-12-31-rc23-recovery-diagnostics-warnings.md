@@ -67,22 +67,15 @@ Match the exact commit. RED requires the specified failure, not a tooling failur
 
 **Interfaces:** approved design -> exact requirements, mapping digest, evidence IDs and owner decision.
 
-**Checkpoint ledger (2026-12-31):** Checkpoint 01 documentation draft by the
-assigned documentation worker on `codex/rc23-recovery-design`, base
-`30dc085298d9ce50d7c5021b0259b6e996cc6ffb`; uncommitted, ready for
-controller review. Drafted 20 requirements and their owner/evidence bindings
-in `docs/specification/` (see [traceability](../../specification/traceability.md#rc23-checkpoint-01-draft-bindings)).
-Added documentation-only classifications for this plan and the design in
-response to the controller's [baseline review context](https://github.com/holubp/rtkcollector/actions/runs/53026883339).
-No draft run, local tests/build/checker, receipts, digest approval or product
-work. The baseline report is not evidence for the draft. Checkpoint 01 is
-pending; 0/18 completed. Next: controller reviews this delta, then obtains
-the exact hosted requirement/map digests on an authorized draft commit and
-requests explicit owner approval. Do not start checkpoint 02 or any product
-work before completing checkpoint 01.
+**Checkpoint ledger (2027-01-01):** Controller reviewed the contract draft
+at 855dd8a6. [Hosted context](https://github.com/holubp/rtkcollector/actions/runs/53027728247)
+identified 20 changed requirements and one inventory. human:holubp approved
+these exact bindings under 2026-12-31-rc23-recovery-diagnostics-warnings.
+All 49 pending receipts remain not-run. Next: verify structural findings on
+the binding commit before product work.
 
-- [ ] Identify contradictions at ANDROID-USB-002..004, ALARM-001..005/011 and DIAGNOSTICS-001..005 (all ANDROID-prefixed), UI-DASH-006..008, UI-SETUP-001 and SEC-DIAGNOSTICS-001. Specify the new qualification, sparse timing, short spoken-wait exception, logging disclosures, counts and mixed controls. Cross-check UI-STOP-001, UI-DEVICE-001, ANDROID-SERVICE-003, CAPTURE-001, RECORDING-001, ALARM-006..010, ARCH-RAW and session evidence. Change only affected text.
-- [ ] Map paths/tests including hosted visual and performance evidence. At the end keep `ANDROID-DIAGNOSTICS-006` build identity and `PLAY-BUILD-002` Actions-only qualification intact. Commit by path as `docs: define RC23 recovery and monitoring contracts`. Inspect hosted assurance and `specification-review-context` for missing bindings. Request exact changed digests and map together from human:holubp. Do not infer formal authorization from design approval.
+- [x] Identify contradictions at ANDROID-USB-002..004, ALARM-001..005/011 and DIAGNOSTICS-001..005 (all ANDROID-prefixed), UI-DASH-006..008, UI-SETUP-001 and SEC-DIAGNOSTICS-001. Specify the new qualification, sparse timing, short spoken-wait exception, logging disclosures, counts and mixed controls. Cross-check UI-STOP-001, UI-DEVICE-001, ANDROID-SERVICE-003, CAPTURE-001, RECORDING-001, ALARM-006..010, ARCH-RAW and session evidence. Change only affected text.
+- [x] Map paths/tests including hosted visual and performance evidence. At the end keep `ANDROID-DIAGNOSTICS-006` build identity and `PLAY-BUILD-002` Actions-only qualification intact. Commit by path as `docs: define RC23 recovery and monitoring contracts`. Inspect hosted assurance and `specification-review-context` for missing bindings. Request exact changed digests and map together from human:holubp. Do not infer formal authorization from design approval.
 - [ ] Record authorized bindings only. Recheck hosted structural findings, leave outstanding manual/review obligations honest and stop before product work if required approvals are missing.
 
 ## Home: the pre-disconnect feedback

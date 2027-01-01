@@ -5,8 +5,13 @@ import java.io.IOException
 
 /** Fixed owner slots on notification workers, not message-, tag- or subscriber-based deduplication. */
 internal class NotificationDiagnostics(private val report: (OperatorDiagnostic) -> Boolean) {
-    private data class Failure(val scope: Long, val code: DiagnosticCode, val cause: DiagnosticCause)
-    private val current = mutableMapOf<Int, Failure>()
+    private data class Failure(val scope: Long, val code: DiagnosticCode, val cause: DiagnosticCause,
+        val severity: DiagnosticSeverity)
+    private class Incident(val failure: Failure, val event: OperatorDiagnostic) {
+        var reporting = false
+        var accepted = false
+    }
+    private val current = mutableMapOf<Int, Incident>()
     private val owner = OperatorDiagnosticOwner()
     private var sequence = 0L
 
@@ -15,12 +20,24 @@ internal class NotificationDiagnostics(private val report: (OperatorDiagnostic) 
 
     fun failed(slot: Int, scope: Long, code: DiagnosticCode, cause: DiagnosticCause,
         severity: DiagnosticSeverity = DiagnosticSeverity.ERROR) {
-        val event = synchronized(this) {
-            val failure = Failure(scope, code, cause)
-            if (current.put(slot, failure) == failure) return
-            owner.event(++sequence, code, severity, cause)
+        val incident = synchronized(this) {
+            val failure = Failure(scope, code, cause, severity)
+            val existing = current[slot]
+            val next = if (existing != null && existing.failure == failure) existing else {
+                Incident(failure, owner.event(++sequence, code, severity, cause)).also { current[slot] = it }
+            }
+            if (next.reporting || next.accepted) return
+            next.apply { reporting = true }
         }
-        runCatching { report(event) }
+        // A refusal is not delivery. Keep the same incident eligible when the
+        // next refresh observes it; a stale report result cannot revive it.
+        val accepted = runCatching { report(incident.event) }.getOrDefault(false)
+        synchronized(this) {
+            if (current[slot] === incident) {
+                incident.reporting = false
+                incident.accepted = accepted
+            }
+        }
     }
 
     fun <T> deliver(slot: Int, scope: Long, code: DiagnosticCode, block: () -> T): T = try {

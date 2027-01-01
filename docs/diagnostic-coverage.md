@@ -163,6 +163,11 @@ in a table is a coverage reference, not a passing receipt.
   per surface. Session artifacts with a documented recording purpose (e.g.
   receiver bytes, solution output) are not sources of app diagnostic fields.
   Optional logging cannot block UI actions, audio, storage close or raw RX.
+- Notification workers suppress only evidence already admitted by the sink.
+  Sink refusal preserves the typed incident and original time for retry on
+  the next observation; it does not schedule another delivery or create a
+  second failure. A recovered or superseded incident cannot be revived by
+  a result from an earlier report.
 
 ## Privacy and implementation gaps
 

@@ -5,10 +5,12 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.json.JSONObject
 import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.DiagnosticCause
 import org.rtkcollector.app.diagnostics.DiagnosticLevel
 import org.rtkcollector.app.diagnostics.DiagnosticsStore
 import org.rtkcollector.app.diagnostics.DiagnosticsZipExporter
 import org.rtkcollector.app.diagnostics.NotificationDiagnostics
+import org.rtkcollector.app.diagnostics.OperatorDiagnostic
 import org.rtkcollector.app.diagnostics.RuntimeDiagnostics
 import java.nio.file.Files
 import java.nio.file.Path
@@ -20,6 +22,27 @@ import java.util.zip.ZipFile
 
 class RecordingNotificationDeliveryTest {
     @TempDir lateinit var directory: Path
+
+    @Test fun `notification diagnostics retry sink refusal without duplicating an accepted incident`() {
+        val attempts = mutableListOf<OperatorDiagnostic>()
+        val journal = NotificationDiagnostics { event ->
+            attempts += event
+            when (attempts.size) {
+                1 -> false
+                2 -> throw IllegalStateException("private sink error")
+                else -> true
+            }
+        }
+        fun failure() = journal.failed(1, 7L, DiagnosticCode.ALARM_NOTIFICATIONS_BLOCKED, DiagnosticCause.PERMISSION)
+        repeat(5) { failure() }
+        assertEquals(3, attempts.size)
+        assertTrue(attempts.take(3).all { it === attempts.first() })
+        journal.recovered(1)
+        failure()
+        failure()
+        assertEquals(4, attempts.size)
+        assertNotEquals(attempts.first().incident, attempts.last().incident)
+    }
 
     @Test fun `async notification failures have one safe exported event per incident without an activity`() {
         val store = DiagnosticsStore(directory.resolve("files").toFile())

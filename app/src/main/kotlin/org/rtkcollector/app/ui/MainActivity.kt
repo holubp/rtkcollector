@@ -1252,6 +1252,7 @@ fun RtkCollectorApp(
             },
         )?.copy(sourceSessionId = sourceSessionId)
         if (acceptedCoordinate == null) {
+            reportWarning(DiagnosticCode.BASE_COORDINATE_INVALID, DiagnosticCause.INVALID)
             Toast.makeText(
                 context,
                 "Base candidate requires a valid latitude, longitude and MSL altitude.",
@@ -1261,6 +1262,7 @@ fun RtkCollectorApp(
         }
         val candidates = fixedBaseCandidates()
         if (candidates.isEmpty()) {
+            reportWarning(DiagnosticCode.BASE_HANDOFF_INELIGIBLE, DiagnosticCause.ABSENT)
             Toast.makeText(
                 context,
                 "No fixed-base settings set with a MODE BASE profile is available for ${selectedDeviceFilter.displayName}.",
@@ -1341,6 +1343,7 @@ fun RtkCollectorApp(
                 resetFixedBaseHandoff()
             }
         }.onFailure { error ->
+            reportFailure(DiagnosticCode.BASE_HANDOFF_PREPARE_FAILED, error)
             Toast.makeText(context, error.message ?: "Cannot prepare fixed-base profile.", Toast.LENGTH_LONG).show()
         }
     }
@@ -1369,6 +1372,7 @@ fun RtkCollectorApp(
                     FixedBaseRecoveryAction.WAIT -> pendingFixedBaseStopRelease = true
                     FixedBaseRecoveryAction.SUPERSEDED -> {
                         fixedBaseHandoffStore.discard(encoded)
+                        reportWarning(DiagnosticCode.BASE_HANDOFF_OWNER_CHANGED, DiagnosticCause.STALE)
                         Toast.makeText(context, "A different recording is active. The fixed-base handoff was not applied.",
                             Toast.LENGTH_LONG).show()
                         break
@@ -1396,9 +1400,11 @@ fun RtkCollectorApp(
             pendingFixedBasePublication = null
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
-        } catch (_: org.json.JSONException) {
+        } catch (error: org.json.JSONException) {
+            reportFailure(DiagnosticCode.BASE_HANDOFF_PUBLISH_FAILED, error)
             fixedBasePublicationFailure = "The saved fixed-base handoff could not be read."
         } catch (error: Exception) {
+            reportFailure(DiagnosticCode.BASE_HANDOFF_PUBLISH_FAILED, error)
             fixedBasePublicationFailure = error.message ?: "Cannot publish fixed-base settings."
         }
     }
@@ -1429,10 +1435,12 @@ fun RtkCollectorApp(
         runCatching {
             FixedBaseCommandValidator.requireSupportedReceiverFamily(selectedProfile.receiverFamily)
         }.getOrElse { error ->
+            reportFailure(DiagnosticCode.BASE_COMMAND_MATERIALIZE_FAILED, error)
             Toast.makeText(context, error.message ?: "Cannot materialize MODE BASE.", Toast.LENGTH_LONG).show()
             return
         }
         if (selectedProfile.isProtected) {
+            reportWarning(DiagnosticCode.BASE_COMMAND_OVERWRITE_BLOCKED, DiagnosticCause.REJECTED)
             Toast.makeText(
                 context,
                 "Copy the built-in command profile before overwriting MODE BASE.",
@@ -1447,6 +1455,7 @@ fun RtkCollectorApp(
                 commandProfileId = selectedProfile.id,
             )
         ) {
+            reportWarning(DiagnosticCode.BASE_COMMAND_OVERWRITE_BLOCKED, DiagnosticCause.REJECTED)
             Toast.makeText(
                 context,
                 "Create a new fixed-base profile because the selected command profile is used by another settings set.",
@@ -1459,6 +1468,7 @@ fun RtkCollectorApp(
             val result = FixedBaseProfileMaterializer.materialize(selectedProfile.runtimeScript, modeBaseCommand)
             selectedProfile.copy(runtimeScript = result.runtimeScript)
         }.getOrElse { error ->
+            reportFailure(DiagnosticCode.BASE_COMMAND_MATERIALIZE_FAILED, error)
             Toast.makeText(context, error.message ?: "Cannot materialize MODE BASE.", Toast.LENGTH_LONG).show()
             return
         }
@@ -1484,6 +1494,7 @@ fun RtkCollectorApp(
         runCatching {
             FixedBaseCommandValidator.requireSupportedReceiverFamily(sourceProfile.receiverFamily)
         }.getOrElse { error ->
+            reportFailure(DiagnosticCode.BASE_COMMAND_CREATE_FAILED, error)
             Toast.makeText(context, error.message ?: "Cannot create fixed-base profile.", Toast.LENGTH_LONG).show()
             return
         }
@@ -1495,6 +1506,7 @@ fun RtkCollectorApp(
                 name = "Fixed base ${coordinate.name}",
             ).copy(runtimeScript = result.runtimeScript)
         }.getOrElse { error ->
+            reportFailure(DiagnosticCode.BASE_COMMAND_CREATE_FAILED, error)
             Toast.makeText(context, error.message ?: "Cannot create fixed-base profile.", Toast.LENGTH_LONG).show()
             return
         }
@@ -1661,12 +1673,19 @@ fun RtkCollectorApp(
                 )
                 val affected = coordinateUsers(coordinate.id)
                 confirmSharedEdit(coordinate.name, affected) {
-                    profileStore.invalidateNextStartConfiguration(affected.mapTo(linkedSetOf()) { it.id })
-                    baseCoordinateStore.upsert(coordinate)
-                    refreshProfileUi()
-                    Toast.makeText(context, "Base coordinate imported.", Toast.LENGTH_LONG).show()
+                    runCatching {
+                        profileStore.invalidateNextStartConfiguration(affected.mapTo(linkedSetOf()) { it.id })
+                        baseCoordinateStore.upsert(coordinate)
+                        refreshProfileUi()
+                    }.onSuccess {
+                        Toast.makeText(context, "Base coordinate imported.", Toast.LENGTH_LONG).show()
+                    }.onFailure {
+                        reportFailure(DiagnosticCode.BASE_COORDINATE_SAVE_FAILED, it)
+                        Toast.makeText(context, "Cannot save imported base coordinate.", Toast.LENGTH_LONG).show()
+                    }
                 }
             }.onFailure { error ->
+                reportFailure(DiagnosticCode.BASE_COORDINATE_IMPORT_FAILED, error)
                 Toast.makeText(context, "Cannot import base coordinate: ${error.message}", Toast.LENGTH_LONG).show()
             }
         }
@@ -1680,6 +1699,12 @@ fun RtkCollectorApp(
                     uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
                 )
+            }.onFailure { error ->
+                reportFailure(DiagnosticCode.STORAGE_FOLDER_GRANT_FAILED, error)
+                Toast.makeText(context, "Cannot keep access to the selected Android folder.", Toast.LENGTH_LONG).show()
+                return@rememberLauncherForActivityResult
+            }
+            runCatching {
                 profileStore.saveProfileEditorData(
                     target = pendingSelection.target,
                     values = pendingSelection.values +
@@ -1693,6 +1718,7 @@ fun RtkCollectorApp(
                 screen = pendingSelection.target.kind.backScreen()
                 Toast.makeText(context, "Selected Android folder saved for recording storage.", Toast.LENGTH_LONG).show()
             }.onFailure { error ->
+                reportFailure(DiagnosticCode.STORAGE_FOLDER_SAVE_FAILED, error)
                 Toast.makeText(context, "Cannot save Android folder: ${error.message}", Toast.LENGTH_LONG).show()
             }
         }
@@ -2562,6 +2588,7 @@ fun RtkCollectorApp(
                             coordinateAveraging = state.position.serviceCoordinateAveragingState(),
                             onStartCoordinateAveraging = { _, _ ->
                                 if (!state.isRecording) {
+                                    reportWarning(DiagnosticCode.AVERAGE_RECORDING_REQUIRED, DiagnosticCause.REJECTED)
                                     Toast.makeText(context, "Start recording before averaging.", Toast.LENGTH_SHORT).show()
                                 } else {
                                     context.startService(
@@ -2580,11 +2607,13 @@ fun RtkCollectorApp(
                                 val sessionId = displayedSetupSessionId
                                 if (sessionId != dashboardSetupSessionId || (state.isRecording && sessionId == null) ||
                                     sessionId != RecordingSetupBridge.current()?.sessionId) {
+                                    reportWarning(DiagnosticCode.BASE_HANDOFF_SOURCE_STALE, DiagnosticCause.STALE)
                                     Toast.makeText(context, "Recording changed. Select a coordinate from the current recording.",
                                         Toast.LENGTH_LONG).show()
                                     return@HomeDashboard
                                 }
                                 runCatching { stagedFixedBaseUpload(sessionId) }.onFailure { error ->
+                                    reportWarning(DiagnosticCode.BASE_HANDOFF_UPLOAD_UNAVAILABLE, DiagnosticCause.UNAVAILABLE)
                                     Toast.makeText(context, error.message ?: "The nominated upload profile is unavailable.",
                                         Toast.LENGTH_LONG).show()
                                     return@HomeDashboard
@@ -3232,6 +3261,7 @@ fun RtkCollectorApp(
                                     baseCoordinateStore.upsert(renamed)
                                     refreshProfileUi()
                                 }.onFailure {
+                                    reportFailure(DiagnosticCode.BASE_COORDINATE_RENAME_FAILED, it)
                                     Toast.makeText(context, "Cannot rename base coordinate.", Toast.LENGTH_LONG).show()
                                 }
                             }
@@ -3243,6 +3273,7 @@ fun RtkCollectorApp(
                             baseCoordinateStore.delete(id)
                             profileRevision++
                         } else {
+                            reportWarning(DiagnosticCode.BASE_COORDINATE_REFERENCED, DiagnosticCause.REJECTED)
                             Toast.makeText(context, "This coordinate is referenced by a settings set. Select another coordinate there before deleting it.", Toast.LENGTH_LONG).show()
                         }
                     },
@@ -3257,6 +3288,7 @@ fun RtkCollectorApp(
                     } else {
                         BaseCoordinateEditorScreen(
                             coordinate = coordinate,
+                            onInvalid = { reportWarning(DiagnosticCode.BASE_COORDINATE_INVALID, DiagnosticCause.INVALID) },
                             onBack = { screen = AppScreen.BASE_COORDINATES },
                             onSave = { updated ->
                                 confirmSharedEdit(updated.name, coordinateUsers(updated.id)) {
@@ -3267,6 +3299,7 @@ fun RtkCollectorApp(
                                     refreshProfileUi()
                                     screen = AppScreen.BASE_COORDINATES
                                   }.onFailure { error ->
+                                    reportFailure(DiagnosticCode.BASE_COORDINATE_SAVE_FAILED, error)
                                     Toast.makeText(context, "Cannot save base coordinate: ${error.message}", Toast.LENGTH_LONG).show()
                                   }
                                 }
@@ -4430,6 +4463,7 @@ fun RtkCollectorApp(
                                     fixedBasePublicationFailure = null
                                     pendingFixedBaseStopRelease = false
                                 }.onFailure {
+                                    reportFailure(DiagnosticCode.BASE_HANDOFF_DISCARD_FAILED, it)
                                     fixedBasePublicationFailure = "Could not discard the saved handoff."
                                 }
                             }) { Text("Abandon handoff") }
@@ -5496,6 +5530,7 @@ private fun BaseCoordinateRow(
 @Composable
 private fun BaseCoordinateEditorScreen(
     coordinate: AcceptedBaseCoordinate,
+    onInvalid: () -> Unit,
     onBack: () -> Unit,
     onSave: (AcceptedBaseCoordinate) -> Unit,
     onExport: () -> Unit,
@@ -5571,7 +5606,10 @@ private fun BaseCoordinateEditorScreen(
             )
             form.toAcceptedBaseCoordinate()
                 .onSuccess(onSave)
-                .onFailure { error -> throw IllegalArgumentException(error.message ?: "Base coordinate is invalid.") }
+                .onFailure { error ->
+                    onInvalid()
+                    throw IllegalArgumentException(error.message ?: "Base coordinate is invalid.")
+                }
         },
         actions = listOf(
             ProfileEditorAction(

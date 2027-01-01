@@ -15,7 +15,7 @@ class SessionTaskDiagnosticsTest {
     fun `debug session task failure records typed evidence once without native output or file paths`() {
         val store = DiagnosticsStore(tempDir.toFile(), maxRuntimeBytes = 4096, maxPerformanceBytes = 4096)
         recordSessionTaskFailure(
-            diagnostics = RuntimeDiagnostics(store, directWrites = true, level = { DiagnosticLevel.DEBUG }) { true },
+            diagnostics = diagnostics(store, DiagnosticLevel.DEBUG),
             code = DiagnosticCode.POSTPROCESS_RTKLIB_FAILED,
             error = java.io.IOException("postpos failed in /private/session-name\nnative detail"),
         )
@@ -34,7 +34,7 @@ class SessionTaskDiagnosticsTest {
         val store = DiagnosticsStore(tempDir.toFile(), maxRuntimeBytes = 4096, maxPerformanceBytes = 4096)
 
         recordSessionTaskFailure(
-            diagnostics = RuntimeDiagnostics(store, directWrites = true) { false },
+            diagnostics = diagnostics(store, DiagnosticLevel.MINIMAL),
             code = DiagnosticCode.POSTPROCESS_RTKLIB_FAILED,
             error = IllegalStateException("RTKLIB postpos failed"),
         )
@@ -47,8 +47,11 @@ class SessionTaskDiagnosticsTest {
     fun `diagnostic storage failure cannot escape task failure handling`() {
         val blocked = tempDir.resolve("not-a-directory").toFile().apply { writeText("blocked") }
         val store = DiagnosticsStore(blocked)
-        recordSessionTaskFailure(RuntimeDiagnostics(store, directWrites = true) { true }, DiagnosticCode.SESSION_ZIP_FAILED,
+        recordSessionTaskFailure(diagnostics(store, DiagnosticLevel.VERBOSE), DiagnosticCode.SESSION_ZIP_FAILED,
             IllegalStateException("original failure"))
         assertTrue(store.status(false, false).writeFailures > 0)
     }
+
+    private fun diagnostics(store: DiagnosticsStore, level: DiagnosticLevel) =
+        RuntimeDiagnostics(store, level = { level }, submit = { _, task -> task.run() }) { true }
 }

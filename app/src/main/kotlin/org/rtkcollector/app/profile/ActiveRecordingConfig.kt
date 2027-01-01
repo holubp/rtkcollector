@@ -15,6 +15,19 @@ import org.rtkcollector.core.workflow.SessionArtifact
 import org.rtkcollector.core.session.ObservationStorage
 import org.rtkcollector.receiver.unicore.Um980OutputFrequencyValidator
 
+internal enum class RecordingStartValidationArea { COMMAND, RTKLIB }
+
+internal class RecordingStartValidationFailure(val area: RecordingStartValidationArea, cause: IllegalArgumentException) :
+    IllegalArgumentException(cause.message, cause)
+
+private inline fun validateRecordingStartArea(area: RecordingStartValidationArea, validate: () -> Unit) {
+    try {
+        validate()
+    } catch (failure: IllegalArgumentException) {
+        throw RecordingStartValidationFailure(area, failure)
+    }
+}
+
 data class ActiveRecordingConfig(
     val workflowId: String,
     val workflowName: String,
@@ -61,7 +74,9 @@ data class ActiveRecordingConfig(
             "The temporary-base casting template cannot transmit before the fixed-base handoff."
         }
         if (defersUploadToFixedBase) {
-            validateWorkflowModeCommandsForStart(WORKFLOW_ROVER_NTRIP, initCommands + baudSwitchCommands + modeCommands)
+            validateRecordingStartArea(RecordingStartValidationArea.COMMAND) {
+                validateWorkflowModeCommandsForStart(WORKFLOW_ROVER_NTRIP, initCommands + baudSwitchCommands + modeCommands)
+            }
         }
         validateObservationStorage()
         if (commandReceiverFamily.equals("ublox-m8t", ignoreCase = true) ||
@@ -76,13 +91,17 @@ data class ActiveRecordingConfig(
         require(!recording.enableMockLocation || rtklib.enabled || solutionPolicy.mockPolicy != SolutionSourcePolicy.RTKLIB_ONLY) {
             "Mock RTKLIB_ONLY requires an active RTKLIB workflow."
         }
-        validateUm980OutputFrequenciesForStart(
-            receiverFamily = commandReceiverFamily,
-            commands = initCommands + baudSwitchCommands + modeCommands,
-        )
+        validateRecordingStartArea(RecordingStartValidationArea.COMMAND) {
+            validateUm980OutputFrequenciesForStart(
+                receiverFamily = commandReceiverFamily,
+                commands = initCommands + baudSwitchCommands + modeCommands,
+            )
+        }
         if (rtklib.enabled) {
-            require(rtklib.validationErrors.isEmpty()) { rtklib.validationErrors.joinToString(" ") }
-            RtklibStartValidator.validateReceiverFrequency(commandReceiverFamily, rtklib.frequencyCount)
+            validateRecordingStartArea(RecordingStartValidationArea.RTKLIB) {
+                require(rtklib.validationErrors.isEmpty()) { rtklib.validationErrors.joinToString(" ") }
+                RtklibStartValidator.validateReceiverFrequency(commandReceiverFamily, rtklib.frequencyCount)
+            }
         }
         if (ntrip.enabled) {
             validateCorrectionProtocolPolicy(ntrip.protocolPolicy)
@@ -128,7 +147,9 @@ data class ActiveRecordingConfig(
             workflowId == WORKFLOW_ROVER_NTRIP_RTKLIB ||
             workflowId == WORKFLOW_FIXED_BASE
         ) {
-            validateWorkflowModeCommandsForStart(workflowId, initCommands + baudSwitchCommands + modeCommands)
+            validateRecordingStartArea(RecordingStartValidationArea.COMMAND) {
+                validateWorkflowModeCommandsForStart(workflowId, initCommands + baudSwitchCommands + modeCommands)
+            }
         }
     }
 

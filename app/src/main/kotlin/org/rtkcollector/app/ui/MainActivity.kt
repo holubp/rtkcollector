@@ -1605,6 +1605,7 @@ fun RtkCollectorApp(
         if (granted) {
             pending?.invoke()
         } else {
+            reportWarning(DiagnosticCode.START_NOTIFICATION_PERMISSION_DENIED, DiagnosticCause.PERMISSION)
             Toast.makeText(
                 context,
                 "Recording needs notification permission so Android can show the foreground recording notification.",
@@ -1625,6 +1626,7 @@ fun RtkCollectorApp(
                         startInProgress = false
                     }
                     persistentReceiverWriteInProgress.get() -> {
+                        reportWarning(DiagnosticCode.START_OWNERSHIP_BUSY, DiagnosticCause.UNAVAILABLE)
                         Toast.makeText(
                             context,
                             "Wait for persistent receiver configuration write to finish before recording.",
@@ -1634,7 +1636,12 @@ fun RtkCollectorApp(
                     else -> action()
                 }
             }
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            runCatching { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                .onFailure {
+                    pendingStartAfterNotificationPermission = null
+                    showCannotStart(context, "Could not request notification permission.",
+                        DiagnosticCode.START_NOTIFICATION_PERMISSION_REQUEST_FAILED, operatorFailureCause(it))
+                }
         } else {
             action()
         }
@@ -1967,6 +1974,7 @@ fun RtkCollectorApp(
                     ACTION_USB_PERMISSION -> {
                         profileRevision++
                         val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                        if (!granted) reportWarning(DiagnosticCode.USB_ACCESS_DENIED, DiagnosticCause.PERMISSION)
                         val message = if (currentScreen.value == AppScreen.FIRMWARE) {
                             if (granted) "USB permission granted. Tap Get firmware version again." else "USB access denied."
                         } else if (granted) {
@@ -1997,10 +2005,11 @@ fun RtkCollectorApp(
                 )
             }
             if (!queryStarted) {
-                recordAppRuntimeDiagnostic(
+                recordAppOperatorDiagnostic(
                     context = context,
-                    severity = "WARNING",
-                    message = "Recording-service state query was blocked by Android background restrictions.",
+                    code = DiagnosticCode.SERVICE_STATE_QUERY_BLOCKED,
+                    severity = DiagnosticSeverity.WARNING,
+                    cause = DiagnosticCause.PERMISSION,
                 )
             }
         }
@@ -2432,6 +2441,7 @@ fun RtkCollectorApp(
                                 } else if (state.isRecording) {
                                     StopRecordingConfirmation.show(context, "home")
                                 } else if (persistentReceiverWriteInProgress.get()) {
+                                    reportWarning(DiagnosticCode.START_OWNERSHIP_BUSY, DiagnosticCause.UNAVAILABLE)
                                     Toast.makeText(
                                         context,
                                         "Wait for persistent receiver configuration write to finish before recording.",
@@ -2439,6 +2449,7 @@ fun RtkCollectorApp(
                                     ).show()
                                 } else if (ProcessReceiverConnectionOwnership.isOwned ||
                                     ActiveRecordingSessionRegistry.hasStartBlockingOwnership()) {
+                                    reportWarning(DiagnosticCode.START_OWNERSHIP_BUSY, DiagnosticCause.UNAVAILABLE)
                                     Toast.makeText(context, "Wait for the receiver and recording files to be released.",
                                         Toast.LENGTH_LONG).show()
                                 } else {
@@ -2468,7 +2479,8 @@ fun RtkCollectorApp(
                                                 startInProgress = false
                                                 activeAttemptSettingsSetId = null
                                                 refreshProfileUi()
-                                                showCannotStart(context, "Recording service could not be started.")
+                                                showCannotStart(context, "Recording service could not be started.",
+                                                    DiagnosticCode.START_SERVICE_DISPATCH_FAILED, operatorFailureCause(it))
                                             }
                                         }
                                     }
@@ -5257,36 +5269,24 @@ private fun shareDiagnosticZip(context: Context, zipFile: File) {
 private fun showCannotStart(
     context: Context,
     detail: String,
-    attributes: Map<String, String> = emptyMap(),
+    code: DiagnosticCode = DiagnosticCode.START_CONFIGURATION_INVALID,
+    cause: DiagnosticCause = DiagnosticCause.INVALID,
 ) {
-    val message = "Cannot start: $detail"
-    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-    recordAppRuntimeDiagnostic(
-        context = context,
-        severity = "ERROR",
-        message = "Start preflight failed: $detail",
-        attributes = attributes,
-    )
+    Toast.makeText(context, "Cannot start: $detail", Toast.LENGTH_LONG).show()
+    recordAppOperatorDiagnostic(context, code, DiagnosticSeverity.ERROR, cause)
 }
 
-private fun recordAppRuntimeDiagnostic(
+private fun recordAppOperatorDiagnostic(
     context: Context,
-    severity: String,
-    message: String,
-    attributes: Map<String, String> = emptyMap(),
+    code: DiagnosticCode,
+    severity: DiagnosticSeverity,
+    cause: DiagnosticCause,
 ) {
     runCatching {
         val settings = DiagnosticsSettings(context)
         val store = DiagnosticsStore(context.filesDir, retentionProvider = { settings.retention })
-        RuntimeDiagnostics(store, level = { settings.level }) { settings.runtimeLoggingEnabled }.record(
-            RuntimeDiagnosticRecord(
-                timestampMillis = System.currentTimeMillis(),
-                category = DiagnosticCategory.APP,
-                severity = severity,
-                message = message,
-                attributes = attributes,
-            ),
-        )
+        val diagnostics = RuntimeDiagnostics(store, level = { settings.level }) { settings.runtimeLoggingEnabled }
+        reportOperatorDecision({ diagnostics.report(it) }, code, severity, cause)
     }
 }
 
@@ -6994,12 +6994,12 @@ private fun buildValidatedDashboardStartIntent(
     }
     val workflowId = setup.option(ActiveSetupOptionKey.WORKFLOW).effectiveValueId
     if (workflowId.isNullOrBlank()) {
-        showCannotStart(context, "workflow is not selected.")
+        showCannotStart(context, "workflow is not selected.", DiagnosticCode.START_WORKFLOW_MISSING, DiagnosticCause.ABSENT)
         return null
     }
     val activeBaseCoordinate = setup.resolvedProfiles?.baseCoordinate
     if (workflowId == WORKFLOW_FIXED_BASE && activeBaseCoordinate == null) {
-        showCannotStart(context, "fixed base requires an accepted base coordinate.")
+        showCannotStart(context, "fixed base requires an accepted base coordinate.", DiagnosticCode.START_BASE_INVALID, DiagnosticCause.ABSENT)
         return null
     }
     if (workflowId == WORKFLOW_FIXED_BASE) {
@@ -7011,11 +7011,11 @@ private fun buildValidatedDashboardStartIntent(
             )
         }.exceptionOrNull()
         if (fixedBaseStartError != null) {
-            showCannotStart(context, fixedBaseStartError.message ?: fixedBaseStartError.javaClass.simpleName)
+            showCannotStart(context, fixedBaseStartError.message ?: fixedBaseStartError.javaClass.simpleName,
+                DiagnosticCode.START_BASE_INVALID, operatorFailureCause(fixedBaseStartError))
             return null
         }
     }
-    val workflowUsesNtrip = workflowId.workflowUsesNtrip()
     val activeConfig = try {
         ActiveRecordingConfig.resolve(
             settingsSet = settingsSet,
@@ -7030,7 +7030,7 @@ private fun buildValidatedDashboardStartIntent(
         showCannotStart(
             context = context,
             detail = error.message ?: error.javaClass.simpleName,
-            attributes = resolvedProfiles.startPreflightAttributes(workflowId = workflowId, activeConfig = null),
+            cause = operatorFailureCause(error),
         )
         return null
     }
@@ -7040,7 +7040,8 @@ private fun buildValidatedDashboardStartIntent(
         showCannotStart(
             context = context,
             detail = error.message ?: error.javaClass.simpleName,
-            attributes = resolvedProfiles.startPreflightAttributes(workflowId = workflowId, activeConfig = activeConfig),
+            code = recordingStartValidationCode(error),
+            cause = operatorFailureCause(error),
         )
         return null
     }
@@ -7054,11 +7055,12 @@ private fun buildValidatedDashboardStartIntent(
         } else {
             "Cannot start: no USB receiver is connected or selected."
         }
-        showCannotStart(context, message.removePrefix("Cannot start: "))
+        showCannotStart(context, message.removePrefix("Cannot start: "),
+            DiagnosticCode.START_USB_UNAVAILABLE, DiagnosticCause.UNAVAILABLE)
         return null
     }
     recordingUsbMismatchMessage(usbDevice.vendorId, usbDevice.productId, activeConfig.commandReceiverFamily)?.let {
-        showCannotStart(context, it)
+        showCannotStart(context, it, DiagnosticCode.START_USB_UNAVAILABLE, DiagnosticCause.INCOMPATIBLE)
         return null
     }
     val usbAccess = UsbStartAccessDecision.evaluate(
@@ -7067,12 +7069,14 @@ private fun buildValidatedDashboardStartIntent(
     )
     when (usbAccess.action) {
         UsbStartAccessAction.NO_DEVICE -> {
-            showCannotStart(context, usbAccess.message.removePrefix("Cannot start: "))
+            showCannotStart(context, usbAccess.message.removePrefix("Cannot start: "),
+                DiagnosticCode.START_USB_UNAVAILABLE, DiagnosticCause.ABSENT)
             return null
         }
         UsbStartAccessAction.REQUEST_PERMISSION -> {
-            requestUsbPermissionForDevice(context, usbDevice)
-            showCannotStart(context, usbAccess.message.removePrefix("Cannot start: "))
+            if (requestUsbPermissionForDevice(context, usbDevice)) {
+                Toast.makeText(context, usbAccess.message, Toast.LENGTH_LONG).show()
+            }
             return null
         }
         UsbStartAccessAction.VERIFY_AND_START -> Unit
@@ -7101,7 +7105,8 @@ private fun buildValidatedDashboardStartIntent(
             } else null)
     }.getOrElse {
         val detail = if (it is IllegalArgumentException) it.message else null
-        showCannotStart(context, detail ?: "Validated recording configuration could not be staged.")
+        showCannotStart(context, detail ?: "Validated recording configuration could not be staged.",
+            DiagnosticCode.START_SETUP_STAGE_FAILED, operatorFailureCause(it))
         return null
     }
     return Intent(context, RecordingForegroundService::class.java).apply {
@@ -7262,33 +7267,11 @@ private fun buildValidatedDashboardStartIntent(
     }
 }
 
-private fun ResolvedDashboardProfiles.startPreflightAttributes(
-    workflowId: String,
-    activeConfig: ActiveRecordingConfig?,
-): Map<String, String> =
-    buildMap {
-        put("workflowId", workflowId)
-        put("workflowUsesNtrip", workflowId.workflowUsesNtrip().toString())
-        put("settingsSetId", settingsSet.id)
-        put("settingsSetName", settingsSet.name)
-        put("receiverProfileId", settingsSet.receiverProfileId)
-        put("commandProfileId", commandProfile.id)
-        put("commandReceiverFamily", commandProfile.receiverFamily)
-        put("ntripCasterProfileId", ntripCaster?.id.orEmpty())
-        put("ntripCasterProfileName", ntripCaster?.name.orEmpty())
-        put("ntripCasterHostPresent", (!ntripCaster?.host.isNullOrBlank()).toString())
-        put("ntripMountpointProfileId", ntripMountpoint?.id.orEmpty())
-        put("ntripMountpointProfileName", ntripMountpoint?.name.orEmpty())
-        put("ntripMountpointPresent", (!ntripMountpoint?.mountpoint.isNullOrBlank()).toString())
-        put("rtklibProfileId", rtklibProfile?.id.orEmpty())
-        put("rtklibEnabled", (rtklibProfile?.enabled == true).toString())
-        activeConfig?.let { config ->
-            put("activeNtripEnabled", config.ntrip.enabled.toString())
-            put("activeNtripHostPresent", config.ntrip.host.isNotBlank().toString())
-            put("activeNtripMountpointPresent", config.ntrip.mountpoint.isNotBlank().toString())
-            put("activeNtripConfigured", config.ntrip.isConfigured.toString())
-            put("rtklibValidationSummary", config.rtklib.validationSummary.orEmpty())
-        }
+internal fun recordingStartValidationCode(error: IllegalArgumentException): DiagnosticCode =
+    when ((error as? org.rtkcollector.app.profile.RecordingStartValidationFailure)?.area) {
+        org.rtkcollector.app.profile.RecordingStartValidationArea.COMMAND -> DiagnosticCode.START_COMMAND_INVALID
+        org.rtkcollector.app.profile.RecordingStartValidationArea.RTKLIB -> DiagnosticCode.START_RTKLIB_INVALID
+        null -> DiagnosticCode.START_CONFIGURATION_INVALID
     }
 
 private fun persistentReceiverServiceIntent(
@@ -7334,7 +7317,7 @@ private fun requestUsbPermissionForProfile(context: Context, usbProfileId: Strin
         Toast.makeText(context, "USB permission is already granted.", Toast.LENGTH_SHORT).show()
         return
     }
-    requestUsbPermissionForDevice(context, device)
+    if (!requestUsbPermissionForDevice(context, device)) return
     Toast.makeText(
         context,
         UsbStartAccessDecision.permissionRequestedMessage(recordingActive),
@@ -7342,7 +7325,7 @@ private fun requestUsbPermissionForProfile(context: Context, usbProfileId: Strin
     ).show()
 }
 
-private fun requestUsbPermissionForDevice(context: Context, device: UsbDevice) {
+private fun requestUsbPermissionForDevice(context: Context, device: UsbDevice): Boolean = runCatching {
     val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     } else {
@@ -7356,6 +7339,12 @@ private fun requestUsbPermissionForDevice(context: Context, device: UsbDevice) {
     )
     val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
     usbManager.requestPermission(device, permissionIntent)
+    true
+}.getOrElse {
+    recordAppOperatorDiagnostic(context, DiagnosticCode.USB_ACCESS_REQUEST_FAILED,
+        DiagnosticSeverity.ERROR, operatorFailureCause(it))
+    Toast.makeText(context, "Could not request USB access.", Toast.LENGTH_LONG).show()
+    false
 }
 
 private fun createDeviceConsoleController(

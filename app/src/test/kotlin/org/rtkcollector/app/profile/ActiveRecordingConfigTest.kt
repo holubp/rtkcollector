@@ -66,11 +66,18 @@ class ActiveRecordingConfigTest {
                     configWithRtklibFrequency(family, frequencies).validateForStart()
                 }
                 assertTrue(error.message.orEmpty().contains("single-frequency"))
+                assertEquals(org.rtkcollector.app.diagnostics.DiagnosticCode.START_RTKLIB_INVALID,
+                    org.rtkcollector.app.ui.recordingStartValidationCode(error))
             }
         }
         val multi = configWithRtklibFrequency("um980-n4", 3)
         multi.validateForStart()
         assertEquals(3, multi.rtklib.frequencyCount)
+        val badCommand = assertThrows(IllegalArgumentException::class.java) {
+            multi.copy(modeCommands = listOf("BESTNAVB COM1 0.25")).validateForStart()
+        }
+        assertEquals(org.rtkcollector.app.diagnostics.DiagnosticCode.START_COMMAND_INVALID,
+            org.rtkcollector.app.ui.recordingStartValidationCode(badCommand))
     }
 
     private fun configWithRtklibFrequency(family: String, frequencies: Int): ActiveRecordingConfig = ActiveRecordingConfig.resolve(

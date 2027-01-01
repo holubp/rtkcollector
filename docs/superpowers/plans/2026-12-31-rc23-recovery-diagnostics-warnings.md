@@ -400,6 +400,16 @@ RTKLIB or Mock GPS. The [hosted run](https://github.com/holubp/rtkcollector/acti
 includes tests for a report split across claim, one-time consumption, expiry
 and same-clock ordering in the alarm policy. Scoped Astra re-review requested;
 neither review nor hosted tests imply physical validation.
+**Scoped Astra review at `5ce9b6c1`:** Both USB retirement traces are closed
+in source. Receiver promotion still needs own verified corruption before the
+watchdog consumes it, first post-fault timing, source-specific live no-fix
+ordering, and a frame split at the actual provisional/live boundary.
+`8e4443f8` adds the verifier's own checked-byte fault cursor and latches
+the first qualified post-fault receipt separately from latest freshness.
+[Hosted checks](https://github.com/holubp/rtkcollector/actions/runs/53184230091)
+are pending. Next: ensure a newer live no-fix supersedes the same source
+without using solver or other-source timestamps as a blanket veto; complete
+the split frame only in the bounded alarm tap.
 
 **In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. 2afb13fa fixes a constructor-order mismatch. The ordinary suites in [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) passed after 59d41190 corrected the three service fixtures; the combined run failed the separate allocation gate. c432a6a5 preserves one acknowledgement across provisional re-detach. The replay now tests each observed invalid-byte count against the 15 s deadline, a late frame from the old attempt and fresh no-fix recovery. Actual receiver field checks and independent review remain open.
 

@@ -202,6 +202,108 @@ class RecordingAlarmServiceTest {
         }
     }
 
+    @Test fun tentativeCorrectionSolverFixNeedsCommittedHandover() {
+        for (accept in listOf(false, true)) {
+            val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+            val service = controller.get()
+            val running = field("running").get(service) as java.util.concurrent.atomic.AtomicBoolean
+            val directory = java.nio.file.Files.createTempDirectory("solver-position-handover")
+            val writers = PathRecordingSessionWriters.open(directory, filePlan = SessionFilePlan.raw(indexedCorrections = false))
+            val recorder = RecordingForegroundService.SessionRawRecorder(writers, false, false, 0)
+            recorder.enableCorrectionIngress()
+            val ingress = requireNotNull(recorder.correctionIngress)
+            val solutions = LiveSolutionWriters(setOf(SessionArtifactFile.RTKLIB_SOLUTION_POS),
+                append = { _, _ -> }, flush = {}, close = { SessionWriterCloseReport(emptyList()) })
+            val stamp = MockReceiverReadStamp(org.rtkcollector.app.mocklocation.MockFixFeed(
+                org.rtkcollector.core.solution.SolutionSourcePolicy.RTKLIB_ONLY))
+            val clock = android.os.SystemClock::elapsedRealtime
+            val verification = ReceiverHandleVerification("um980", 1, recorder.admission, java.util.concurrent.Executor { it.run() },
+                streamPolicy("um980", listOf("GNGGA COM1 1"), SessionMode.ROVER), clock, { true })
+            val rover = MockRoverEpochsTest.unicore(138, 2300, 1000)
+            val gpst = MockRoverEpochsTest.gpst(2300, 1000)
+            val receipts = org.rtkcollector.app.mocklocation.MockRoverEpochs(clock)
+            val originType = field("receiverRead").type
+            val origin = originType.getDeclaredConstructor(MockReceiverReadStamp::class.java, Long::class.javaPrimitiveType,
+                ReceiverHandleVerification::class.java, receipts.javaClass).apply { isAccessible = true }
+                .newInstance(stamp, 1L, verification, receipts)
+            originType.getDeclaredMethod("promote").apply { isAccessible = true }.invoke(origin)
+            receipts.record(rover, stamp.readTag(), clock())
+            val factory: () -> RtklibBackendFactory = {
+                object : RtklibBackendFactory {
+                    override fun create(): RtklibBackend = object : RtklibBackend {
+                        override fun start(config: RtklibConfig) = RtklibStartResult.started()
+                        override fun feed(chunk: RtklibInputChunk) = RtklibNativeOutputBatch(solution =
+                            org.rtkcollector.core.rtklib.RtklibSolutionSnapshot(org.rtkcollector.core.rtklib.RtklibFixClass.SINGLE,
+                                timestampMillis = gpst - 18_000L, latDeg = 50.0, lonDeg = 14.0, ellipsoidalHeightM = 120.0,
+                                mockProvenance = RtklibMockProvenance(requireNotNull(chunk.mockGeneration), gpst, gpst - 18_000L)))
+                        override fun snapshot() = RtklibEngineSnapshot(state = RtklibEngineState.RUNNING)
+                        override fun stop() = Unit
+                    }
+                }
+            }
+            var generation: Long? = null
+            fun retire(id: Long) = ReflectionHelpers.callInstanceMethod<Unit>(service, "retireCorrectionGeneration",
+                ClassParameter.from(Long::class.javaPrimitiveType!!, id))
+            try {
+                running.set(true)
+                field("activeRecorder").set(service, recorder)
+                field("receiverRead").set(service, origin)
+                field("liveSolutionWriters").set(service, solutions)
+                field("rtklibBackendFactory").set(service, factory)
+                field("screenSolutionPolicy").set(service, org.rtkcollector.core.solution.SolutionSourcePolicy.RTKLIB_ONLY)
+                ReflectionHelpers.callInstanceMethod<Unit>(service, "beginAlarms",
+                    ClassParameter.from(SessionMode::class.java, SessionMode.ROVER))
+                val evidence = field("recoveryEvidence").get(service) as org.rtkcollector.app.diagnostics.RecoveryEvidenceOwner
+                val attempt = requireNotNull(evidence.current())
+                val fix = org.rtkcollector.app.diagnostics.RecoveryStage.FIRST_SELECTED_FIX
+                val intent = Intent().putExtra(RecordingForegroundService.EXTRA_NTRIP_ENABLED, true)
+                    .putExtra(RecordingForegroundService.EXTRA_RTKLIB_ENABLED, true)
+                    .putExtra(RecordingForegroundService.EXTRA_RTKLIB_OUTPUT_POS, true)
+                    .putExtra(RecordingForegroundService.EXTRA_RTKLIB_ROUTE_PLAN, "input_unicore")
+                    .putExtra(RecordingForegroundService.EXTRA_RECEIVER_PROFILE_ID, "test-receiver")
+                ReflectionHelpers.callInstanceMethod<Unit>(service, "startRtklibWorkerIfEnabled",
+                    ClassParameter.from(Intent::class.java, intent), ClassParameter.from(LiveSolutionWriters::class.java, solutions))
+                val dial = CorrectionHandoverDial("test-solver-position", ingress, clock, { 0L }, { null },
+                    { true }, running::get, probeRequired = { false }, maxCorrectionAgeMs = 15_000,
+                    commit = { id, _ ->
+                        assertTrue(ReflectionHelpers.callInstanceMethod<Boolean>(service, "startCorrectionSolver",
+                            ClassParameter.from(Long::class.javaPrimitiveType!!, id)))
+                        val worker = field("rtklibWorker").get(service) as RtklibWorker
+                        assertTrue(worker.offerRoverBytes(rover, clock(), null, stamp.readTag()).accepted)
+                        awaitUsbCondition("tentative native worker never produced its fix") {
+                            worker.snapshot().latestSolution?.timestampMillis == gpst - 18_000L
+                        }
+                        assertNull(ingress.acceptedGeneration())
+                        assertFalse("a tentative solver cannot prove position", attempt.has(fix))
+                        accept
+                    }, retire = ::retire, deliver = { _, _ -> true }, onState = { _, _ -> },
+                    onCommitted = {
+                        val owner = requireNotNull(field("correctionSolver").get(service))
+                        ReflectionHelpers.getField<() -> Unit>(owner, "publishCommittedSnapshot").invoke()
+                    })
+                val id = dial.beginDial()
+                generation = id
+                if (accept) dial.onStatus(id, CorrectionStatus(NtripConnectionState.STREAMING))
+                else assertEquals("Correction admission expired or was cancelled.",
+                    runCatching { dial.onStatus(id, CorrectionStatus(NtripConnectionState.STREAMING)) }.exceptionOrNull()?.message)
+                assertEquals(id.takeIf { accept }, ingress.acceptedGeneration())
+                assertEquals(accept, attempt.has(fix))
+                dial.endDial(id)
+                generation = null
+            } finally {
+                generation?.let { ingress.end(it, cancelled = true); retire(it) }
+                running.set(false)
+                field("activeRecorder").set(service, null)
+                field("receiverRead").set(service, null)
+                field("liveSolutionWriters").set(service, null)
+                verification.close()
+                solutions.beginFinish()
+                try { assertTrue(solutions.awaitFinish(5_000).pending.isEmpty()) }
+                finally { controller.destroy(); writers.closeAll() }
+            }
+        }
+    }
+
     private fun verifySolverFailureOwnership(timing: SolverFailureTiming, accept: Boolean) {
         val serviceController = Robolectric.buildService(RecordingForegroundService::class.java).create()
         val service = serviceController.get()

@@ -1782,9 +1782,10 @@ class RecordingAlarmServiceTest {
         val live = frame(3)
         val rejected = frame(4).apply { this[lastIndex] = (last().toInt() xor 1).toByte() }
         try {
+            // A configured uploader exists when startup builds the advisory pipeline.
+            field("casterUploadController").set(service, org.rtkcollector.core.correction.NtripCasterUploadController())
             startWithUsb(service, snapshot)
             assertTrue(io.entered.await(5, TimeUnit.SECONDS))
-            field("casterUploadController").set(service, org.rtkcollector.core.correction.NtripCasterUploadController())
             io.blockRawWrite = true
             io.incoming.add(early + split.copyOf(2))
             assertTrue(io.rawWriteEntered.await(5, TimeUnit.SECONDS))

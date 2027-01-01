@@ -217,7 +217,8 @@ diagnostic sink must not stop confirmation, and loading or listed
 selection must not report a warning. [Hosted RED at `a98ae7f7`](https://github.com/holubp/rtkcollector/actions/runs/53210791497)
 confirmed the missing record in both distributions; the dispatcher reports
 only the unlisted outcome, before presentation. The startup picker guards
-reuse the existing typed warning owner. A separate test-only change captures
+reuse the existing typed warning owner. [Hosted XML at `24789f8c`](https://github.com/holubp/rtkcollector/actions/runs/53212504258)
+passes all StationRankingTest cases in both variants. A separate test-only change captures
 read count, report count, dialog/loading state, lifecycle and frame clock
 on the saved-password reveal timeout. The repeated timeout is visible
 in the Sideload report at `8993c981`, with no reveal-text assertion
@@ -296,7 +297,12 @@ The approved RTCM reference also has a stronger service check: through
 recording, advisory routing and finalization, verify a split invalid frame
 is present at the offset recorded in `events.jsonl`, but is absent from both
 RTCM outputs. The pre-promotion quarantine and subsequent valid-frame
-checks remain. Hosted verification is pending.
+checks remain. Both variants reached the offset assertion at `24789f8c`
+but found null: the existing fixture installed its fake uploader after the
+TX open barrier, after the advisory pipeline had already been created. The
+fixture now installs it before Start, as the real setup does before creating
+that pipeline; no product change or relaxed assertion. Hosted recheck is
+pending.
 
 Scoped Astra xhigh review of `8993c981` confirmed that rejected RTCM no
 longer duplicates payload bytes, and that uncertain ranges are not turned
@@ -309,8 +315,9 @@ reproduced the exact `Fresh pre-dial rejection needs one diagnostic`
 assertion (expected 1, got 0). The bridge now distinguishes a fresh terminal
 rejection from a cached receipt while synchronized. The service emits
 one typed Verbose warning for the former unless Stop is in progress,
-without changing receipt publication or dialing. Hosted verification and
-exact-source review are still required.
+without changing receipt publication or dialing. [Hosted XML at `24789f8c`](https://github.com/holubp/rtkcollector/actions/runs/53212504258)
+passes all 18 Rc20RecordingMatrixTest cases in both variants. Exact-source
+review and the combined release gate are still required.
 
 **Formal conflict (revision approved, implementation pending):** The old CORR-UPLOAD-001
 requires exact invalid RTCM bytes as Base64 in `events.jsonl`; SEC-DIAGNOSTICS-001

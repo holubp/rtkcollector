@@ -77,8 +77,14 @@ internal class SessionDiagnostics(
         return admitted
     }
 
+    internal fun recordRecovery(milestone: RecoveryMilestone): Boolean = synchronized(lock) {
+        admit(milestone.code, milestone.code, "NOTICE", null, false, milestone.fields(),
+            milestone.wallMs, milestone.elapsedMs)
+    }
+
     private fun admit(code: String, message: String, severity: String, correlationId: String?,
-        critical: Boolean, fields: Map<String, Any?>): Boolean {
+        critical: Boolean, fields: Map<String, Any?>, wallMs: Long = System.currentTimeMillis(),
+        elapsedMs: Long = System.nanoTime() / 1_000_000L): Boolean {
         if (!accepting) {
             if (workerStartFailed && !failedCleanupScheduled) {
                 dropped.incrementAndGet()
@@ -86,7 +92,7 @@ internal class SessionDiagnostics(
             }
             return false
         }
-        val now = System.nanoTime() / 1_000_000
+        val now = elapsedMs
         // Legacy messages without an explicit incident are independent, as are
         // lifecycle records and records carrying diagnostic context we cannot normalize.
         val key = if (!critical && code in REPEATABLE_CODES && severity == "WARNING" &&
@@ -138,7 +144,7 @@ internal class SessionDiagnostics(
         }
         if (clipped) truncated.incrementAndGet()
         val event = Event(code.take(80), boundedMessage, severity.take(16), correlationId?.takeIf { it.length <= 128 },
-            System.currentTimeMillis(), now, critical, safeFields, clipped)
+            wallMs, now, critical, safeFields, clipped)
         val before = when {
             code in APP_FLUSH_BOUNDARIES -> closeRepeats { true }
             code in RECOVERY_CODES -> closeRepeats {
@@ -296,7 +302,7 @@ internal class SessionDiagnostics(
             "ntrip-corrections-recovered" to "ntrip-corrections-stalled")
         private val RTCM_BASE64 = Regex("[A-Za-z0-9+/]+={0,2}")
         private val SAFE_EVENT_FIELDS = setOf("state", "uploadedBytes", "droppedBytes", "bitrateKbps",
-            "rtcmHz", "stopReason", "url", "lastError", "controlId", "ownerId", "requestId",
+            "rtcmHz", "stopReason", "url", "lastError", "controlId", "ownerId", "incidentId", "requestId",
             "kind", "sourceTimestampMillis", "host", "mountpoint", "casterProfileId", "sourceProfileId",
             "configurationRevision", "usernamePresent", "label", "commandCount", "frameBase64",
             "frameBytes", "messageType", "reason", "generation", "phase", "rxEnd", "correctionEnd") + FAILURE_DIAGNOSTIC_KEYS

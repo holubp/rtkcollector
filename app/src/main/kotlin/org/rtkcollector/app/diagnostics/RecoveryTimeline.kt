@@ -1,9 +1,39 @@
 package org.rtkcollector.app.diagnostics
 
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+
 internal enum class RecoveryStage {
-    DISCONNECTED, ACCESS_GRANTED, RATE_ATTEMPT, RATE_VERIFIED, RATE_INCONCLUSIVE, COMMANDS_COMPLETE,
+    DISCONNECTED, COMMUNICATION_FAILED, ACCESS_GRANTED, RATE_ATTEMPT, RATE_VERIFIED, RATE_INCONCLUSIVE, COMMANDS_COMPLETE,
     FIRST_RX, FIRST_VALID_STREAM, FIRST_SELECTED_FIX, ALARM_RAISED, ALARM_ACKNOWLEDGED, ALARM_CLEARED,
     PLAYER_STARTED, PLAYER_FINISHED, PLAYER_FAILED, PLAYER_CANCELLED, STOP_CONFIRMED,
+}
+
+/** A recording generation and its current interruption, not the USB device or profile ID. */
+internal class RecoveryEvidenceOwner {
+    class Attempt(val generation: Long, val number: Long) {
+        private val stages = AtomicLong()
+        fun has(stage: RecoveryStage): Boolean = stages.get() and (1L shl stage.ordinal) != 0L
+        fun first(stage: RecoveryStage): Boolean {
+            val bit = 1L shl stage.ordinal
+            while (true) {
+                val old = stages.get()
+                if (old and bit != 0L) return false
+                if (stages.compareAndSet(old, old or bit)) return true
+            }
+        }
+    }
+
+    private val current = AtomicReference<Attempt?>()
+    fun begin(generation: Long) = current.set(Attempt(generation, 0))
+    fun current(): Attempt? = current.get()
+    fun retryEpisode(): Attempt? {
+        while (true) {
+            val previous = current.get() ?: return null
+            val next = Attempt(previous.generation, previous.number + 1L)
+            if (current.compareAndSet(previous, next)) return next
+        }
+    }
 }
 
 internal data class RecoveryMilestone(

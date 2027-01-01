@@ -54,7 +54,7 @@ class DiagnosticCaptureLoadTest {
         val expected = DiagnosticLoadFixture.expectedStreams(schedule)
         val digest = DiagnosticLoadFixture.scheduleSha256(schedule)
         fun write(name: String, data: JSONObject) {
-            Files.writeString(out.resolve("$name.json"), data.toString(2) + "\n",
+            Files.write(out.resolve("$name.json"), (data.toString(2) + "\n").toByteArray(Charsets.UTF_8),
                 java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE)
         }
         write("manifest", JSONObject().put("schema_version", 1).put("candidate_sha", sha)

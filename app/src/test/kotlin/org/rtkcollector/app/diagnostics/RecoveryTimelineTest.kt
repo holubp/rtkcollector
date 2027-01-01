@@ -1,5 +1,6 @@
 package org.rtkcollector.app.diagnostics
 
+import org.json.JSONObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -7,6 +8,30 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class RecoveryTimelineTest {
+    @Test fun sessionEventsKeepReceiptTimeAndCorrelationWithoutReopeningSealedWriter() {
+        val lines = mutableListOf<String>()
+        val session = SessionDiagnostics("generated-session", write = { lines.add(it) })
+        val owner = RecoveryEvidenceOwner()
+        owner.begin(12L)
+        val episode = requireNotNull(owner.retryEpisode())
+        assertTrue(episode.first(RecoveryStage.FIRST_RX))
+        assertFalse(episode.first(RecoveryStage.FIRST_RX))
+        val timeline = RecoveryTimeline({ 83_000L }, session::recordRecovery)
+        assertTrue(timeline.mark(RecoveryStage.FIRST_RX, episode.generation, episode.number, 125L))
+        session.seal()
+        assertTrue(session.awaitClosed(5_000))
+        assertFalse(timeline.mark(RecoveryStage.FIRST_SELECTED_FIX, episode.generation, episode.number, 180L))
+        val record = JSONObject(lines.single())
+        assertEquals("recovery-first-rx", record.getString("type"))
+        assertEquals("12", record.getString("ownerId"))
+        assertEquals("1", record.getString("incidentId"))
+        assertEquals(125L, record.getLong("elapsedRealtimeMillis"))
+        assertEquals(83_000L, record.getLong("timestampMillis"))
+        val second = requireNotNull(owner.retryEpisode())
+        assertEquals(2L, second.number)
+        assertTrue(second.first(RecoveryStage.FIRST_RX))
+    }
+
     @Test fun minimalCanExplainBothInterruptions() {
         var wall = 100_000L
         val saved = mutableListOf<RecoveryMilestone>()

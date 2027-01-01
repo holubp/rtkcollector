@@ -2898,6 +2898,35 @@ class RecordingAlarmServiceTest {
         } finally { active.set(false); owner.destroy() }
     }
 
+    @Test fun `revoked USB access after a completed prompt gives reconnect guidance without reprompting`() {
+        val owner = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = owner.get()
+        val running = field("running").get(service) as java.util.concurrent.atomic.AtomicBoolean
+        try {
+            val device = org.robolectric.shadow.api.Shadow.newInstanceOf(UsbDevice::class.java)
+            val consent = field("usbConsent").get(service) as UsbRecoveryConsent
+            running.set(true)
+            consent.begin(7)
+            consent.observe(device.deviceId)
+            val ticket = requireNotNull(consent.request())
+            assertTrue(consent.complete(ticket, granted = true))
+            consent.accessAvailable()
+            val request = RecordingForegroundService::class.java
+                .getDeclaredMethod("requestRecoveryPermission", UsbDevice::class.java).apply { isAccessible = true }
+            request.invoke(service, device)
+            shadowOf(Looper.getMainLooper()).idle()
+            val state = field("state").get(service) as RecordingServiceState
+            assertTrue("revoked access must explain what the operator can do",
+                state.lastError.orEmpty().contains("reconnect", ignoreCase = true))
+            assertEquals(RecordingErrorCategory.USB, state.errorCategory)
+            assertNull(field("usbPermissionIntent").get(service))
+            assertNull(consent.request())
+        } finally {
+            running.set(false)
+            owner.destroy()
+        }
+    }
+
     @Test fun `queued consent request is fenced by Stop or next session before main dispatch`() {
         val owner = Robolectric.buildService(RecordingForegroundService::class.java).create()
         val service = owner.get()

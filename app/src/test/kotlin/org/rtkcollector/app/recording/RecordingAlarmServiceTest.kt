@@ -2365,6 +2365,76 @@ class RecordingAlarmServiceTest {
         }
     }
 
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `same handle recovery announces its checked position before offering a waiting cue`() {
+        val io = StartupIo("same-handle-proof")
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+        val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            config = base.config.copy(profileBaud = 230400, serialBaud = 230400,
+                baudSwitchCommands = emptyList(), initCommands = emptyList(),
+                modeCommands = listOf("GNGGA COM1 1"), shutdownCommands = emptyList()))
+        val speechEffects = field("alarmEffects").get(service)
+        fun state() = field("state").get(service) as RecordingServiceState
+        try {
+            field("alarmEffects").set(service, null)
+            val initial = armStreamProof(service, io)
+            startWithUsb(service, snapshot)
+            awaitUsbCondition("initial no-fix stream never qualified") { state().rawRecordingActive }
+            val scheduled = field("receiverWatch").get(service) as java.util.concurrent.Future<*>
+            scheduled.cancel(false)
+            val scheduler = field("receiverWatchdog").get(service) as java.util.concurrent.ScheduledExecutorService
+            scheduler.submit {}.get(2, TimeUnit.SECONDS)
+            val fanout = field("advisoryFanout").get(service) as org.rtkcollector.core.capture.AsyncAdvisoryFanout
+            assertTrue(fanout.shutdown(2_000))
+            val recorder = requireNotNull(field("activeRecorder").get(service))
+            val check = RecordingForegroundService::class.java
+                .getDeclaredMethod("checkReceiverHealth", recorder.javaClass).apply { isAccessible = true }
+            val alarms = field("alarmController").get(service) as RecordingAlarmController
+            val read = requireNotNull(field("receiverRead").get(service))
+            val verification = ReflectionHelpers.getField<ReceiverHandleVerification>(read, "verification")
+            check.invoke(service, recorder)
+            // Deliberately disallow reopening in this fixture: the same transport resumes.
+            field("activeUsbVid").set(service, null)
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(11))
+            check.invoke(service, recorder)
+            awaitUsbCondition("receiver stall did not raise its alarm") {
+                alarms.snapshot().activeEpisodes.any { it.id.cause == RecordingAlarmEvidence.CONNECTION }
+            }
+            val valid = "\$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\r\n".encodeToByteArray()
+            valid.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
+            awaitUsbCondition("receiver verifier did not see the valid fix") {
+                (verification.progress()?.validEnd ?: 0L) >= (initial.size + valid.size).toLong()
+            }
+            check.invoke(service, recorder)
+            val at = requireNotNull(verification.progress()).validMs
+            awaitUsbCondition("the connection did not recover") {
+                alarms.snapshot().activeEpisodes.none { it.id.cause == RecordingAlarmEvidence.CONNECTION }
+            }
+            val recovered = alarms.snapshot().cues.single { it.id.phase == CuePhase.RECOVERY &&
+                it.id.episode.cause == RecordingAlarmEvidence.CONNECTION }
+            assertFalse("a qualified fix must suppress the waiting variant", recovered.id.receiverWaiting)
+            assertEquals("GPS receiver reconnected.", (recovered.material as AlarmCueMaterial.Phrase).text)
+            assertSame(read, field("receiverRead").get(service))
+            val delay = (field("alarmSettingsSnapshot").get(service) as AlarmSettingsSnapshot).positionLossDelayMillis
+            val generation = alarms.snapshot().generation
+            assertFalse(alarms.snapshot().activeEpisodes.any { it.id.cause == RecordingAlarmEvidence.POSITION })
+            alarms.post(AlarmCommand.Tick(generation, at + delay))
+            awaitUsbCondition("position grace never expired without another fix") {
+                alarms.snapshot().activeEpisodes.any { it.id.cause == RecordingAlarmEvidence.POSITION }
+            }
+        } finally {
+            field("alarmEffects").set(service, speechEffects)
+            controller.destroy()
+            awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId)
+            startupIo = null
+        }
+    }
+
     private fun awaitUsbCondition(label: String, condition: () -> Boolean) {
         val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
         while (!condition() && System.nanoTime() < until) {

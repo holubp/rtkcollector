@@ -296,6 +296,27 @@ class CaptureRuntimeTest {
     }
 
     @Test
+    fun `receiver recovery follows admission order independently of correction generation`() {
+        val admission = RoverAdmission()
+        admission.transition(null, 20)
+        val alreadyAdmitted = admission.admit(3, 7)
+        val first = admission.beginRecovery(7, 120)
+        assertEquals(alreadyAdmitted.rxEnd, first.afterOffset)
+        assertEquals(null, alreadyAdmitted.recovery)
+        admission.transition(20, 21)
+        val returning = admission.admit(2, 7)
+        assertEquals(first.afterOffset, returning.rxStart)
+        assertEquals(21L, returning.correctionGeneration)
+        assertTrue(returning.recovery === first)
+        assertEquals(null, admission.admit(4, 8).recovery)
+        val replacement = admission.beginRecovery(8, 121)
+        admission.finishRecovery(first)
+        assertTrue(admission.admit(2, 8).recovery === replacement)
+        admission.finishRecovery(replacement)
+        assertEquals(null, admission.admit(1, 8).recovery)
+    }
+
+    @Test
     fun `close failures retain throwable identity and still close transport`() {
         val failure = java.nio.channels.ClosedChannelException()
         val received = mutableListOf<CaptureEvent>()

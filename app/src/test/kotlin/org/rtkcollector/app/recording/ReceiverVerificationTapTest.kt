@@ -10,6 +10,7 @@ import org.rtkcollector.app.alarms.ReceiverAlarmRecovery
 import org.rtkcollector.app.receiver.FirmwareProtocol
 import org.rtkcollector.app.receiver.FirmwareVersion
 import org.rtkcollector.core.capture.RxAdmission
+import org.rtkcollector.core.capture.RoverAdmission
 import org.rtkcollector.core.capture.RecordingHealthEvent
 import org.rtkcollector.core.capture.RecordingHealthMonitor
 import org.rtkcollector.core.session.SessionMode
@@ -91,17 +92,18 @@ class ReceiverVerificationTapTest {
         val noFix = MockGpsServiceTest.bestnavAtUtc(1_710_000_001_000L, hasFix = false)
         for (continuous in listOf(false, true)) {
             val worker = ManualExecutor()
+            val admission = RoverAdmission()
             ReceiverVerificationTap("um980", worker, continuous = continuous).use { tap ->
                 tap.arm(GENERATION, ATTEMPT, 0, policy)
-                if (continuous) tap.captureRecoveryPosition(0)
+                if (continuous) admission.beginRecovery(GENERATION, 100)
                 fun positions() = if (continuous) requireNotNull(tap.progress()).recoveryPositions
                     else requireNotNull(tap.witness(ATTEMPT)).positions
-                tap.offer(ATTEMPT, span(0, fix), 100, fix)
+                tap.offer(ATTEMPT, admission.admit(fix.size, GENERATION), 100, fix)
                 worker.drain()
                 assertTrue(positions().single().candidate != null)
                 noFix.forEachIndexed { index, value ->
                     val byte = byteArrayOf(value)
-                    tap.offer(ATTEMPT, span(fix.size.toLong() + index, byte), 101L + index, byte)
+                    tap.offer(ATTEMPT, admission.admit(1, GENERATION), 101L + index, byte)
                     worker.drain()
                 }
                 val latest = positions().single()
@@ -109,6 +111,34 @@ class ReceiverVerificationTapTest {
                 assertNull(latest.receivedMs, "frame completion must not fabricate a new position timestamp")
                 assertNull(latest.candidate, "a checked no-fix must supersede the earlier fix")
             }
+        }
+    }
+
+    @Test
+    fun recoveryBoundaryTravelsWithTheFirstAdmittedReadEvenIfEarlierInputIsStillQueued() {
+        val worker = ManualExecutor()
+        val admission = RoverAdmission()
+        val fix = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05"), SessionMode.ROVER)
+        ReceiverHandleVerification("um980", GENERATION, admission, worker, policy,
+            { 120L }, { true }).use { verification ->
+            val before = admission.admit(fix.size, GENERATION)
+            assertEquals(fix.size.toLong(), verification.beginSameHandleRecovery(120))
+            val first = admission.admit(fix.size, GENERATION)
+            val second = admission.admit(fix.size, GENERATION)
+            val token = verification.readToken()
+            verification.offer(token, before, 120, fix)
+            assertNull(verification.firstSameHandleRecoveryRx(), "same-clock pre-boundary data is not recovery")
+            verification.offer(token, first, 120, fix)
+            verification.offer(token, second, 121, fix)
+            assertEquals(first.rxEnd, requireNotNull(verification.firstSameHandleRecoveryRx()).end)
+            worker.drain()
+            val progress = requireNotNull(verification.progress())
+            assertEquals(120L, requireNotNull(progress.firstRecoveryStream).receivedMs)
+            assertEquals(second.rxStart, progress.recoveryPositions.single().frameStart)
+            verification.finishSameHandleRecovery()
+            assertNull(verification.firstSameHandleRecoveryRx())
+            assertNull(admission.admit(fix.size, GENERATION).recovery)
         }
     }
 

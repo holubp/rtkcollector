@@ -2,6 +2,7 @@ package org.rtkcollector.app.recording
 
 import org.rtkcollector.app.receiver.FirmwareProtocol
 import org.rtkcollector.core.capture.RxAdmission
+import org.rtkcollector.core.capture.RxRecoveryBoundary
 import org.rtkcollector.core.solution.SolutionCandidate
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executor
@@ -49,6 +50,7 @@ internal class ReceiverVerificationTap(
         var validMs = Long.MIN_VALUE
         var gap = 0L
         var positionBoundary: Long? = null
+        var recovery: RxRecoveryBoundary? = null
         var firstRecoveryStream: RecoveryStream? = null
         val inputReceipts = ArrayDeque<InputReceipt>()
         val positions = mutableMapOf<String, Position>()
@@ -64,10 +66,6 @@ internal class ReceiverVerificationTap(
     private val draining = AtomicBoolean()
     private val queue = ConcurrentLinkedQueue<Chunk>()
     private val capacity = if (continuous) 128 else 16
-    @Volatile private var recoveryPositionAfter: Long? = null
-
-    fun captureRecoveryPosition(afterOffset: Long?) { recoveryPositionAfter = afterOffset }
-
     fun arm(generation: Long, attempt: Long, firstOffset: Long, streamPolicy: ReceiverStreamPolicy? = null) {
         if (closed.get() || firstOffset < 0 || attempt <= 0) return
         val next = Attempt(generation, attempt, firstOffset, streamPolicy)
@@ -173,9 +171,11 @@ internal class ReceiverVerificationTap(
                         0.takeIf { chunk.receivedMs - checkNotNull(owner.firstOpaqueReceipt) >= window }
                     } else if (owner.streamPolicy != null) {
                         val stream = owner.stream ?: ExpectedReceiverStream(family, owner.streamPolicy).also { owner.stream = it }
-                        val boundary = if (continuous) recoveryPositionAfter else owner.firstOffset
-                        if (boundary != owner.positionBoundary) {
+                        val recovery = chunk.admission.recovery?.takeIf { chunk.receivedMs >= it.armedAtMillis }
+                        val boundary = if (continuous) recovery?.afterOffset else owner.firstOffset
+                        if (boundary != owner.positionBoundary || continuous && owner.recovery !== recovery) {
                             owner.positionBoundary = boundary
+                            owner.recovery = recovery
                             owner.firstRecoveryStream = null
                             owner.positions.clear()
                             owner.inputReceipts.clear()
@@ -246,11 +246,11 @@ internal class ReceiverVerificationTap(
                         owner.invalidSinceMs = chunk.receivedMs
                         owner.invalidStart = chunk.admission.rxStart
                     }
-                    val positions = if (owner.positionBoundary == recoveryPositionAfter && owner.positions.isNotEmpty())
+                    val positions = if (owner.recovery != null && owner.positions.isNotEmpty())
                         owner.positions.values.toList() else emptyList()
                     owner.progress.set(Progress(owner.nextOffset, chunk.receivedMs, owner.validStart, owner.validEnd,
                         owner.validMs, owner.gap, owner.invalidStart, owner.invalidSinceMs, positions,
-                        owner.firstRecoveryStream?.takeIf { it.afterOffset == recoveryPositionAfter }))
+                        owner.firstRecoveryStream))
                 }
                 owner.lastReceipt = chunk.receivedMs
             }

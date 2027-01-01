@@ -90,6 +90,7 @@ import org.rtkcollector.core.capture.AdvisoryConsumer
 import org.rtkcollector.core.capture.AdvisoryReadContext
 import org.rtkcollector.core.capture.RoverAdmission
 import org.rtkcollector.core.capture.RxAdmission
+import org.rtkcollector.core.capture.RxRecoveryBoundary
 import org.rtkcollector.core.capture.AsyncAdvisoryFanout
 import org.rtkcollector.core.capture.AdvisoryFanout
 import org.rtkcollector.core.capture.CaptureEvent
@@ -3620,13 +3621,15 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             val progress = read?.verification?.progress()
             val raw = read?.verification?.latestRx
             if (read != null && raw != null && read.lastRawEnd != raw.end) {
-                val first = if (read.recoveryAfterOffset >= 0) read.verification.firstSameHandleRecoveryRx()
-                    else read.verification.firstRx
+                val recoveryFirst = read.verification.firstSameHandleRecoveryRx()
+                val first = if (read.recoveryAfterOffset >= 0) recoveryFirst else read.verification.firstRx
                 first?.let { markRecovery(RecoveryStage.FIRST_RX, it.receivedMs) }
                 read.lastRawEnd = raw.end
                 recordingHealthMonitor.noteReceiverBytes(raw.receivedMs)
-                if (policy.opaque && provisional == null && alarmReceiverLost.get() &&
+                if (policy.opaque && provisional == null && alarmReceiverLost.get() && recoveryFirst != null &&
+                    raw.receivedMs >= recoveryFirst.receivedMs &&
                     receiverAlarmRecovery.receiverBytes(raw.receivedMs)) {
+                    markRecovery(RecoveryStage.FIRST_VALID_STREAM, raw.receivedMs)
                     events += setReceiverStreamVerified(read, raw.receivedMs)
                 }
             }
@@ -3694,8 +3697,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         usbReadFence.detached { fenceProvisionalRetry(detail) }
                     }
                 } else if (read != null && newLoss) {
-                    read.recoveryAfterOffset = recorder.admission.observedEnd()
-                    read.verification.beginSameHandleRecovery(read.recoveryAfterOffset, now)
+                    read.recoveryAfterOffset = read.verification.beginSameHandleRecovery(now)
                     receiverAlarmRecovery.reopened(policy.opaque, now)
                     if (read.mockStamp?.suspendForStall(read.readTag()) == true) {
                         dashboardPublicationEpoch.incrementAndGet()
@@ -7438,22 +7440,21 @@ private class ReceiverAdvisoryRead(
 
 internal class ReceiverHandleVerification(
     family: String,
-    generation: Long,
-    admission: RoverAdmission,
+    private val generation: Long,
+    private val admission: RoverAdmission,
     executor: java.util.concurrent.Executor,
     policy: ReceiverStreamPolicy,
     elapsedMs: () -> Long,
     delay: (Long) -> Boolean,
 ) : AutoCloseable {
     data class Receipt(val end: Long, val receivedMs: Long)
-    private class RecoveryRx(val afterOffset: Long, val armedAt: Long) {
-        @Volatile var first: Receipt? = null
-    }
+    private data class RecoveryRx(val boundary: RxRecoveryBoundary, val first: Receipt)
 
     val proof = ProvisionalReceiverProof(family, generation, admission, executor, elapsedMs, delay)
     private val observer = if (policy.opaque) null else ReceiverVerificationTap(family, executor, continuous = true)
         .apply { arm(generation, OBSERVE, admission.observedEnd(), policy) }
     @Volatile private var closed = false
+    @Volatile private var recoveryBoundary: RxRecoveryBoundary? = null
     @Volatile private var recoveryRx: RecoveryRx? = null
     @Volatile var latestRx: Receipt? = null
         private set
@@ -7464,32 +7465,35 @@ internal class ReceiverHandleVerification(
     fun hasProof(): Boolean = proof.proofAt(proof.readToken()) != null
     fun progress(): ReceiverVerificationTap.Progress? = observer?.progress()
     fun droppedInput(): Boolean = observer?.droppedInput() == true
-    fun beginSameHandleRecovery(offset: Long, now: Long) {
-        recoveryRx = RecoveryRx(offset, now)
-        observer?.captureRecoveryPosition(offset)
+    fun beginSameHandleRecovery(now: Long): Long {
+        val boundary = admission.beginRecovery(generation, now)
+        recoveryBoundary = boundary
+        return boundary.afterOffset
     }
-    fun firstSameHandleRecoveryRx(): Receipt? = recoveryRx?.first
+    fun firstSameHandleRecoveryRx(): Receipt? = recoveryRx?.takeIf { it.boundary === recoveryBoundary }?.first
     fun finishSameHandleRecovery() {
-        observer?.captureRecoveryPosition(null)
-        recoveryRx = null
+        val boundary = recoveryBoundary ?: return
+        admission.finishRecovery(boundary)
+        recoveryBoundary = null
     }
 
-    fun offer(attempt: Long, admission: RxAdmission, receivedMs: Long, bytes: ByteArray) {
+    fun offer(attempt: Long, admitted: RxAdmission, receivedMs: Long, bytes: ByteArray) {
         if (closed) return
-        val receipt = Receipt(admission.rxEnd, receivedMs)
+        val receipt = Receipt(admitted.rxEnd, receivedMs)
         if (firstRx == null) firstRx = receipt
-        recoveryRx?.let { window ->
-            if (window.first == null && admission.rxStart >= window.afterOffset && receivedMs >= window.armedAt) {
-                window.first = receipt
+        admitted.recovery?.let { boundary ->
+            if (recoveryRx?.boundary !== boundary && receivedMs >= boundary.armedAtMillis) {
+                recoveryRx = RecoveryRx(boundary, receipt)
             }
         }
         latestRx = receipt
-        observer?.offer(OBSERVE, admission, receivedMs, bytes)
-        if (attempt != OBSERVE) proof.offer(attempt, admission, receivedMs, bytes)
+        observer?.offer(OBSERVE, admitted, receivedMs, bytes)
+        if (attempt != OBSERVE) proof.offer(attempt, admitted, receivedMs, bytes)
     }
 
     override fun close() {
         closed = true
+        finishSameHandleRecovery()
         proof.close()
         observer?.close()
     }

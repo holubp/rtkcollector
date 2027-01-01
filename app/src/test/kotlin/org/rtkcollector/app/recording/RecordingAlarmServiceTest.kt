@@ -2207,6 +2207,58 @@ class RecordingAlarmServiceTest {
         }
     }
 
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `continuous corrupt input triggers stall after a delayed watchdog sample`() {
+        val io = StartupIo("delayed-health-sample")
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+        val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            config = base.config.copy(profileBaud = 230400, serialBaud = 230400,
+                baudSwitchCommands = emptyList(), initCommands = emptyList(),
+                modeCommands = listOf("GNGGA COM1 1"), shutdownCommands = emptyList()))
+        fun state() = field("state").get(service) as RecordingServiceState
+        try {
+            val initial = armStreamProof(service, io)
+            startWithUsb(service, snapshot)
+            awaitUsbCondition("initial expected frame never verified") { state().rawRecordingActive }
+            val scheduled = field("receiverWatch").get(service) as java.util.concurrent.Future<*>
+            scheduled.cancel(false)
+            val scheduler = field("receiverWatchdog").get(service) as java.util.concurrent.ScheduledExecutorService
+            scheduler.submit {}.get(2, TimeUnit.SECONDS)
+
+            val read = requireNotNull(field("receiverRead").get(service))
+            val verification = ReflectionHelpers.getField<ReceiverHandleVerification>(read, "verification")
+            val recorder = requireNotNull(field("activeRecorder").get(service))
+            val checkHealth = RecordingForegroundService::class.java
+                .getDeclaredMethod("checkReceiverHealth", recorder.javaClass).apply { isAccessible = true }
+            val monitor = requireNotNull(field("recordingHealthMonitor").get(service))
+            val noise = ByteArray(20) { 0x55 }
+            val main = shadowOf(Looper.getMainLooper())
+            var expectedEnd = initial.size.toLong()
+            repeat(16) { i ->
+                if (i != 0) main.idleFor(java.time.Duration.ofSeconds(1))
+                expectedEnd += noise.size
+                io.incoming.add(noise)
+                awaitUsbCondition("verifier did not check corrupt read $i") {
+                    (verification.progress()?.end ?: 0L) >= expectedEnd
+                }
+                if (i == 0) checkHealth.invoke(service, recorder)
+            }
+            assertFalse(ReflectionHelpers.getField<Boolean>(monitor, "receiverProtocolStalled"))
+            checkHealth.invoke(service, recorder)
+            assertTrue("watchdog missed 15 seconds of verified continuous corruption",
+                ReflectionHelpers.getField<Boolean>(monitor, "receiverProtocolStalled"))
+        } finally {
+            controller.destroy()
+            awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId)
+            startupIo = null
+        }
+    }
+
     private fun awaitUsbCondition(label: String, condition: () -> Boolean) {
         val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
         while (!condition() && System.nanoTime() < until) {

@@ -2527,7 +2527,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             while (current()) {
                 when (proof.await(attempt, 500, current)) {
                     RateProof.VERIFIED -> {
-                        through = proof.preparePromotion(attempt, policy.silenceMs, current)
+                        through = proof.preparePromotion(attempt, policy.silenceMs, read.provisionalFaultAfterOffset, current)
                         if (through != null) break
                         attempt = proof.arm(policy)
                     }
@@ -2550,6 +2550,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         var continuation: (() -> Unit)? = null
         fun install(witness: ReceiverVerificationTap.Proof) {
             val firstVerifiedAt = witness.receivedMs
+            val recoveryVerifiedAt = if (read.provisionalFaultAfterOffset >= 0) witness.latestReceivedMs else firstVerifiedAt
             activeSerialBaud = activeTargetBaud
             transport = usb
             runtime = captureRuntime
@@ -2560,7 +2561,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             startupPublication?.let { state = it(state) }
             read.verification.firstRx?.let { markRecovery(RecoveryStage.FIRST_RX, it.receivedMs, recoveryAttempt) }
             markRecovery(RecoveryStage.FIRST_VALID_STREAM, firstVerifiedAt, recoveryAttempt)
-            setReceiverStreamVerified(read, witness.latestReceivedMs, witness.positions, firstVerifiedAt)
+            setReceiverStreamVerified(read, witness.latestReceivedMs, witness.positions, recoveryVerifiedAt)
             usbRecoveryNeeded.set(false)
             startupPublication = null
             // Claim once under the read fence; dispatch startup work outside it.
@@ -2570,7 +2571,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         var installed = false
         var lostProof = false
         usbReadFence.publish(revision, current) {
-            val witness = proof.claim(verifiedAttempt, policy.silenceMs, promotionThrough)
+            val witness = proof.claim(verifiedAttempt, policy.silenceMs, promotionThrough,
+                read.provisionalFaultAfterOffset)
             if (witness == null) {
                 lostProof = true
                 return@publish
@@ -3693,6 +3695,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 state = state.copy(lastError = detail, errorCategory = RecordingErrorCategory.USB,
                     errorSeverity = RecordingErrorSeverity.DEGRADED, rawRecordingActive = false)
                 if (provisional != null) {
+                    if (protocol != null && progress != null) {
+                        // Undecodable bytes advancing the cursor do not make a prior valid frame fresh evidence.
+                        provisional.provisionalFaultAfterOffset = maxOf(provisional.provisionalFaultAfterOffset, progress.end)
+                    }
                     if (!provisional.verification.hasProof()) {
                         usbReadFence.detached { fenceProvisionalRetry(detail) }
                     }
@@ -7429,6 +7435,7 @@ private class ReceiverAdvisoryRead(
     var gapReported = false
     var lastVerifiedMs = Long.MIN_VALUE
     var recoveryAfterOffset = -1L
+    @Volatile var provisionalFaultAfterOffset = -1L
 
     fun origin(): Any = if (promoted) this else transitionOrigin
     fun readTag(): Long = mockStamp?.readTag() ?: 0L

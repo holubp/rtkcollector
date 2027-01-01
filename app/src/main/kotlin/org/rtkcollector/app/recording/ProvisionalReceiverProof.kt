@@ -27,13 +27,14 @@ internal class ProvisionalReceiverProof(
         tap.witness(attempt).takeIf { attempt > 0 && token.get() == attempt }
 
     /** Wait on the initializer, against a fixed prefix, without delaying USB input. */
-    fun preparePromotion(attempt: Long, maxAgeMs: Long, current: () -> Boolean): Long? {
+    fun preparePromotion(attempt: Long, maxAgeMs: Long, afterFaultOffset: Long = -1L,
+        current: () -> Boolean): Long? {
         val through = admission.observedEnd()
         val started = elapsedMs()
         while (current() && token.get() == attempt && !tap.attemptFailed(attempt)) {
             val witness = tap.witness(attempt)
             if (witness != null && witness.checkedThrough >= through) {
-                return through.takeIf { elapsedMs() - witness.latestReceivedMs in 0 until maxAgeMs }
+                return through.takeIf { witness.eligible(through, maxAgeMs, afterFaultOffset) }
             }
             val remaining = PROMOTION_WAIT_MS - (elapsedMs() - started)
             if (remaining <= 0 || !delay(minOf(POLL_MS, remaining))) break
@@ -42,16 +43,19 @@ internal class ProvisionalReceiverProof(
     }
 
     /** Claim once while the service still owns the handle promotion fence. Never wait here. */
-    fun claim(attempt: Long, maxAgeMs: Long, through: Long = admission.observedEnd()): ReceiverVerificationTap.Proof? {
+    fun claim(attempt: Long, maxAgeMs: Long, through: Long = admission.observedEnd(),
+        afterFaultOffset: Long = -1L): ReceiverVerificationTap.Proof? {
         if (attempt <= 0 || !token.compareAndSet(attempt, -1)) return null
         return try {
-            tap.witness(attempt)?.takeIf {
-                it.checkedThrough >= through && elapsedMs() - it.latestReceivedMs in 0 until maxAgeMs
-            }
+            tap.witness(attempt)?.takeIf { it.eligible(through, maxAgeMs, afterFaultOffset) }
         } finally {
             tap.close()
         }
     }
+
+    private fun ReceiverVerificationTap.Proof.eligible(through: Long, maxAgeMs: Long, afterFaultOffset: Long): Boolean =
+        checkedThrough >= through && latestFrameStart >= afterFaultOffset &&
+            elapsedMs() - latestReceivedMs in 0 until maxAgeMs
 
     fun attemptFailed(attempt: Long): Boolean = tap.attemptFailed(attempt)
 

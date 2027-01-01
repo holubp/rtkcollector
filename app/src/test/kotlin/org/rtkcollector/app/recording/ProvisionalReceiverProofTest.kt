@@ -125,6 +125,35 @@ class ProvisionalReceiverProofTest {
         }
     }
 
+    @Test fun confirmedFaultRequiresANewCheckedFrameEvenWhenTheOldFrameHasNotExpired() {
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 30"), SessionMode.ROVER)
+        val frame = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)
+        val noise = ByteArray(20) { 0x55 }
+        for (nextFrame in listOf(false, true)) {
+            var now = 100L
+            val cursor = RoverAdmission()
+            val tasks = ArrayDeque<Runnable>()
+            ProvisionalReceiverProof("um980", 7L, cursor, { tasks.addLast(it) }, { now },
+                { now += it; true }).use { proof ->
+                val attempt = proof.arm(policy)
+                fun observe(bytes: ByteArray) {
+                    proof.offer(attempt, cursor.admit(bytes.size, 7L), now, bytes)
+                    tasks.removeFirst().run()
+                }
+                observe(frame)
+                val prepared = requireNotNull(proof.preparePromotion(attempt, 60_000) { true })
+                now += 16_000
+                observe(noise)
+                val fault = cursor.observedEnd()
+                assertNull(proof.preparePromotion(attempt, 60_000, fault) { true })
+                if (nextFrame) observe(frame)
+                val claim = proof.claim(attempt, 60_000, through = prepared, afterFaultOffset = fault)
+                if (nextFrame) assertEquals(fault, requireNotNull(claim).latestFrameStart)
+                else assertNull(claim, "the owner must recheck the fault boundary after preparation")
+            }
+        }
+    }
+
     @Test fun retirementCancelsTheWaitAndCannotArmAgain() {
         var now = 0L
         val timeline = RoverAdmission()

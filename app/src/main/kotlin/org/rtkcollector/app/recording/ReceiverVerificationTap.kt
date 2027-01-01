@@ -25,6 +25,7 @@ internal class ReceiverVerificationTap(
     data class Proof(
         val receivedMs: Long,
         val latestReceivedMs: Long,
+        val latestFrameStart: Long,
         val checkedThrough: Long,
         val positions: List<Position>,
     )
@@ -232,7 +233,8 @@ internal class ReceiverVerificationTap(
                     val previous = owner.proof.get()
                     if (match != null) {
                         owner.proof.set(Proof(previous?.receivedMs ?: chunk.receivedMs,
-                            chunk.receivedMs, owner.nextOffset, owner.positions.values.toList()))
+                            chunk.receivedMs, chunk.admission.rxStart + match, owner.nextOffset,
+                            owner.positions.values.toList()))
                     } else if (previous != null) {
                         owner.proof.set(previous.copy(checkedThrough = owner.nextOffset))
                     }

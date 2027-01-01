@@ -2248,6 +2248,7 @@ fun RtkCollectorApp(
                                             context = context,
                                             entries = entries,
                                             requestedSources = setOf(source),
+                                            report = reportVerbose,
                                             refreshSessions = { SessionOperationProgress.revision++ },
                                             setProgress = { text, fraction ->
                                                 zipProgressText = text
@@ -2270,6 +2271,7 @@ fun RtkCollectorApp(
                                             context = context,
                                             entries = entries,
                                             requestedSources = sources,
+                                            report = reportVerbose,
                                             refreshSessions = { SessionOperationProgress.revision++ },
                                             setProgress = { text, fraction ->
                                                 zipProgressText = text
@@ -3508,6 +3510,7 @@ fun RtkCollectorApp(
                     onShareSelected = {
                         val selected = sessionBrowserState.selectedEntries.filter(SessionBrowserEntry::canShareZip)
                         if (selected.isEmpty()) {
+                            reportWarning(DiagnosticCode.SESSION_SELECTION_REQUIRED, DiagnosticCause.ABSENT)
                             Toast.makeText(context, "Select at least one completed recording.", Toast.LENGTH_LONG).show()
                         } else {
                             zipProgressText = "Preparing ZIP..."
@@ -3542,10 +3545,15 @@ fun RtkCollectorApp(
                                     runOnMain(context) {
                                         zipProgressText = null
                                         sessionProgressFraction = null
-                                        shareZipFiles(context, zips.map { it.toFile() })
-                                        SessionOperationProgress.revision++
+                                        runCatching { shareZipFiles(context, zips.map { it.toFile() }) }
+                                            .onSuccess { SessionOperationProgress.revision++ }
+                                            .onFailure {
+                                                reportFailure(DiagnosticCode.SESSION_ZIP_SHARE_FAILED, it)
+                                                Toast.makeText(context, "Could not open the ZIP share chooser.", Toast.LENGTH_LONG).show()
+                                            }
                                     }
                                 }.onFailure { error ->
+                                    reportFailure(DiagnosticCode.SESSION_ZIP_FAILED, error)
                                     runOnMain(context) {
                                         zipProgressText = null
                                         sessionProgressFraction = null
@@ -3582,15 +3590,16 @@ fun RtkCollectorApp(
                                 }
                             val sources = (filesystemSources + safSources).distinct()
                             when {
-                                sources.isEmpty() -> Toast.makeText(
-                                    context,
-                                    "No recorded NMEA file is available for the selected session(s).",
-                                    Toast.LENGTH_LONG,
-                                ).show()
+                                sources.isEmpty() -> {
+                                    reportWarning(DiagnosticCode.SESSION_NMEA_SOURCE_UNAVAILABLE, DiagnosticCause.ABSENT)
+                                    Toast.makeText(context, "No recorded NMEA file is available for the selected session(s).",
+                                        Toast.LENGTH_LONG).show()
+                                }
                                 sources.size == 1 -> shareNmeaFromEntries(
                                     context = context,
                                     entries = selected,
                                     requestedSources = sources.toSet(),
+                                    report = reportVerbose,
                                     refreshSessions = { SessionOperationProgress.revision++ },
                                     setProgress = { text, fraction ->
                                         zipProgressText = text
@@ -5299,6 +5308,7 @@ private fun shareNmeaFromEntries(
     context: Context,
     entries: List<SessionBrowserEntry>,
     requestedSources: Set<SessionNmeaSource>?,
+    report: (OperatorDiagnostic) -> Boolean,
     refreshSessions: () -> Unit,
     setProgress: (String?, Float?) -> Unit,
 ) {
@@ -5355,6 +5365,10 @@ private fun shareNmeaFromEntries(
         }.onSuccess { (skipped, outputs) ->
             runOnMain(context) {
                 setProgress(null, null)
+                if (outputs.isEmpty() || skipped > 0) {
+                    reportOperatorDecision(report, DiagnosticCode.SESSION_NMEA_SOURCE_UNAVAILABLE,
+                        DiagnosticSeverity.WARNING, DiagnosticCause.ABSENT)
+                }
                 if (outputs.isEmpty()) {
                     Toast.makeText(
                         context,
@@ -5362,17 +5376,24 @@ private fun shareNmeaFromEntries(
                         Toast.LENGTH_LONG,
                     ).show()
                 } else {
-                    shareNmeaFiles(context, outputs.map { it.toFile() })
+                    val shared = runCatching { shareNmeaFiles(context, outputs.map { it.toFile() }) }
                     val message = if (skipped > 0) {
                         "Shared NMEA for ${outputs.size} file(s); $skipped selected session(s) had no matching NMEA export."
                     } else {
                         "Shared NMEA for ${outputs.size} file(s)."
                     }
-                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                    shared.onSuccess { Toast.makeText(context, message, Toast.LENGTH_LONG).show() }
+                        .onFailure {
+                            reportOperatorDecision(report, DiagnosticCode.SESSION_NMEA_SHARE_FAILED,
+                                DiagnosticSeverity.ERROR, operatorFailureCause(it))
+                            Toast.makeText(context, "Could not open the NMEA share chooser.", Toast.LENGTH_LONG).show()
+                        }
                 }
                 refreshSessions()
             }
         }.onFailure { error ->
+            reportOperatorDecision(report, DiagnosticCode.SESSION_NMEA_SHARE_FAILED,
+                DiagnosticSeverity.ERROR, operatorFailureCause(error))
             runOnMain(context) {
                 setProgress(null, null)
                 Toast.makeText(context, "Share NMEA failed: ${error.message}", Toast.LENGTH_LONG).show()

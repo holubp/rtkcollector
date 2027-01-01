@@ -3808,6 +3808,11 @@ fun RtkCollectorApp(
                     AppDiagnosticsScreen(
                         status = diagnosticsStatus,
                         lastError = diagnosticsError,
+                        onInvalidTiming = { reportWarning(DiagnosticCode.DIAG_CONTROL_INVALID, DiagnosticCause.INVALID) },
+                        onControlFailure = { error ->
+                            reportFailure(DiagnosticCode.DIAG_ACTION_FAILED, error)
+                            diagnosticsError = "Could not complete the Advanced settings action."
+                        },
                         rtklibFileFormat = fileFormat,
                         onRtklibFileFormatChange = { format ->
                             runCatching { profileStore.saveRtklibFileFormat(format) }

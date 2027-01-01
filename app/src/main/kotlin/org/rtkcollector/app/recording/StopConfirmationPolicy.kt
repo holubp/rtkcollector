@@ -3,7 +3,19 @@ package org.rtkcollector.app.recording
 import java.util.UUID
 
 data class StopConfirmationTiming(val delaySeconds: Int = 2, val timeoutSeconds: Int = 10) {
-    init { require(delaySeconds in 1..60); require(timeoutSeconds in 1..120) }
+    init { require(delaySeconds in DELAY_RANGE); require(timeoutSeconds in TIMEOUT_RANGE) }
+
+    internal companion object {
+        val DELAY_RANGE = 1..60
+        val TIMEOUT_RANGE = 1..120
+    }
+}
+
+internal data class StopTimingDraft(val delay: Int?, val timeout: Int?) {
+    val delayInvalid = delay !in StopConfirmationTiming.DELAY_RANGE
+    val timeoutInvalid = timeout !in StopConfirmationTiming.TIMEOUT_RANGE
+    val timing = if (delayInvalid || timeoutInvalid) null
+        else StopConfirmationTiming(checkNotNull(delay), checkNotNull(timeout))
 }
 
 enum class StopConfirmationPhase { WAITING, ACTIVE, EXPIRED }

@@ -24,6 +24,18 @@ class StopConfirmationPolicyTest {
         }
     }
 
+    @Test fun `draft validation identifies each invalid field without a partial timing`() {
+        val delay = StopTimingDraft(null, 10)
+        assertTrue(delay.delayInvalid)
+        assertFalse(delay.timeoutInvalid)
+        assertNull(delay.timing)
+        val timeout = StopTimingDraft(2, 121)
+        assertFalse(timeout.delayInvalid)
+        assertTrue(timeout.timeoutInvalid)
+        assertNull(timeout.timing)
+        assertEquals(StopConfirmationTiming(60, 120), StopTimingDraft(60, 120).timing)
+    }
+
     @Test fun `authorization rejects early expired replayed and stale requests`() {
         val authority = StopConfirmationAuthority()
         authority.activate("A")

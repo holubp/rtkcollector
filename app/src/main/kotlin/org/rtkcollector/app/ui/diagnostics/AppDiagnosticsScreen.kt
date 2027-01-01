@@ -28,9 +28,11 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,7 +49,8 @@ import android.content.Context
 import org.rtkcollector.app.ui.common.ProfileSingleLineTextField
 import org.rtkcollector.app.settings.StopConfirmationSettings
 import org.rtkcollector.app.settings.WarningAreaSettings
-import org.rtkcollector.app.recording.StopConfirmationTiming
+import org.rtkcollector.app.recording.StopTimingDraft
+import kotlinx.coroutines.delay
 import org.rtkcollector.core.rtklib.RtklibFileFormat
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -64,6 +67,8 @@ fun AppDiagnosticsScreen(
     onBack: () -> Unit,
     rtklibFileFormat: RtklibFileFormat = RtklibFileFormat.BOTH,
     onRtklibFileFormatChange: (RtklibFileFormat) -> Unit = {},
+    onInvalidTiming: () -> Unit = {},
+    onControlFailure: (Throwable) -> Unit = {},
 ) {
     var confirmDelete by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -74,9 +79,15 @@ fun AppDiagnosticsScreen(
     var savedTiming by remember { mutableStateOf(stopSettings.timing) }
     var delayText by remember { mutableStateOf(savedTiming.delaySeconds.toString()) }
     var timeoutText by remember { mutableStateOf(savedTiming.timeoutSeconds.toString()) }
-    val draftTiming = runCatching {
-        StopConfirmationTiming(requireNotNull(delayText.toIntOrNull()), requireNotNull(timeoutText.toIntOrNull()))
-    }.getOrNull()
+    val draft = StopTimingDraft(delayText.toIntOrNull(), timeoutText.toIntOrNull())
+    val invalidTiming = draft.timing == null
+    val reportInvalid by rememberUpdatedState(onInvalidTiming)
+    LaunchedEffect(invalidTiming) {
+        if (invalidTiming) {
+            delay(400L)
+            reportInvalid()
+        }
+    }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -100,8 +111,10 @@ fun AppDiagnosticsScreen(
             DiagnosticsCard("App information") {
                 Text(buildInfo.copyText())
                 OutlinedButton(onClick = {
-                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("App information", buildInfo.copyText()))
+                    runCatching {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("App information", buildInfo.copyText()))
+                    }.onFailure(onControlFailure)
                 }) { Text("Copy") }
             }
             DiagnosticsCard("RTKLIB") {
@@ -112,18 +125,22 @@ fun AppDiagnosticsScreen(
             DiagnosticsCard("Recording Stop confirmation") {
                 ProfileSingleLineTextField(delayText, { delayText = it },
                     label = "Stop confirmation delay (seconds, 1-60)",
-                    isError = delayText.toIntOrNull() !in 1..60)
+                    isError = draft.delayInvalid)
                 ProfileSingleLineTextField(timeoutText, { timeoutText = it },
                     label = "Stop confirmation timeout (seconds, 1-120)",
-                    isError = timeoutText.toIntOrNull() !in 1..120)
-                Button(onClick = { draftTiming?.let { stopSettings.timing = it; savedTiming = it } },
-                    enabled = draftTiming != null && draftTiming != savedTiming) { Text("Save") }
+                    isError = draft.timeoutInvalid)
+                Button(onClick = {
+                    draft.timing?.let { timing ->
+                        runCatching { stopSettings.timing = timing }
+                            .onSuccess { savedTiming = timing }.onFailure(onControlFailure)
+                    }
+                }, enabled = draft.timing != null && draft.timing != savedTiming) { Text("Save") }
             }
             DiagnosticsCard("Warnings") {
                 val heights = (10..50 step 5).toList()
                 LogChoice("Warning area height", "$warningHeightPercent%", heights.map { "$it%" }) { index ->
-                    warningHeightPercent = heights[index]
-                    warningAreaSettings.heightPercent = warningHeightPercent
+                    runCatching { warningAreaSettings.heightPercent = heights[index] }
+                        .onSuccess { warningHeightPercent = heights[index] }.onFailure(onControlFailure)
                 }
             }
             DiagnosticsCard("Logging") {

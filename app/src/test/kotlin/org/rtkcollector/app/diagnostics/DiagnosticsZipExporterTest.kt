@@ -171,6 +171,28 @@ class DiagnosticsZipExporterTest {
         }
     }
 
+    @Test fun `snapshot copy failure preserves retained logs and counters`() {
+        val store = DiagnosticsStore(tempDir.resolve("files").toFile())
+        store.appendRuntime(true, RuntimeDiagnosticRecord(1, DiagnosticCategory.APP, "WARNING", "Retained evidence"))
+        store.noteDropped()
+        val retained = store.runtimeFiles().single()
+        val original = retained.readBytes()
+        val target = tempDir.resolve("blocked-snapshot").toFile()
+        val collision = target.resolve("runtime/runtime.jsonl").apply { mkdirs() }
+        collision.resolve("keep").writeText("Unrelated file")
+        val status = store.status(true, false)
+
+        assertThrows(IOException::class.java) { store.snapshotWithStatus(target, false, status) }
+        assertTrue(original.contentEquals(retained.readBytes()))
+        assertEquals("Unrelated file", collision.resolve("keep").readText())
+        assertEquals(status, store.status(true, false))
+
+        val (copies, captured) = store.snapshotWithStatus(tempDir.resolve("retry-snapshot").toFile(), false, status)
+        store.deleteDiagnostics()
+        assertEquals(status, captured)
+        assertTrue(original.contentEquals(copies.single().second.readBytes()))
+    }
+
     @Test
     fun `minimal app export contains essential evidence and level without optional logs`() {
         val store = DiagnosticsStore(tempDir.resolve("minimal").toFile())

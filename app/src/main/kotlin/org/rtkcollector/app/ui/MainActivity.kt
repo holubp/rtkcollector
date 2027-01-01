@@ -2815,6 +2815,7 @@ fun RtkCollectorApp(
                     onSave = { mountpoint ->
                         if (startInProgress || rejectFixedOption(ActiveSetupOptionKey.NTRIP_MOUNTPOINT)) {
                             if (startInProgress) {
+                                reportWarning(DiagnosticCode.SETUP_CHANGE_RECORDING_BLOCKED, DiagnosticCause.REJECTED)
                                 Toast.makeText(context, "Wait for recording to start before changing setup.", Toast.LENGTH_LONG).show()
                             }
                             screen = AppScreen.SETTINGS
@@ -2833,6 +2834,7 @@ fun RtkCollectorApp(
                             if (reusable == null) profileStore.saveNtripMountpointProfiles(profiles + derived)
                             if (selectNtripMountpoint(derived)) screen = AppScreen.SETTINGS
                         }.onFailure {
+                            reportFailure(DiagnosticCode.SOURCE_PROFILE_DERIVE_FAILED, it)
                             Toast.makeText(context, it.message ?: "Cannot derive a source profile.", Toast.LENGTH_LONG).show()
                         }
                         }
@@ -3942,6 +3944,9 @@ fun RtkCollectorApp(
                                     refreshProfileUi(updated)
                                     screen = target.kind.backScreen()
                                 }.onFailure { error ->
+                                    reportFailure(if (target.kind == ProfileKind.NTRIP_CASTER ||
+                                        target.kind == ProfileKind.NTRIP_CASTER_UPLOAD) DiagnosticCode.CASTER_SAVE_FAILED
+                                        else DiagnosticCode.PROFILE_SAVE_FAILED, error)
                                     Toast.makeText(context, "Cannot save profile: ${error.message}", Toast.LENGTH_LONG).show()
                                 }
                             }
@@ -3973,6 +3978,7 @@ fun RtkCollectorApp(
                                                 refreshProfileUi(updated)
                                                 Toast.makeText(context, "Applicable migration repairs validated and saved.", Toast.LENGTH_LONG).show()
                                             }.onFailure { error ->
+                                                reportFailure(DiagnosticCode.PROFILE_REPAIR_FAILED, error)
                                                 Toast.makeText(context, "Cannot apply repairs: ${error.message}", Toast.LENGTH_LONG).show()
                                             }
                                         }))
@@ -4108,10 +4114,12 @@ fun RtkCollectorApp(
                                         profileRevision++
                                         screen = target.kind.backScreen()
                                     }.onFailure { error ->
+                                        reportFailure(DiagnosticCode.CASTER_SAVE_FAILED, error)
                                         Toast.makeText(context, "Cannot save caster: ${error.message}", Toast.LENGTH_LONG).show()
                                     }
                                 } else if (!canChangeActiveSetup(state.isRecording, startInProgress) &&
                                     target.kind == ProfileKind.SETTINGS_SET && target.id == selectedSettingsSetId) {
+                                    reportWarning(DiagnosticCode.SETUP_CHANGE_RECORDING_BLOCKED, DiagnosticCause.REJECTED)
                                     Toast.makeText(context, "Stop recording before editing the active settings set.", Toast.LENGTH_LONG).show()
                                 } else {
                                     val reuse = casterBaseline?.let { (revision, initial) ->

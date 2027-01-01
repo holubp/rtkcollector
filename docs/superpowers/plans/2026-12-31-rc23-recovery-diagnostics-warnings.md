@@ -172,6 +172,14 @@ corrected in 9d253314. [Hosted RED](https://github.com/holubp/rtkcollector/actio
 
 ### 09. Close background coverage gaps
 
+**Formal conflict (open):** CORR-UPLOAD-001 requires exact invalid RTCM bytes
+as Base64 in `events.jsonl`; SEC-DIAGNOSTICS-001 forbids payloads in session
+events. Preserve the existing narrow Base64 upload-audit exception pending
+owner resolution; do not mark privacy verification or release qualification
+complete. Proposed revision: require byte offset and length in the authoritative
+`receiver-rx.raw` instead, together with the typed rejection reason and
+message type. Solution-only recording already disallows caster upload.
+
 **Files:** inventory from 05; R:`{RecordingForegroundService,RecordingNotificationRuntime,TransferAlarmEvidence}.kt`, A:`{AlarmEffectsRuntime,AlarmAudioReporting}.kt`, M:`mocklocation/MockGpsController.kt`, U:`{receiver/FirmwareHomeAdvisory,alarms/AlarmAudibilityWarningState}.kt`, DT:`+BackgroundDiagnosticCoverageTest.kt`, RT:`SessionDiagnosticsIsolationTest.kt`.
 
 **Interfaces:** same 06 sink; stable typed cause and source revision per producer, not an overlay subscriber.

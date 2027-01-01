@@ -170,8 +170,9 @@ class DiagnosticsStore(
                 false
             }
         }
-        val ordered = retained.sortedWith(compareBy<File> { it.lastModified() }
-            .thenByDescending { rotationGeneration(it) }.thenBy { it.name })
+        // Rotation numbers reflect write order even if the device wall clock moved backwards.
+        val ordered = retained.sortedWith(compareByDescending<File> { rotationGeneration(it) }
+            .thenBy { it.lastModified() }.thenBy { it.name })
         var total = ordered.sumOf(File::length)
         ordered.forEach { if (total > cap) { val size = it.length(); check(it.delete()); total -= size } }
         return Bounds(total, cap, days, now).also { shared.bounds[directory] = it }

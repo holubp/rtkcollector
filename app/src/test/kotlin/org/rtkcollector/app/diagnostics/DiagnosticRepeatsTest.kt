@@ -9,6 +9,22 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class DiagnosticRepeatsTest {
+    @Test fun discardCountsAllLostOccurrencesNotJustBatches() {
+        val repeats = DiagnosticRepeats()
+        val first = stalled(0)
+        assertTrue(repeats.offer(first))
+        assertEquals(1, repeats.drain(0, force = false).size)
+        for (elapsed in 1L..187L) assertTrue(repeats.offer(stalled(elapsed)))
+        val changed = stalled(188).copy(cause = DiagnosticCause.TRANSPORT)
+        assertTrue(repeats.offer(changed))
+        assertTrue(repeats.offer(changed.copy(elapsedMs = 189)))
+        assertTrue(repeats.offer(changed.copy(elapsedMs = 190)))
+        assertEquals(190L, repeats.discard())
+        assertEquals(0L, repeats.discard())
+        assertTrue(repeats.offer(stalled(191)))
+        assertEquals(1, repeats.drain(191, force = false).size)
+    }
+
     @Test fun burstKeepsIndependentFailures() {
         val repeats = DiagnosticRepeats()
         val first = stalled(0)

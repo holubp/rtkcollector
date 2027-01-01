@@ -210,7 +210,6 @@ import org.rtkcollector.core.workflow.RtklibSolutionDirection
 import org.rtkcollector.app.receiver.awaitUm980Reply
 import java.nio.file.Path
 import java.time.Instant
-import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -682,7 +681,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     @Synchronized private fun usbRecoveryStatus(stage: String, message: String) {
         if (!running.get() || usbRecoveryStage == stage) return
         usbRecoveryStage = stage
-        recordRuntimeDiagnostic(DiagnosticCategory.USB, "NOTICE", { "USB recovery: $message" })
+        recordRuntimeDiagnostic(DiagnosticCategory.USB, "DEBUG", { "USB recovery stage: $stage." })
         state = state.copy(lastError = message, errorCategory = RecordingErrorCategory.USB,
             errorSeverity = RecordingErrorSeverity.DEGRADED, rawRecordingActive = false)
         queueReceiverDashboard()
@@ -1776,7 +1775,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }) {
                 sessionWriters.closeAll().issues.forEach { issue ->
                     recordRuntimeDiagnostic(DiagnosticCategory.STORAGE, issue.severity.name,
-                        { issue.message }, { mapOf("artifact" to issue.artifact,
+                        { "Could not close a startup session artifact." }, { mapOf("artifact" to issue.artifact,
                             "operation" to (issue.operation ?: "close"),
                             "exceptionClass" to (issue.exceptionClass ?: "unknown")) })
                 }
@@ -2124,7 +2123,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             recordRuntimeDiagnostic(
                 category = state.errorCategory.toDiagnosticCategory(),
                 severity = state.errorSeverity.name,
-                message = { "Recording start failed: ${error.message ?: error.javaClass.simpleName}" },
+                message = { "Recording startup failed." },
                 attributes = { failureDiagnosticAttributes(error) +
                     ProcessDiagnosticIdentity.attributes(android.os.Process.myPid()) },
             )
@@ -2263,11 +2262,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             errorSeverity = RecordingErrorSeverity.DEGRADED,
             rawRecordingActive = false,
         )
-        recordRuntimeDiagnostic(
-            category = DiagnosticCategory.USB,
-            severity = RecordingErrorSeverity.DEGRADED.name,
-            message = { "USB capture read failed: ${failure.message ?: failure.javaClass.simpleName}" },
-        )
+        serviceDiagnostic(DiagnosticCode.USB_RX_READ_FAILED, DiagnosticSeverity.WARNING,
+            org.rtkcollector.app.diagnostics.operatorFailureCause(failure))
         runCatching { broadcastState() }
         if (running.get() && !tryReconnectUsb(recorder) && running.get()) {
             sessionCancellation.awaitDelay(1_000)
@@ -2438,7 +2434,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun retryProvisional(revision: Long, current: () -> Boolean, message: String) {
         if (!usbReadFence.invalidate(revision, current) { fenceProvisionalRetry(message) }) return
-        recordSessionEvent("usb-reconnect-pending", message)
+        recordSessionEvent("usb-reconnect-pending", "Receiver initialization did not qualify; retrying.")
         queueReceiverDashboard()
     }
 
@@ -2485,10 +2481,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         recordRuntimeDiagnostic(
             category = DiagnosticCategory.STORAGE,
             severity = RecordingErrorSeverity.FATAL.name,
-            message = { failure.message ?: "Raw recording storage failed." },
+            message = { "Raw recording storage failed." },
             attributes = { failureDiagnosticAttributes(failure) + ProcessDiagnosticIdentity.attributes(android.os.Process.myPid()) },
         )
-        runCatching { sessionDiagnostics?.record("raw-storage-failed", failure.message ?: "Raw recording storage failed.",
+        runCatching { sessionDiagnostics?.record("raw-storage-failed", "Raw recording storage failed.",
             "FATAL", critical = true, fields = failureDiagnosticAttributes(failure)) }
         runCatching { broadcastState() }
         stopRecording(sendShutdown = false, reason = RecordingStopReason.RAW_STORAGE_FAILURE)
@@ -2502,11 +2498,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             errorCategory = RecordingErrorCategory.PARSER_EXPORT,
             errorSeverity = RecordingErrorSeverity.DEGRADED,
         )
-        recordRuntimeDiagnostic(
-            category = DiagnosticCategory.SERVICE,
-            severity = RecordingErrorSeverity.DEGRADED.name,
-            message = { "Capture sidecar or advisory processing failed: ${error.message ?: error.javaClass.simpleName}" },
-        )
+        serviceDiagnostic(DiagnosticCode.CAPTURE_ADVISORY_FAILED, DiagnosticSeverity.WARNING,
+            org.rtkcollector.app.diagnostics.operatorFailureCause(error))
         runCatching { broadcastState() }
     }
 
@@ -2531,7 +2524,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         } catch (failure: Throwable) {
             usbReconnectThread = null
             usbIdentity.finishAttempt(lease, SystemClock.elapsedRealtime())
-            recordRuntimeDiagnostic(DiagnosticCategory.USB, "ERROR", { "USB reconnect worker could not start." })
+            serviceDiagnostic(DiagnosticCode.USB_RECONNECT_WORKER_FAILED, DiagnosticSeverity.ERROR, DiagnosticCause.UNAVAILABLE)
             false
         }
     }
@@ -2543,9 +2536,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             } else if (!stopForFatalRawStorageFailure(error) && running.get()) {
                 if (usbRecoveryNeeded.get()) usbRecoveryStatus("retry-after-failure",
                     "USB reinitialization failed; retrying. ${error.message ?: error.javaClass.simpleName}")
-                recordSessionEvent("usb-reconnect-failed", error.message ?: error.javaClass.simpleName)
-                recordRuntimeDiagnostic(DiagnosticCategory.USB, RecordingErrorSeverity.DEGRADED.name,
-                    { "USB reconnect failed: ${error.message ?: error.javaClass.simpleName}" })
+                recordSessionEvent("usb-reconnect-failed", "USB reconnect attempt failed.")
+                serviceDiagnostic(DiagnosticCode.USB_RECONNECT_ATTEMPT_FAILED, DiagnosticSeverity.WARNING,
+                    org.rtkcollector.app.diagnostics.operatorFailureCause(error))
             }
         }, attempt@{
             val vid = activeUsbVid ?: return@attempt false
@@ -3170,7 +3163,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 }
                 when (attempt) {
                     NtripReplacementAttempt.STARTED -> {
-                        recordSessionEvent("ntrip-reconnect-requested", ntripDisplayUrl(desiredConfig))
+                        recordSessionEvent("ntrip-reconnect-requested", "Correction reconnect requested.")
                         if (releaseNtripReconnectCoordinator(coordinator, desiredConfig)) return
                         lastDeferredConfig = null
                     }
@@ -4180,8 +4173,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             broadcastState()
             return
         }
-        val label = intent.getStringExtra(EXTRA_PERSISTENT_WRITE_LABEL)?.takeIf(String::isNotBlank)
-            ?: "persistent receiver configuration"
         val targetBaud = if (intent.hasExtra(EXTRA_PERSISTENT_TARGET_BAUD)) {
             validateBaud(intent.getIntExtra(EXTRA_PERSISTENT_TARGET_BAUD, activeSerialBaud), "persistent target baud")
         } else {
@@ -4203,7 +4194,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
         val worker = Thread({
             try {
-                writePersistentReceiverConfigAsync(captureRuntime, usbTransport, commands, label, targetBaud)
+                writePersistentReceiverConfigAsync(captureRuntime, usbTransport, commands, targetBaud)
             } finally {
                 persistentWriteInProgress.set(false)
                 synchronized(persistentWriteThreadLock) {
@@ -4227,13 +4218,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         captureRuntime: CaptureRuntime,
         usbTransport: AndroidUsbSerialTransport,
         commands: List<String>,
-        label: String,
         targetBaud: Int?,
     ) {
         val diagnostics = sessionDiagnostics
         runCatching {
             diagnostics?.record("persistent-receiver-write-started", "Writing persistent receiver configuration.",
-                fields = mapOf("label" to label, "commandCount" to commands.size))
+                fields = mapOf("commandCount" to commands.size))
             receiverTx.forConnection(captureRuntime).run({
                 running.get() && !usbRecoveryNeeded.get() && runtime === captureRuntime && transport === usbTransport
             }) {
@@ -4252,8 +4242,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     }) { "Receiver operation canceled." }
                 }
             }
-            diagnostics?.record("persistent-receiver-write-succeeded", "Receiver configuration written.",
-                fields = mapOf("label" to label))
+            diagnostics?.record("persistent-receiver-write-succeeded", "Receiver configuration written.")
             if (running.get() && runtime === captureRuntime) {
                 if (state.errorCategory == RecordingErrorCategory.RECEIVER_COMMAND &&
                     state.errorSeverity == RecordingErrorSeverity.DEGRADED) state = state.copy(
@@ -4264,18 +4253,15 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             if (stopForFatalRawStorageFailure(error)) return@onFailure
             if (!running.get()) return@onFailure
             val message = error.message ?: error.javaClass.simpleName
-            diagnostics?.record("persistent-receiver-write-failed", message, severity = "ERROR", fields = mapOf("label" to label))
+            diagnostics?.record("persistent-receiver-write-failed", "Receiver configuration write failed.", severity = "ERROR",
+                fields = failureDiagnosticAttributes(error))
             state = state.copy(
                 lastError = "Persistent receiver configuration failed: $message",
                 errorCategory = RecordingErrorCategory.RECEIVER_COMMAND,
                 errorSeverity = RecordingErrorSeverity.DEGRADED,
             )
-            recordRuntimeDiagnostic(
-                category = DiagnosticCategory.RECEIVER_COMMAND,
-                severity = RecordingErrorSeverity.DEGRADED.name,
-                message = { state.lastError ?: "Persistent receiver configuration failed." },
-                attributes = { mapOf("label" to label) },
-            )
+            serviceDiagnostic(DiagnosticCode.PERSISTENT_WRITE_FAILED, DiagnosticSeverity.WARNING,
+                org.rtkcollector.app.diagnostics.operatorFailureCause(error), DiagnosticLevel.VERBOSE)
             broadcastState()
         }
     }
@@ -4804,7 +4790,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             if (closeReport.issues.isNotEmpty()) {
                 closeReport.issues.forEach { issue ->
                     recordRuntimeDiagnostic(DiagnosticCategory.STORAGE, issue.severity.name,
-                        { issue.message }, { buildMap {
+                        { "Session artifact close failed." }, { buildMap {
                             put("artifact", issue.artifact)
                             issue.operation?.let { put("operation", it) }
                             issue.exceptionClass?.let { put("exceptionClass", it) }
@@ -4827,7 +4813,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 recordRuntimeDiagnostic(
                     category = DiagnosticCategory.STORAGE,
                     severity = state.errorSeverity.name,
-                    message = { closeReport.userMessage ?: "Session writer close failed." },
+                    message = { "Session writer close failed." },
                 )
             }
             val outcome = if (finalization.outcome == "FINALIZED" &&
@@ -6449,7 +6435,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                     critical = true,
                                     fields = mapOf("reason" to "invalid-rtcm-crc", "messageType" to invalid.messageType,
                                         "frameBytes" to invalid.bytes.size,
-                                        "frameBase64" to Base64.getEncoder().encodeToString(invalid.bytes)))
+                                        "frameBase64" to java.util.Base64.getEncoder().encodeToString(invalid.bytes)))
                             },
                             enqueueAuditedUpload = { frameBytes, messageType ->
                                 solutions.offerBytes(SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3, frameBytes) { audited ->
@@ -6750,7 +6736,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             val fields = event.failure?.let { failureDiagnosticAttributes(it,
                 artifact = if (event.type == "recorder-close-error") "receiver-rx.raw" else null,
                 operation = if (event.type == "recorder-close-error") "flush" else "close") }.orEmpty()
-            diagnostics.record(event.type, event.message, if (event.failure == null) "INFO" else "ERROR",
+            val isFailure = event.failure != null || event.type.endsWith("-error")
+            diagnostics.record(event.type, if (isFailure) "Capture operation failed." else event.message,
+                if (isFailure) "ERROR" else "INFO",
                 critical = event.failure != null, fields = fields)
         }
     }

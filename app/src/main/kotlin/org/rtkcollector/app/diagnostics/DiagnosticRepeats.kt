@@ -114,7 +114,7 @@ internal class DiagnosticRepeats(
 
     @Synchronized
     fun discard(): Long {
-        val lost = ready.size.toLong() + runs.values.count { it.additional > 0 }
+        val lost = ready.sumOf { maxOf(1L, it.additional) } + runs.values.sumOf { it.additional }
         ready.clear()
         runs.clear()
         readyFirsts = 0

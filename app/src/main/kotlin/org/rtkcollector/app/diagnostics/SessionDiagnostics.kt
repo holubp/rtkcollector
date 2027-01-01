@@ -132,6 +132,8 @@ internal class SessionDiagnostics(
         val safeFields = if (fields.isEmpty()) emptyMap() else buildMap {
             for (key in SAFE_EVENT_FIELDS) if (fields.containsKey(key)) {
                 val value = fields[key]
+                if (key == "frameBase64" && (code != "base-caster-upload-frame-dropped" ||
+                        value !is String || value.length > 1_372 || !RTCM_BASE64.matches(value))) continue
                 put(key, when {
                     value is String && value.length > 2048 -> {
                         clipped = true
@@ -265,8 +267,7 @@ internal class SessionDiagnostics(
             event.fields.forEach { (key, value) ->
                 json.put(key, when (value) {
                     null -> JSONObject.NULL
-                    is String -> if (key == "frameBase64" && event.code == "base-caster-upload-frame-dropped" &&
-                        value.length <= 1_372 && RTCM_BASE64.matches(value)) value
+                    is String -> if (key == "frameBase64") value
                         else redactDiagnosticText(value).also { if (it.length > 1024) clipped = true }.take(1024)
                     is Number, is Boolean -> value
                     else -> "<unsupported>"
@@ -302,9 +303,8 @@ internal class SessionDiagnostics(
             "ntrip-corrections-recovered" to "ntrip-corrections-stalled")
         private val RTCM_BASE64 = Regex("[A-Za-z0-9+/]+={0,2}")
         private val SAFE_EVENT_FIELDS = setOf("state", "uploadedBytes", "droppedBytes", "bitrateKbps",
-            "rtcmHz", "stopReason", "url", "lastError", "controlId", "ownerId", "incidentId", "requestId", "playbackAttempt",
-            "kind", "sourceTimestampMillis", "host", "mountpoint", "casterProfileId", "sourceProfileId",
-            "configurationRevision", "usernamePresent", "label", "commandCount", "frameBase64",
+            "rtcmHz", "stopReason", "controlId", "ownerId", "incidentId", "requestId", "playbackAttempt",
+            "kind", "sourceTimestampMillis", "configurationRevision", "usernamePresent", "commandCount", "frameBase64",
             "frameBytes", "messageType", "reason", "generation", "phase", "rxEnd", "correctionEnd") + FAILURE_DIAGNOSTIC_KEYS
     }
 }

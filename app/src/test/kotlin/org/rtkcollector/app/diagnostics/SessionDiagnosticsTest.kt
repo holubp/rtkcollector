@@ -8,6 +8,36 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class SessionDiagnosticsTest {
+    @Test fun eventAdmissionKeepsRejectionCountersButExcludesRawFramesAndPrivateProfileFields() {
+        val records = mutableListOf<String>()
+        val log = SessionDiagnostics("generated-session", write = { records.add(it) })
+        val canary = "dGVzdC1wcml2YXRlLXJ0Y20="
+        assertTrue(log.record("untrusted-frame-event", "Invalid RTCM frame withheld.", fields = mapOf(
+            "frameBase64" to canary, "frameBytes" to 24, "messageType" to 1005, "reason" to "invalid-rtcm-crc",
+            "url" to canary, "host" to canary, "mountpoint" to canary, "label" to canary,
+            "lastError" to canary, "casterProfileId" to canary, "sourceProfileId" to canary,
+        )))
+        log.seal()
+        assertTrue(log.awaitClosed(5_000))
+        val json = org.json.JSONObject(records.single())
+        assertEquals(24, json.getInt("frameBytes"))
+        assertEquals(1005, json.getInt("messageType"))
+        assertFalse(json.toString().contains(canary))
+    }
+
+    @Test fun existingUploadAuditExceptionAdmitsOnlyExplicitValidBase64() {
+        val records = mutableListOf<String>()
+        val log = SessionDiagnostics("generated-session", write = { records.add(it) })
+        assertTrue(log.record("base-caster-upload-frame-dropped", "Invalid RTCM frame withheld.",
+            fields = mapOf("frameBase64" to "0wAA")))
+        assertTrue(log.record("base-caster-upload-frame-dropped", "Invalid RTCM frame withheld.",
+            fields = mapOf("frameBase64" to "invalid/path with spaces")))
+        log.seal()
+        assertTrue(log.awaitClosed(5_000))
+        assertEquals("0wAA", JSONObject(records[0]).getString("frameBase64"))
+        assertFalse(JSONObject(records[1]).has("frameBase64"))
+    }
+
     @Test fun `stop control owner and request survive serialized session evidence`() {
         val lines = mutableListOf<String>()
         val log = SessionDiagnostics("session", write = { lines.add(it) })

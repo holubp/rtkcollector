@@ -13,6 +13,37 @@ class DiagnosticsStoreTest {
     @TempDir
     lateinit var tempDir: Path
 
+    @Test fun clockRollbackCannotEvictTheActiveLogBeforeItsRotatedPredecessor() {
+        val now = 1_767_225_600_000L
+        val root = tempDir.toFile()
+        val runtime = root.resolve("diagnostics/runtime")
+        check(runtime.mkdirs())
+        val older = runtime.resolve("runtime-1.jsonl")
+        val newest = runtime.resolve("runtime.jsonl")
+        val row = RuntimeDiagnosticRecord(1, DiagnosticCategory.APP, "INFO", "x".repeat(300)).toJsonLine() + "\n"
+        older.writeText(row)
+        newest.writeText(row)
+        check(older.setLastModified(now))
+        check(newest.setLastModified(now - 60_000L))
+        val store = DiagnosticsStore(root, clock = { now })
+        store.applyRetention(DiagnosticsRetention(newest.length()))
+        assertEquals(listOf(newest), store.runtimeFiles())
+    }
+
+    @Test fun failedSnapshotCannotDestroyRetainedFiles() {
+        val root = tempDir.toFile()
+        val store = DiagnosticsStore(root)
+        store.appendRuntime(true, RuntimeDiagnosticRecord(1, DiagnosticCategory.APP, "INFO", "retained"))
+        val source = store.runtimeFiles().single()
+        val expected = source.readText()
+        val destination = root.resolve("existing-file").apply { writeText("Do not overwrite") }
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException::class.java) {
+            store.snapshot(destination, performance = false)
+        }
+        assertEquals(expected, source.readText())
+        assertEquals("Do not overwrite", destination.readText())
+    }
+
     @Test
     fun equalTimestampsRetainNewest() {
         val now = 1_767_225_600_000L

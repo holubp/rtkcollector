@@ -2531,7 +2531,17 @@ class RecordingAlarmServiceTest {
 
     @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
-    fun `same handle recovery announces its checked position before offering a waiting cue`() {
+    fun `same handle recovery announces its checked position before offering a waiting cue`() =
+        verifySameHandleRecoveryPosition(bestnavFirst = null)
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `selected BESTNAV recovery fix survives either order of secondary GGA in the same read`() {
+        verifySameHandleRecoveryPosition(bestnavFirst = false)
+        verifySameHandleRecoveryPosition(bestnavFirst = true)
+    }
+
+    private fun verifySameHandleRecoveryPosition(bestnavFirst: Boolean?) {
         val io = StartupIo("same-handle-proof")
         startupIo = io
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
@@ -2540,13 +2550,14 @@ class RecordingAlarmServiceTest {
         val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
             config = base.config.copy(profileBaud = 230400, serialBaud = 230400,
                 baudSwitchCommands = emptyList(), initCommands = emptyList(),
-                modeCommands = listOf("GNGGA COM1 1"), shutdownCommands = emptyList()))
+                modeCommands = if (bestnavFirst == null) listOf("GNGGA COM1 1")
+                    else listOf("BESTNAVB COM1 1", "GNGGA COM1 1"), shutdownCommands = emptyList()))
         val speechEffects = field("alarmEffects").get(service)
         fun state() = field("state").get(service) as RecordingServiceState
         try {
             field("alarmEffects").set(service, null)
             val initial = armStreamProof(service, io)
-            startWithUsb(service, snapshot)
+            startWithUsb(service, snapshot, inputPacketSize = if (bestnavFirst == null) 64 else 512)
             awaitUsbCondition("initial no-fix stream never qualified") { state().rawRecordingActive }
             val scheduled = field("receiverWatch").get(service) as java.util.concurrent.Future<*>
             scheduled.cancel(false)
@@ -2577,8 +2588,13 @@ class RecordingAlarmServiceTest {
             awaitUsbCondition("receiver alarm was not acknowledged") {
                 alarms.snapshot().activeEpisodes.any { it.id == lost.id && it.acknowledged }
             }
-            val valid = "\$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\r\n".encodeToByteArray()
-            valid.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
+            val gga = "\$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\r\n".encodeToByteArray()
+            val valid = if (bestnavFirst == null) gga else {
+                val bestnav = MockGpsServiceTest.bestnavAtUtc(MockRoverEpochsTest.gpst(2300, 1000) - 18_000L)
+                if (bestnavFirst) bestnav + gga else gga + bestnav
+            }
+            if (bestnavFirst == null) valid.asList().chunked(64).forEach { io.incoming.add(it.toByteArray()) }
+            else io.incoming.add(valid)
             awaitUsbCondition("receiver verifier did not see the valid fix") {
                 (verification.progress()?.validEnd ?: 0L) >= (initial.size + valid.size).toLong()
             }
@@ -2649,8 +2665,9 @@ class RecordingAlarmServiceTest {
     }
 
     internal fun startWithUsb(service: RecordingForegroundService, snapshot: RunningSetupSnapshot,
-        dial: org.rtkcollector.app.profile.CasterDialSnapshot? = null, nativeUblox: Boolean = false) {
-        val device = testUsbDevice(service, nativeUblox)
+        dial: org.rtkcollector.app.profile.CasterDialSnapshot? = null, nativeUblox: Boolean = false,
+        inputPacketSize: Int = 64) {
+        val device = testUsbDevice(service, nativeUblox, inputPacketSize)
         val token = RecordingSetupBridge.stageStart(snapshot, dial = dial)
         service.onStartCommand(Intent(service, RecordingForegroundService::class.java)
             .setAction(RecordingForegroundService.ACTION_START)
@@ -2670,10 +2687,11 @@ class RecordingAlarmServiceTest {
     internal val noFixStreamProof: ByteArray
         get() = "\$GNGGA,120000,5000.000,N,01400.000,E,0,00,99.9,,,,,,*57\r\n".encodeToByteArray()
 
-    private fun testUsbDevice(service: RecordingForegroundService, nativeUblox: Boolean = false): UsbDevice {
+    private fun testUsbDevice(service: RecordingForegroundService, nativeUblox: Boolean = false,
+        inputPacketSize: Int = 64): UsbDevice {
         val input = ReflectionHelpers.callConstructor(UsbEndpoint::class.java,
             ClassParameter.from(Int::class.javaPrimitiveType, 0x81), ClassParameter.from(Int::class.javaPrimitiveType, 2),
-            ClassParameter.from(Int::class.javaPrimitiveType, 64), ClassParameter.from(Int::class.javaPrimitiveType, 0))
+            ClassParameter.from(Int::class.javaPrimitiveType, inputPacketSize), ClassParameter.from(Int::class.javaPrimitiveType, 0))
         val output = ReflectionHelpers.callConstructor(UsbEndpoint::class.java,
             ClassParameter.from(Int::class.javaPrimitiveType, 2), ClassParameter.from(Int::class.javaPrimitiveType, 2),
             ClassParameter.from(Int::class.javaPrimitiveType, 64), ClassParameter.from(Int::class.javaPrimitiveType, 0))

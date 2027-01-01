@@ -30,7 +30,7 @@
 
 ## Checkpoints and ownership
 
-**5/18 completed.** One ledger for four separately testable slices sharing the same service, alarm and CI contracts. All are required. Task 01 gates product work. After it, 02-04 (Home), 05-09 (diagnostics), 10-13 (USB) and 14 (settings) can proceed independently except where noted. 15 joins 13+14; 16 joins 08+09+13+15; 17 measures the integrated result; 18 closes all slices. Serialize edits to shared files, especially HomeDashboard, MainActivity, RecordingForegroundService, AlarmModels and android.yml. Do not assign competing writers to one worktree.
+**6/18 completed.** One ledger for four separately testable slices sharing the same service, alarm and CI contracts. All are required. Task 01 gates product work. After it, 02-04 (Home), 05-09 (diagnostics), 10-13 (USB) and 14 (settings) can proceed independently except where noted. 15 joins 13+14; 16 joins 08+09+13+15; 17 measures the integrated result; 18 closes all slices. Serialize edits to shared files, especially HomeDashboard, MainActivity, RecordingForegroundService, AlarmModels and android.yml. Do not assign competing writers to one worktree.
 
 Keep new pure JVM tests free of Android runtime dependencies. Extend existing Robolectric suites for device/UI cases, including reset via ReorderControlsTest. If a new Robolectric class becomes necessary, include its compatibility-only exclusion in `app/build.gradle.kts` in the same commit, as required by `tools/check_android_test_compilation.py`; never exclude it from hosted tests.
 
@@ -228,13 +228,15 @@ corrected in 9d253314. [Hosted RED](https://github.com/holubp/rtkcollector/actio
 
 ### 14. Persist and edit the two new receiver phrases
 
+**Complete:** [53101511045](https://github.com/holubp/rtkcollector/actions/runs/53101511045) verified 7 native editor/preview and 10 UI-model tests per distribution at the phrase editor checkpoint. [53103867068](https://github.com/holubp/rtkcollector/actions/runs/53103867068) verified 36 store tests per distribution without skips, including local round trip and backup exclusion on API 26, 27 and 33. Preview display strings are redacted; the alarm diagnostics model carries identifiers and delivery state, not the custom phrases. Actual spoken delivery and hardware evidence remain Tasks 15/16/18.
+
 **Files:** A:`{AlarmDefaults,AlarmModels,AlarmSettingsStore}.kt`, U:`alarms/{AlarmCategoryEditor,AlarmSettingsScreen,AlarmSettingsUiModel,AlarmPreview}.kt`, AT:`{AlarmSettingsStoreTest,AlarmSettingsUiModelTest}.kt`, UT:`alarms/AlarmSettingsRenderTest.kt`.
 
 **Interfaces:** extend the snapshot with `communicationFailureText: String` and `waitingForPositionText: String` under CONNECTION_LOST only. No ninth category.
 
-- [ ] RED `oldSnapshotPreservesCustomSpeech`: legacy and v1 absence default to "GPS receiver communication failed. Attempting recovery." and "GPS receiver reconnected. Waiting for position." without overwriting existing phrases or toggles.
-- [ ] Add independent standard editors, 180-character limit, blank/default, reset and preview, preserving local-only storage and revision fences. Keep global voice/rate, category switches, both base suppressions, expand/collapse, existing future-version rejection and exclusion from profile exports.
-- [ ] GREEN `feat: customize communication failure and waiting phrases`; verify round trips, migration, previews, unavailable voice, large text and no text in export/logs.
+- [x] RED `oldSnapshotPreservesCustomSpeech`: legacy and v1 absence default to "GPS receiver communication failed. Attempting recovery." and "GPS receiver reconnected. Waiting for position." without overwriting existing phrases or toggles.
+- [x] Add independent standard editors, 180-character limit, blank/default, reset and preview, preserving local-only storage and revision fences. Keep global voice/rate, category switches, both base suppressions, expand/collapse, existing future-version rejection and exclusion from profile exports.
+- [x] GREEN `feat: customize communication failure and waiting phrases`; verify round trips, migration, previews, unavailable voice, large text and no text in export/logs.
 
 ### 15. Speak the right recovery once
 

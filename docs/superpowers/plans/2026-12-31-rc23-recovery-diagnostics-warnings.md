@@ -751,6 +751,32 @@ reported in the fault cases.
 
 ### 18. Qualify the combined RC23 candidate
 
+**Independent source verdict for `6455423d`: changes required.** Astra xhigh
+reviewed the full RC22-to-RC23 delta and confirmed the pre-dial rejection
+fix. The hosted context had no structural findings; that is not a semantic
+pass. Keep all six findings open until their behavioral checks and independent
+re-review. Do not tag or sign while a blocker remains.
+
+- [ ] P1, USB: if provisional proof expires or predates the fault, bound
+  the opportunity to finish a retained frame, then retire that handle.
+  Exercise no-tail recovery, one session and reader, and byte-exact RX.
+- [ ] P1, Home: the admitted cold Start must expose session-bound Stop
+  before stream verification. Exercise Home opening, dismissal and
+  confirmed dispatch, not only an already-confirmed service intent.
+- [ ] P1, export: synthesize an RC22 essential fallback with rejected
+  RTCM payload and a private exception path. Project legacy records onto
+  safe typed evidence, check Minimal export and preserve the original.
+- [ ] P2, USB guidance: emit one typed essential record at ambiguous
+  recovery, without Home or private device identifiers.
+- [ ] P2, USB stalls: preserve first occurrence, incident-keyed repeats
+  and recovery flush in the production service path.
+- [ ] P2, Home: test production-generated occurrence keys across warning
+  recovery and reappearance; use the approved Debug icon in production.
+
+The independent implementation dispatch for the UI slice was rejected by
+the tool's thread limit; handle the repair inline rather than bypassing
+the limit. Hosted CI and independent exact-candidate review remain required.
+
 **Assurance checkpoint, not a release candidate approval.** The
 [GitHub review context](https://github.com/holubp/rtkcollector/actions/runs/53178419625)
 for `3d9ee6fd31200b192b2f0407d7c5c7526f3cf544` binds scope

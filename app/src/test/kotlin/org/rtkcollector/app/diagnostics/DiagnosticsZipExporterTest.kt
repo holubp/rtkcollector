@@ -128,6 +128,42 @@ class DiagnosticsZipExporterTest {
         assertTrue(legacy.readText().contains("legacy-secret-marker"))
     }
 
+    @Test fun `minimal export keeps legacy event metadata but never raw payloads or exception paths`() {
+        val root = tempDir.resolve("legacy-essential").toFile()
+        val store = DiagnosticsStore(root)
+        val payload = "0wACAQIDBAU="
+        val privatePath = "/storage/emulated/0/RTK/private-path-canary/receiver-rx.raw"
+        val legacy = JSONObject().put("schemaVersion", 1)
+            .put("sessionId", "10da3dea-45da-4109-aeb7-6d2764cb65f2")
+            .put("type", "base-caster-upload-frame-dropped")
+            .put("severity", "WARN")
+            .put("timestampMillis", 123L)
+            .put("elapsedRealtimeMillis", 456L)
+            .put("message", "Write failed for $privatePath")
+            .put("messageType", 1074).put("frameBytes", 8).put("frameBase64", payload)
+            .put("unknownContext", JSONObject().put("rawText", "$payload $privatePath"))
+            .toString()
+        store.appendEssentialJson(legacy)
+        val journal = root.resolve("diagnostics/essential/essential.jsonl")
+        val original = journal.readText()
+        assertTrue(original.contains(payload))
+        val archive = DiagnosticsZipExporter(tempDir.resolve("cache").toFile())
+            .exportRuntimeLogs(store, store.status(false, false))
+        ZipFile(archive).use { zip ->
+            val entry = zip.entries().asSequence().single { it.name.endsWith("/essential.jsonl") }
+            val json = zip.getInputStream(entry).bufferedReader().use { JSONObject(it.readText()) }
+            assertEquals("base-caster-upload-frame-dropped", json.getString("type"))
+            assertEquals(456L, json.getLong("elapsedRealtimeMillis"))
+            assertEquals(1074, json.getInt("messageType"))
+            assertEquals(8, json.getInt("frameBytes"))
+            assertFalse(json.has("frameBase64"))
+            assertFalse(json.toString().contains(payload))
+            assertFalse(json.toString().contains("private-path-canary"))
+            assertFalse(json.has("unknownContext"))
+        }
+        assertEquals(original, journal.readText())
+    }
+
     @Test fun `sharing refuses low space before allocating snapshot copies`() {
         val store = DiagnosticsStore(tempDir.resolve("files").toFile())
         store.appendEssential(RuntimeDiagnosticRecord(1, DiagnosticCategory.APP, "NOTICE", "evidence"))

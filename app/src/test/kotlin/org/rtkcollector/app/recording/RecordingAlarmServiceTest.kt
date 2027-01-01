@@ -2644,6 +2644,71 @@ class RecordingAlarmServiceTest {
 
     @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `expired provisional proof reopens USB and preserves the same raw recording`() {
+        val io = StartupIo("expired-provisional-proof")
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+        val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            config = base.config.copy(profileBaud = 230400, serialBaud = 230400, initCommands = emptyList(),
+                baudSwitchCommands = emptyList(), modeCommands = listOf("GNGGA COM1 1"), shutdownCommands = emptyList()))
+        val verifier = field("receiverVerifier").get(service) as java.util.concurrent.ExecutorService
+        val decoderBlocked = CountDownLatch(1)
+        val decode = CountDownLatch(1)
+        fun state() = field("state").get(service) as RecordingServiceState
+        try {
+            verifier.execute {
+                decoderBlocked.countDown()
+                check(decode.await(15, TimeUnit.SECONDS))
+            }
+            assertTrue(decoderBlocked.await(5, TimeUnit.SECONDS))
+            val first = armStreamProof(service, io)
+            startWithUsb(service, snapshot)
+            awaitUsbCondition("first bytes not admitted before decoder release") {
+                state().receiverRxBytes == first.size.toLong()
+            }
+            val firstRead = requireNotNull(field("provisionalRead").get(service))
+            val recording = requireNotNull(field("activeRecorder").get(service))
+            val writers = requireNotNull(field("writers").get(service))
+            val checkHealth = RecordingForegroundService::class.java
+                .getDeclaredMethod("checkReceiverHealth", recording.javaClass).apply { isAccessible = true }
+            val watch = field("receiverWatch").get(service) as java.util.concurrent.Future<*>
+            watch.cancel(false)
+            (field("receiverWatchdog").get(service) as java.util.concurrent.ScheduledExecutorService)
+                .submit {}.get(2, TimeUnit.SECONDS)
+
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(11))
+            decode.countDown()
+            val verification = ReflectionHelpers.getField<ReceiverHandleVerification>(firstRead, "verification")
+            awaitUsbCondition("late stale frame never reached the decoder") {
+                verification.proof.witness(verification.proof.readToken()) != null
+            }
+            assertFalse(state().rawRecordingActive)
+            checkHealth.invoke(service, recording)
+            assertNotSame("Expired proof kept the old provisional owner", firstRead, field("provisionalRead").get(service))
+            awaitUsbCondition("USB never reopened after expired proof") { io.successfulOpens.get() == 2 }
+            val second = armStreamProof(service, io)
+            awaitUsbCondition("fresh proof on the reopened receiver was not promoted") { state().rawRecordingActive }
+            val path = requireNotNull(state().sessionPath)
+            assertEquals(snapshot.sessionId, RecordingSetupBridge.current()?.sessionId)
+            assertSame(writers, field("writers").get(service))
+            assertSame(recording, field("activeRecorder").get(service))
+            assertEquals(2, io.successfulOpens.get())
+            service.onStartCommand(confirmedStopForTest(service), 0, 3)
+            awaitStop(service)
+            assertArrayEquals(first + second, java.io.File(path, "receiver-rx.raw").readBytes())
+        } finally {
+            decode.countDown()
+            controller.destroy()
+            awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId)
+            startupIo = null
+        }
+    }
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
     fun `a checked frame breaks corruption continuity before handle promotion`() =
         verifyDelayedCorruptionWatchdog(insertFrame = true, provisional = true)
 

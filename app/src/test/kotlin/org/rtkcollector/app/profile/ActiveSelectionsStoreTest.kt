@@ -10,6 +10,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.rtkcollector.app.diagnostics.DiagnosticCause
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.DiagnosticSeverity
+import org.rtkcollector.app.diagnostics.OperatorDiagnostic
+import org.rtkcollector.app.diagnostics.assertSafeUiDiagnostic
 import org.rtkcollector.core.session.ObservationStorage
 import org.rtkcollector.core.solution.SolutionSourcePolicy
 import org.rtkcollector.core.workflow.SessionArtifact
@@ -522,6 +527,24 @@ class ActiveSelectionsStoreTest {
     }
 
     @Test
+    fun unknownFactoryResetTargetReportsOnceAndLeavesSettingsUnchanged() {
+        val store = ProfileStores(context)
+        val before = store.settingsSets()
+        val events = mutableListOf<OperatorDiagnostic>()
+        val missing = "private-reset-target"
+
+        assertThrows(IllegalArgumentException::class.java) {
+            store.resetProtectedSettingsSet(missing) { events += it; false }
+        }
+        assertEquals(before, store.settingsSets())
+        assertEquals(1, events.size)
+        assertSafeUiDiagnostic(
+            events.single(), DiagnosticCode.PROFILE_FACTORY_RESET_FAILED, DiagnosticSeverity.ERROR,
+            DiagnosticCause.ABSENT, missing,
+        )
+    }
+
+    @Test
     fun resetBuiltInClearsLocalAndAppliedChoicesWithoutTouchingOtherSet() {
         val store = ProfileStores(context)
         val sets = store.settingsSets()
@@ -538,12 +561,14 @@ class ActiveSelectionsStoreTest {
         val otherRevision = store.selectionRevision(other.id)
         val targetRevision = store.selectionRevision(target.id)
 
-        assertEquals(target, store.resetProtectedSettingsSet(target.id))
+        val events = mutableListOf<OperatorDiagnostic>()
+        assertEquals(target, store.resetProtectedSettingsSet(target.id) { events += it; false })
         assertEquals(target, store.settingsSets().single { it.id == target.id })
         assertEquals(ActiveSetupSelections(target.id), store.activeSelections(target))
         assertEquals(targetRevision + 1, store.selectionRevision(target.id))
         assertEquals(untouched, store.activeSelections(other))
         assertEquals(otherRevision, store.selectionRevision(other.id))
+        assertTrue(events.isEmpty())
     }
 
     @Test

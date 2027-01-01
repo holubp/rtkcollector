@@ -1,12 +1,68 @@
 package org.rtkcollector.app.share
 
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Test
+import org.rtkcollector.app.diagnostics.DiagnosticCause
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.DiagnosticSeverity
+import org.rtkcollector.app.diagnostics.OperatorDiagnostic
+import org.rtkcollector.app.diagnostics.assertSafeUiDiagnostic
 
 class SettingsBackupSharePolicyTest {
+    @Test
+    fun `backup chooser failure reports once while successful launch and cancellation do not report`() {
+        val events = mutableListOf<OperatorDiagnostic>()
+        val report: (OperatorDiagnostic) -> Boolean = { events += it; false }
+        val uri = "content://private-settings-provider/private-backup"
+        val launched = mutableListOf<String>()
+        runBlocking { performSettingsBackupShare({ uri }, { launched += it }, report) }
+        assertEquals(listOf(uri), launched)
+        assertThrows(CancellationException::class.java) {
+            runBlocking {
+                performSettingsBackupShare<String>({ throw CancellationException() }, { launched += it }, report)
+            }
+        }
+        assertEquals(listOf(uri), launched)
+        assertTrue(events.isEmpty())
+
+        val exception = IllegalStateException("private-chooser-error $uri")
+        val actual = assertThrows(IllegalStateException::class.java) {
+            runBlocking { performSettingsBackupShare({ uri }, { throw exception }, report) }
+        }
+        assertTrue(actual === exception)
+        assertEquals(1, events.size)
+        assertSafeUiDiagnostic(
+            events.single(), DiagnosticCode.SETTINGS_BACKUP_SHARE_FAILED, DiagnosticSeverity.ERROR,
+            DiagnosticCause.FAILED, uri, exception.message.orEmpty(),
+        )
+    }
+
+    @Test
+    fun `backup cache preparation error is not attributed to the chooser`() {
+        val events = mutableListOf<OperatorDiagnostic>()
+        val path = "/data/private-cache-canary/settings.json"
+        assertThrows(IOException::class.java) {
+            runBlocking {
+                performSettingsBackupShare<String>(
+                    prepare = { throw IOException(path) },
+                    launchChooser = { error("chooser ran without a prepared backup") },
+                    report = { events += it; false },
+                )
+            }
+        }
+        assertEquals(1, events.size)
+        assertSafeUiDiagnostic(
+            events.single(), DiagnosticCode.SETTINGS_BACKUP_EXPORT_FAILED, DiagnosticSeverity.ERROR,
+            DiagnosticCause.IO, path,
+        )
+    }
+
     @Test fun `a retained URI cannot reopen a share after process death or clock reversal`() {
         val name = settingsBackupFileName(1000, true)
         assertTrue(settingsShareReadable(name, 1000 + SETTINGS_SHARE_LIFETIME_MS - 1))

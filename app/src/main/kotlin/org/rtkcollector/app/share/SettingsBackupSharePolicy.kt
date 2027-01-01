@@ -1,8 +1,17 @@
 package org.rtkcollector.app.share
 
 import java.io.File
+import org.rtkcollector.app.diagnostics.OperatorDiagnostic
 
 internal const val SETTINGS_SHARE_LIFETIME_MS = 5L * 60L * 1000L
+
+internal suspend fun <T> performSettingsBackupShare(
+    prepare: suspend () -> T,
+    launchChooser: (T) -> Unit,
+    @Suppress("UNUSED_PARAMETER") report: (OperatorDiagnostic) -> Boolean,
+) {
+    launchChooser(prepare())
+}
 
 internal fun settingsShareReadable(name: String, now: Long): Boolean {
     if (!isSettingsBackupCacheFile(name)) return false

@@ -3,6 +3,7 @@ package org.rtkcollector.app.profile
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import org.rtkcollector.app.diagnostics.OperatorDiagnostic
 import org.rtkcollector.core.rtklib.RtklibFileFormat
 import org.rtkcollector.receiver.ublox.UbloxM8tProfiles
 import org.rtkcollector.app.secrets.NtripSecretStore
@@ -304,6 +305,11 @@ class ProfileStores(context: Context) {
         transientSelections.invalidate(preferences, setOf(id))
         reset
     }
+
+    internal fun resetProtectedSettingsSet(
+        id: String,
+        @Suppress("UNUSED_PARAMETER") report: (OperatorDiagnostic) -> Boolean,
+    ): RecordingSettingsSet = resetProtectedSettingsSet(id)
 
     fun afterStopOrFailedStart(settingsSet: RecordingSettingsSet): ActiveSetupSelections = withRecoveredConfiguration {
         activeSelections(settingsSet).afterStopOrFailedStart().also { saveActiveSelections(it) }

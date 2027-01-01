@@ -9,8 +9,33 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
+import org.rtkcollector.app.diagnostics.DiagnosticCause
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.DiagnosticSeverity
+import org.rtkcollector.app.diagnostics.OperatorDiagnostic
+import org.rtkcollector.app.diagnostics.assertSafeUiDiagnostic
+import org.rtkcollector.app.share.performSettingsBackupShare
 
 class SettingsImportModelsTest {
+    @Test
+    fun `invalid selected backup reports once while a valid preview records nothing`() {
+        val events = mutableListOf<OperatorDiagnostic>()
+        val report: (OperatorDiagnostic) -> Boolean = { events += it; false }
+        val privatePayload = "private-import-password-canary"
+
+        assertTrue(validateSettingsImportJson(sampleBackup(false).portableJson(), report)
+            is SettingsImportValidationResult.Valid)
+        assertTrue(events.isEmpty())
+        assertTrue(validateSettingsImportJson("{\"plaintextPasswords\":\"$privatePayload\"", report)
+            is SettingsImportValidationResult.Invalid)
+        assertEquals(1, events.size)
+        assertSafeUiDiagnostic(
+            events.single(), DiagnosticCode.SETTINGS_IMPORT_INVALID, DiagnosticSeverity.ERROR,
+            DiagnosticCause.INVALID, privatePayload,
+        )
+    }
+
     @Test
     fun `restore leaves omitted families and unrepresented workflow slots alone`() {
         val input = sampleBackup(false).copy(
@@ -63,14 +88,30 @@ class SettingsImportModelsTest {
         }
     }
 
-    @Test fun `a backup rejected by the restore planner is never offered for sharing`() {
+    @Test fun `a backup rejected by the restore planner reports once before the chooser`() {
         val source = sampleBackup(true)
         assertEquals(source.plaintextPasswordsBySecretId,
             SettingsBackupFile.fromJson(JSONObject(source.portableJson())).plaintextPasswordsBySecretId)
         val graph = source.copy(settingsSets = List(101) { source.settingsSets.single().copy(id = if (it == 0) "settings" else "s$it") },
             ntripMountpointProfiles = List(1000) { source.ntripMountpointProfiles.single().copy(id = if (it == 0) "mount" else "m$it") })
-        val failure = assertFailsWith<IllegalArgumentException> { graph.portableJson() }
+        val events = mutableListOf<OperatorDiagnostic>()
+        var chooserCalls = 0
+        val failure = assertFailsWith<IllegalArgumentException> {
+            runBlocking {
+                performSettingsBackupShare(
+                    prepare = { graph.portableJson() },
+                    launchChooser = { chooserCalls++ },
+                    report = { events += it; false },
+                )
+            }
+        }
         assertTrue(failure.message.orEmpty().contains("route combinations"))
+        assertEquals(0, chooserCalls)
+        assertEquals(1, events.size)
+        assertSafeUiDiagnostic(
+            events.single(), DiagnosticCode.SETTINGS_BACKUP_EXPORT_FAILED, DiagnosticSeverity.ERROR,
+            DiagnosticCause.INVALID, failure.message.orEmpty(), *source.plaintextPasswordsBySecretId.values.toTypedArray(),
+        )
     }
 
     @Test fun `credential failure leaves the published graph visibly in need of reentry`() {

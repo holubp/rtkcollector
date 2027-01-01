@@ -3,22 +3,31 @@ package org.rtkcollector.app.ui.ntrip
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.io.IOException
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.Base64
+import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.SSLHandshakeException
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.rtkcollector.app.diagnostics.DiagnosticCause
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.DiagnosticSeverity
+import org.rtkcollector.app.diagnostics.OperatorDiagnostic
+import org.rtkcollector.app.diagnostics.assertSafeUiDiagnostic
 import org.rtkcollector.app.profile.CachedStations
 import org.rtkcollector.app.profile.CasterDialSnapshot
 import org.rtkcollector.app.profile.CasterRevision
@@ -32,6 +41,78 @@ import org.rtkcollector.core.correction.NtripTransportMode
 import org.rtkcollector.core.correction.SourcetableFailureKind
 
 class StationRefreshTest {
+    @Test
+    fun `each failed caster attempt reports once without a rendering subscriber`(@TempDir directory: Path) {
+        val authA = CasterRevision("private-auth-a", 1, "private-secret-ref-a")
+        val authB = CasterRevision("private-auth-b", 1, "private-secret-ref-b")
+        val tls = CasterRevision("private-tls", 1)
+        val malformed = CasterRevision("private-malformed", 1)
+        val stale = CasterRevision("private-stale", 1)
+        val cacheFailure = CasterRevision("private-cache", 1)
+        val healthy = CasterRevision("private-healthy", 1)
+        val auth = NtripCredentials("private-caster-user", "private-caster-password")
+        var failNextInstall = true
+        val cache = StationCache(directory, install = { from, to ->
+            if (failNextInstall) {
+                failNextInstall = false
+                throw IOException("/private-cache-path/stations.json")
+            }
+            Files.move(from, to, StandardCopyOption.ATOMIC_MOVE)
+        }) { _, replace -> replace() }
+        val diagnostics = mutableListOf<OperatorDiagnostic>()
+        val completed = mutableListOf<RefreshProgress.Result>()
+        val reportsAtResult = mutableListOf<Int>()
+        val finished = CountDownLatch(1)
+        val refresh = StationRefresh(
+            cache, { key -> if (key == stale) null else owner(key, auth) }, { it != stale },
+            connector = {
+                object : NtripSocketConnector {
+                    override fun connect(policy: NtripEndpointSecurityPolicy): NtripSocket = when (policy.endpoint.host) {
+                        "${authA.casterId}.invalid", "${authB.casterId}.invalid" ->
+                            socket("", "HTTP/1.1 401 private-wire-auth")
+                        "${tls.casterId}.invalid" -> throw SSLHandshakeException("private-tls-peer")
+                        "${malformed.casterId}.invalid" -> socket("STR;private-broken-mountpoint\r\nENDSOURCETABLE\r\n")
+                        "${cacheFailure.casterId}.invalid" -> socket(row("private-dropped-mountpoint") + "\r\nENDSOURCETABLE\r\n")
+                        "${healthy.casterId}.invalid" -> socket(row("private-good-mountpoint") + "\r\nENDSOURCETABLE\r\n")
+                        else -> error("Unexpected caster dial")
+                    }
+                }
+            },
+            report = { diagnostics += it; false },
+        )
+
+        refresh.start(listOf(authA, authB, tls, malformed, stale, cacheFailure, healthy), true) { progress ->
+            if (progress is RefreshProgress.Result) {
+                completed += progress
+                reportsAtResult += diagnostics.size
+            }
+            if (progress == RefreshProgress.Finished) finished.countDown()
+        }.use { assertTrue(finished.await(5, TimeUnit.SECONDS)) }
+
+        assertEquals(
+            listOf(
+                SourcetableFailureKind.AUTHENTICATION, SourcetableFailureKind.AUTHENTICATION, SourcetableFailureKind.TLS,
+                SourcetableFailureKind.MALFORMED, SourcetableFailureKind.STALE_OWNER, SourcetableFailureKind.OTHER, null,
+            ),
+            completed.map { it.failureKind },
+        )
+        assertNull(cache.read(cacheFailure))
+        assertEquals(listOf("private-good-mountpoint"), cache.read(healthy)?.rows?.map { it.mountpoint })
+        val expected = listOf(
+            DiagnosticCause.AUTHENTICATION, DiagnosticCause.AUTHENTICATION, DiagnosticCause.TRANSPORT,
+            DiagnosticCause.INVALID, DiagnosticCause.STALE, DiagnosticCause.FAILED,
+        )
+        assertEquals(listOf(1, 2, 3, 4, 5, 6, 6), reportsAtResult)
+        assertEquals(expected.groupingBy { it }.eachCount(), diagnostics.groupingBy { it.cause }.eachCount())
+        assertEquals(expected.size, diagnostics.map { it.owner to it.incident }.toSet().size)
+        diagnostics.forEach { event ->
+            assertSafeUiDiagnostic(
+                event, DiagnosticCode.SWITCH_REFRESH_CASTER_FAILED, DiagnosticSeverity.ERROR, event.cause,
+                "private-", auth.username, auth.password,
+            )
+        }
+    }
+
     @Test
     fun `failure is typed and retains cache while complete empty replaces it`(@TempDir directory: Path) {
         val key = CasterRevision("A", 0)
@@ -250,12 +331,12 @@ class StationRefreshTest {
         return task
     }
 
-    private fun owner(key: CasterRevision): CasterDialSnapshot =
+    private fun owner(key: CasterRevision, credentials: NtripCredentials? = null): CasterDialSnapshot =
         CasterDialSnapshot(key, key.casterId, NtripEndpointSecurityPolicy.systemTrust("${key.casterId.lowercase()}.invalid", 443),
-            "NTRIP_V2_ONLY", credentials = null)
+            "NTRIP_V2_ONLY", credentials)
 
-    private fun socket(body: String): NtripSocket = object : NtripSocket {
-        override val input: InputStream = ByteArrayInputStream(("SOURCETABLE 200 OK\r\n\r\n" + body).toByteArray())
+    private fun socket(body: String, status: String = "SOURCETABLE 200 OK"): NtripSocket = object : NtripSocket {
+        override val input: InputStream = ByteArrayInputStream(("$status\r\n\r\n" + body).toByteArray())
         override val output: OutputStream = ByteArrayOutputStream()
         override fun close() = Unit
     }

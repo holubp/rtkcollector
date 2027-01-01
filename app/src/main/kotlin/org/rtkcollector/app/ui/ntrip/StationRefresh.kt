@@ -2,6 +2,7 @@ package org.rtkcollector.app.ui.ntrip
 
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import org.rtkcollector.app.diagnostics.OperatorDiagnostic
 import org.rtkcollector.app.profile.CachedStations
 import org.rtkcollector.app.profile.CasterDialSnapshot
 import org.rtkcollector.app.profile.CasterDialUnavailable
@@ -30,6 +31,7 @@ internal class StationRefresh(
     private val isCurrent: (CasterRevision) -> Boolean,
     private val wallMillis: () -> Long = System::currentTimeMillis,
     private val connector: () -> NtripSocketConnector = ::JavaNtripSocketConnector,
+    @Suppress("UNUSED_PARAMETER") report: (OperatorDiagnostic) -> Boolean = { false },
 ) {
     fun start(keys: List<CasterRevision>, force: Boolean, onProgress: (RefreshProgress) -> Unit): AutoCloseable {
         val selected = keys.distinct()

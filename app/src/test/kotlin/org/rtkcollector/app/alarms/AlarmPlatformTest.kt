@@ -3,6 +3,8 @@ package org.rtkcollector.app.alarms
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
+import android.media.AudioFocusRequest
+import android.os.HandlerThread
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
@@ -16,11 +18,57 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26, 27, 33])
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class AlarmPlatformTest {
+    @Test
+    @Config(shadows = [ThrowingFocusRequestBuilder::class])
+    fun managedAlarmReportsFocusWhenAndroidRequestConstructionThrows() {
+        val context = RuntimeEnvironment.getApplication()
+        val player = ReflectionHelpers.callConstructor(AlarmAudioPlayer::class.java,
+            ReflectionHelpers.ClassParameter.from(Context::class.java, context))
+        val handler = ReflectionHelpers.getField<HandlerThread>(player, "worker")
+        val generation = 101L
+        val episode = AlarmEpisodeId(generation, RecordingAlarmEvidence.CONNECTION, 1)
+        val cue = AlarmCue(AlarmCueId(episode, CuePhase.FIRST_SOUND), 0,
+            material = AlarmCueMaterial.Pattern(AlarmSoundChoice.BuiltIn(BuiltInAlarmSound.TRIPLE_HIGH)))
+        val state = AlarmDesiredState(generation, 1, emptyList(), null, false,
+            cues = listOf(cue), managedPlayback = true)
+        val issues = LinkedBlockingQueue<AlarmPlaybackIssue>()
+        val failed = CountDownLatch(1)
+        val started = AtomicBoolean()
+        try {
+            player.applyManaged(state, object : ManagedAlarmSession {
+                override fun owns(cue: AlarmCue) = true
+                override fun begin(ticket: AlarmCueAttempt) = true
+                override fun owns(ticket: AlarmCueAttempt) = true
+                override fun progress(ticket: AlarmCueAttempt, status: AlarmEffectStatus) = Unit
+                override fun started(ticket: AlarmCueAttempt, startedElapsedMillis: Long) { started.set(true) }
+                override fun end(ticket: AlarmCueAttempt, played: Boolean?, repeatOnFailure: Boolean) = Unit
+                override fun fail(ticket: AlarmCueAttempt) { failed.countDown() }
+                override fun playbackIssue(ticket: AlarmCueAttempt, issue: AlarmPlaybackIssue) { issues.add(issue) }
+            })
+            assertTrue("the managed audio path did not reach the platform failure", failed.await(3, SECONDS))
+            assertEquals(AlarmPlaybackIssue.FOCUS, issues.poll())
+            assertFalse(started.get())
+        } finally {
+            player.cancel(generation)
+            handler.quitSafely()
+            handler.join(2_000)
+        }
+    }
+
+    @Implements(AudioFocusRequest.Builder::class)
+    class ThrowingFocusRequestBuilder {
+        @Implementation
+        fun build(): AudioFocusRequest = throw IllegalStateException("Platform audio focus construction failed")
+    }
+
     @Test fun submissionRacingStopCannotReplaceAPostStopPreview() {
         val starting = CountDownLatch(1)
         val finishOldSubmission = CountDownLatch(1)

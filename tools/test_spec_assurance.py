@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from test_compare_diagnostic_load import CompareDiagnosticLoadTest
 
 
 SCRIPT = Path(__file__).parent / "specification" / "spec_check.py"

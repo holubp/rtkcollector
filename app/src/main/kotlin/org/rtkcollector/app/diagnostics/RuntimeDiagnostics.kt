@@ -38,6 +38,7 @@ class RuntimeDiagnostics(
      * owns copying the files and reading their counters under one store lock.
      */
     internal fun flushForSnapshot(timeoutMillis: Long = 2_000): Boolean {
+        store.observeJournal?.waitingForSnapshot()
         val work = store.diagnosticWork
         if (!work.snapshotPending.compareAndSet(false, true)) return false
         val before = store.writeFailureCount()

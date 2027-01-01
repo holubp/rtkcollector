@@ -205,6 +205,7 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
         decision = textwrap.dedent(policy.split("run: |\n", 1)[1])
         rc20 = "4507698e50686e019ea768907978db5ea3e9be70"
         rc21 = "a5dc3a4de8118069e42d648d681082995e555b52"
+        rc22 = "a66f7e2303c938ea5c937a90b2a7a4bdc46d3156"
         unknown = "f" * 40
         caller = "owner/rtkcollector/.github/workflows/release-debug-apk.yml@refs/heads/main"
         older_tags = (
@@ -222,6 +223,7 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
             ("wrong reviewed SHA", dict(EXPECTED_SHA=unknown), "true"),
             ("wrong historical tag", dict(RELEASE_TAG="v1.0-RC20"), "true"),
             ("RC22 new", dict(RELEASE_TAG="v1.0-RC22", SOURCE_SHA=unknown, EXPECTED_SHA=unknown), "true"),
+            ("RC22 exact", dict(RELEASE_TAG="v1.0-RC22", SOURCE_SHA=rc22, EXPECTED_SHA=rc22), "true"),
             ("RC22 with historical SHA", dict(RELEASE_TAG="v1.0-RC22"), "true"),
             ("unknown tag", dict(RELEASE_TAG="v1.0-RC23"), "true"),
             ("development dispatch", dict(RELEASE_TAG="development"), "true"),
@@ -244,7 +246,20 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
                     output.write_text("", encoding="utf-8")
                     subprocess.run(["bash", "-eo", "pipefail", "-c", decision], cwd=directory,
                                    env={**env, **inputs}, check=True, capture_output=True, text=True)
-                    self.assertEqual(output.read_text(), f"required={required}\n")
+                    load_required = "false" if required == "false" or label == "RC22 exact" else "true"
+                    self.assertEqual(output.read_text(), f"required={required}\nload_required={load_required}\n")
+
+    def test_rc23_timed_load_is_required_in_the_kotlin_lane(self) -> None:
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/android.yml").read_text()
+        kotlin_lane = workflow.split("\n  kotlin-tests:\n", 1)[1].split("\n  visual-reference:\n", 1)[0]
+        timed = kotlin_lane.split("Run and compare the RC23 diagnostic capture load", 1)[1]
+        self.assertIn("success() && needs.alarm-evidence-policy.outputs.load_required != 'false'", timed)
+        self.assertNotIn("continue-on-error", timed)
+        self.assertIn('test ! -e "$RC23_REPORT_DIR"', timed)
+        self.assertIn('RC23_TIMED_LOAD: "1"', timed)
+        self.assertIn("--rerun-tasks --no-parallel", timed)
+        self.assertIn('tools/compare_diagnostic_load.py "$RC23_REPORT_DIR" --expected-sha "$RC23_CANDIDATE_SHA"', timed)
+        self.assertIn("if-no-files-found: error", timed)
 
     def test_alarm_evidence_is_fail_closed_when_required(self) -> None:
         root = Path(__file__).resolve().parents[1]

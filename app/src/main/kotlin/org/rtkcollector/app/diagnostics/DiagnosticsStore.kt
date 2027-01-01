@@ -201,6 +201,7 @@ class DiagnosticsStore(
 internal interface DiagnosticJournalObserver {
     fun admitted(occupancy: Int, capacity: Int) = Unit
     fun beforeAppend() = Unit
+    fun waitingForSnapshot() = Unit
     fun rotated() = Unit
     fun written(batch: DiagnosticBatch, persisted: Boolean) = Unit
 }

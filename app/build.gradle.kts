@@ -150,8 +150,14 @@ dependencies {
     testRuntimeOnly("org.junit.vintage:junit-vintage-engine:5.14.1")
 }
 
+val runRc23TimedLoad = providers.environmentVariable("RC23_TIMED_LOAD").map { it == "1" }.orElse(false)
+
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
-    useJUnitPlatform()
+    val timedLoad = runRc23TimedLoad.get() && name == "testSideloadDebugUnitTest"
+    useJUnitPlatform {
+        if (timedLoad) includeTags("rc23-timed-load")
+        else excludeTags("rc23-timed-load")
+    }
     testLogging {
         events("failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
@@ -208,7 +214,7 @@ tasks.register<org.gradle.api.tasks.testing.Test>("termuxTestDebugUnitTest") {
             .files
             .files
     }) + files(termuxAndroidJar)
-    useJUnitPlatform()
+    useJUnitPlatform { excludeTags("rc23-timed-load") }
     filter {
         excludeTestsMatching("org.rtkcollector.app.mocklocation.MockLocationPublisherTest")
         excludeTestsMatching("org.rtkcollector.app.ui.dashboard.DashboardServiceMapperTest")

@@ -22,6 +22,7 @@ jobs:
     permissions: {}
     outputs:
       required: ${{ steps.applicability.outputs.required }}
+      load_required: ${{ steps.applicability.outputs.load_required }}
     steps:
       - name: Decide whether alarm evidence is required
         id: applicability
@@ -35,6 +36,7 @@ jobs:
           # No candidate checkout or execution in this job. Exempt only reviewed
           # pre-RC22 tag/commit pairs dispatched through the main release workflow.
           required=true
+          load_required=true
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch &&
                 "$GITHUB_REF" == refs/heads/main &&
                 "$CALLER_WORKFLOW_REF" == "$GITHUB_REPOSITORY/.github/workflows/release-debug-apk.yml@refs/heads/main" &&
@@ -43,10 +45,14 @@ jobs:
                 "$EXPECTED_SHA" == "$SOURCE_SHA" ]]; then
             case "$RELEASE_TAG:$SOURCE_SHA" in
               v1.0-RC20:4507698e50686e019ea768907978db5ea3e9be70|v1.0-RC21:a5dc3a4de8118069e42d648d681082995e555b52)
-                required=false ;;
+                required=false
+                load_required=false ;;
+              v1.0-RC22:a66f7e2303c938ea5c937a90b2a7a4bdc46d3156)
+                load_required=false ;;
             esac
           fi
           echo "required=$required" >> "$GITHUB_OUTPUT"
+          echo "load_required=$load_required" >> "$GITHUB_OUTPUT"
 
   assurance:
     runs-on: ubuntu-latest
@@ -170,6 +176,27 @@ jobs:
         with:
           name: rc22-native-visual-${{ inputs.source_sha || github.sha }}
           path: app/build/reports/alarm-visual/
+          if-no-files-found: error
+
+      - name: Run and compare the RC23 diagnostic capture load
+        id: timed-load
+        if: ${{ success() && needs.alarm-evidence-policy.outputs.load_required != 'false' }}
+        shell: bash
+        env:
+          RC23_TIMED_LOAD: "1"
+        run: |
+          export RC23_CANDIDATE_SHA="$(git rev-parse HEAD)"
+          export RC23_REPORT_DIR="$PWD/app/build/reports/rc23-load"
+          test ! -e "$RC23_REPORT_DIR"
+          sh gradlew :app:testSideloadDebugUnitTest --tests org.rtkcollector.app.recording.DiagnosticCaptureLoadTest --rerun-tasks --no-parallel
+          python3 tools/compare_diagnostic_load.py "$RC23_REPORT_DIR" --expected-sha "$RC23_CANDIDATE_SHA" > "$RC23_REPORT_DIR/comparison.json"
+
+      - name: Publish RC23 diagnostic capture measurements
+        if: ${{ !cancelled() && steps.timed-load.outcome != 'skipped' && needs.alarm-evidence-policy.outputs.load_required != 'false' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: rc23-diagnostic-load-${{ inputs.source_sha || github.sha }}
+          path: app/build/reports/rc23-load/
           if-no-files-found: error
 
   visual-reference:

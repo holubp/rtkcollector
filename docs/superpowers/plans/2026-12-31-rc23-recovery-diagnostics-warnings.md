@@ -231,7 +231,7 @@ message type. Solution-only recording already disallows caster upload.
 
 ### 13. Keep one stoppable session across startup and reconnect
 
-**In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. Hosted compile found a constructor-order mismatch; 2afb13fa fixes it with named arguments. [53106246441](https://github.com/holubp/rtkcollector/actions/runs/53106246441) is pending. Actual receiver field checks and independent review remain open.
+**In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. 2afb13fa fixes a constructor-order mismatch. The ordinary suites in [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) passed after 59d41190 corrected the three service fixtures; the combined run failed the separate allocation gate. c432a6a5 preserves one acknowledgement across provisional re-detach. The replay now tests each observed invalid-byte count against the 15 s deadline, a late frame from the old attempt and fresh no-fix recovery. Actual receiver field checks and independent review remain open.
 
 **Files:** R:`{RecordingForegroundService,RecordingStartupOwner,ReceiverRecoveryOwnership,RecordingServiceState}.kt`, A:`RecordingAlarmEvidence.kt`, RT:`{RecordingStartupOwnerTest,ReceiverRecoveryOwnershipTest,RecordingServiceStateUsbRecoveryTest,RecordingForegroundServiceTest,+ReceiverRecoveryTraceTest}.kt`, AT:`RecordingAlarmEvidenceTest.kt`.
 

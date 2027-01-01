@@ -1,17 +1,73 @@
 package org.rtkcollector.app.recording
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.rtkcollector.app.alarms.ReceiverAlarmRecovery
 import org.rtkcollector.app.receiver.FirmwareProtocol
 import org.rtkcollector.app.receiver.FirmwareVersion
 import org.rtkcollector.core.capture.RxAdmission
+import org.rtkcollector.core.capture.RecordingHealthEvent
+import org.rtkcollector.core.capture.RecordingHealthMonitor
 import org.rtkcollector.core.session.SessionMode
 import java.util.ArrayDeque
 import java.util.concurrent.Executor
 
 class ReceiverVerificationTapTest {
+    @Test
+    fun corruptionNeverClearsConnection() {
+        val policy = streamPolicy("um980", listOf("GNGGA COM1 1"), SessionMode.ROVER)
+        val noFix = "\$GNGGA,120000,5000.000,N,01400.000,E,0,00,99.9,,,,,,*57\r\n".toByteArray(Charsets.US_ASCII)
+        for (total in listOf(66_470, 71_487)) {
+            val monitor = RecordingHealthMonitor().apply { reset(0) }
+            val alarm = ReceiverAlarmRecovery(policy.silenceMs).apply {
+                lost(detached = true)
+                reopened(replayedCommands = true, now = 0, promoted = false)
+            }
+            val worker = ManualExecutor()
+            ReceiverVerificationTap("um980", worker).use { tap ->
+                tap.arm(GENERATION, ATTEMPT, 0, policy)
+                var cursor = 0L
+                repeat(15) { second ->
+                    val size = total / 15 + if (second < total % 15) 1 else 0
+                    val invalid = ByteArray(size) { 0x55 }
+                    val now = second * 1_000L
+                    assertTrue(monitor.recordReceiverRead(size, now).isEmpty())
+                    monitor.recordReceiverProtocolBytes(size, now)
+                    tap.offer(ATTEMPT, span(cursor, invalid), now, invalid)
+                    cursor += size
+                    worker.drain()
+                    assertNull(tap.proofAt(ATTEMPT))
+                    assertTrue(monitor.checkReceiverProtocol(now, true, "um980").isEmpty())
+                }
+                assertEquals(total.toLong(), cursor)
+                assertFalse(alarm.lost(detached = true), "A provisional reopen must retain the original incident")
+                monitor.receiverReopened(14_999)
+                alarm.reopened(replayedCommands = true, now = 14_999, promoted = false)
+                tap.arm(GENERATION + 1, ATTEMPT + 1, cursor, policy)
+                assertTrue(monitor.checkReceiverProtocol(14_999, true, "um980").isEmpty())
+                val stale = monitor.checkReceiverProtocol(15_000, true, "um980").single()
+                    as RecordingHealthEvent.ReceiverProtocolStalled
+                assertEquals(15_000L, stale.staleForMillis)
+                assertEquals(total.toLong(), stale.bytesSinceLastValidFrame)
+                tap.offer(ATTEMPT, span(cursor, noFix), 15_000, noFix)
+                worker.drain()
+                assertNull(tap.proofAt(ATTEMPT + 1))
+                tap.offer(ATTEMPT + 1, span(cursor, noFix, GENERATION + 1), 15_001, noFix)
+                worker.drain()
+                val proofTime = checkNotNull(tap.proofAt(ATTEMPT + 1))
+                assertEquals(15_001L, proofTime)
+                assertTrue(alarm.streamVerified(proofTime))
+                assertFalse(alarm.streamVerified(proofTime), "A proof can clear the incident only once")
+                assertEquals(listOf(RecordingHealthEvent.ReceiverProtocolRecovered("um980")),
+                    monitor.recordValidReceiverProtocolFrame(proofTime, "um980"))
+            }
+        }
+    }
+
     @Test
     fun framedVersionIsRateEvidenceButOnlyFreshConfiguredFramesProveTheStream() {
         val worker = ManualExecutor()

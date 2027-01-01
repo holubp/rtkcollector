@@ -21,6 +21,11 @@ Warning-state tests passed in both variants at 5a6a9f2c; warning controls and re
 [source inventory](../diagnostic-coverage.md), not verified coverage.
 Task 14's alarm phrase editors, migration and exclusion from portable backups
 passed scoped hosted tests in both distributions; delivery remains open.
+The [first complete timed workload](https://github.com/holubp/rtkcollector/actions/runs/53108205143)
+found a 3,211,410 bytes/s median Verbose allocation increase against the
+1 MiB/s budget. 93ceb136 reduces export copies and duplicate parsing; the
+[hosted retest](https://github.com/holubp/rtkcollector/actions/runs/53151038553)
+has passed the ordinary Kotlin suites, but the timed result is outstanding.
 No device result or release is claimed.
 
 ## Post-RC21 alarms and warnings

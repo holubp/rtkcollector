@@ -117,6 +117,90 @@ class RecordingAlarmServiceTest {
         }
     }
 
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `solver output from a detached receiver cannot prove position on its replacement`() {
+        val io = StartupIo("old-solver-feed")
+        val oldInput = byteArrayOf(11, 12, 13)
+        val newInput = byteArrayOf(21, 22, 23)
+        val held = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val oldEpoch = 1_710_000_000_000L
+        val newEpoch = oldEpoch + 1_000L
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+        val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            config = base.config.copy(profileBaud = 230400, serialBaud = 230400,
+                baudSwitchCommands = emptyList(), initCommands = emptyList(),
+                modeCommands = listOf("GNGGA COM1 1"), shutdownCommands = emptyList(),
+                recording = base.config.recording.copy(enableMockLocation = false),
+                rtklib = base.config.rtklib.copy(enabled = true, routePlan = "input_unicore", outputPos = true),
+                solutionPolicy = base.config.solutionPolicy.copy(
+                    screenPolicy = org.rtkcollector.core.solution.SolutionSourcePolicy.RTKLIB_ONLY)))
+        fun state() = field("state").get(service) as RecordingServiceState
+        val factory: () -> RtklibBackendFactory = {
+            object : RtklibBackendFactory {
+                override fun create(): RtklibBackend = object : RtklibBackend {
+                    override fun start(config: RtklibConfig) = RtklibStartResult.started()
+                    override fun feed(chunk: RtklibInputChunk): RtklibNativeOutputBatch {
+                        val epoch = when {
+                            chunk.bytes.contentEquals(oldInput) -> {
+                                held.countDown()
+                                check(release.await(15, TimeUnit.SECONDS))
+                                oldEpoch
+                            }
+                            chunk.bytes.contentEquals(newInput) -> newEpoch
+                            else -> return RtklibNativeOutputBatch()
+                        }
+                        return RtklibNativeOutputBatch(solution = org.rtkcollector.core.rtklib.RtklibSolutionSnapshot(
+                            org.rtkcollector.core.rtklib.RtklibFixClass.SINGLE,
+                            timestampMillis = epoch, latDeg = 50.0, lonDeg = 14.0, ellipsoidalHeightM = 120.0))
+                    }
+                    override fun snapshot() = RtklibEngineSnapshot(state = RtklibEngineState.RUNNING)
+                    override fun stop() = Unit
+                }
+            }
+        }
+        try {
+            field("rtklibBackendFactory").set(service, factory)
+            val initial = armStreamProof(service, io)
+            startWithUsb(service, snapshot)
+            awaitUsbCondition("initial USB stream never qualified the recording") { state().rawRecordingActive }
+            val path = requireNotNull(state().sessionPath)
+            val worker = field("rtklibWorker").get(service) as RtklibWorker
+            io.incoming.add(oldInput)
+            assertTrue("initial USB input did not reach the solver", held.await(3, TimeUnit.SECONDS))
+            val device = (service.getSystemService(Context.USB_SERVICE) as UsbManager).deviceList.values.single()
+            service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
+            awaitUsbCondition("replacement did not reopen") { io.successfulOpens.get() == 2 }
+            val replacement = armStreamProof(service, io)
+            awaitUsbCondition("replacement no-fix stream never qualified") { state().rawRecordingActive }
+            val evidence = field("recoveryEvidence").get(service) as org.rtkcollector.app.diagnostics.RecoveryEvidenceOwner
+            val attempt = requireNotNull(evidence.current())
+            val fixStage = org.rtkcollector.app.diagnostics.RecoveryStage.FIRST_SELECTED_FIX
+            assertTrue(attempt.number > 0)
+            assertFalse(attempt.has(fixStage))
+            release.countDown()
+            awaitUsbCondition("old native computation did not return") {
+                worker.snapshot().latestSolution?.timestampMillis == oldEpoch
+            }
+            assertFalse("a fix from the old USB input proved position on the replacement", attempt.has(fixStage))
+            io.incoming.add(newInput)
+            awaitUsbCondition("fresh receiver input did not establish position") { attempt.has(fixStage) }
+            service.onStartCommand(confirmedStopForTest(service), 0, 3)
+            awaitStop(service)
+            assertArrayEquals(initial + oldInput + replacement + newInput, java.io.File(path, "receiver-rx.raw").readBytes())
+        } finally {
+            release.countDown()
+            controller.destroy()
+            awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId)
+            startupIo = null
+        }
+    }
+
     private fun verifySolverFailureOwnership(timing: SolverFailureTiming, accept: Boolean) {
         val serviceController = Robolectric.buildService(RecordingForegroundService::class.java).create()
         val service = serviceController.get()

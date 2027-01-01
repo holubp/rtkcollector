@@ -73,7 +73,8 @@ internal class SessionDiagnostics(
     fun record(code: String, message: String, severity: String = "INFO", correlationId: String? = null,
         critical: Boolean = false, fields: Map<String, Any?> = emptyMap()): Boolean {
         val admitted = synchronized(lock) { admit(code, message, severity, correlationId, critical, fields) }
-        if (admitted && critical && code in APP_FLUSH_BOUNDARIES) runCatching(requestAppRepeatFlush)
+        // The app journal is independent: a full/failed session sink must not suppress its flush.
+        if (critical && code in APP_FLUSH_BOUNDARIES) runCatching(requestAppRepeatFlush)
         return admitted
     }
 

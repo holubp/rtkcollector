@@ -44,10 +44,13 @@ class DiagnosticsStore(
     internal fun appendDiagnosticBatch(batch: DiagnosticBatch, essential: Boolean): Boolean = synchronized(shared) {
         val json = if (batch.additional == 0L) batch.first.toRecord().toJsonLine(::noteTruncated)
             else batch.toSummaryJson()
-        val stored = if (essential) appendBounded(essentialDir, essentialDir.resolve("essential.jsonl"), json, 1_000_000L)
+        val weight = batch.additional.coerceAtLeast(1L)
+        val stored = if (essential) appendBounded(essentialDir, essentialDir.resolve("essential.jsonl"), json, 1_000_000L,
+            lossWeight = weight)
         else {
             retention = retentionProvider?.invoke() ?: retention
-            appendBounded(runtimeDir, runtimeFile, json, retention.maxOptionalBytes, retention.maxOptionalAgeDays)
+            appendBounded(runtimeDir, runtimeFile, json, retention.maxOptionalBytes, retention.maxOptionalAgeDays,
+                lossWeight = weight)
         }
         if (stored) {
             shared.repeats.addAndGet(batch.additional)
@@ -125,11 +128,13 @@ class DiagnosticsStore(
     internal fun writeFailureCount(): Long = shared.failures.get()
     private fun noteTruncated() { shared.truncated.incrementAndGet() }
 
-    private fun appendBounded(directory: File, file: File, line: String, maxBytes: Long, days: Int = Int.MAX_VALUE): Boolean {
+    private fun appendBounded(
+        directory: File, file: File, line: String, maxBytes: Long, days: Int = Int.MAX_VALUE, lossWeight: Long = 1L,
+    ): Boolean {
         check(directory.mkdirs() || directory.isDirectory)
         val bytes = (line + "\n").toByteArray(Charsets.UTF_8)
         val fileCap = (maxBytes / 4).coerceAtLeast(minOf(maxBytes, 1024L))
-        if (bytes.size > minOf(fileCap, 16_384)) { noteDropped(); return false }
+        if (bytes.size > minOf(fileCap, 16_384)) { shared.dropped.addAndGet(lossWeight); return false }
         val now = clock()
         try {
             observeJournal?.beforeAppend()

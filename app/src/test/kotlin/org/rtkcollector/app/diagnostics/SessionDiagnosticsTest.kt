@@ -8,6 +8,20 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class SessionDiagnosticsTest {
+    @Test fun stopFlushesAppJournalEvenIfSessionJournalHasNoSpace() {
+        lateinit var worker: Runnable
+        var appFlushRequests = 0
+        val log = SessionDiagnostics("session", capacity = 4, startWorker = { worker = it },
+            requestAppRepeatFlush = { appFlushRequests++ }, write = {})
+        repeat(4) { assertTrue(log.record("terminal-$it", "terminal event", critical = true)) }
+        assertFalse(log.record("stop-requested", "Stop requested", critical = true))
+        assertEquals(1, appFlushRequests)
+        assertTrue(log.hasCriticalLoss)
+        log.seal()
+        worker.run()
+        assertTrue(log.awaitClosed(0))
+    }
+
     @Test fun eventAdmissionKeepsRejectionCountersButExcludesRawFramesAndPrivateProfileFields() {
         val records = mutableListOf<String>()
         val log = SessionDiagnostics("generated-session", write = { records.add(it) })

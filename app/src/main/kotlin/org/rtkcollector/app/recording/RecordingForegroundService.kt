@@ -517,7 +517,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val selected = diagnosticsSettings.level
         if (selected != observedDiagnosticLevel) {
             observedDiagnosticLevel = selected
-            sessionDiagnostics?.record("logging-level-changed", selected.name, critical = true)
+            val journal = sessionDiagnostics
+            if (journal != null) journal.record("logging-level-changed", selected.name, critical = true)
+            else runtimeDiagnostics.requestRepeatFlush()
         }
         diagnosticMaintenance.execute {
             runCatching { diagnosticsStore.applyRetention(diagnosticsSettings.retention) }

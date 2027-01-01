@@ -13,6 +13,17 @@ class DiagnosticsStoreTest {
     @TempDir
     lateinit var tempDir: Path
 
+    @Test fun rejectedRepeatSummaryCountsEveryUnpersistedOccurrence() {
+        val store = DiagnosticsStore(tempDir.toFile(), maxRuntimeBytes = 128)
+        val first = OperatorDiagnostic(DiagnosticCode.USB_RX_STALLED, 1, 1, DiagnosticSeverity.WARNING,
+            DiagnosticCause.TIMEOUT, atMs = 1, elapsedMs = 1)
+        assertFalse(store.appendDiagnosticBatch(DiagnosticBatch(first, 187, 2, 188), essential = false))
+        val status = store.status(true, false)
+        assertEquals(187L, status.droppedRecords)
+        assertEquals(0L, status.summarizedRepeats)
+        assertEquals(0L, status.writeFailures)
+    }
+
     @Test fun clockRollbackCannotEvictTheActiveLogBeforeItsRotatedPredecessor() {
         val now = 1_767_225_600_000L
         val root = tempDir.toFile()

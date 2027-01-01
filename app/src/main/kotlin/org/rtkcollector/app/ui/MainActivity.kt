@@ -3260,7 +3260,11 @@ fun RtkCollectorApp(
                     protectedCoordinateIds = emptySet(),
                     onSelect = { id ->
                         if (!rejectFixedOption(ActiveSetupOptionKey.BASE_COORDINATE)) {
-                            chooseActiveOption(ActiveSetupOptionKey.BASE_COORDINATE, id)
+                            runCatching { chooseActiveOption(ActiveSetupOptionKey.BASE_COORDINATE, id) }
+                                .onFailure {
+                                    reportFailure(DiagnosticCode.SETUP_SELECTION_SAVE_FAILED, it)
+                                    Toast.makeText(context, "Cannot change the selected base coordinate.", Toast.LENGTH_LONG).show()
+                                }
                         }
                     },
                     onAdd = {
@@ -3283,26 +3287,39 @@ fun RtkCollectorApp(
                             sourceSessionId = null,
                             sourceDescription = "Manual entry",
                         )
-                        baseCoordinateStore.upsert(coordinate)
-                        baseCoordinateEditorId = coordinate.id
-                        screen = AppScreen.BASE_COORDINATE_EDITOR
+                        runCatching { baseCoordinateStore.upsert(coordinate) }
+                            .onSuccess {
+                                baseCoordinateEditorId = coordinate.id
+                                screen = AppScreen.BASE_COORDINATE_EDITOR
+                            }.onFailure {
+                                reportFailure(DiagnosticCode.BASE_COORDINATE_SAVE_FAILED, it)
+                                Toast.makeText(context, "Cannot add the base coordinate.", Toast.LENGTH_LONG).show()
+                            }
                     },
                     onImport = {
-                        importBasePositionLauncher.launch(arrayOf("application/json", "text/json", "text/plain"))
+                        runCatching { importBasePositionLauncher.launch(arrayOf("application/json", "text/json", "text/plain")) }
+                            .onFailure {
+                                reportFailure(DiagnosticCode.BASE_COORDINATE_IMPORT_FAILED, it)
+                                Toast.makeText(context, "Cannot open the base coordinate import picker.", Toast.LENGTH_LONG).show()
+                            }
                     },
                     onEdit = { id ->
                         baseCoordinateEditorId = id
                         screen = AppScreen.BASE_COORDINATE_EDITOR
                     },
                     onCopy = { id ->
-                        baseCoordinateStore.coordinates().firstOrNull { it.id == id }?.let { source ->
-                            val copy = source.copy(
+                        runCatching {
+                            val source = checkNotNull(baseCoordinateStore.coordinates().firstOrNull { it.id == id })
+                            source.copy(
                                 id = profileStore.duplicateId("base"),
                                 name = "${source.name} copy",
-                            )
-                            baseCoordinateStore.upsert(copy)
+                            ).also(baseCoordinateStore::upsert)
+                        }.onSuccess { copy ->
                             baseCoordinateEditorId = copy.id
                             screen = AppScreen.BASE_COORDINATE_EDITOR
+                        }.onFailure {
+                            reportFailure(DiagnosticCode.BASE_COORDINATE_COPY_FAILED, it)
+                            Toast.makeText(context, "Cannot copy the base coordinate.", Toast.LENGTH_LONG).show()
                         }
                     },
                     onRename = { id, name ->
@@ -3323,8 +3340,12 @@ fun RtkCollectorApp(
                     },
                     onDelete = { id ->
                         if (coordinateUsers(id).isEmpty()) {
-                            baseCoordinateStore.delete(id)
-                            profileRevision++
+                            runCatching { baseCoordinateStore.delete(id) }
+                                .onSuccess { profileRevision++ }
+                                .onFailure {
+                                    reportFailure(DiagnosticCode.BASE_COORDINATE_DELETE_FAILED, it)
+                                    Toast.makeText(context, "Cannot delete the base coordinate.", Toast.LENGTH_LONG).show()
+                                }
                         } else {
                             reportWarning(DiagnosticCode.BASE_COORDINATE_REFERENCED, DiagnosticCause.REJECTED)
                             Toast.makeText(context, "This coordinate is referenced by a settings set. Select another coordinate there before deleting it.", Toast.LENGTH_LONG).show()
@@ -4270,7 +4291,10 @@ fun RtkCollectorApp(
                             graph.ntripMountpointProfiles.singleOrNull { it.id == id }?.let(::selectNtripMountpoint) == true
                         } else {
                             runCatching { chooseActiveOption(key, id.takeUnless { it == "__none__" }) }
-                                .onFailure { Toast.makeText(context, it.message ?: "Cannot change selection.", Toast.LENGTH_LONG).show() }
+                                .onFailure {
+                                    reportFailure(DiagnosticCode.SETUP_SELECTION_SAVE_FAILED, it)
+                                    Toast.makeText(context, it.message ?: "Cannot change selection.", Toast.LENGTH_LONG).show()
+                                }
                             true
                         }
                         if (handled) {
@@ -4482,7 +4506,10 @@ fun RtkCollectorApp(
                             pendingUnlistedStation = null
                             val current = profileStore.ntripMountpointProfiles().singleOrNull { it.id == station.id }
                             if (!startInProgress && current == station) applyCorrectionChoice(station, requiredRevision = revision)
-                            else Toast.makeText(context, "The setup changed. Select the mountpoint again.", Toast.LENGTH_LONG).show()
+                            else {
+                                reportWarning(DiagnosticCode.CORRECTION_SELECTION_STALE, DiagnosticCause.STALE)
+                                Toast.makeText(context, "The setup changed. Select the mountpoint again.", Toast.LENGTH_LONG).show()
+                            }
                         }) { Text("Use anyway") }
                     },
                     dismissButton = {

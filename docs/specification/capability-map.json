@@ -2176,6 +2176,19 @@
           ]
         },
         {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/ExpectedReceiverStream.kt",
+          "requirement_ids": [
+            "ANDROID-USB-002",
+            "ANDROID-USB-004"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/Um980LinkNegotiator.kt",
+          "requirement_ids": [
+            "ANDROID-USB-002"
+          ]
+        },
+        {
           "pattern": "core/capture/src/main/kotlin/org/rtkcollector/core/capture/RecordingHealthMonitor.kt",
           "requirement_ids": [
             "ANDROID-USB-003",

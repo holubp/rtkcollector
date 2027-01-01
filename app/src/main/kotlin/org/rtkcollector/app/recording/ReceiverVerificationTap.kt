@@ -12,13 +12,15 @@ internal enum class RateProof { VERIFIED, ABSENT, INCONCLUSIVE }
 
 /** Single RX producer, with decoding confined to a serial, non-inline executor. */
 internal class ReceiverVerificationTap(private val family: String, private val worker: Executor) : AutoCloseable {
-    private class Attempt(val generation: Long, val id: Long, val firstOffset: Long) {
+    private class Attempt(val generation: Long, val id: Long, val firstOffset: Long,
+        val streamPolicy: ReceiverStreamPolicy?) {
         val overflow = AtomicBoolean()
-        val verified = AtomicBoolean()
+        val verifiedAt = AtomicReference<Long?>()
         // These fields are confined to the drain task.
         var nextOffset = firstOffset
         var lastReceipt = Long.MIN_VALUE
         var decoder: FirmwareProtocol? = null
+        var stream: ExpectedReceiverStream? = null
     }
 
     private data class Chunk(val owner: Attempt, val admission: RxAdmission, val receivedMs: Long, val bytes: ByteArray)
@@ -29,9 +31,9 @@ internal class ReceiverVerificationTap(private val family: String, private val w
     private val draining = AtomicBoolean()
     private val queue = ConcurrentLinkedQueue<Chunk>()
 
-    fun arm(generation: Long, attempt: Long, firstOffset: Long) {
+    fun arm(generation: Long, attempt: Long, firstOffset: Long, streamPolicy: ReceiverStreamPolicy? = null) {
         if (closed.get() || firstOffset < 0 || attempt <= 0) return
-        val next = Attempt(generation, attempt, firstOffset)
+        val next = Attempt(generation, attempt, firstOffset, streamPolicy)
         while (!closed.get()) {
             val previous = current.get()
             if (previous != null && previous.id >= attempt) return
@@ -44,7 +46,7 @@ internal class ReceiverVerificationTap(private val family: String, private val w
     fun offer(attempt: Long, admission: RxAdmission, receivedMs: Long, bytes: ByteArray) {
         val owner = current.get() ?: return
         if (owner.id != attempt || owner.generation != admission.usbGeneration ||
-            admission.rxStart < owner.firstOffset || owner.overflow.get() || owner.verified.get()) return
+            admission.rxStart < owner.firstOffset || owner.overflow.get() || owner.verifiedAt.get() != null) return
         if (bytes.size !in 1..MAX_CHUNK_BYTES || admission.rxEnd - admission.rxStart != bytes.size.toLong()) {
             owner.overflow.set(true)
             return
@@ -62,10 +64,13 @@ internal class ReceiverVerificationTap(private val family: String, private val w
         dispatch()
     }
 
-    fun proofFor(attempt: Long): RateProof {
-        val owner = current.get() ?: return RateProof.INCONCLUSIVE
-        return if (owner.id == attempt && owner.verified.get() && !owner.overflow.get() && current.get() === owner)
-            RateProof.VERIFIED else RateProof.INCONCLUSIVE
+    fun proofFor(attempt: Long): RateProof =
+        if (proofAt(attempt) != null) RateProof.VERIFIED else RateProof.INCONCLUSIVE
+
+    fun proofAt(attempt: Long): Long? {
+        val owner = current.get() ?: return null
+        if (owner.id != attempt || owner.overflow.get()) return null
+        return owner.verifiedAt.get()?.takeIf { current.get() === owner && !owner.overflow.get() }
     }
 
     private fun dispatch() {
@@ -88,7 +93,7 @@ internal class ReceiverVerificationTap(private val family: String, private val w
                 val chunk = queue.poll() ?: return
                 pending.decrementAndGet()
                 val owner = chunk.owner
-                if (current.get() !== owner || owner.overflow.get() || owner.verified.get()) return@repeat
+                if (current.get() !== owner || owner.overflow.get() || owner.verifiedAt.get() != null) return@repeat
                 if (chunk.admission.rxStart != owner.nextOffset || chunk.receivedMs < owner.lastReceipt) {
                     owner.overflow.set(true)
                     return@repeat
@@ -96,14 +101,19 @@ internal class ReceiverVerificationTap(private val family: String, private val w
                 owner.nextOffset = chunk.admission.rxEnd
                 owner.lastReceipt = chunk.receivedMs
                 val verified = runCatching {
-                    val decoder = owner.decoder ?: FirmwareProtocol.forFamily(family)?.takeIf { it.unicore }
-                        ?.also { owner.decoder = it }
-                    decoder?.accept(chunk.bytes)?.model.equals("UM980", ignoreCase = true)
+                    if (owner.streamPolicy != null) {
+                        val stream = owner.stream ?: ExpectedReceiverStream(family, owner.streamPolicy).also { owner.stream = it }
+                        stream.accept(chunk.bytes)
+                    } else {
+                        val decoder = owner.decoder ?: FirmwareProtocol.forFamily(family)?.takeIf { it.unicore }
+                            ?.also { owner.decoder = it }
+                        decoder?.accept(chunk.bytes)?.model.equals("UM980", ignoreCase = true)
+                    }
                 }.getOrElse {
                     owner.overflow.set(true)
                     false
                 }
-                if (verified && current.get() === owner) owner.verified.set(true)
+                if (verified && current.get() === owner) owner.verifiedAt.set(chunk.receivedMs)
             }
         } finally {
             draining.set(false)

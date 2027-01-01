@@ -2,14 +2,42 @@ package org.rtkcollector.app.recording
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 import org.rtkcollector.app.receiver.FirmwareProtocol
 import org.rtkcollector.app.receiver.FirmwareVersion
 import org.rtkcollector.core.capture.RxAdmission
+import org.rtkcollector.core.session.SessionMode
 import java.util.ArrayDeque
 import java.util.concurrent.Executor
 
 class ReceiverVerificationTapTest {
+    @Test
+    fun framedVersionIsRateEvidenceButOnlyFreshConfiguredFramesProveTheStream() {
+        val worker = ManualExecutor()
+        ReceiverVerificationTap("um980", worker).use { tap ->
+            val nmea = "\$GNGGA,120000,5000.000,N,01400.000,E,0,00,99.9,,,,,,*57\r\n".toByteArray(Charsets.US_ASCII)
+            val policy = streamPolicy("um980", listOf("GNGGA COM1 1"), SessionMode.ROVER)
+            tap.arm(GENERATION, ATTEMPT, 0, streamPolicy = policy)
+            tap.offer(ATTEMPT, span(0, reply), 110, reply)
+            worker.drain()
+            assertNull(tap.proofAt(ATTEMPT))
+            val start = reply.size.toLong()
+            val bad = nmea.copyOf().apply { set(lastIndex - 2, '0'.code.toByte()) }
+            tap.offer(ATTEMPT, span(start, bad), 111, bad)
+            worker.drain()
+            assertNull(tap.proofAt(ATTEMPT))
+            val head = nmea.copyOfRange(0, 7)
+            val rest = nmea.copyOfRange(7, nmea.size)
+            tap.offer(ATTEMPT, span(start + bad.size, head), 112, head)
+            worker.drain()
+            assertNull(tap.proofAt(ATTEMPT))
+            tap.offer(ATTEMPT, span(start + bad.size + head.size, rest), 113, rest)
+            worker.drain()
+            assertEquals(113L, tap.proofAt(ATTEMPT))
+        }
+    }
+
     @Test
     fun saturatedOrClosedTapCannotPublishAQueuedValidReply() {
         val worker = ManualExecutor()

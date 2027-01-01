@@ -30,7 +30,7 @@
 
 ## Checkpoints and ownership
 
-**7/18 completed.** One ledger for four separately testable slices sharing the same service, alarm and CI contracts. All are required. Task 01 gates product work. After it, 02-04 (Home), 05-09 (diagnostics), 10-13 (USB) and 14 (settings) can proceed independently except where noted. 15 joins 13+14; 16 joins 08+09+13+15; 17 measures the integrated result; 18 closes all slices. Serialize edits to shared files, especially HomeDashboard, MainActivity, RecordingForegroundService, AlarmModels and android.yml. Do not assign competing writers to one worktree.
+**8/18 completed.** One ledger for four separately testable slices sharing the same service, alarm and CI contracts. All are required. Task 01 gates product work. After it, 02-04 (Home), 05-09 (diagnostics), 10-13 (USB) and 14 (settings) can proceed independently except where noted. 15 joins 13+14; 16 joins 08+09+13+15; 17 measures the integrated result; 18 closes all slices. Serialize edits to shared files, especially HomeDashboard, MainActivity, RecordingForegroundService, AlarmModels and android.yml. Do not assign competing writers to one worktree.
 
 Keep new pure JVM tests free of Android runtime dependencies. Extend existing Robolectric suites for device/UI cases, including reset via ReorderControlsTest. If a new Robolectric class becomes necessary, include its compatibility-only exclusion in `app/build.gradle.kts` in the same commit, as required by `tools/check_android_test_compilation.py`; never exclude it from hosted tests.
 
@@ -228,21 +228,23 @@ Hardware and integrated recovery remain separately required in Tasks 13 and 18.
 
 ### 12. Verify only the two configured UM980 rates
 
-**Evidence:** The ordinary suites in [53151038553](https://github.com/holubp/rtkcollector/actions/runs/53151038553)
-passed all eight negotiation and four firmware protocol cases in both variants
-without skips, including missed first switch, at-target startup and cancellation
-between operations. Delayed boot and cancellation while an init write is
-actually blocked are checked by the next hosted run. Device behavior remains
-separately required by Tasks 13 and 18.
+**Complete:** [53100529261](https://github.com/holubp/rtkcollector/actions/runs/53100529261)
+executed the pre-fix suite and failed the expected negotiation assertions,
+including missed first switch and at-target startup. The ordinary suites in
+[53156181764](https://github.com/holubp/rtkcollector/actions/runs/53156181764)
+passed all 10 negotiation, five baud transition and four firmware protocol
+cases per variant without skips. This includes delayed boot and cancellation
+while an init write is blocked. Device behavior remains separately required
+by Tasks 13 and 18.
 
 **Files:** R:`{+Um980LinkNegotiator,Um980BaudTransition}.kt`, M:`receiver/FirmwareProtocol.kt`, RT:`{+Um980LinkNegotiatorTest,Um980BaudTransitionTest}.kt`, T:`receiver/FirmwareProtocolTest.kt`.
 
 **Interfaces:** `Um980LinkNegotiator.runAttempt(plan: Um980BaudTransitionPlan, port: LinkPort, current: () -> Boolean): LinkResult` on initialization worker. Port binds 11 and TX owner: `checkRate(baud: Int, timeoutMs: Long): RateProof`, `send(stage: String, commands: List<String>)`, `switchHost(baud: Int)`, `drain()`. Results: configured, retry, cancelled; propagate fatal storage/invalid plan. Rate proof: verified, absent, inconclusive.
 
-- [ ] RED `missedFirstSwitchRecoversBeforeWatchdog`: 230400 -> 921600, ignore first switch, pass corrupt bytes, recheck both rates before resending. Require `assertTrue(firstRetryMs in 1L..14_999L)` on responsive I/O. `alreadyAtTargetStillInitializes`: no duplicate switch, init and mode run in order.
-- [ ] Prefer fresh validated passive evidence. For an authorized UM980 transition only, use the existing read-only framed `FirmwareProtocol.forFamily("um980")` VERSIONA query/decoder with a 1,500 ms single reply budget when needed. Arm on the pre-wire boundary, reject echoes, stale/partial/invalid replies and model mismatch. Do not use the maintenance substring heuristic. No probe on unrelated devices, no profile edits or persistent changes.
-- [ ] If at initial rate, preserve init -> configured device switch -> existing 500 ms settling -> non-purging host change -> recorded drain -> target proof -> mode/log commands. If target already verified, omit only redundant switch steps. Verify quiet pre-log profiles without requiring navigation. Cancel between stages, retry paced via existing owner, no blind replay on an unverified port. Keep single-rate and explicit persistent procedures distinct.
-- [ ] GREEN `feat: verify UM980 readiness and operating baud adaptively`; fake both rates, delayed boot, same baud, quiet receiver, wrong model, blocked write, delayed parser and cancellation at every boundary.
+- [x] RED `missedFirstSwitchRecoversBeforeWatchdog`: 230400 -> 921600, ignore first switch, pass corrupt bytes, recheck both rates before resending. Require `assertTrue(firstRetryMs in 1L..14_999L)` on responsive I/O. `alreadyAtTargetStillInitializes`: no duplicate switch, init and mode run in order.
+- [x] Prefer fresh validated passive evidence. For an authorized UM980 transition only, use the existing read-only framed `FirmwareProtocol.forFamily("um980")` VERSIONA query/decoder with a 1,500 ms single reply budget when needed. Arm on the pre-wire boundary, reject echoes, stale/partial/invalid replies and model mismatch. Do not use the maintenance substring heuristic. No probe on unrelated devices, no profile edits or persistent changes.
+- [x] If at initial rate, preserve init -> configured device switch -> existing 500 ms settling -> non-purging host change -> recorded drain -> target proof -> mode/log commands. If target already verified, omit only redundant switch steps. Verify quiet pre-log profiles without requiring navigation. Cancel between stages, retry paced via existing owner, no blind replay on an unverified port. Keep single-rate and explicit persistent procedures distinct.
+- [x] GREEN `feat: verify UM980 readiness and operating baud adaptively`; fake both rates, delayed boot, same baud, quiet receiver, wrong model, blocked write, delayed parser and cancellation at every boundary.
 
 ### 13. Keep one stoppable session across startup and reconnect
 

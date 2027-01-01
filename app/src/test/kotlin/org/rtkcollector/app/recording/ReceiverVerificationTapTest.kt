@@ -18,6 +18,35 @@ import java.util.concurrent.Executor
 
 class ReceiverVerificationTapTest {
     @Test
+    fun navigationBeforeObservationsInOneReadStillSuppliesRecoveryPosition() {
+        val worker = ManualExecutor()
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05", "OBSVMB COM1 0.5"), SessionMode.ROVER)
+        val fix = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)
+        val observation = ByteArray(24 + 8 + 4)
+        fix.copyInto(observation, endIndex = 24)
+        val header = java.nio.ByteBuffer.wrap(observation).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        header.putShort(4, 12)
+        header.putShort(6, 8)
+        var crc = 0u
+        for (index in 0 until observation.size - 4) {
+            crc = crc xor observation[index].toUByte().toUInt()
+            repeat(8) { crc = (crc shr 1) xor if (crc and 1u != 0u) 0xedb88320u else 0u }
+        }
+        header.putInt(observation.size - 4, crc.toInt())
+        assertEquals(fix.size, ExpectedReceiverStream("um980", policy).lastMatchStart(fix + observation))
+
+        ReceiverVerificationTap("um980", worker).use { tap ->
+            tap.arm(GENERATION, ATTEMPT, 0, policy)
+            val read = fix + observation
+            tap.offer(ATTEMPT, span(0, read), 120, read)
+            worker.drain()
+            val witness = requireNotNull(tap.witness(ATTEMPT))
+            assertEquals(120L, witness.receivedMs)
+            assertEquals(48.0 + 7.038 / 60.0, requireNotNull(witness.fix).latDeg, 0.000001)
+        }
+    }
+
+    @Test
     fun splitCheckedProofCarriesItsOwnPositionAndRetiresWithTheAttempt() {
         val worker = ManualExecutor()
         val policy = streamPolicy("um980", listOf("GNGGA COM1 1"), SessionMode.ROVER)

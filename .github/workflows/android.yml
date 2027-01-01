@@ -542,6 +542,25 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Assemble RC23 field-check artifact manifest
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/codex/rc23-recovery-design' }}
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/rc23-field-debug"
+          cp app/build/outputs/apk/sideload/debug/app-sideload-debug.apk "$RUNNER_TEMP/rc23-field-debug/"
+          git rev-parse HEAD > "$RUNNER_TEMP/rc23-field-debug/source-commit.txt"
+          cd "$RUNNER_TEMP/rc23-field-debug"
+          sha256sum app-sideload-debug.apk source-commit.txt > SHA256SUMS
+
+      - name: Upload RC23 development field-check APK
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/codex/rc23-recovery-design' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: rc23-field-debug-${{ github.sha }}
+          path: ${{ runner.temp }}/rc23-field-debug/
+          if-no-files-found: error
+          retention-days: 7
+
   visual-comparison:
     needs: [kotlin-tests, visual-reference, alarm-evidence-policy]
     # Development can inspect completed renders even if a different unit test

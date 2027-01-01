@@ -48,6 +48,54 @@ out of CI. Check the following on an installed candidate:
   pinned actions, no click-through, separate warning scroll, fixed Start/Stop
   controls, and legible blur or older-device fallback.
 
+### RC23 Reconnect Field Check
+
+Use the hosted `rc23-field-debug-<source-sha>` artifact on a test device, not
+over an existing stable-key installation. Check its `SHA256SUMS` and
+`source-commit.txt`, and record the displayed build identity, Android version,
+receiver model/firmware, USB bridge, baud profile and workflow. Debug-signature
+testing does not prove an RC22-to-RC23 in-place upgrade. Record that check
+separately using the exact stable-key release payload. Never uninstall a
+production installation to run this checklist.
+
+1. Start a raw-enabled UM980 recording with the 230400/921600 profile. Wait for
+   a valid position. Detach and reconnect twice: once with the receiver powered
+   independently and once with a cold power cycle. Note physical detach/attach
+   on a stopwatch. Run one cycle with the app backgrounded and screen locked.
+2. With the receiver absent, open Stop confirmation without confirming. Reattach
+   and wait for recovery, then cancel. Repeat by reattaching during initialization.
+   Expect one session and one receiver-loss incident through unsuccessful retries;
+   one Ack covers that incident. With a responsive receiver, valid bytes can
+   qualify before 15 seconds. No recovery on an open handle or command echo alone.
+3. Check both recovery speech cases: fresh position already available when the
+   cue starts, and receiver verified while no position is available. The latter
+   may announce waiting, then position acquisition once. Confirm Stop during an
+   interruption: no later recovery speech, and healthy artifacts close.
+4. Repeat disconnect/recovery with a supported u-blox rover and a fixed RTCM
+   base. Verify raw bytes keep saving where the input exists, take note of live
+   RTKLIB and correction behavior if enabled, and check offline speech with
+   speaker and Bluetooth fallback. Do not send test corrections to a public caster.
+5. On the exact candidate, exercise warning hide/restore individually and in
+   bulk, a new warning while scrolled, Ack independent of Hide, portrait and
+   landscape, and readability both with and without blur. Verify the Debug
+   advisory appears only in Debug, while real warnings remain visible in Verbose.
+
+For each interruption, report receiver access, first RX, first valid stream,
+first selected position and speech start as separate timestamps. In
+`events.jsonl`, group the `recovery-*` milestones by `ownerId` and
+`incidentId` and subtract `elapsedRealtimeMillis` within the recording.
+Physical attachment comes from the stopwatch, not the access event.
+`recovery-speech-ready` is not `recovery-player-started`; record whether
+speech was actually heard separately. Do not invent timestamps for missing
+or unobserved stages.
+
+Use `session.json` and the uncompressed size of `receiver-rx.raw` to reconcile
+received and saved byte counts. Compare time gaps separately in checked raw
+observation epochs and in the derived solution: a gap in positions alone does
+not prove USB or recording data loss. Keep the session ZIP and runtime logs
+private and record only the redacted findings and artifact identities in
+release evidence. Mark inaccessible or unrun cases explicitly.
+
 Routine recording notifications use a bounded latest-snapshot delivery worker,
 separate from USB capture. Stop invalidates pending reconnect/TX ownership before
 dispatching teardown; normal receiver replacement and baud transitions exclude

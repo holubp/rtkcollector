@@ -196,6 +196,19 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
         save = lane.split("- name: Save verified development Robolectric SDK artifacts", 1)[1].split("\n      - name:", 1)[0]
         self.assertIn("success() && steps.robolectric-cache.outcome == 'success'", save)
 
+    def test_rc23_field_apk_is_scoped_and_does_not_replace_release_signing(self) -> None:
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/android.yml").read_text()
+        debug = workflow.split("\n  debug-apk:\n", 1)[1].split("\n  visual-comparison:", 1)[0]
+        self.assertIn("needs: kotlin-tests", debug)
+        field = debug.split("name: Assemble RC23 field-check artifact manifest", 1)[1]
+        guard = "github.event_name == 'push' && github.ref == 'refs/heads/codex/rc23-recovery-design'"
+        self.assertEqual(field.count(guard), 2)
+        self.assertIn("sha256sum app-sideload-debug.apk source-commit.txt > SHA256SUMS", field)
+        self.assertIn("git rev-parse HEAD", field)
+        self.assertIn("name: rc23-field-debug-${{ github.sha }}", field)
+        self.assertNotIn("secrets.", field)
+        self.assertNotIn("sign_sideload_apk", field)
+
     def test_aggregate_rejects_missing_or_unsuccessful_jobs(self) -> None:
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/android.yml").read_text()
         aggregate = workflow.split("\n  build:\n", 1)[1]

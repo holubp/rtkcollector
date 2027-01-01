@@ -306,6 +306,11 @@ message type. Solution-only recording already disallows caster upload.
 
 **Interfaces:** accepted 01-17 -> one exact source commit, hosted evidence, independent assessment, hardware record and verified public GitHub prerelease. Owner scope extension, 2027-01-01: release readiness alone is not completion. Preserve all qualification gates. No Google Play submission.
 
+The [RC23 reconnect field check](../../android-background-operation.md#rc23-reconnect-field-check)
+defines split recovery/speech measurements and how to reconcile loss. The
+development-branch debug artifact is separate from signed upgrade validation.
+No field case has been marked passed.
+
 - [ ] RED: extend release selector/identity cases for exact `v1.0-RC23`, versionCode 23 if still next, main-dispatched matching source only. Reject tag-ref, branch, suffix/newline and stale SHA variants, and require visual and performance evidence. Keep historical release cases.
 - [ ] Update versionCode and every selector, build-label, expected-code and signing comparison for RC23 without changing package, stable key, versionName strategy, release trust boundary or unrelated Play policy. Explain X vs Ack, bulk counts, Debug-only disclosure, retention, recovery wording and limits in operator docs. Keep build time/version visible. GREEN `chore: prepare RC23 identity and operator guidance`.
 - [ ] Independently review full delta against approved design and formal contracts, especially single-reader integrity, no startup deadlock, alarm timing, overload, redaction, visual fidelity and cancellation. Repair and rerun affected tests. Reconcile all mappings, approvals and digest-bound evidence; do not invent receipts or change unrelated blockers. Use `specification-review-context` and hosted `python3 tools/specification/spec_check.py --root . --full --summary-json`. Require zero blocking findings.

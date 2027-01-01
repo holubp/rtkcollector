@@ -1238,8 +1238,9 @@ change volume or DND and never pause recording.
 During a USB interruption, leave recording on: RtkCollector keeps trying to
 reopen and initialise the receiver, preserving the same session files. If Android
 asks for USB permission again, approve it and wait for reconnection; do not start
-a second recording. An opened port alone is not recovery: receiver bytes must
-resume, and the position alarm may remain until a fresh usable position arrives.
+a second recording. An opened port alone is not recovery: fresh, checked data
+expected by the receiver profile must resume. The position alarm may remain
+until a fresh usable position arrives.
 Deliberate Stop cancels further recovery and queued receiver commands immediately;
 file finalisation continues in the background. If shutdown commands cannot gain
 access to a blocked USB writer, they are skipped rather than holding Stop open.
@@ -1278,10 +1279,11 @@ confirmation dialog.
 
 ### Logging Controls
 
-Choose **Verbose** for operational summaries or **Debug** for internal diagnostic
-detail. The choice survives app restarts. The main-screen elevated-logging
-advisory opens logging settings; choose Minimal when finished to reduce extra
-storage and processing. Performance monitoring is a separate switch.
+Choose **Verbose** for additional warnings and errors or **Debug** for internal
+diagnostic detail. The choice survives app restarts. Only Debug shows the logging
+advisory on Home; tapping its settings action opens logging settings. Choose
+Minimal when finished to reduce extra storage and processing. Performance
+monitoring is a separate switch.
 
 The initial optional log cap is **10 MB**. Change it in logging settings to
 5, 10, 25 or 50 MB; age retention can be 1, 7 or 30 days (initially seven).

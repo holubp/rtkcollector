@@ -306,6 +306,25 @@ exceptions still retain their class. Diagnostic loss does not abort raw cleanup.
 their artifact, operation and exception class, bounded to the same attribute
 limit. Deliberate cancellation does not hide a genuine late storage/open error.
 
+Receiver recovery adds `recovery-*` events. Match their recording generation
+(`ownerId`) and interruption sequence (`incidentId`), then subtract
+`elapsedRealtimeMillis` within the same process, not wall-clock timestamps.
+`recovery-access-granted`, `recovery-rate-verified` and
+`recovery-commands-complete` establish different parts of startup; none is
+proof that the configured data stream resumed. `recovery-first-rx` includes
+bytes that may be corrupt, `recovery-first-valid-stream` is checked receiver
+data, and `recovery-first-selected-fix` is the first usable selected position.
+An observations-only profile need not produce the last event.
+
+Speech queued, requested or ready does not prove that the user heard it.
+`recovery-player-started` is the player receipt, not a measurement of actual
+audibility. Cue phase, alarm episode revision and playback attempt distinguish
+different cues for the same interruption. Missing or dropped diagnostics mean
+unknown timing; they are not proof that no data or audio was produced. To
+measure recording gaps, compare valid epochs in retained raw or solution
+artifacts separately from alarm timestamps. See the
+[reconnect checklist](android-background-operation.md#rc23-reconnect-field-check).
+
 The additive stop summary in `session.json` distinguishes `FINALIZED`,
 `EVIDENCE_INCOMPLETE` and `CLOSE_FAILED`. `stopReason` retains the initiator
 (`USER`, `START_FAILURE`, `RAW_STORAGE_FAILURE`, `SERVICE_DESTROYED`);

@@ -880,6 +880,13 @@ Play data review receipt is still blocked. Draft operator release notes
 are in [1.0-RC23.md](../../releases/1.0-RC23.md); they do not assert
 qualification or publication.
 
+After the two NTRIP decision repairs, the [hosted context at `24789f8c`](https://github.com/holubp/rtkcollector/actions/runs/53212504258)
+shows the same approved inventory, 205 changed implementation bindings
+and 95 dependent matrix findings. Refresh those 205 `not-run` digests
+without changing any evidence state, artifact or timestamp. The updated
+diagnostic inventory distinguishes known verified owners from pending
+hosted and device evidence. Re-run hosted assurance for the new snapshot.
+
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
 and the source file matches the run SHA. APK SHA-256:

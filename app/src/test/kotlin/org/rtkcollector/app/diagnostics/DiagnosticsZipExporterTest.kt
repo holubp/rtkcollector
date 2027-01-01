@@ -93,13 +93,27 @@ class DiagnosticsZipExporterTest {
         val root = tempDir.resolve("legacy").toFile()
         val legacy = root.resolve("diagnostics/runtime/runtime.jsonl")
         checkNotNull(legacy.parentFile).mkdirs()
-        legacy.writeText(org.json.JSONObject().put("message",
-            org.json.JSONObject().put("password", "legacy-secret-marker").toString()).toString() + "\n")
+        val nested = org.json.JSONArray().put(JSONObject().put("USER", "legacy-user-marker"))
+        legacy.writeText(JSONObject().put("message",
+            JSONObject().put("password", "legacy-secret-marker").toString())
+            .put("nested", nested).toString() + "\n{malformed-marker\n" +
+            JSONObject().put("message", "large-record-marker" + "x".repeat(17_000)).toString() + "\n" +
+            JSONObject().put("message", "last intact record").toString())
         val store = DiagnosticsStore(root)
         val zip = DiagnosticsZipExporter(tempDir.resolve("cache").toFile()).exportRuntimeLogs(store, store.status(true, false))
         ZipFile(zip).use { opened ->
             val entry = opened.entries().asSequence().first { it.name.startsWith("runtime/") }
-            org.junit.jupiter.api.Assertions.assertFalse(opened.getInputStream(entry).bufferedReader().use { it.readText() }.contains("legacy-secret-marker"))
+            val records = opened.getInputStream(entry).bufferedReader().use { it.readLines().map(::JSONObject) }
+            val sanitized = records.first()
+            assertEquals("<redacted>", JSONObject(sanitized.getString("message")).getString("password"))
+            assertEquals("<redacted>", sanitized.getJSONArray("nested").getJSONObject(0).getString("USER"))
+            assertEquals(listOf("diagnostic-export-omission", "diagnostic-export-omission"),
+                records.subList(1, 3).map { it.getString("type") })
+            assertEquals("last intact record", records.last().getString("message"))
+            assertEquals(4, records.size)
+            val summary = opened.getInputStream(opened.getEntry("diagnostic-summary.json")).bufferedReader()
+                .use { JSONObject(it.readText()) }
+            assertEquals(2, summary.getInt("exportOmittedRecords"))
         }
         assertTrue(legacy.readText().contains("legacy-secret-marker"))
     }

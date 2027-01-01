@@ -87,12 +87,12 @@ private fun ZipOutputStream.putSanitizedRecords(file: File): Int {
         fun emit() {
             if (line.isEmpty() && !oversized) return
             val safe = if (oversized) null else runCatching {
-                redactDiagnosticText(JSONObject(line.toString()).toString())
-            }.getOrNull()?.takeIf { it.toByteArray(Charsets.UTF_8).size <= 16_384 }
-            val text = safe ?: RuntimeDiagnosticRecord(System.currentTimeMillis(), DiagnosticCategory.APP,
+                redactDiagnosticObject(line.toString()).toByteArray(Charsets.UTF_8)
+            }.getOrNull()?.takeIf { it.size <= 16_384 }
+            val bytes = safe ?: RuntimeDiagnosticRecord(System.currentTimeMillis(), DiagnosticCategory.APP,
                 "NOTICE", "Malformed or oversized retained diagnostic record omitted.", code = "diagnostic-export-omission")
-                .toJsonLine().also { omitted++ }
-            write(text.toByteArray(Charsets.UTF_8))
+                .toJsonLine().toByteArray(Charsets.UTF_8).also { omitted++ }
+            write(bytes)
             write('\n'.code)
             line.setLength(0)
             oversized = false

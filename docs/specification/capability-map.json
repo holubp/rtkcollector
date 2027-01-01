@@ -3976,6 +3976,14 @@
           ]
         },
         {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/diagnostics/DiagnosticRepeats.kt",
+          "requirement_ids": [
+            "ANDROID-DIAGNOSTICS-001",
+            "ANDROID-DIAGNOSTICS-004",
+            "ANDROID-DIAGNOSTICS-005"
+          ]
+        },
+        {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/diagnostics/DiagnosticsSettings.kt",
           "requirement_ids": [
             "ANDROID-DIAGNOSTICS-002",

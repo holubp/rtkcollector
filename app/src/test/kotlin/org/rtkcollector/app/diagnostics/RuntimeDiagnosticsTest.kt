@@ -13,6 +13,25 @@ import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 
 class RuntimeDiagnosticsTest {
+    @Test fun optionalTypedDiagnosticsRespectLevelAndNeverEnterTheEssentialJournal() {
+        val store = DiagnosticsStore(tempDir.toFile())
+        var level = DiagnosticLevel.MINIMAL
+        val lanes = mutableListOf<Boolean>()
+        val log = RuntimeDiagnostics(store, level = { level }, submit = { essential, task ->
+            lanes += essential
+            task.run()
+        }) { true }
+        val event = OperatorDiagnostic(DiagnosticCode.SETTINGS_BACKUP_EXPORT_FAILED, 1, 2,
+            DiagnosticSeverity.ERROR, DiagnosticCause.IO, 500L, 500L)
+        assertFalse(log.report(event, DiagnosticLevel.VERBOSE))
+        assertTrue(lanes.isEmpty())
+        level = DiagnosticLevel.VERBOSE
+        assertTrue(log.report(event, DiagnosticLevel.VERBOSE))
+        assertEquals(listOf(false), lanes)
+        assertEquals(0L, store.status(true, false).essentialBytes)
+        assertTrue(store.status(true, false).runtimeBytes > 0L)
+    }
+
     @TempDir lateinit var tempDir: Path
 
     @Test fun burstKeepsIndependentFailures() {
@@ -86,6 +105,34 @@ class RuntimeDiagnosticsTest {
         assertEquals("stop", value.getString("correlationId"))
         assertFalse(value.toString().contains("never-export"))
     }
+
+    @Test fun `snapshot timeout does not wait on or multiply held journal work`() {
+        val store = DiagnosticsStore(tempDir.toFile())
+        val tasks = java.util.concurrent.ConcurrentLinkedQueue<Runnable>()
+        val log = RuntimeDiagnostics(store, submit = { _, task -> tasks.add(task) }) { true }
+        val first = OperatorDiagnostic(DiagnosticCode.USB_RX_STALLED, 1, 1, DiagnosticSeverity.WARNING,
+            DiagnosticCause.TIMEOUT, atMs = 1, elapsedMs = 1)
+        assertTrue(log.report(first))
+        assertTrue(log.report(first.copy(elapsedMs = 2)))
+        assertFalse(log.flushForSnapshot(timeoutMillis = 0))
+        repeat(10) { assertFalse(log.flushForSnapshot(timeoutMillis = 0)) }
+        assertEquals(3, tasks.size, "One pump and one marker per journal lane")
+        while (true) (tasks.poll() ?: break).run()
+        assertEquals(1L, store.status(true, false).summarizedRepeats)
+    }
+
+    @Test fun `typed writer submission failure is counted and releases admission`() {
+        val store = DiagnosticsStore(tempDir.toFile())
+        val log = RuntimeDiagnostics(store, submit = { _, _ -> throw java.util.concurrent.RejectedExecutionException() }) { true }
+        val first = OperatorDiagnostic(DiagnosticCode.USB_RX_STALLED, 1, 1, DiagnosticSeverity.WARNING,
+            DiagnosticCause.TIMEOUT, atMs = 1, elapsedMs = 1)
+        repeat(20) { assertFalse(log.report(first)) }
+        val status = store.status(true, false)
+        assertEquals(20L, status.writeFailures)
+        assertEquals(0L, status.droppedRecords)
+        assertEquals(0L, status.summarizedRepeats)
+    }
+
     @Test fun `rejected submissions are isolated and do not leak queue capacity`() {
         val store = DiagnosticsStore(tempDir.toFile())
         val log = RuntimeDiagnostics(store, submit = { _, _ -> throw java.util.concurrent.RejectedExecutionException() }) { true }

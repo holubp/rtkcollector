@@ -22,7 +22,15 @@ data class RuntimeDiagnosticRecord(
     val code: String = "runtime-diagnostic",
     val elapsedRealtimeMillis: Long = System.nanoTime() / 1_000_000L,
 ) {
-    fun toJsonLine(): String {
+    fun toJsonLine(): String = toJsonLine {}
+
+    internal fun toJsonLine(onTruncated: () -> Unit): String {
+        var truncated = false
+        fun bounded(text: String, limit: Int): String {
+            val safe = redactDiagnosticText(text)
+            if (safe.length > limit) truncated = true
+            return safe.take(limit)
+        }
         val messageJson = JSONObject()
             .put("schemaVersion", 1)
             .put("type", code)
@@ -30,14 +38,16 @@ data class RuntimeDiagnosticRecord(
             .put("timestampMillis", timestampMillis)
             .put("category", category.name)
             .put("severity", severity)
-            .put("message", redactDiagnosticText(message).take(2048))
+            .put("message", bounded(message, 2048))
 
         val attributesJson = JSONObject()
+        if (attributes.size > 24) truncated = true
         attributes.entries.take(24).forEach { (key, value) ->
-            if (key in SAFE_DIAGNOSTIC_KEYS) attributesJson.put(key, redactDiagnosticText(value).take(256))
+            if (key in SAFE_DIAGNOSTIC_KEYS) attributesJson.put(key, bounded(value, 256))
         }
 
         messageJson.put("attributes", attributesJson)
+        if (truncated) onTruncated()
         return messageJson.toString()
     }
 }
@@ -92,4 +102,14 @@ data class DiagnosticsStatus(
     val droppedRecords: Long = 0,
     val writeFailures: Long = 0,
     val summarizedRepeats: Long = 0,
+    val truncatedRecords: Long = 0,
 )
+
+internal fun DiagnosticBatch.toSummaryJson(): String =
+    JSONObject(first.toRecord().toJsonLine())
+        .put("type", "diagnostic-repeat-summary")
+        .put("repeatedCode", first.code.wireCode)
+        .put("additional", additional)
+        .put("firstRepeatMs", checkNotNull(firstRepeatMs))
+        .put("lastRepeatMs", checkNotNull(lastRepeatMs))
+        .toString()

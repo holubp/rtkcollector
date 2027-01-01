@@ -120,6 +120,7 @@ private fun DiagnosticsStatus.toSummaryJson(kind: String): String =
         .put("droppedRecords", droppedRecords)
         .put("writeFailures", writeFailures)
         .put("summarizedRepeats", summarizedRepeats)
+        .put("truncatedRecords", truncatedRecords)
         .put("runtimeLoggingEnabled", runtimeLoggingEnabled)
         .put("performanceMonitoringEnabled", performanceMonitoringEnabled)
         .put("runtimeBytes", runtimeBytes)

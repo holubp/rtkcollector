@@ -14,24 +14,48 @@ internal class SessionDiagnostics(
     private val closeEventStream: () -> Boolean = { true },
     private val scheduleFailedWorkerCleanup: (Runnable) -> Unit = { it.run() },
     private val startWorker: ((Runnable) -> Unit)? = null,
+    private val requestAppRepeatFlush: () -> Unit = {},
     private val write: (String) -> Unit,
 ) {
-    private data class Pending(val code: String, val message: String, val severity: String,
+    private data class Event(val code: String, val message: String, val severity: String,
         val correlation: String?, val wall: Long, val elapsed: Long, val critical: Boolean,
-        val fields: Map<String, Any?>)
+        val fields: Map<String, Any?>, val admissionTruncated: Boolean)
+    private data class RepeatKey(val code: String, val correlation: String)
+    private data class Summary(val first: Event, val additional: Long, val firstMs: Long, val lastMs: Long)
+    private data class Pending(val event: Event?, val before: List<Summary> = emptyList())
+
+    private class RepeatRun(val first: Event) {
+        var firstTaken = false
+        var due = first.elapsed + DIAGNOSTIC_REPEAT_WINDOW_MS
+        var firstMs = 0L
+        var lastMs = first.elapsed
+        var count = 0L
+
+        fun add(now: Long) {
+            if (count++ == 0L) firstMs = now
+            lastMs = now
+        }
+
+        fun summarize(): Summary? =
+            if (count == 0L) null else Summary(first, count, firstMs, lastMs).also { count = 0 }
+    }
+
     private val lock = Object()
     private val pending = ArrayDeque<Pending>()
     private val closed = CountDownLatch(1)
     private var accepting = true
     private var workerStartFailed = false
     private var failedCleanupScheduled = false
-    private var lastKey: Pair<String, String>? = null
-    private var lastTime = 0L
+    private val repeats = LinkedHashMap<RepeatKey, RepeatRun>()
     private val dropped = AtomicLong()
     private val failures = AtomicLong()
     private val criticalDrops = AtomicLong()
+    private val truncated = AtomicLong()
+    private val summarized = AtomicLong()
     val droppedRecords: Long get() = dropped.get()
     val writeFailures: Long get() = failures.get()
+    val truncatedRecords: Long get() = truncated.get()
+    val summarizedRepeats: Long get() = summarized.get()
     val hasCriticalLoss: Boolean get() = criticalDrops.get() > 0
 
     init {
@@ -47,28 +71,87 @@ internal class SessionDiagnostics(
     }
 
     fun record(code: String, message: String, severity: String = "INFO", correlationId: String? = null,
-        critical: Boolean = false, fields: Map<String, Any?> = emptyMap()): Boolean = synchronized(lock) {
-        if (!accepting) return false
+        critical: Boolean = false, fields: Map<String, Any?> = emptyMap()): Boolean {
+        val admitted = synchronized(lock) { admit(code, message, severity, correlationId, critical, fields) }
+        if (admitted && critical && code in APP_FLUSH_BOUNDARIES) runCatching(requestAppRepeatFlush)
+        return admitted
+    }
+
+    private fun admit(code: String, message: String, severity: String, correlationId: String?,
+        critical: Boolean, fields: Map<String, Any?>): Boolean {
+        if (!accepting) {
+            if (workerStartFailed && !failedCleanupScheduled) {
+                dropped.incrementAndGet()
+                if (critical) criticalDrops.incrementAndGet()
+            }
+            return false
+        }
         val now = System.nanoTime() / 1_000_000
-        val boundedMessage = if (message.length > 2048) "<oversized diagnostic message omitted>" else message
-        val key = code.take(80) to boundedMessage
-        if (!critical && key == lastKey && now - lastTime < 10_000) { dropped.incrementAndGet(); return false }
+        // Legacy messages without an explicit incident are independent, as are
+        // lifecycle records and records carrying diagnostic context we cannot normalize.
+        val key = if (!critical && code in REPEATABLE_CODES && severity == "WARNING" &&
+            !correlationId.isNullOrEmpty() && correlationId.length <= 128 &&
+            message.length <= 2048 && fields.isEmpty()
+        ) RepeatKey(code, correlationId) else null
+        val active = key?.let(repeats::get)
+        if (active != null && active.first.message == message) {
+            active.add(now)
+            return true
+        }
         val ordinaryLimit = capacity - minOf(8, capacity / 2)
         if (pending.size >= if (critical) capacity else ordinaryLimit) {
-            dropped.incrementAndGet()
-            val replaceable = if (critical) pending.firstOrNull { !it.critical } else null
+            val replaceable = if (critical) pending.firstOrNull { it.event?.critical == false } else null
             if (replaceable == null) {
+                dropped.incrementAndGet()
                 if (critical) criticalDrops.incrementAndGet()
                 return false
             }
             pending.remove(replaceable)
+            dropped.addAndGet(1L + replaceable.before.sumOf { it.additional })
+            val entries = repeats.values.iterator()
+            while (entries.hasNext()) {
+                val run = entries.next()
+                if (replaceable.event === run.first) {
+                    dropped.addAndGet(run.count)
+                    entries.remove()
+                    break
+                }
+            }
         }
-        lastKey = key; lastTime = now
-        if (message.length > 2048) dropped.incrementAndGet()
-        pending.addLast(Pending(code.take(80), boundedMessage, severity.take(16), correlationId,
-            System.currentTimeMillis(), now, critical, fields.filterKeys { it in SAFE_EVENT_FIELDS }))
+        var clipped = code.length > 80 || severity.length > 16 || (correlationId?.length ?: 0) > 128
+        val boundedMessage = if (message.length > 2048) {
+            clipped = true
+            "<oversized diagnostic message omitted>"
+        } else message
+        val safeFields = if (fields.isEmpty()) emptyMap() else buildMap {
+            for (key in SAFE_EVENT_FIELDS) if (fields.containsKey(key)) {
+                val value = fields[key]
+                put(key, when {
+                    value is String && value.length > 2048 -> {
+                        clipped = true
+                        "<oversized diagnostic field omitted>"
+                    }
+                    value == null || value is String || value is Number || value is Boolean -> value
+                    else -> "<unsupported>"
+                })
+            }
+        }
+        if (clipped) truncated.incrementAndGet()
+        val event = Event(code.take(80), boundedMessage, severity.take(16), correlationId?.takeIf { it.length <= 128 },
+            System.currentTimeMillis(), now, critical, safeFields, clipped)
+        val before = when {
+            code in APP_FLUSH_BOUNDARIES -> closeRepeats { true }
+            code in RECOVERY_CODES -> closeRepeats {
+                it.code == RECOVERY_CODES[code] && (correlationId == null || it.correlation == correlationId)
+            }
+            key != null && active != null -> listOfNotNull(repeats.remove(key)?.summarize())
+            else -> emptyList()
+        }
+        pending.addLast(Pending(event, before))
+        // Even when the key table is full, an available first-write slot is useful.
+        if (key != null && repeats.size < capacity) repeats[key] = RepeatRun(event)
         lock.notifyAll()
-        true
+        return true
     }
 
     fun seal() {
@@ -101,39 +184,100 @@ internal class SessionDiagnostics(
     private fun consume() {
         try {
             while (true) {
-                val event = synchronized(lock) {
-                    while (pending.isEmpty() && accepting) lock.wait()
-                    if (pending.isEmpty()) return
-                    pending.removeFirst()
-                }
-                runCatching {
-                    val json = JSONObject().put("schemaVersion", 1).put("sessionId", sessionId)
-                        .put("type", event.code).put("severity", event.severity)
-                        .put("timestamp", Instant.ofEpochMilli(event.wall).toString())
-                        .put("timestampMillis", event.wall).put("elapsedRealtimeMillis", event.elapsed)
-                        .put("message", redactDiagnosticText(event.message))
-                        .put("droppedRecords", droppedRecords).put("writeFailures", writeFailures)
-                    event.correlation?.let { json.put("correlationId", it) }
-                    event.fields.forEach { (key, value) ->
-                        json.put(key, when (value) {
-                            null -> JSONObject.NULL
-                            is String -> if (key == "frameBase64" && event.code == "base-caster-upload-frame-dropped" &&
-                                value.length <= 1_372 && RTCM_BASE64.matches(value)) value
-                                else redactDiagnosticText(value).take(1024)
-                            is Number, is Boolean -> value
-                            else -> "<unsupported>"
-                        })
-                    }
-                    val line = json.toString()
-                    try { write(line) } catch (error: Exception) {
-                        failures.incrementAndGet()
-                        runCatching { fallback(line) }
-                    }
-                }.onFailure { failures.incrementAndGet() }
+                val item = next() ?: return
+                item.before.forEach { persist(it.first, it) }
+                item.event?.let { persist(it, null) }
             }
         } finally {
             finishClose()
         }
+    }
+
+    private fun next(): Pending? = synchronized(lock) {
+        while (true) {
+            val now = System.nanoTime() / 1_000_000
+            val entries = repeats.values.iterator()
+            while (entries.hasNext()) {
+                val run = entries.next()
+                // A due summary may pass unrelated traffic, but not its own first
+                // record or already-admitted terminal evidence on a sealed stream.
+                if (run.firstTaken && (if (accepting) now >= run.due else pending.isEmpty())) {
+                    val summary = run.summarize()
+                    if (!accepting || now - run.lastMs >= DIAGNOSTIC_REPEAT_WINDOW_MS) entries.remove()
+                    else run.due = now + DIAGNOSTIC_REPEAT_WINDOW_MS
+                    if (summary != null) return Pending(null, listOf(summary))
+                }
+            }
+            pending.removeFirstOrNull()?.let { item ->
+                val event = item.event
+                if (event != null && event.correlation != null) {
+                    val run = repeats[RepeatKey(event.code, event.correlation)]
+                    if (run != null && run.first === event) run.firstTaken = true
+                }
+                return item
+            }
+            if (!accepting) break
+            val due = repeats.values.minOfOrNull { it.due }
+            try {
+                if (due == null) lock.wait() else lock.wait((due - now).coerceAtLeast(1))
+            } catch (_: InterruptedException) {
+                // Interruption does not relinquish the stream while producers own it.
+                failures.incrementAndGet()
+            }
+        }
+        null
+    }
+
+    private fun closeRepeats(matches: (RepeatKey) -> Boolean): List<Summary> {
+        val summaries = mutableListOf<Summary>()
+        val entries = repeats.entries.iterator()
+        while (entries.hasNext()) {
+            val (key, run) = entries.next()
+            if (matches(key)) {
+                run.summarize()?.let(summaries::add)
+                entries.remove()
+            }
+        }
+        return summaries
+    }
+
+    private fun persist(event: Event, summary: Summary?) {
+        runCatching {
+            val json = JSONObject().put("schemaVersion", 1).put("sessionId", sessionId)
+                .put("type", if (summary == null) event.code else "diagnostic-repeat-summary")
+                .put("severity", event.severity)
+                .put("timestamp", Instant.ofEpochMilli(event.wall).toString())
+                .put("timestampMillis", event.wall).put("elapsedRealtimeMillis", event.elapsed)
+                .put("message", redactDiagnosticText(event.message))
+                .put("droppedRecords", droppedRecords).put("writeFailures", writeFailures)
+            event.correlation?.let { json.put("correlationId", it) }
+            if (summary != null) {
+                json.put("repeatedCode", event.code).put("additional", summary.additional)
+                    .put("firstRepeatMs", summary.firstMs).put("lastRepeatMs", summary.lastMs)
+            }
+            var clipped = false
+            event.fields.forEach { (key, value) ->
+                json.put(key, when (value) {
+                    null -> JSONObject.NULL
+                    is String -> if (key == "frameBase64" && event.code == "base-caster-upload-frame-dropped" &&
+                        value.length <= 1_372 && RTCM_BASE64.matches(value)) value
+                        else redactDiagnosticText(value).also { if (it.length > 1024) clipped = true }.take(1024)
+                    is Number, is Boolean -> value
+                    else -> "<unsupported>"
+                })
+            }
+            if (clipped && !event.admissionTruncated) truncated.incrementAndGet()
+            json.put("truncatedRecords", truncatedRecords)
+                .put("summarizedRepeats", summarizedRepeats + (summary?.additional ?: 0L))
+            val line = json.toString()
+            try {
+                write(line)
+                if (summary != null) summarized.addAndGet(summary.additional)
+            } catch (_: Exception) {
+                failures.incrementAndGet()
+                runCatching { fallback(line) }
+            }
+        }.onFailure { failures.incrementAndGet() }
     }
 
     private fun finishClose() {
@@ -144,6 +288,12 @@ internal class SessionDiagnostics(
     }
 
     companion object {
+        private val APP_FLUSH_BOUNDARIES = setOf("stop-source", "stop-requested", "logging-level-changed")
+        private val REPEATABLE_CODES = setOf("usb-rx-stalled", "receiver-rx-stalled",
+            "receiver-protocol-stalled", "ntrip-corrections-stalled")
+        private val RECOVERY_CODES = mapOf("receiver-rx-recovered" to "receiver-rx-stalled",
+            "receiver-stream-verified" to "usb-rx-stalled", "receiver-protocol-recovered" to "receiver-protocol-stalled",
+            "ntrip-corrections-recovered" to "ntrip-corrections-stalled")
         private val RTCM_BASE64 = Regex("[A-Za-z0-9+/]+={0,2}")
         private val SAFE_EVENT_FIELDS = setOf("state", "uploadedBytes", "droppedBytes", "bitrateKbps",
             "rtcmHz", "stopReason", "url", "lastError", "controlId", "ownerId", "requestId",

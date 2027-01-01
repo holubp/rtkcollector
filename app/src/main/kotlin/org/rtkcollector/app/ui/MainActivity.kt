@@ -3619,6 +3619,7 @@ fun RtkCollectorApp(
                                 .onFailure { Toast.makeText(context, "Could not save RTKLIB output format.", Toast.LENGTH_LONG).show() }
                         },
                         onLevelChange = { level ->
+                            runtimeDiagnostics.requestRepeatFlush()
                             diagnosticsStatus = diagnosticsStatus.copy(level = level, runtimeLoggingEnabled = level != DiagnosticLevel.MINIMAL)
                             diagnosticsSettings.level = level
                             runtimeDiagnostics.record(RuntimeDiagnosticRecord(System.currentTimeMillis(), DiagnosticCategory.APP,
@@ -3635,10 +3636,20 @@ fun RtkCollectorApp(
                             diagnosticsRevision++
                         },
                         onShareRuntimeLogs = {
-                            runDiagnosticsAction { diagnosticsZipExporter.exportRuntimeLogs(diagnosticsStore, diagnosticsStatus) }
+                            runDiagnosticsAction {
+                                check(runtimeDiagnostics.flushForSnapshot()) {
+                                    "Diagnostic logs could not finish flushing. Try sharing again."
+                                }
+                                diagnosticsZipExporter.exportRuntimeLogs(diagnosticsStore, diagnosticsStatus)
+                            }
                         },
                         onSharePerformanceLogs = {
-                            runDiagnosticsAction { diagnosticsZipExporter.exportPerformanceLogs(diagnosticsStore, diagnosticsStatus) }
+                            runDiagnosticsAction {
+                                check(runtimeDiagnostics.flushForSnapshot()) {
+                                    "Diagnostic logs could not finish flushing. Try sharing again."
+                                }
+                                diagnosticsZipExporter.exportPerformanceLogs(diagnosticsStore, diagnosticsStatus)
+                            }
                         },
                         onDeleteLogs = {
                             runDiagnosticsAction {

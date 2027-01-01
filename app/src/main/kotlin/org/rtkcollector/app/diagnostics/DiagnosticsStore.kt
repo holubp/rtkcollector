@@ -18,26 +18,41 @@ class DiagnosticsStore(
     private val runtimeFile: File = runtimeDir.resolve("runtime.jsonl")
     private val performanceFile: File = performanceDir.resolve("performance.jsonl")
     private val shared = stores.computeIfAbsent(diagnosticsDir.absolutePath) { SharedState() }
+    internal val diagnosticWork get() = shared.work
+    internal val optionalDiagnosticWork get() = shared.optionalWork
     private var retention = DiagnosticsRetention(maxRuntimeBytes)
 
-    fun appendRuntime(enabled: Boolean, record: RuntimeDiagnosticRecord) = synchronized(shared) {
+    fun appendRuntime(enabled: Boolean, record: RuntimeDiagnosticRecord): Unit = synchronized(shared) {
         if (enabled) {
             retention = retentionProvider?.invoke() ?: retention
-            appendBounded(runtimeDir, runtimeFile, record.toJsonLine(), retention.maxOptionalBytes, retention.maxOptionalAgeDays)
+            appendBounded(runtimeDir, runtimeFile, record.toJsonLine(::noteTruncated),
+                retention.maxOptionalBytes, retention.maxOptionalAgeDays)
         }
     }
 
-    fun appendPerformance(enabled: Boolean, sample: PerformanceDiagnosticSample) = synchronized(shared) {
+    fun appendPerformance(enabled: Boolean, sample: PerformanceDiagnosticSample): Unit = synchronized(shared) {
         if (enabled) appendBounded(performanceDir, performanceFile, sample.toJsonLine(), maxPerformanceBytes)
     }
 
-    fun appendEssential(record: RuntimeDiagnosticRecord) = appendEssentialJson(record.toJsonLine())
+    fun appendEssential(record: RuntimeDiagnosticRecord) = appendEssentialJson(record.toJsonLine(::noteTruncated))
 
-    fun appendEssentialJson(json: String) = synchronized(shared) {
+    fun appendEssentialJson(json: String): Unit = synchronized(shared) {
         appendBounded(essentialDir, essentialDir.resolve("essential.jsonl"), json, 1_000_000L)
     }
 
-    fun applyRetention(policy: DiagnosticsRetention) = synchronized(shared) {
+    internal fun appendRepeatSummary(batch: DiagnosticBatch, essential: Boolean = true): Unit = synchronized(shared) {
+        val json = batch.toSummaryJson()
+        val stored = if (essential) appendBounded(essentialDir, essentialDir.resolve("essential.jsonl"), json, 1_000_000L)
+        else {
+            retention = retentionProvider?.invoke() ?: retention
+            appendBounded(runtimeDir, runtimeFile, json, retention.maxOptionalBytes, retention.maxOptionalAgeDays)
+        }
+        if (stored) {
+            shared.repeats.addAndGet(batch.additional)
+        }
+    }
+
+    fun applyRetention(policy: DiagnosticsRetention): Unit = synchronized(shared) {
         retention = policy
         reconcile(runtimeDir, policy.maxOptionalBytes, policy.maxOptionalAgeDays, clock())
     }
@@ -60,6 +75,8 @@ class DiagnosticsStore(
             essentialFiles = essentialDir.fileCount(),
             droppedRecords = shared.dropped.get(),
             writeFailures = shared.failures.get(),
+            summarizedRepeats = shared.repeats.get(),
+            truncatedRecords = shared.truncated.get(),
         )
     }
 
@@ -100,13 +117,16 @@ class DiagnosticsStore(
     }
 
     fun noteDropped() { shared.dropped.incrementAndGet() }
-    fun noteWriteFailure() { shared.failures.incrementAndGet() }
+    fun noteWriteFailure() { noteWriteFailures(1) }
+    internal fun noteWriteFailures(count: Long) { shared.failures.addAndGet(count) }
+    internal fun writeFailureCount(): Long = shared.failures.get()
+    private fun noteTruncated() { shared.truncated.incrementAndGet() }
 
-    private fun appendBounded(directory: File, file: File, line: String, maxBytes: Long, days: Int = Int.MAX_VALUE) {
+    private fun appendBounded(directory: File, file: File, line: String, maxBytes: Long, days: Int = Int.MAX_VALUE): Boolean {
         check(directory.mkdirs() || directory.isDirectory)
         val bytes = (line + "\n").toByteArray(Charsets.UTF_8)
         val fileCap = (maxBytes / 4).coerceAtLeast(minOf(maxBytes, 1024L))
-        if (bytes.size > minOf(fileCap, 16_384)) { noteDropped(); return }
+        if (bytes.size > minOf(fileCap, 16_384)) { noteDropped(); return false }
         val now = clock()
         try {
             val known = shared.bounds[directory]?.takeIf {
@@ -129,6 +149,7 @@ class DiagnosticsStore(
             val total = known.totalBytes + bytes.size
             if (rotated || total > maxBytes) reconcile(directory, maxBytes, days, now)
             else shared.bounds[directory] = known.copy(totalBytes = total)
+            return true
         } catch (failure: Exception) {
             shared.bounds.remove(directory)
             throw failure
@@ -158,6 +179,10 @@ class DiagnosticsStore(
     private class SharedState {
         val dropped = AtomicLong()
         val failures = AtomicLong()
+        val repeats = AtomicLong()
+        val truncated = AtomicLong()
+        val work by lazy { RuntimeDiagnosticWork() }
+        val optionalWork by lazy { RuntimeDiagnosticWork(essential = false) }
         val bounds = mutableMapOf<File, Bounds>()
     }
     companion object {

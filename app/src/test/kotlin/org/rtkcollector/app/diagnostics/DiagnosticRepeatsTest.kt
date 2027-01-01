@@ -1,6 +1,10 @@
 package org.rtkcollector.app.diagnostics
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -54,6 +58,23 @@ class DiagnosticRepeatsTest {
             repeats.drain(11, force = false))
     }
 
+    @Test fun receiverRecoveryDoesNotCloseADownloadWithTheSameIncidentNumber() {
+        val repeats = DiagnosticRepeats()
+        val usb = stalled(0)
+        val download = usb.copy(code = DiagnosticCode.DOWNLOAD_PAYLOAD_STALLED)
+        assertTrue(repeats.offer(usb))
+        assertTrue(repeats.offer(download))
+        repeats.drain(0, force = false)
+        assertTrue(repeats.offer(usb.copy(elapsedMs = 1)))
+        assertTrue(repeats.offer(download.copy(elapsedMs = 2)))
+        val verified = usb.copy(code = DiagnosticCode.RECEIVER_STREAM_VERIFIED,
+            cause = DiagnosticCause.RECOVERED, severity = DiagnosticSeverity.INFO, elapsedMs = 3)
+        assertTrue(repeats.offer(verified))
+        assertEquals(listOf(DiagnosticBatch(usb, 1, 1, 1), firstBatch(verified)), repeats.drain(3, force = false))
+        assertTrue(repeats.offer(download.copy(elapsedMs = 4)))
+        assertEquals(listOf(DiagnosticBatch(download, 2, 2, 4)), repeats.drain(4, force = true))
+    }
+
     @Test fun forcedDrainFlushesEachLiveIncidentOnlyOnce() {
         val repeats = DiagnosticRepeats()
         val first = stalled(0)
@@ -69,6 +90,40 @@ class DiagnosticRepeatsTest {
         assertEquals(listOf(DiagnosticBatch(first, 1, 2, 2), DiagnosticBatch(independent, 2, 3, 4)),
             repeats.drain(5, force = true).sortedBy { it.first.incident })
         assertTrue(repeats.drain(5, force = true).isEmpty())
+    }
+
+    @Test fun distinctKeyAndPendingLimitsLeaveRoomForStop() {
+        val repeats = DiagnosticRepeats(firstCapacity = 4, keyCapacity = 3)
+        val first = stalled(0)
+        assertTrue(repeats.offer(first))
+        assertTrue(repeats.offer(stalled(1, owner = 2)))
+        assertTrue(repeats.offer(stalled(2, owner = 3)))
+        assertFalse(repeats.offer(stalled(3, owner = 4)))
+        assertTrue(repeats.offer(stalled(4)))
+        val stop = stalled(5).copy(code = DiagnosticCode.RECORDING_STOPPED, severity = DiagnosticSeverity.INFO)
+        assertTrue(repeats.offer(stop))
+        val drained = repeats.drain(5, force = false)
+        assertEquals(listOf(0L, 0L, 0L, 1L, 0L), drained.map { it.additional })
+        assertEquals(stop, drained.last().first)
+        assertTrue(repeats.offer(stalled(6, owner = 4)))
+        assertFalse(repeats.offer(stalled(7, owner = 5)), "Draining firsts does not remove live identities")
+    }
+
+    @Test fun concurrentProducersKeepExactCountAndTimestampBounds() {
+        val repeats = DiagnosticRepeats()
+        val first = stalled(0)
+        assertTrue(repeats.offer(first))
+        val start = CountDownLatch(1)
+        val tasks = List(4) { producer ->
+            FutureTask {
+                start.await()
+                for (n in 1L..100) assertTrue(repeats.offer(stalled(producer * 100L + n)))
+            }.also { Thread(it).apply { isDaemon = true; this.start() } }
+        }
+        start.countDown()
+        tasks.forEach { it.get(10, TimeUnit.SECONDS) }
+        assertEquals(listOf(firstBatch(first), DiagnosticBatch(first, 400, 1, 400)),
+            repeats.drain(10_000, force = false))
     }
 
     private fun stalled(time: Long, owner: Long = 1) = OperatorDiagnostic(

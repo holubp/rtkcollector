@@ -86,6 +86,27 @@ class SessionDiagnosticsTest {
         } finally { Thread.interrupted(); release.countDown() }
         assertTrue(log.awaitClosed(1000))
     }
+
+    @Test fun `seal drains interleaved incidents without merging uncorrelated milestones`() {
+        val lines = mutableListOf<String>()
+        val log = SessionDiagnostics("s", write = { lines.add(it) })
+        repeat(3) {
+            assertTrue(log.record("usb-rx-stalled", "No bytes", "WARNING", correlationId = "one"))
+            assertTrue(log.record("usb-rx-stalled", "No bytes", "WARNING", correlationId = "two"))
+            assertTrue(log.record("first-verified-frame", "Frame verified"))
+        }
+        log.seal()
+        assertTrue(log.awaitClosed(10_000))
+        assertFalse(log.record("usb-rx-stalled", "No bytes", "WARNING", correlationId = "one"))
+        val records = lines.map { JSONObject(it) }
+        val summaries = records.filter { it.optLong("additional") > 0 }
+        assertEquals(mapOf("one" to 2L, "two" to 2L),
+            summaries.associate { it.getString("correlationId") to it.getLong("additional") })
+        assertEquals(3, records.count { it.getString("type") == "first-verified-frame" })
+        assertEquals(4L, log.summarizedRepeats)
+        assertEquals(0L, log.droppedRecords)
+    }
+
     @Test fun `minimal events have identity and are delivered off caller thread`() {
         val lines = mutableListOf<String>()
         val caller = Thread.currentThread()

@@ -1,6 +1,11 @@
 package org.rtkcollector.app.diagnostics
 
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class RuntimeDiagnostics(
@@ -10,14 +15,58 @@ class RuntimeDiagnostics(
     private val submit: ((Boolean, Runnable) -> Unit)? = null,
     private val enabled: () -> Boolean,
 ) {
+    private val submitWork: (Boolean, Runnable) -> Unit = ::dispatch
+
     val isEnabled: Boolean
         get() = true // Minimal errors remain enabled independently of optional detail.
 
-    // Task 06 RED API only; leave legacy recording behavior unchanged.
-    @Suppress("UNUSED_PARAMETER")
-    internal fun report(event: OperatorDiagnostic): Boolean = false
+    internal fun report(event: OperatorDiagnostic, minimumLevel: DiagnosticLevel = DiagnosticLevel.MINIMAL): Boolean {
+        val selected = level?.invoke() ?: if (enabled()) DiagnosticLevel.VERBOSE else DiagnosticLevel.MINIMAL
+        if (!selected.includes(minimumLevel)) return false
+        val work = if (minimumLevel == DiagnosticLevel.MINIMAL) store.diagnosticWork else store.optionalDiagnosticWork
+        return work.offer(event, store, submitWork)
+    }
 
-    internal fun flushForSnapshot(): Boolean = false
+    /** Non-waiting signal for an owner that cannot wait for the journal. */
+    internal fun requestRepeatFlush() {
+        store.diagnosticWork.requestFlush(store, submitWork)
+        store.optionalDiagnosticWork.requestFlush(store, submitWork)
+    }
+
+    /**
+     * Worker only. Both FIFO journal lanes acknowledge prior work. Task 07
+     * owns copying the files and reading their counters under one store lock.
+     */
+    internal fun flushForSnapshot(timeoutMillis: Long = 2_000): Boolean {
+        val work = store.diagnosticWork
+        if (!work.snapshotPending.compareAndSet(false, true)) return false
+        val before = store.writeFailureCount()
+        val done = CountDownLatch(1)
+        val remaining = AtomicInteger(2)
+        fun acknowledge() {
+            if (remaining.decrementAndGet() == 0) {
+                work.snapshotPending.set(false)
+                done.countDown()
+            }
+        }
+        for (essential in listOf(true, false)) {
+            runCatching {
+                dispatch(essential, Runnable {
+                    try {
+                        (if (essential) work else store.optionalDiagnosticWork).flushNow(store)
+                    } finally {
+                        acknowledge()
+                    }
+                })
+            }.onFailure { store.noteWriteFailure(); acknowledge() }
+        }
+        return try {
+            done.await(timeoutMillis, TimeUnit.MILLISECONDS) && before == store.writeFailureCount()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+    }
 
     fun record(record: RuntimeDiagnosticRecord, minimumLevel: DiagnosticLevel =
         when (record.severity) { "DEBUG" -> DiagnosticLevel.DEBUG; "INFO" -> DiagnosticLevel.VERBOSE; else -> DiagnosticLevel.MINIMAL }) {
@@ -48,10 +97,14 @@ class RuntimeDiagnostics(
                 count.decrementAndGet()
             }
         }
-        runCatching {
-            if (submit != null) submit.invoke(essential, task)
-            else (if (essential) essentialExecutor else executor).execute(task)
-        }.onFailure { count.decrementAndGet(); store.noteWriteFailure() }
+        runCatching { dispatch(essential, task) }
+            .onFailure { count.decrementAndGet(); store.noteWriteFailure() }
+    }
+
+    // Injected submitters follow the production FIFO, asynchronous lane contract.
+    private fun dispatch(essential: Boolean, task: Runnable) {
+        if (submit != null) submit.invoke(essential, task)
+        else (if (essential) essentialExecutor else executor).execute(task)
     }
 
     private companion object {
@@ -64,5 +117,125 @@ class RuntimeDiagnostics(
         val executor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "rtkcollector-diagnostics").apply { isDaemon = true }
         }
+    }
+}
+
+/** Per-store typed admission; legacy essential and optional reservations stay independent. */
+internal class RuntimeDiagnosticWork(private val essential: Boolean = true) {
+    val snapshotPending = AtomicBoolean()
+    private val lock = Any()
+    private val repeats = DiagnosticRepeats()
+    private var pumpPending = false
+    private var flushSignalPending = false
+    private var timer: ScheduledFuture<*>? = null
+    private var timerDue: Long? = null
+    private var timerRevision = 0L
+
+    fun offer(event: OperatorDiagnostic, store: DiagnosticsStore, submit: (Boolean, Runnable) -> Unit): Boolean {
+        val launch = synchronized(lock) {
+            if (!repeats.offer(event, monotonicMs())) {
+                store.noteDropped()
+                return false
+            }
+            reservePump(repeats.hasReady())
+        }
+        return !launch || submitPump(store, submit)
+    }
+
+    fun requestFlush(store: DiagnosticsStore, submit: (Boolean, Runnable) -> Unit) {
+        synchronized(lock) {
+            if (flushSignalPending || (!repeats.hasReady() && repeats.nextDueMs() == null)) return
+            flushSignalPending = true
+        }
+        runCatching {
+            submit(essential, Runnable {
+                val batches = synchronized(lock) {
+                    flushSignalPending = false
+                    repeats.drain(monotonicMs(), force = true)
+                }
+                write(batches, store)
+            })
+        }.onFailure {
+            synchronized(lock) { flushSignalPending = false }
+            store.noteWriteFailure()
+        }
+    }
+
+    // Called on the essential lane. I/O is never under the admission lock.
+    fun flushNow(store: DiagnosticsStore) {
+        val batches = synchronized(lock) { repeats.drain(monotonicMs(), force = true) }
+        write(batches, store)
+    }
+
+    private fun reservePump(needed: Boolean): Boolean {
+        if (!needed || pumpPending) return false
+        pumpPending = true
+        return true
+    }
+
+    private fun submitPump(store: DiagnosticsStore, submit: (Boolean, Runnable) -> Unit): Boolean =
+        runCatching { submit(essential, Runnable { pump(store, submit) }) }.onFailure {
+            synchronized(lock) {
+                store.noteWriteFailures(maxOf(1L, repeats.discard()))
+                pumpPending = false
+                cancelTimer()
+            }
+        }.isSuccess
+
+    private fun pump(store: DiagnosticsStore, submit: (Boolean, Runnable) -> Unit) {
+        val batches = synchronized(lock) {
+            repeats.drain(monotonicMs(), force = false)
+        }
+        write(batches, store)
+        val launch = synchronized(lock) {
+            pumpPending = false
+            reservePump(repeats.hasReady()).also { reserved ->
+                if (!reserved) armTimer(store, submit)
+            }
+        }
+        if (launch) submitPump(store, submit)
+    }
+
+    private fun write(batches: List<DiagnosticBatch>, store: DiagnosticsStore) {
+        batches.forEach { batch ->
+            runCatching {
+                if (batch.additional > 0L) store.appendRepeatSummary(batch, essential)
+                else if (essential) store.appendEssential(batch.first.toRecord())
+                else store.appendRuntime(true, batch.first.toRecord())
+            }.onFailure { store.noteWriteFailure() }
+        }
+    }
+
+    // One deadline per active store. Timer threads only ask the journal lane to run.
+    private fun armTimer(store: DiagnosticsStore, submit: (Boolean, Runnable) -> Unit) {
+        val due = repeats.nextDueMs()
+        if (timerDue == due) return
+        cancelTimer()
+        if (due == null) return
+        timerDue = due
+        val revision = timerRevision
+        timer = deadlines.schedule(Runnable {
+            val launch = synchronized(lock) {
+                if (revision != timerRevision) return@Runnable
+                timer = null
+                timerDue = null
+                reservePump(true)
+            }
+            if (launch) submitPump(store, submit)
+        }, (due - monotonicMs()).coerceAtLeast(0), TimeUnit.MILLISECONDS)
+    }
+
+    private fun cancelTimer() {
+        timerRevision++
+        timer?.cancel(false)
+        timer = null
+        timerDue = null
+    }
+
+    private companion object {
+        fun monotonicMs(): Long = System.nanoTime() / 1_000_000L
+        val deadlines = ScheduledThreadPoolExecutor(1) { task ->
+            Thread(task, "rtkcollector-diagnostic-deadline").apply { isDaemon = true }
+        }.apply { removeOnCancelPolicy = true }
     }
 }

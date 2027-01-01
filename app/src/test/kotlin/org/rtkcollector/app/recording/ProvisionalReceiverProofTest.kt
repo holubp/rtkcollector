@@ -51,6 +51,48 @@ class ProvisionalReceiverProofTest {
         }
     }
 
+    @Test fun claimRejectsAnOlderPositionWhileAnAlreadyAdmittedReportIsUndecoded() {
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05"), SessionMode.ROVER)
+        val fix = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)
+        val noFix = MockGpsServiceTest.bestnavAtUtc(1_710_000_001_000L, hasFix = false)
+        for ((first, newer) in listOf(fix to noFix, noFix to fix)) {
+            var now = 100L
+            val cursor = RoverAdmission()
+            val tasks = ArrayDeque<Runnable>()
+            ProvisionalReceiverProof("um980", 7L, cursor, { tasks.addLast(it) }, { now },
+                { now += it; true }).use { proof ->
+                val attempt = proof.arm(policy)
+                proof.offer(attempt, cursor.admit(first.size, 7L), now, first)
+                tasks.removeFirst().run()
+                assertNotNull(proof.witness(attempt))
+                now += 20
+                proof.offer(attempt, cursor.admit(newer.size, 7L), now, newer)
+                assertNull(proof.claim(attempt, 1_000), "promotion must not claim ahead of decoded input")
+            }
+        }
+    }
+
+    @Test fun freshCheckedFramesKeepFirstStreamMilestoneWithoutExpiringTheHandle() {
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05"), SessionMode.ROVER)
+        var now = 100L
+        val cursor = RoverAdmission()
+        val tasks = ArrayDeque<Runnable>()
+        ProvisionalReceiverProof("um980", 7L, cursor, { tasks.addLast(it) }, { now },
+            { now += it; true }).use { proof ->
+            val attempt = proof.arm(policy)
+            for ((receipt, hasFix) in listOf(100L to true, 700L to true, 1_200L to false)) {
+                now = receipt
+                val frame = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L + receipt, hasFix)
+                proof.offer(attempt, cursor.admit(frame.size, 7L), receipt, frame)
+                tasks.removeFirst().run()
+            }
+            val claimed = requireNotNull(proof.claim(attempt, 1_000))
+            assertEquals(100L, claimed.receivedMs)
+            assertEquals(1_200L, claimed.positions.single().receivedMs)
+            assertNull(claimed.positions.single().candidate)
+        }
+    }
+
     @Test fun retirementCancelsTheWaitAndCannotArmAgain() {
         var now = 0L
         val timeline = RoverAdmission()

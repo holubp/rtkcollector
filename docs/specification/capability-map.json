@@ -2698,6 +2698,13 @@
           ]
         },
         {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/share/BasePositionShare.kt",
+          "requirement_ids": [
+            "WF-FIXEDBASE-001",
+            "WF-TEMPBASE-HEIGHT-001"
+          ]
+        },
+        {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/base/FixedBaseCommandProfileSelection.kt",
           "requirement_ids": [
             "WF-FIXEDBASE-004"

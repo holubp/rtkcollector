@@ -500,6 +500,11 @@ raw continuity in hosted tests; hardware validation remains independent.
 [Combined fix run at `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892)
 also includes the revised sparse-frame and password-dialog fixtures; results
 remain pending.
+Astra rechecked `b4a265ce` and closed the split-frame finding in source:
+the existing attempt remains intact, a stale witness cannot promote, expiry
+and ownership are rechecked at claim, and the initializer waits without
+adding work to byte-exact capture. This is not the final candidate audit
+or physical evidence.
 
 **In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. 2afb13fa fixes a constructor-order mismatch. The ordinary suites in [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) passed after 59d41190 corrected the three service fixtures; the combined run failed the separate allocation gate. c432a6a5 preserves one acknowledgement across provisional re-detach. The replay now tests each observed invalid-byte count against the 15 s deadline, a late frame from the old attempt and fresh no-fix recovery. Actual receiver field checks and independent review remain open.
 
@@ -724,6 +729,16 @@ does not resolve the following source findings:
 **Files:** `docs/{android-background-operation,user-workflows,session-format,diagnostic-coverage}.md`, `docs/superpowers/plan-status.md`, S:`{verification-matrix.md,capability-map.json,evidence-receipts.json,semantic-review.json}`, `app/build.gradle.kts`, `.github/workflows/release-debug-apk.yml`, `tools/{test_sign_sideload_apk,test_check_android_test_compilation}.py`.
 
 **Interfaces:** accepted 01-17 -> one exact source commit, hosted evidence, independent assessment, hardware record and verified public GitHub prerelease. Owner scope extension, 2027-01-01: release readiness alone is not completion. Preserve all qualification gates. No Google Play submission.
+
+The [hosted assurance context at `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892)
+found one unmapped implementation, `BasePositionShare.kt`, in addition to
+stale approval and evidence. The inventory now maps the helper to
+`WF-FIXEDBASE-001` and `WF-TEMPBASE-HEIGHT-001`, alongside its existing
+serialization model. The resulting canonical inventory digest is
+`sha256:f44158d94ecb7ef0d6c2e831224c0c10c9d8f6ce15381afa22484764266c38f2`;
+this replaces the previously requested `88452112...` inventory scope.
+Hosted recheck and exact human approval are still needed. Normative text
+and all evidence verdicts are unchanged.
 
 The [RC23 reconnect field check](../../android-background-operation.md#rc23-reconnect-field-check)
 defines split recovery/speech measurements and how to reconcile loss. The

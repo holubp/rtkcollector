@@ -32,6 +32,7 @@ import org.rtkcollector.app.mocklocation.MockGpsController
 import org.rtkcollector.app.mocklocation.MockFixFeed
 import org.rtkcollector.app.mocklocation.MockGpsPhase
 import org.rtkcollector.app.mocklocation.MockGpsRecoveryStore
+import org.rtkcollector.app.mocklocation.MockRoverEpochs
 import org.rtkcollector.app.mocklocation.MockRoverEpochsTest
 import org.rtkcollector.app.mocklocation.ProcessMockGps
 import org.rtkcollector.core.capture.ReceiverBytesConsumer
@@ -1162,7 +1163,7 @@ class MockGpsServiceTest {
                 ReflectionHelpers.setField(recorder, "correctionIngress", ingress)
                 val generation = ingress.begin("test-correction-source")
                 ReflectionHelpers.setField(f.service, "correctionSolver",
-                    nativeScope.newInstance(generation, f.worker, {}))
+                    nativeScope.newInstance(generation, f.worker, {}, { _: MockRoverEpochs.Receipt -> }))
                 ReflectionHelpers.setField(f.service, "correctionSolverStart", { _: Long -> false })
                 ingress.decide(generation, SegmentDecision.Admit(emptyList(), 0))
                 ingress.primeRover(generation) { _, _ -> error("No rover data queued before the test starts") }

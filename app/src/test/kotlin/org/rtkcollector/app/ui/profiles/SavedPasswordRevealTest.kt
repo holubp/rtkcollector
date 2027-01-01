@@ -54,6 +54,7 @@ class SavedPasswordRevealTest {
     @Test
     fun unreadableSavedPasswordReportsOnlyTheRequestedFailure() {
         val diagnostics = AtomicInteger()
+        val unavailable = "The saved password cannot be read. Enter a replacement to repair it."
         compose.setContent {
             MaterialTheme {
                 ProfileEditorScreen(ProfileEditorData("Edit caster", credentialEditorFields("Password", true)),
@@ -64,8 +65,9 @@ class SavedPasswordRevealTest {
         }
         assertEquals(0, diagnostics.get())
         compose.onNodeWithText("Show saved password").performClick()
-        compose.waitUntil(5_000) { diagnostics.get() == 1 }
-        compose.onNodeWithText("The saved password cannot be read. Enter a replacement to repair it.").assertIsDisplayed()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(unavailable).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(unavailable).assertIsDisplayed()
+        assertEquals(1, diagnostics.get())
         compose.onNodeWithText("private store failure canary").assertDoesNotExist()
         compose.onNodeWithText("Hide").performClick()
         assertEquals(1, diagnostics.get())

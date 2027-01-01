@@ -321,6 +321,16 @@ at a time in each verifier mode. [Pre-fix](https://github.com/holubp/rtkcollecto
 at `8d21967a` and [post-fix](https://github.com/holubp/rtkcollector/actions/runs/53179911273)
 at `625cdd72` are pending. The fix records newer source and offset without
 inventing a timestamp or presenting an older solution as current.
+The [pre-fix](https://github.com/holubp/rtkcollector/actions/runs/53180108581)
+at `7b2bf150` and [post-fix](https://github.com/holubp/rtkcollector/actions/runs/53180243976)
+at `8b860234` cover an admitted newer fix/no-fix and freshness from the
+latest checked frame while retaining the first stream milestone. The
+initializer waits up to 500 ms against a fixed prefix; the USB ownership
+fence rechecks the prefix without waiting. Results pending.
+Reports from [53178419625](https://github.com/holubp/rtkcollector/actions/runs/53178419625)
+failed on both distributions in the correction-solver reflection fixture
+(obsolete constructor) and the saved-password dialog test (wait unsynchronized
+with Compose). Both fixtures were corrected; neither failure is treated as green.
 
 **In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. 2afb13fa fixes a constructor-order mismatch. The ordinary suites in [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) passed after 59d41190 corrected the three service fixtures; the combined run failed the separate allocation gate. c432a6a5 preserves one acknowledgement across provisional re-detach. The replay now tests each observed invalid-byte count against the 15 s deadline, a late frame from the old attempt and fresh no-fix recovery. Actual receiver field checks and independent review remain open.
 

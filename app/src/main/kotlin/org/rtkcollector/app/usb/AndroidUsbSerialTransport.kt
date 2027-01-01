@@ -68,7 +68,9 @@ class AndroidUsbSerialTransport(
         if (connection == null) return
         ready = false
         completions?.cancelAll()
-        io.retire(maxOf(options.readTimeoutMillis, options.writeTimeoutMillis) + 250L) { closeHandle() }
+        io.retire(maxOf(options.readTimeoutMillis, options.writeTimeoutMillis) + USB_RETIRE_DRAIN_MILLIS + 250L) {
+            closeHandle()
+        }
     }
 
     private fun closeHandle() {

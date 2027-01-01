@@ -2202,7 +2202,15 @@ class RecordingAlarmServiceTest {
 
     @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class, StartupUsbRequestShadow::class])
-    fun `detach cancels a held IN request and preserves its late bytes before reopening`() {
+    fun `detach cancels a held IN request and preserves its late bytes before reopening`() =
+        verifyDetachCancelledRead(delayedCompletion = false)
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class, StartupUsbRequestShadow::class])
+    fun `retired IN completion reaches raw capture while replacement waits for USB access`() =
+        verifyDetachCancelledRead(delayedCompletion = true)
+
+    private fun verifyDetachCancelledRead(delayedCompletion: Boolean) {
         val io = StartupIo("cancel-only-input")
         startupIo = io
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
@@ -2214,7 +2222,7 @@ class RecordingAlarmServiceTest {
                 baudSwitchCommands = emptyList(), initCommands = emptyList(),
                 modeCommands = emptyList(), shutdownCommands = emptyList()))
         fun state() = field("state").get(service) as RecordingServiceState
-        val delayed = CancelOnlyInput(noFixStreamProof.copyOf(18))
+        val delayed = CancelOnlyInput(noFixStreamProof.copyOf(18), delayedCompletion)
         try {
             val first = armStreamProof(service, io)
             startWithUsb(service, snapshot)
@@ -2225,9 +2233,21 @@ class RecordingAlarmServiceTest {
             io.cancelOnlyInput.set(delayed)
             assertTrue(delayed.queued.await(5, TimeUnit.SECONDS))
             val device = manager.deviceList.values.single()
+            if (delayedCompletion) shadowOf(manager).addOrUpdateUsbDevice(device, false)
             service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
             shadowOf(Looper.getMainLooper()).idle()
             assertTrue("watchdog did not cancel the old IN request", delayed.cancelled.await(5, TimeUnit.SECONDS))
+            if (delayedCompletion) {
+                assertTrue("failed wait did not enter the retirement drain", delayed.firstDrain.await(2, TimeUnit.SECONDS))
+                Thread.sleep(400)
+                assertEquals(1, io.successfulOpens.get())
+                delayed.releaseCompletion()
+                awaitUsbCondition("retired partial read did not reach raw capture") {
+                    state().receiverRxBytes == (first.size + delayed.bytes.size).toLong()
+                }
+                assertEquals(1, io.successfulOpens.get())
+                shadowOf(manager).addOrUpdateUsbDevice(device, true)
+            }
             awaitUsbCondition("replacement did not reopen") { io.successfulOpens.get() == 2 }
             assertFalse("old partial bytes proved the replacement", state().rawRecordingActive)
             val second = armStreamProof(service, io)
@@ -2241,6 +2261,7 @@ class RecordingAlarmServiceTest {
             assertEquals(2, io.successfulOpens.get())
         } finally {
             delayed.cancelled.countDown()
+            delayed.releaseCompletion()
             controller.destroy()
             awaitStop(service)
             RecordingSetupBridge.stop(snapshot.sessionId)
@@ -2426,9 +2447,13 @@ class RecordingAlarmServiceTest {
         return device
     }
 
-    class CancelOnlyInput(val bytes: ByteArray) {
+    class CancelOnlyInput(val bytes: ByteArray, val delayedCompletion: Boolean = false) {
         val queued = CountDownLatch(1)
         val cancelled = CountDownLatch(1)
+        val firstDrain = CountDownLatch(1)
+        val failedWait = java.util.concurrent.atomic.AtomicBoolean()
+        val pendingCompletion = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>()
+        fun releaseCompletion() { pendingCompletion.getAndSet(null)?.invoke() }
     }
 
     class StartupIo(val phase: String) {
@@ -2513,9 +2538,12 @@ class RecordingAlarmServiceTest {
             if (endpoint.direction == UsbConstants.USB_DIR_IN) {
                 startupIo?.cancelOnlyInput?.getAndSet(null)?.let { delayed ->
                     val connection = org.robolectric.shadow.api.Shadow.extract<StartupUsbConnectionShadow>(owner)
-                    cancelCompletion = {
+                    val complete: () -> Unit = {
                         buffer.put(delayed.bytes)
                         connection.completed.add(request)
+                    }
+                    cancelCompletion = {
+                        if (delayed.delayedCompletion) delayed.pendingCompletion.set(complete) else complete()
                         delayed.cancelled.countDown()
                     }
                     connection.cancelOnlyWaiting = delayed
@@ -2547,6 +2575,13 @@ class RecordingAlarmServiceTest {
         private var versionQueries = 0
         @Implementation override fun requestWait(timeout: Long): android.hardware.usb.UsbRequest {
             val held = cancelOnlyWaiting
+            if (held?.delayedCompletion == true) {
+                if (timeout > 0 && held.failedWait.compareAndSet(false, true)) {
+                    check(held.cancelled.await(8, TimeUnit.SECONDS))
+                    error("Native wait failed after the device disconnected")
+                }
+                if (timeout == 0L) held.firstDrain.countDown()
+            }
             val budget = if (held?.cancelled?.count == 1L) 8_000L else timeout
             return completed.poll(budget, TimeUnit.MILLISECONDS) ?: throw java.util.concurrent.TimeoutException()
         }

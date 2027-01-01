@@ -51,6 +51,8 @@ internal class UsbIoGate {
  * Android has one completion queue for both directions. Either waiter can reap the
  * other request. Never hold the submission/cancellation monitor in requestWait.
  */
+internal const val USB_RETIRE_DRAIN_MILLIS = 1_000L
+
 internal class UsbCompletionQueue<T : Any>(
     private val waitNext: (Long) -> T?,
     private val cancel: (T) -> Unit,
@@ -119,19 +121,25 @@ internal class UsbCompletionQueue<T : Any>(
         }
     }
 
-    private fun cancelAndDrain(request: T, ticket: Ticket) {
+    private fun cancelAndDrain(ticket: Ticket) {
         cancelAll()
-        // Cancellation itself can make a partial completion visible. Keep the ticket
-        // registered and give both directions access to the reaper between waits.
-        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(250)
-        do {
-            reaper.withLock { drainReady() }
-            if (ticket.done) return
-            // Even a returned cancel call can mean "not cancelled". Only a completion
-            // proves that the buffer is ready. Don't spin on a disconnected device.
-            java.util.concurrent.locks.LockSupport.parkNanos(10_000_000L)
-        } while (System.nanoTime() < deadline)
-        reaper.withLock { drainReady() }
+        // Keep the transfer's read lock, ticket and buffer until the final
+        // retirement probe, even if Android cancel() has already returned.
+        // Neither the opposite endpoint nor close may take its bytes.
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(USB_RETIRE_DRAIN_MILLIS)
+        var interrupted = false
+        try {
+            do {
+                reaper.withLock { drainReady() }
+                if (ticket.done) return
+                val remaining = deadline - System.nanoTime()
+                if (remaining <= 0) break
+                interrupted = Thread.interrupted() || interrupted
+                java.util.concurrent.locks.LockSupport.parkNanos(minOf(remaining, 10_000_000L))
+            } while (true)
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt()
+        }
     }
 
     fun transfer(request: T, timeoutMillis: Int, submit: () -> Boolean) {
@@ -167,7 +175,7 @@ internal class UsbCompletionQueue<T : Any>(
         } catch (failure: Throwable) {
             // Never reuse a buffer if the corresponding request was not returned.
             if (!ticket.submitted) throw failure
-            cancelAndDrain(request, ticket)
+            cancelAndDrain(ticket)
             if (!ticket.done) throw failure
         } finally {
             synchronized(pending) { pending.remove(request) }

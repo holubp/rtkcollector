@@ -25,10 +25,11 @@ Only secondary artifacts use application buffering. USB IN and OUT have
 separate queued requests and direct buffers. Android returns completions for
 both endpoints on the same connection, so either waiter can deliver the
 other's completion. Stop cancels queued requests before seeking exclusive
-handle retirement. A failed wait triggers a bounded final drain (250 ms)
-including late completions after cancellation returns. Only returned bytes
-can be preserved. Native cancellation stays off the Stop coordinator and
-holds ownership of the handle while active. Retirement
+handle retirement. A failed wait keeps the original ticket and buffer owned
+through a bounded final drain (one second), including completions after
+cancellation returns. Exclusive close waits for that drain and the active
+transfer; only bytes returned by Android can be preserved. Native cancellation
+stays off the Stop coordinator and holds ownership of the handle while active. Retirement
 timeouts leave the handle owned for a later retry. The ten-second shutdown
 budget limits new commands; it never interrupts a transfer or a file write.
 Shutdown commands have their own producer barrier. A blocked write defers

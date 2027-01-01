@@ -12,10 +12,29 @@ internal data class RecoveryMilestone(
     val attempt: Long,
     val wallMs: Long,
     val elapsedMs: Long,
-)
+) {
+    val code: String get() = "recovery-" + stage.name.lowercase(java.util.Locale.ROOT).replace('_', '-')
+    fun fields(): Map<String, String> = mapOf(
+        "ownerId" to generation.toString(),
+        "incidentId" to attempt.toString(),
+    )
 
-/** RED checkpoint: only the typed milestone boundary is defined. */
-@Suppress("UNUSED_PARAMETER")
-internal class RecoveryTimeline(wallMs: () -> Long, offer: (RecoveryMilestone) -> Boolean) {
-    fun mark(stage: RecoveryStage, generation: Long, attempt: Long, elapsedMs: Long): Boolean = false
+    fun toRecord(): RuntimeDiagnosticRecord = RuntimeDiagnosticRecord(
+        timestampMillis = wallMs,
+        category = DiagnosticCategory.SERVICE,
+        severity = "NOTICE",
+        message = code,
+        attributes = fields(),
+        code = code,
+        elapsedRealtimeMillis = elapsedMs,
+    )
+}
+
+/** Accepts an advisory sink that enqueues, never a writer or a waiting callback. */
+internal class RecoveryTimeline(
+    private val wallMs: () -> Long,
+    private val offer: (RecoveryMilestone) -> Boolean,
+) {
+    fun mark(stage: RecoveryStage, generation: Long, attempt: Long, elapsedMs: Long): Boolean =
+        runCatching { offer(RecoveryMilestone(stage, generation, attempt, wallMs(), elapsedMs)) }.getOrDefault(false)
 }

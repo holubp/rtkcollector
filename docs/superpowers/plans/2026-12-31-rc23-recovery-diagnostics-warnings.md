@@ -342,11 +342,14 @@ at `7b2bf150` and [post-fix](https://github.com/holubp/rtkcollector/actions/runs
 at `8b860234` cover an admitted newer fix/no-fix and freshness from the
 latest checked frame while retaining the first stream milestone. The
 initializer waits up to 500 ms against a fixed prefix; the USB ownership
-fence rechecks the prefix without waiting. Results pending.
+fence rechecks the prefix without waiting. All three post-fix checks passed
+in both variants' XML; this does not cover the newer fault/suffix cases below.
 Reports from [53178419625](https://github.com/holubp/rtkcollector/actions/runs/53178419625)
 failed on both distributions in the correction-solver reflection fixture
 (obsolete constructor) and the saved-password dialog test (wait unsynchronized
-with Compose). Both fixtures were corrected; neither failure is treated as green.
+with Compose). Both corrected fixtures passed in [53180445204](https://github.com/holubp/rtkcollector/actions/runs/53180445204)
+in both variants (Mock GPS on APIs 29 and 33); the aggregate qualification
+and its separate assurance job did not pass.
 At `a057e41a`, the receiver admission CAS binds the same-handle recovery
 boundary to each read, including ones whose append finishes after the
 watchdog updates. A delayed pre-boundary read at the same clock tick cannot
@@ -371,6 +374,11 @@ to reject proof before a more recent confirmed fault and to carry a
 position admitted after the prepared prefix through promotion exactly once.
 The two remaining groups still require repair, hosted regressions, and
 independent verification.
+Native close ordering now treats either cancel result as nonterminal and
+waits for OUT submission to return even when its completion was reaped.
+[Pre-fix](https://github.com/holubp/rtkcollector/actions/runs/53182468318)
+at `3158ccdc` and [post-fix](https://github.com/holubp/rtkcollector/actions/runs/53182509501)
+at `3e922fdd` cover those two traces with exact raw bytes and no early replacement.
 
 **In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. 2afb13fa fixes a constructor-order mismatch. The ordinary suites in [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) passed after 59d41190 corrected the three service fixtures; the combined run failed the separate allocation gate. c432a6a5 preserves one acknowledgement across provisional re-detach. The replay now tests each observed invalid-byte count against the 15 s deadline, a late frame from the old attempt and fresh no-fix recovery. Actual receiver field checks and independent review remain open.
 

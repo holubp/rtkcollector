@@ -3942,6 +3942,13 @@
           ]
         },
         {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/diagnostics/OperatorDiagnostic.kt",
+          "requirement_ids": [
+            "ANDROID-DIAGNOSTICS-004",
+            "SEC-DIAGNOSTICS-001"
+          ]
+        },
+        {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/diagnostics/DiagnosticsSettings.kt",
           "requirement_ids": [
             "ANDROID-DIAGNOSTICS-002",

@@ -119,14 +119,26 @@ class RecordingAlarmServiceTest {
 
     @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
-    fun `solver output from a detached receiver cannot prove position on its replacement`() {
+    fun `solver output from a detached receiver cannot prove position on its replacement`() =
+        verifySolverPositionAfterDetach(delayFreshSolve = false)
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `solver position uses configured alarm age and original receiver deadline with mock off`() =
+        verifySolverPositionAfterDetach(delayFreshSolve = true)
+
+    private fun verifySolverPositionAfterDetach(delayFreshSolve: Boolean) {
         val io = StartupIo("old-solver-feed")
         val oldInput = MockRoverEpochsTest.unicore(138, 2300, 1000)
         val newInput = MockRoverEpochsTest.unicore(138, 2300, 2000)
         val held = CountDownLatch(1)
         val release = CountDownLatch(1)
+        val freshHeld = CountDownLatch(1)
+        val freshRelease = CountDownLatch(1)
         val oldEpoch = MockRoverEpochsTest.gpst(2300, 1000) - 18_000L
         val newEpoch = oldEpoch + 1_000L
+        val alarmStore = AlarmSettingsStore(org.robolectric.RuntimeEnvironment.getApplication())
+        if (delayFreshSolve) alarmStore.write(AlarmSettingsSnapshot.defaults().copy(positionLossDelayMillis = 10_000))
         startupIo = io
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
         val service = controller.get()
@@ -151,7 +163,13 @@ class RecordingAlarmServiceTest {
                                 check(release.await(15, TimeUnit.SECONDS))
                                 oldEpoch
                             }
-                            chunk.bytes.contentEquals(newInput) -> newEpoch
+                            chunk.bytes.contentEquals(newInput) -> {
+                                if (delayFreshSolve) {
+                                    freshHeld.countDown()
+                                    check(freshRelease.await(15, TimeUnit.SECONDS))
+                                }
+                                newEpoch
+                            }
                             else -> return RtklibNativeOutputBatch()
                         }
                         return RtklibNativeOutputBatch(solution = org.rtkcollector.core.rtklib.RtklibSolutionSnapshot(
@@ -189,16 +207,37 @@ class RecordingAlarmServiceTest {
             }
             assertFalse("a fix from the old USB input proved position on the replacement", attempt.has(fixStage))
             io.incoming.add(newInput)
+            val observedAt = if (delayFreshSolve) {
+                assertTrue("new observation never reached the solver", freshHeld.await(3, TimeUnit.SECONDS))
+                val origin = requireNotNull(field("receiverRead").get(service))
+                val receipts = ReflectionHelpers.getField<org.rtkcollector.app.mocklocation.MockRoverEpochs>(
+                    origin, "alarmRoverReceipts")
+                val tag = ReflectionHelpers.callInstanceMethod<Long>(origin, "readTag")
+                val received = requireNotNull(receipts.receipt(newEpoch + 18_000L, tag))
+                shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(6))
+                freshRelease.countDown()
+                received
+            } else null
             awaitUsbCondition("fresh receiver input did not establish position") { attempt.has(fixStage) }
+            if (observedAt != null) {
+                val alarms = field("alarmController").get(service) as RecordingAlarmController
+                assertTrue(alarms.snapshot().activeEpisodes.none { it.id.cause == RecordingAlarmEvidence.POSITION })
+                assertTrue(alarms.post(AlarmCommand.Tick(alarms.snapshot().generation, observedAt + 10_000)))
+                awaitUsbCondition("RTKLIB alarm did not expire on the observation's original deadline") {
+                    alarms.snapshot().activeEpisodes.any { it.id.cause == RecordingAlarmEvidence.POSITION }
+                }
+            }
             service.onStartCommand(confirmedStopForTest(service), 0, 3)
             awaitStop(service)
             assertArrayEquals(initial + oldInput + replacement + newInput, java.io.File(path, "receiver-rx.raw").readBytes())
         } finally {
             release.countDown()
+            freshRelease.countDown()
             controller.destroy()
             awaitStop(service)
             RecordingSetupBridge.stop(snapshot.sessionId)
             startupIo = null
+            if (delayFreshSolve) alarmStore.write(AlarmSettingsSnapshot.defaults())
         }
     }
 

@@ -34,6 +34,10 @@ import org.rtkcollector.app.diagnostics.RuntimeDiagnosticRecord
 import org.rtkcollector.app.diagnostics.RecoveryEvidenceOwner
 import org.rtkcollector.app.diagnostics.RecoveryStage
 import org.rtkcollector.app.diagnostics.RecoveryTimeline
+import org.rtkcollector.app.diagnostics.DiagnosticCause
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.DiagnosticSeverity
+import org.rtkcollector.app.diagnostics.reportOperatorDecision
 import org.rtkcollector.app.diagnostics.RuntimeDiagnostics
 import org.rtkcollector.app.diagnostics.DiagnosticLevel
 import org.rtkcollector.app.diagnostics.SessionDiagnostics
@@ -688,7 +692,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     override fun onCreate() {
         super.onCreate()
-        createNotificationChannel()
+        runCatching { createNotificationChannel() }
         routineNotificationDelivery = runCatching { RecordingNotificationRuntime.get(this) }.getOrNull()
         diagnosticSubscription = diagnosticsSettings.observeChanges { refreshDiagnostics() }
         refreshDiagnostics()
@@ -1125,7 +1129,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     "foreground", "foreground playback", "service exit") } ?: "delivery"
                 alarmPresentation.update(state.generation) { it.copy(delivery = "Alarm $safeLane delivery unavailable.") }
                 broadcastAlarmState()
-                recordRuntimeDiagnostic(DiagnosticCategory.SERVICE, "ERROR", { "Alarm $safeLane delivery unavailable; recording remains independent." })
+                // The notification worker already owns the typed failure, including when Home is absent.
+                if (safeLane != "notification") recordRuntimeDiagnostic(DiagnosticCategory.SERVICE, "ERROR",
+                    { "Alarm $safeLane delivery unavailable; recording remains independent." })
             }
         }
     }
@@ -1510,9 +1516,17 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         lastNotificationUpdateAtMillis = System.currentTimeMillis()
         try {
             publishRecordingNotification(lastNotificationText, null)
-            if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION_ID, notification(lastNotificationText),
-                AlarmForegroundPolicy.types(recordingOwnsService = true, audioEnabled = false))
-            else startForeground(NOTIFICATION_ID, notification(lastNotificationText))
+            try {
+                if (!recordingChannelReady) createNotificationChannel()
+                if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION_ID, notification(lastNotificationText),
+                    AlarmForegroundPolicy.types(recordingOwnsService = true, audioEnabled = false))
+                else startForeground(NOTIFICATION_ID, notification(lastNotificationText))
+            } catch (failure: Exception) {
+                reportOperatorDecision({ runtimeDiagnostics.report(it) }, DiagnosticCode.RECORDING_NOTIFICATION_INIT_FAILED,
+                    DiagnosticSeverity.ERROR,
+                    if (failure is SecurityException) DiagnosticCause.PERMISSION else DiagnosticCause.FAILED)
+                throw failure
+            }
             acquireWakeLock()
             beginMockSession(snapshot)
             val admitted = startupOwner.start(snapshot.sessionId,
@@ -5262,6 +5276,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         receiverConnectionLease = null
     }
 
+    private var recordingChannelReady = false
+
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
@@ -5269,6 +5285,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 NotificationChannel(CHANNEL_ID, "RtkCollector recording", NotificationManager.IMPORTANCE_LOW),
             )
         }
+        recordingChannelReady = true
     }
 
     private fun notification(text: String): Notification = RecordingNotificationRuntime.notification(this, text,

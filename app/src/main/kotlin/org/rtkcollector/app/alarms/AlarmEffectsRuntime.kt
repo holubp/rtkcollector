@@ -164,7 +164,8 @@ class AlarmEffectsRuntime internal constructor(notificationFactory: () -> AlarmE
             val app = context.applicationContext
             instance?.takeIf { it.first === app }?.let { return it.second }
             instance?.second?.close()
-            val publisher = lazy { AlarmNotificationPublisher(app) }
+            val journal = org.rtkcollector.app.diagnostics.NotificationDiagnostics.forApp(app)
+            val publisher = lazy { AlarmNotificationPublisher(app, journal) }
             return AlarmEffectsRuntime({ publisher.value }, { AlarmAudioPlayer.get(app) },
                 { through -> publisher.value.cancelRetiredThrough(through) },
                 { ack -> publisher.value.cancelAcknowledged(ack) },

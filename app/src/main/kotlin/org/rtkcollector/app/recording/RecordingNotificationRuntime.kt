@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import org.rtkcollector.app.alarms.AlarmActions
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.NotificationDiagnostics
 import org.rtkcollector.app.ui.MainActivity
 
 /** Android work is confined to the delivery lane, except mandatory initial FGS setup. */
@@ -19,8 +21,11 @@ internal object RecordingNotificationRuntime {
         val app = context.applicationContext
         instance?.takeIf { it.first === app }?.let { return it.second }
         instance?.second?.close()
-        val manager = checkNotNull(app.getSystemService(NotificationManager::class.java)) { "Android notification service unavailable." }
-        return RecordingNotificationDelivery { update ->
+        val diagnostics = NotificationDiagnostics.forApp(app)
+        val manager = diagnostics.deliver(0, 0, DiagnosticCode.RECORDING_NOTIFICATION_DELIVERY_FAILED) {
+            checkNotNull(app.getSystemService(NotificationManager::class.java)) { "Android notification service unavailable." }
+        }
+        return RecordingNotificationDelivery(diagnostics) { update ->
             if (update.text == null) manager.cancel(NOTIFICATION_ID)
             else manager.notify(NOTIFICATION_ID, notification(app, update.text, update.terminalAlarmGeneration))
         }.also { instance = app to it }

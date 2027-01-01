@@ -7,6 +7,10 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import org.rtkcollector.app.diagnostics.DiagnosticCause
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.DiagnosticSeverity
+import org.rtkcollector.app.diagnostics.NotificationDiagnostics
 import org.rtkcollector.app.ui.MainActivity
 import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -36,20 +40,31 @@ internal data class AlarmNotificationAck(val generation: Long, val category: Ala
     }
 }
 
-class AlarmNotificationPublisher(context: Context) : AlarmEffect {
+class AlarmNotificationPublisher internal constructor(
+    context: Context,
+    private val diagnostics: NotificationDiagnostics,
+) : AlarmEffect {
+    constructor(context: Context) : this(context, NotificationDiagnostics.forApp(context))
+
     private val context = context.applicationContext
     private val newestGeneration = synchronized(generations) { generations.getOrPut(this.context) { AtomicLong(-1) } }
-    private val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    private val manager = diagnostics.deliver(SLOT_SERVICE, 0, DiagnosticCode.ALARM_NOTIFICATION_DELIVERY_FAILED) {
+        checkNotNull(this.context.getSystemService(NotificationManager::class.java))
+    }
     // At most one key per category, including posts not yet returned by Android's active list.
     private val posted = mutableMapOf<AlarmCategory, AlarmNotificationAck>()
-    override fun apply(state: AlarmDesiredState, isCurrent: () -> Boolean) {
+    override fun apply(state: AlarmDesiredState, isCurrent: () -> Boolean) = diagnostics.deliver(
+        SLOT_APPLY, state.generation, DiagnosticCode.ALARM_NOTIFICATION_DELIVERY_FAILED,
+    ) { applyCurrent(state, isCurrent) }
+
+    private fun applyCurrent(state: AlarmDesiredState, isCurrent: () -> Boolean) {
         if (!isCurrent()) return
         if (state.isCancelOnly) {
-            cancelRetiredThrough(state.generation)
+            cancelRetired(state.generation)
             return
         }
         if (!isCurrent() || state.generation < newestGeneration.updateAndGet { maxOf(it, state.generation) }) return
-        cancelRetiredThrough(state.generation - 1)
+        cancelRetired(state.generation - 1)
         AlarmCategory.entries.forEach { category ->
             if (!isCurrent() || state.generation < newestGeneration.get()) return
             manager.createNotificationChannel(NotificationChannel(channelId(category), category.title, NotificationManager.IMPORTANCE_HIGH).apply {
@@ -58,8 +73,15 @@ class AlarmNotificationPublisher(context: Context) : AlarmEffect {
             val episodes = state.visibleEpisodes.filter { it.id.cause.category == category && !it.acknowledged }
             if (episodes.isEmpty()) {
                 posted[category]?.takeIf { it.generation == state.generation }?.let(::cancelPosted)
+                diagnostics.recovered(SLOT_POLICY_BASE + category.ordinal)
             }
             else {
+                val slot = SLOT_POLICY_BASE + category.ordinal
+                if (!manager.areNotificationsEnabled() ||
+                    manager.getNotificationChannel(channelId(category))?.importance == NotificationManager.IMPORTANCE_NONE) {
+                    diagnostics.failed(slot, state.generation, DiagnosticCode.ALARM_NOTIFICATIONS_BLOCKED,
+                        DiagnosticCause.PERMISSION, DiagnosticSeverity.WARNING)
+                } else diagnostics.recovered(slot)
                 val episode = episodes.first()
                 val revision = episode.id.revision
                 val key = AlarmNotificationAck(state.generation, category, revision)
@@ -112,7 +134,11 @@ class AlarmNotificationPublisher(context: Context) : AlarmEffect {
             }
         }
     }
-    internal fun cancelRetiredThrough(generation: Long) {
+    internal fun cancelRetiredThrough(generation: Long) = diagnostics.deliver(
+        SLOT_RETIRED, generation, DiagnosticCode.ALARM_NOTIFICATION_DELIVERY_FAILED,
+    ) { cancelRetired(generation) }
+
+    private fun cancelRetired(generation: Long) {
         if (generation < 0) return
         posted.values.filter { it.generation <= generation }.forEach(::cancelPosted)
         val alarmIds = AlarmCategory.entries.map(::notificationId)
@@ -128,7 +154,11 @@ class AlarmNotificationPublisher(context: Context) : AlarmEffect {
         if (posted[key.category] == key) posted.remove(key.category)
     }
 
-    internal fun cancelAcknowledged(ack: AlarmNotificationAck) {
+    internal fun cancelAcknowledged(ack: AlarmNotificationAck) = diagnostics.deliver(
+        SLOT_ACK, ack.generation, DiagnosticCode.ALARM_NOTIFICATION_DELIVERY_FAILED,
+    ) { cancelAcknowledgedNotification(ack) }
+
+    private fun cancelAcknowledgedNotification(ack: AlarmNotificationAck) {
         val (generation, category, revision) = ack
         // A successor never reuses this tag, even if Android has not applied the
         // successor's queued notify yet. Generation-only tags remain read/cleanup-only.
@@ -138,6 +168,11 @@ class AlarmNotificationPublisher(context: Context) : AlarmEffect {
             it.notification.extras.getLong("alarmRevision", -1) == revision }?.let { manager.cancel(it.tag, it.id) }
     }
     companion object {
+        private const val SLOT_SERVICE = 0
+        private const val SLOT_APPLY = 1
+        private const val SLOT_RETIRED = 2
+        private const val SLOT_ACK = 3
+        private const val SLOT_POLICY_BASE = 10
         private val generations = WeakHashMap<Context, AtomicLong>()
         fun channelId(category: AlarmCategory) = "recording-alarm-${category.name.lowercase()}"
         fun notificationId(category: AlarmCategory) = 8200 + category.ordinal

@@ -10,6 +10,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.rtkcollector.app.ui.alarms.AlarmUiState
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.NotificationDiagnostics
+import org.rtkcollector.app.diagnostics.OperatorDiagnostic
 import org.rtkcollector.app.profile.ProfileStores
 import org.rtkcollector.app.profile.SettingsSetExportOptions
 import org.rtkcollector.app.recording.RecordingForegroundService
@@ -22,6 +25,37 @@ import org.rtkcollector.app.ui.dashboard.mergeTransferErrorWarning
 
 @RunWith(RobolectricTestRunner::class)
 class AlarmPresentationTest {
+    @Test fun blockedNotificationPolicyIsReportedOnceUntilItClears() {
+        val context = RuntimeEnvironment.getApplication()
+        val manager = context.getSystemService(NotificationManager::class.java)!!
+        val platform = shadowOf(manager)
+        val events = mutableListOf<OperatorDiagnostic>()
+        val publisher = AlarmNotificationPublisher(context, NotificationDiagnostics(events::add))
+        val episode = AlarmEpisode(AlarmEpisodeId(101, RecordingAlarmEvidence.CONNECTION, 1),
+            "Private receiver detail", false)
+        val desired = AlarmDesiredState(101, 1, listOf(episode), null, false)
+        platform.setNotificationsEnabled(false)
+        try {
+            publisher.apply(desired) { false }
+            assertTrue(events.isEmpty())
+            publisher.apply(desired) { true }
+            publisher.apply(desired.copy(revision = 2)) { true }
+            assertEquals(1, events.size)
+            platform.setNotificationsEnabled(true)
+            publisher.apply(desired.copy(revision = 3)) { true }
+            platform.setNotificationsEnabled(false)
+            publisher.apply(desired.copy(revision = 4)) { true }
+            assertEquals(2, events.size)
+            for (event in events) {
+                assertEquals(DiagnosticCode.ALARM_NOTIFICATIONS_BLOCKED, event.code)
+                assertEquals("PERMISSION", event.cause.name)
+                assertFalse(event.toRecord().toJsonLine().contains("Private receiver detail"))
+            }
+        } finally {
+            platform.setNotificationsEnabled(true)
+        }
+    }
+
     @Test fun noSavedPositionsNotificationNeverClaimsRecordingContinues() {
         val context = RuntimeEnvironment.getApplication()
         val policy = RecordingAlarmPolicy()

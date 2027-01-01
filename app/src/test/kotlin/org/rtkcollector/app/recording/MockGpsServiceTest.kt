@@ -25,6 +25,8 @@ import org.rtkcollector.app.alarms.AlarmCueAttempt
 import org.rtkcollector.app.alarms.CuePhase
 import org.rtkcollector.app.diagnostics.DiagnosticLevel
 import org.rtkcollector.app.diagnostics.DiagnosticsSettings
+import org.rtkcollector.app.diagnostics.DiagnosticsStore
+import org.rtkcollector.app.diagnostics.DiagnosticsZipExporter
 import org.rtkcollector.app.diagnostics.RecoveryEvidenceOwner
 import org.rtkcollector.app.diagnostics.RecoveryStage
 import org.rtkcollector.app.diagnostics.RuntimeDiagnostics
@@ -53,6 +55,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.ZipFile
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29, 33], shadows = [RecordingAlarmServiceTest.StartupUsbManagerShadow::class,
@@ -165,6 +168,8 @@ class MockGpsServiceTest {
 
     @Test fun optionalObserverCannotPreventRecordingOnOrOff() {
         for (enabled in listOf(false, true)) Fixture(enabled = enabled, failMockObserver = true).use { f ->
+            val settings = DiagnosticsSettings(f.service)
+            settings.level = DiagnosticLevel.VERBOSE
             f.start()
             f.send(fix(19, "07.038"))
             f.await("ordinary navigation remains available") { f.hasCandidate("07.038") }
@@ -177,6 +182,25 @@ class MockGpsServiceTest {
             assertEquals(0, f.gps.addCalls)
             f.stop()
             f.assertRaw()
+            val journal = ReflectionHelpers.getField<Lazy<RuntimeDiagnostics>>(f.service, "runtimeDiagnostics\$delegate").value
+            assertTrue(journal.flushForSnapshot())
+            val store = DiagnosticsStore(f.service.filesDir)
+            val archive = DiagnosticsZipExporter(f.service.cacheDir).exportRuntimeLogs(
+                store, store.status(true, false, DiagnosticLevel.VERBOSE),
+            )
+            ZipFile(archive).use { zip ->
+                val records = zip.entries().asSequence().filter { it.name.startsWith("runtime/") }.flatMap { entry ->
+                    zip.getInputStream(entry).bufferedReader().use { it.readLines() }.asSequence()
+                }.toList()
+                assertFalse(records.any { "optional thread only" in it })
+                val warning = records.map { org.json.JSONObject(it) }
+                    .filter { it.optString("type") == "mock-provider-unavailable" }
+                assertEquals(if (enabled) 1 else 0, warning.size)
+                warning.singleOrNull()?.let {
+                    assertEquals("WARNING", it.getString("severity"))
+                    assertEquals("UNAVAILABLE", it.getJSONObject("attributes").getString("causeCode"))
+                }
+            }
         }
     }
 

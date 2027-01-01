@@ -4,17 +4,60 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import org.json.JSONObject
 import org.rtkcollector.app.diagnostics.DiagnosticCause
 import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.DiagnosticLevel
 import org.rtkcollector.app.diagnostics.DiagnosticSeverity
+import org.rtkcollector.app.diagnostics.DiagnosticsStore
+import org.rtkcollector.app.diagnostics.DiagnosticsZipExporter
 import org.rtkcollector.app.diagnostics.OperatorDiagnostic
+import org.rtkcollector.app.diagnostics.RuntimeDiagnostics
 import org.rtkcollector.app.diagnostics.assertSafeUiDiagnostic
 import org.rtkcollector.app.profile.NtripMountpointOverride
 import org.rtkcollector.app.profile.RecordingSettingsSet
 import org.rtkcollector.app.profile.SettingsSetOverrides
-import org.junit.jupiter.api.Test
+import java.io.IOException
+import java.nio.file.Path
+import java.util.zip.ZipFile
 
 class ProfileListModelsTest {
+    @Test
+    fun profileCreationExportsOnlyRedactedVerboseFailures(@TempDir temp: Path) {
+        val privateInput = "do-not-export private-profile-canary content://local/profile"
+        for (level in listOf(DiagnosticLevel.MINIMAL, DiagnosticLevel.VERBOSE)) {
+            val root = temp.resolve(level.name).toFile()
+            val store = DiagnosticsStore(root)
+            val runtime = RuntimeDiagnostics(store, level = { level }, submit = { _, task -> task.run() }) { true }
+            val report: (OperatorDiagnostic) -> Boolean = { runtime.report(it, DiagnosticLevel.VERBOSE) }
+
+            assertEquals("new-id", persistProfileCreation(ProfileCreation.ADD, report) { "new-id" })
+            assertNull(persistProfileCreation<String>(ProfileCreation.ADD, report) { throw IOException(privateInput) })
+            assertNull(persistProfileCreation<String>(ProfileCreation.COPY, report) { null })
+            assertTrue(runtime.flushForSnapshot())
+
+            val status = store.status(level != DiagnosticLevel.MINIMAL, false, level)
+            val archive = DiagnosticsZipExporter(root.resolve("cache")).exportRuntimeLogs(store, status)
+            ZipFile(archive).use { zip ->
+                val entry = zip.getEntry("runtime/runtime.jsonl")
+                if (level == DiagnosticLevel.MINIMAL) {
+                    assertNull(entry)
+                } else {
+                    val content = zip.getInputStream(requireNotNull(entry)).bufferedReader().use { it.readText() }
+                    assertFalse(content.contains("private-profile-canary"))
+                    assertFalse(content.contains("content://"))
+                    val rows = content.lineSequence().filter(String::isNotBlank).map(::JSONObject).toList()
+                    assertEquals(listOf("profile-add-failed", "profile-copy-failed"), rows.map { it.getString("type") })
+                    assertEquals(listOf("ERROR", "WARNING"), rows.map { it.getString("severity") })
+                    assertEquals(listOf("IO", "ABSENT"),
+                        rows.map { it.getJSONObject("attributes").getString("causeCode") })
+                }
+            }
+        }
+    }
+
     @Test
     fun `profile creation returns a target only after persistence and reports action failures once`() {
         val events = mutableListOf<OperatorDiagnostic>()

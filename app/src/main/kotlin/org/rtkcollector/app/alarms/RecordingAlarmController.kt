@@ -10,7 +10,9 @@ import java.util.concurrent.atomic.AtomicReference
 /** Bounded advisory mailbox. Capture producers never call effects or wait for this owner. */
 class RecordingAlarmController(private val clock: () -> Long, private val onChange: (AlarmDesiredState) -> Unit,
     private val onInvalidate: (Long) -> Unit = {}, private val onTick: (Long) -> Unit = {},
-    private val onStoppedTransferRetirements: (Long, List<TransferIncident>) -> Unit = { _, _ -> }) : Closeable {
+    private val onStoppedTransferRetirements: (Long, List<TransferIncident>) -> Unit = { _, _ -> },
+    private val onReceiverAlarmReduced: (AlarmCommand, AlarmDesiredState, AlarmDesiredState) -> Unit = { _, _, _ -> },
+) : Closeable {
     private data class Entry(val command: AlarmCommand, val sequence: Long)
     private data class Mailbox(val generation: Long = -1, val commands: Map<String, Entry> = emptyMap(),
         val sequence: Long = 0, val terminalPendingUntil: Long? = null, val terminalReduced: Boolean = false,
@@ -41,7 +43,12 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
             fun applyGaps() = batch.transferGaps.forEach { policy.noteTransferGap(batch.generation, it) }
             applyGaps()
             commands.forEach {
+                val before = result
                 result = policy.accept(it)
+                if (before != result && (it is AlarmCommand.CauseRaised || it is AlarmCommand.CauseRecovered ||
+                        it is AlarmCommand.Acknowledge)) {
+                    runCatching { onReceiverAlarmReduced(it, before, result) }
+                }
                 if (it is AlarmCommand.Begin) applyGaps()
             }
             result = policy.accept(if (stopped.get() == batch.generation)

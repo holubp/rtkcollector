@@ -302,7 +302,7 @@ internal class SessionDiagnostics(
             "ntrip-corrections-recovered" to "ntrip-corrections-stalled")
         private val RTCM_BASE64 = Regex("[A-Za-z0-9+/]+={0,2}")
         private val SAFE_EVENT_FIELDS = setOf("state", "uploadedBytes", "droppedBytes", "bitrateKbps",
-            "rtcmHz", "stopReason", "url", "lastError", "controlId", "ownerId", "incidentId", "requestId",
+            "rtcmHz", "stopReason", "url", "lastError", "controlId", "ownerId", "incidentId", "requestId", "playbackAttempt",
             "kind", "sourceTimestampMillis", "host", "mountpoint", "casterProfileId", "sourceProfileId",
             "configurationRevision", "usernamePresent", "label", "commandCount", "frameBase64",
             "frameBytes", "messageType", "reason", "generation", "phase", "rxEnd", "correctionEnd") + FAILURE_DIAGNOSTIC_KEYS

@@ -464,6 +464,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
     @Volatile private var sessionDiagnostics: SessionDiagnostics? = null
     private val recoveryEvidence = RecoveryEvidenceOwner()
+    private data class RecoveryPlayback(
+        val ticket: AlarmCueAttempt,
+        val attempt: RecoveryEvidenceOwner.Attempt,
+        val started: Boolean = false,
+    )
+    private val recoveryPlayback = java.util.concurrent.atomic.AtomicReference<RecoveryPlayback?>()
     private val recoveryTimeline = RecoveryTimeline(System::currentTimeMillis) { event ->
         val session = sessionDiagnostics
         if (event.generation != alarmGeneration) false else {
@@ -474,8 +480,23 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun markRecovery(stage: RecoveryStage, at: Long = SystemClock.elapsedRealtime(),
         attempt: RecoveryEvidenceOwner.Attempt? = recoveryEvidence.current(), once: Boolean = true) {
-        if (attempt != null && recoveryEvidence.current() === attempt && (!once || attempt.first(stage))) {
+        if (attempt != null && attempt.generation == alarmGeneration && (!once || attempt.first(stage))) {
             recoveryTimeline.mark(stage, attempt.generation, attempt.number, at)
+        }
+    }
+
+    private fun playbackMilestone(witness: RecoveryPlayback, stage: RecoveryStage, at: Long) {
+        recoveryTimeline.mark(stage, witness.attempt.generation, witness.attempt.number, at, witness.ticket.attempt)
+    }
+
+    private fun finishRecoveryPlayback(ticket: AlarmCueAttempt?, stage: RecoveryStage, at: Long) {
+        while (true) {
+            val witness = recoveryPlayback.get() ?: return
+            if (ticket != null && witness.ticket != ticket) return
+            if (recoveryPlayback.compareAndSet(witness, null)) {
+                playbackMilestone(witness, stage, at)
+                return
+            }
         }
     }
     @Volatile private var stopContext = RecordingStopContext()
@@ -714,7 +735,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }, onTick = ::checkAlarmPlaybackDeadline,
             onStoppedTransferRetirements = { generation, proofs ->
                 presentation.rememberStoppedRetirements(generation, proofs)?.let { broadcaster?.offer(it) }
-            })
+            }, onReceiverAlarmReduced = ::recordReceiverAlarmReduction)
         // Attaching the host only publishes ownership. The process runtime acquires and
         // configures each Android effect on its own lane, not here or during Stop.
         alarmEffects = runCatching { AlarmEffectsRuntime.get(this).also { it.attach(this) } }
@@ -898,6 +919,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     private fun beginAlarms(mode: SessionMode) {
+        finishRecoveryPlayback(null, RecoveryStage.PLAYER_CANCELLED, SystemClock.elapsedRealtime())
         alarmController?.userStop(alarmGeneration)
         alarmGeneration = alarmGenerationSequence.incrementAndGet()
         recoveryEvidence.begin(alarmGeneration)
@@ -926,7 +948,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val now = SystemClock.elapsedRealtime()
         val attempt = recoveryEvidence.current()
         val active = if (newEpisode || attempt?.number == 0L || attempt?.has(RecoveryStage.FIRST_VALID_STREAM) == true)
-            recoveryEvidence.retryEpisode() else attempt
+            recoveryEvidence.retryEpisode(now) else attempt
         markRecovery(if (fault == ReceiverFault.DISCONNECTED) RecoveryStage.DISCONNECTED
             else RecoveryStage.COMMUNICATION_FAILED, now, active)
         alarmController?.post(AlarmCommand.CauseRaised(alarmGeneration, RecordingAlarmEvidence.CONNECTION,
@@ -934,6 +956,25 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
     private fun recoverAlarm(key: AlarmCauseKey) {
         alarmController?.post(AlarmCommand.CauseRecovered(alarmGeneration, key, SystemClock.elapsedRealtime()))
+    }
+
+    private fun recordReceiverAlarmReduction(command: AlarmCommand, before: AlarmDesiredState, after: AlarmDesiredState) {
+        if (command.generation != alarmGeneration) return
+        val old = before.activeEpisodes.firstOrNull { it.id.cause == RecordingAlarmEvidence.CONNECTION }
+        val now = after.activeEpisodes.firstOrNull { it.id.cause == RecordingAlarmEvidence.CONNECTION }
+        when (command) {
+            is AlarmCommand.CauseRaised -> if (now != null && old?.id != now.id)
+                markRecovery(RecoveryStage.ALARM_RAISED, command.nowElapsedMillis,
+                    recoveryEvidence.at(command.generation, command.nowElapsedMillis))
+            is AlarmCommand.Acknowledge -> if (old != null && now != null && old.id == now.id &&
+                now.acknowledged && !old.acknowledged)
+                markRecovery(RecoveryStage.ALARM_ACKNOWLEDGED, command.nowElapsedMillis,
+                    recoveryEvidence.at(command.generation, command.nowElapsedMillis))
+            is AlarmCommand.CauseRecovered -> if (now == null && old != null)
+                markRecovery(RecoveryStage.ALARM_CLEARED, command.nowElapsedMillis,
+                    recoveryEvidence.at(command.generation, command.nowElapsedMillis))
+            else -> Unit
+        }
     }
 
     private fun postUploadAlarm(owner: BoundUploadAlarm, events: () -> List<TransferEvidence>) {
@@ -981,14 +1022,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             if (desired.managedPlayback) desired.activeEpisodes.isEmpty() && desired.cues.isEmpty()
             else desired.audio != alarmLastDesired.audio || desired.visibleEpisodes.isEmpty() && desired.audio == null
         }
-        val previousReceiverAlarm = alarmLastDesired.activeEpisodes.firstOrNull { it.id.cause == RecordingAlarmEvidence.CONNECTION }
-        val receiverAlarm = desired.activeEpisodes.firstOrNull { it.id.cause == RecordingAlarmEvidence.CONNECTION }
-        if (receiverAlarm != null && previousReceiverAlarm?.id != receiverAlarm.id) markRecovery(RecoveryStage.ALARM_RAISED, now)
-        if (receiverAlarm?.acknowledged == true && previousReceiverAlarm != null &&
-            previousReceiverAlarm.id == receiverAlarm.id && !previousReceiverAlarm.acknowledged) {
-            markRecovery(RecoveryStage.ALARM_ACKNOWLEDGED, now)
-        }
-        if (receiverAlarm == null && previousReceiverAlarm != null) markRecovery(RecoveryStage.ALARM_CLEARED, now)
         alarmLastDesired = desired
         val receiverLost = desired.activeEpisodes.any { it.id.cause.category == AlarmCategory.CONNECTION_LOST }
         val homeEpisodes = desired.activeEpisodes.filterNot { receiverLost && it.id.cause.category == AlarmCategory.POSITION_LOST }
@@ -1026,9 +1059,19 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     override fun ownsAlarmCue(cue: AlarmCue): Boolean = currentAlarmCue(cue.id, cue.dueAt, cue.material) &&
         managedAlarmDeadline.allowed(cue.id.episode.generation, SystemClock.elapsedRealtime())
 
-    override fun beginAlarmCue(ticket: AlarmCueAttempt): Boolean = alarmPlaybackForeground &&
-        currentAlarmCue(ticket.cue, ticket.dueAt) &&
-        managedAlarmDeadline.begin(ticket, SystemClock.elapsedRealtime())
+    override fun beginAlarmCue(ticket: AlarmCueAttempt): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (!alarmPlaybackForeground || !currentAlarmCue(ticket.cue, ticket.dueAt) ||
+            !managedAlarmDeadline.begin(ticket, now)) return false
+        if (ticket.cue.episode.cause == RecordingAlarmEvidence.CONNECTION) {
+            recoveryEvidence.current()?.takeIf { it.generation == ticket.generation }?.let { attempt ->
+                val witness = RecoveryPlayback(ticket, attempt)
+                recoveryPlayback.getAndSet(witness)?.let { playbackMilestone(it, RecoveryStage.PLAYER_CANCELLED, now) }
+                playbackMilestone(witness, RecoveryStage.PLAYER_CLAIMED, now)
+            }
+        }
+        return true
+    }
 
     override fun ownsAlarmAttempt(ticket: AlarmCueAttempt): Boolean = currentAlarmCue(ticket.cue, ticket.dueAt) &&
         managedAlarmDeadline.owns(ticket, SystemClock.elapsedRealtime())
@@ -1040,7 +1083,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     override fun alarmCueStarted(ticket: AlarmCueAttempt, startedElapsedMillis: Long) {
         if (ownsAlarmAttempt(ticket)) {
             if (ticket.cue.episode.cause == RecordingAlarmEvidence.CONNECTION) {
-                markRecovery(RecoveryStage.PLAYER_STARTED, startedElapsedMillis, once = false)
+                val witness = recoveryPlayback.get()
+                if (witness != null && witness.ticket == ticket && !witness.started &&
+                    recoveryPlayback.compareAndSet(witness, witness.copy(started = true))) {
+                    playbackMilestone(witness, RecoveryStage.PLAYER_STARTED, startedElapsedMillis)
+                }
             }
             if (ticket.cue.receiverWaiting) alarmController?.post(AlarmCommand.CueStarted(ticket, startedElapsedMillis))
         }
@@ -1056,11 +1103,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val current = played != null && ownsAlarmAttempt(ticket)
         managedAlarmDeadline.release(ticket)
         if (!current || played == null) {
+            finishRecoveryPlayback(ticket, RecoveryStage.PLAYER_CANCELLED, SystemClock.elapsedRealtime())
             cancelReceiverWaitingAttempt(ticket, SystemClock.elapsedRealtime())
             return
         }
-        if (ticket.cue.episode.cause == RecordingAlarmEvidence.CONNECTION) markRecovery(
-            if (played) RecoveryStage.PLAYER_FINISHED else RecoveryStage.PLAYER_FAILED, once = false)
+        finishRecoveryPlayback(ticket, if (played) RecoveryStage.PLAYER_FINISHED else RecoveryStage.PLAYER_FAILED,
+            SystemClock.elapsedRealtime())
         if (!played) {
             val settingsRevision = alarmSettingsFence.validatedRevision
             alarmMain.post {
@@ -1078,6 +1126,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     override fun managedAlarmFailed(ticket: AlarmCueAttempt) {
         if (!ownsAlarmAttempt(ticket) || !managedAlarmDeadline.fail(ticket)) return
+        finishRecoveryPlayback(ticket, RecoveryStage.PLAYER_FAILED, SystemClock.elapsedRealtime())
         cancelReceiverWaitingAttempt(ticket, SystemClock.elapsedRealtime())
         val desired = alarmController?.snapshot() ?: return
         if (desired.generation == ticket.generation) {
@@ -1136,7 +1185,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
     }
     private fun checkAlarmPlaybackDeadline(now: Long) {
-        if (managedAlarmDeadline.expire(alarmGeneration, now) { cancelReceiverWaitingAttempt(it, now) }) {
+        if (managedAlarmDeadline.expire(alarmGeneration, now) {
+            finishRecoveryPlayback(it, RecoveryStage.PLAYER_CANCELLED, now)
+            cancelReceiverWaitingAttempt(it, now)
+        }) {
             alarmController?.snapshot()?.let {
                 alarmDeliveryFailed("audio (timeout)", it)
                 requestAlarmReconcile(it)
@@ -4268,7 +4320,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     private fun stopRecording(sendShutdown: Boolean, reason: RecordingStopReason) {
-        if (reason == RecordingStopReason.USER) markRecovery(RecoveryStage.STOP_CONFIRMED)
+        if (reason == RecordingStopReason.USER) {
+            markRecovery(RecoveryStage.STOP_CONFIRMED)
+            finishRecoveryPlayback(null, RecoveryStage.PLAYER_CANCELLED, SystemClock.elapsedRealtime())
+        }
         retireMockSession()
         activeSetupSessionId?.let(RecordingStopConfirmation::retire)
         val canceledStartup = startupOwner.currentLease?.takeIf { !it.cancellation.isCancelled }

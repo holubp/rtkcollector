@@ -370,29 +370,40 @@ does not resolve the following source findings:
   failed native wait followed by a positive completion after the 250 ms drain,
   with no usable replacement, and assert byte-exact capture without stale proof.
   [Transport RED run](https://github.com/holubp/rtkcollector/actions/runs/53162735179)
-  at `68f242f3`; service-level follow-up is still required.
+  at `68f242f3`. Repair `e2344899` passed the exact-once raw service
+  regression with replacement access withheld in [53166436483](https://github.com/holubp/rtkcollector/actions/runs/53166436483)
+  (both distributions, API 33/35). Hardware and independent re-review remain.
 - [ ] Preserve position evidence separately from the last qualifying frame in
   a read. Replay BESTNAVB followed by observations in one read, and a
   same-handle recovery while loss is set. Assert the real cue and grace deadline.
-  The mixed-read test is staged for hosted RED verification on
-  `test/rc23-mixed-proof-red` at `0c5fce3a`; it checks that the observation
-  completes stream proof while the pre-existing position is retained.
+  [Mixed-read RED](https://github.com/holubp/rtkcollector/actions/runs/53162511729)
+  at `0c5fce3a` and [scoped GREEN](https://github.com/holubp/rtkcollector/actions/runs/53166021438)
+  at `6d4e8c62` verified both distributions. The separate same-handle
+  fixture at `e56abd4c` acknowledges the loss before testing the cue, as
+  recovery speech is intentionally suppressed for an unheard, unacknowledged alarm.
 - [ ] Bind RTKLIB alarm fixes to rover-input generation and receipt, without
   changing mock delivery. Hold an old feed across detach and no-fix replacement
   promotion; reject that result for alarms. Exercise accepted and rejected
   correction handover with position output.
   [Old-input USB handoff RED run](https://github.com/holubp/rtkcollector/actions/runs/53163309886)
-  at `60bd5db4`.
+  at `60bd5db4`, followed by [focused GREEN](https://github.com/holubp/rtkcollector/actions/runs/53166436483)
+  after `7d043e6c` in both distributions on API 33/35. The fixture verifies
+  the old result is rejected and a fresh observation opens the position path
+  with Mock GPS off. A correction-owner handover position test remains.
 - [ ] Preserve the confirmed invalid-byte receipt interval through delayed
   watchdog consumption. Assert the 15-second deadline under continuous
   invalid traffic and retain the sparse/partial no-false-alarm test.
-  [Delayed-watchdog service RED run](https://github.com/holubp/rtkcollector/actions/runs/53162963284)
-  at `2d0f14d1`; the sparse control passed at `f69e68b6` in both variants and SDKs.
+  [Behavioral RED](https://github.com/holubp/rtkcollector/actions/runs/53163309886)
+  at `60bd5db4`, and [focused GREEN](https://github.com/holubp/rtkcollector/actions/runs/53166436483)
+  after `bfbd6260` in both distributions on API 33/35.
 - [ ] If consent was requested and granted then revoked on the same attachment,
   retain the one-dialog limit and show reconnect guidance when no request is pending.
 - [ ] Include audio-focus request construction in the typed focus failure
   boundary. Exercise the platform-facing failure, not only the injected
   acquisition callback.
+  [53166436483](https://github.com/holubp/rtkcollector/actions/runs/53166436483)
+  reproduced both focus and consent failures. `17a7bb6a` implements both
+  repairs; hosted validation is pending.
 
 **Files:** `docs/{android-background-operation,user-workflows,session-format,diagnostic-coverage}.md`, `docs/superpowers/plan-status.md`, S:`{verification-matrix.md,capability-map.json,evidence-receipts.json,semantic-review.json}`, `app/build.gradle.kts`, `.github/workflows/release-debug-apk.yml`, `tools/{test_sign_sideload_apk,test_check_android_test_compilation}.py`.
 

@@ -612,10 +612,13 @@ private fun BottomActionBar(
     onMinimize: (List<WarningKey>) -> Unit,
     onRestore: (List<WarningKey>) -> Unit,
 ) {
+    val secondary = state.secondaryActions.filter {
+        it.kind == DashboardActionKind.NTRIP || it.kind == DashboardActionKind.USB_PERMISSION
+    }
     Surface(shadowElevation = 3.dp) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val secondaryWidth = if (maxWidth < 380.dp) 74.dp else 108.dp
-        val recallWidth = if (maxWidth < 380.dp) 100.dp else 132.dp
+        val secondaryWidth = if (maxWidth < 380.dp && secondary.size > 1) 74.dp else 108.dp
+        val recallWidth = if (maxWidth < 360.dp || (maxWidth < 380.dp && secondary.size > 1)) 100.dp else 132.dp
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -637,12 +640,7 @@ private fun BottomActionBar(
                 )
             }
             WarningRecallControl(bulk, sounding, onMinimize, onRestore, Modifier.width(recallWidth))
-            state.secondaryActions
-                .filter { action ->
-                    action.kind == DashboardActionKind.NTRIP ||
-                        action.kind == DashboardActionKind.USB_PERMISSION
-                }
-                .forEach { action ->
+            secondary.forEach { action ->
                     val fixedNtrip = action.kind == DashboardActionKind.NTRIP &&
                         DashboardSetupItem.MOUNTPOINT in state.status.fixedSetupItems
                     Button(

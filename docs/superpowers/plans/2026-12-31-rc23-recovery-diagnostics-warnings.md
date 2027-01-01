@@ -220,6 +220,13 @@ message type. Solution-only recording already disallows caster upload.
 
 ### 12. Verify only the two configured UM980 rates
 
+**Evidence:** The ordinary suites in [53151038553](https://github.com/holubp/rtkcollector/actions/runs/53151038553)
+passed all eight negotiation and four firmware protocol cases in both variants
+without skips, including missed first switch, at-target startup and cancellation
+between operations. Delayed boot and cancellation while an init write is
+actually blocked are checked by the next hosted run. Device behavior remains
+separately required by Tasks 13 and 18.
+
 **Files:** R:`{+Um980LinkNegotiator,Um980BaudTransition}.kt`, M:`receiver/FirmwareProtocol.kt`, RT:`{+Um980LinkNegotiatorTest,Um980BaudTransitionTest}.kt`, T:`receiver/FirmwareProtocolTest.kt`.
 
 **Interfaces:** `Um980LinkNegotiator.runAttempt(plan: Um980BaudTransitionPlan, port: LinkPort, current: () -> Boolean): LinkResult` on initialization worker. Port binds 11 and TX owner: `checkRate(baud: Int, timeoutMs: Long): RateProof`, `send(stage: String, commands: List<String>)`, `switchHost(baud: Int)`, `drain()`. Results: configured, retry, cancelled; propagate fatal storage/invalid plan. Rate proof: verified, absent, inconclusive.

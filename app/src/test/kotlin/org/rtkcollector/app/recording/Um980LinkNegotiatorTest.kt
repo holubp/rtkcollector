@@ -115,6 +115,53 @@ class Um980LinkNegotiatorTest {
     }
 
     @Test
+    fun `receiver can finish booting after the first probe window without blind writes`() {
+        val port = FakePort(deviceBaud = null)
+        assertEquals(LinkResult.RETRY, attempt(port))
+        assertEquals(3_000L, port.nowMs)
+        assertTrue(port.trace.none { it is Send })
+
+        val booted = port.trace.size
+        port.deviceBaud = initialBaud
+        assertEquals(LinkResult.CONFIGURED, attempt(port))
+        val afterBoot = port.trace.drop(booted)
+        val firstSend = afterBoot.indexOfFirst { it is Send }
+        assertTrue(firstSend > 0)
+        assertTrue(Check(initialBaud, RateProof.VERIFIED) in afterBoot.take(firstSend))
+        assertEquals(1, afterBoot.filterIsInstance<Send>().count { it.stage == "device-baud-switch" })
+        assertEquals(Send("mode-commands", operatingBaud, modeCommands), afterBoot.last())
+        assertTrue(port.nowMs < 15_000L)
+    }
+
+    @Test
+    fun `cancel during blocked init write never changes host baud or sends later commands`() {
+        val rawPort = FakePort()
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val current = java.util.concurrent.atomic.AtomicBoolean(true)
+        val blocked = object : LinkPort by rawPort {
+            override fun send(stage: String, commands: List<String>) {
+                rawPort.send(stage, commands)
+                if (stage == "init-commands") {
+                    entered.countDown()
+                    assertTrue(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                }
+            }
+        }
+        val result = java.util.concurrent.FutureTask { Um980LinkNegotiator.runAttempt(plan, blocked, current::get) }
+        Thread(result).apply { isDaemon = true; start() }
+        try {
+            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            current.set(false)
+        } finally {
+            release.countDown()
+        }
+        assertEquals(LinkResult.CANCELLED, result.get(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(listOf(Send("init-commands", initialBaud, initCommands)), rawPort.trace.filterIsInstance<Send>())
+        assertTrue(rawPort.trace.none { it is Settle || it == Drain || it is Host })
+    }
+
+    @Test
     fun `invalid plan and fatal audit failure do not cause blind replay`() {
         val port = FakePort()
         val invalid = Um980BaudTransitionPlan(listOf(

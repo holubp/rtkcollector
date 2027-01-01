@@ -99,7 +99,13 @@ class SideloadSigningTest(unittest.TestCase):
             ("v1.0-RC22", "refs/heads/main", "release"),
             ("v1.0-RC22", "refs/tags/v1.0-RC22", None),
             ("v1.0-RC22", "refs/heads/codex/rc22", None),
-            ("v1.0-RC23", "refs/heads/main", None),
+            ("v1.0-RC23", "refs/heads/main", "release"),
+            ("v1.0-RC23", "refs/tags/v1.0-RC23", None),
+            ("v1.0-RC23", "refs/heads/dev/rc23", None),
+            ("v1.0-RC23", "refs/heads/codex/rc23", None),
+            ("v1.0-RC23\n", "refs/heads/main", None),
+            ("v1.0-RC23-extra", "refs/heads/main", None),
+            ("v1.0-RC24", "refs/heads/main", None),
             ("v1.0-RC22\n", "refs/heads/main", None),
             ("v1.0-RC22-extra", "refs/heads/main", None),
             ("development", "refs/heads/devil/fix", None),
@@ -154,7 +160,8 @@ class SideloadSigningTest(unittest.TestCase):
         version_check = workflow.split("ANALYZER=", 1)[1].split('test "$("$ANALYZER" manifest version-code', 1)[0]
         for release, code in (
             ("v1.0-RC17", 18), ("v1.0-RC18", 19), ("v1.0-RC19", 20),
-            ("v1.0-RC20", 20), ("v1.0-RC21", 21), ("v1.0-RC22", 22), ("v1.0", 20),
+            ("v1.0-RC20", 20), ("v1.0-RC21", 21), ("v1.0-RC22", 22), ("v1.0-RC23", 23),
+            ("v1.0", 20),
         ):
             self.assertIn(f"{release}) EXPECTED_VERSION_CODE={code} ;;", version_check)
         self.assertIn("librtkcollector_rtklib.so", workflow)
@@ -162,6 +169,25 @@ class SideloadSigningTest(unittest.TestCase):
         self.assertNotIn("gh release upload", workflow)
         self.assertNotIn("contents: write", workflow)
         self.assertNotIn("assembleSideloadDebug", workflow)
+
+    def test_release_source_binding_rejects_stale_or_noncanonical_sha(self):
+        repository = Path(__file__).resolve().parents[1]
+        workflow = (repository / ".github/workflows/release-debug-apk.yml").read_text()
+        binding = textwrap.dedent(workflow.split("- name: Resolve immutable candidate", 1)[1]
+                                  .split("run: |", 1)[1].split("\n\n", 1)[0])
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repository, text=True).strip()
+        for expected, accepted in [(commit, True), ("0" * 40, False), (commit[:8], False),
+                                   (commit + "\n", False), ("refs/tags/v1.0-RC23", False)]:
+            with self.subTest(expected=expected):
+                output = self.root / "source-selection"
+                output.write_text("", encoding="utf-8")
+                run = subprocess.run(
+                    ["bash", "-eo", "pipefail", "-c", binding], cwd=repository,
+                    env=dict(os.environ, EXPECTED_SHA=expected, GITHUB_OUTPUT=str(output)),
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(accepted, run.returncode == 0, run.stderr)
+                self.assertEqual(f"sha={commit}\n" if accepted else "", output.read_text(encoding="utf-8"))
 
     def test_android_ci_tests_before_apk_assembly(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/android.yml").read_text()

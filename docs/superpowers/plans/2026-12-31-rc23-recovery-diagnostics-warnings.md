@@ -644,6 +644,15 @@ points and allocation +638,088 bytes/s (Debug +637,584 bytes/s). Assurance
 did not pass; this predates the final cancellation and position handoff
 changes.
 
+The [timed gate at `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892)
+passed with the split-frame receiver fix. The SHA-bound comparison has
+15 trials and six fault cases; every trial checked 98,880 receiver bytes
+and every fault case preserved them with no diagnostic waits or stalls.
+Verbose paired median deltas: append p99 +59 ns, inter-read p99 -17,801 ns,
+CPU effectively unchanged, and allocation +638,838 bytes/s. Debug overhead
+was +638,292 bytes/s. The required limits were unchanged. This verifies the
+measurement at that SHA, not the current release candidate or phone behavior.
+
 **Files:** RT:`+DiagnosticCaptureLoadTest.kt`, DT:`+DiagnosticLoadFixture.kt`, `tools/+compare_diagnostic_load.py`, `tools/test_check_android_test_compilation.py`, `.github/workflows/android.yml`.
 
 **Interfaces:** real capture/admission and diagnostics paths with synthetic transport and clocked load -> per-mode JSON samples under `app/build/reports/rc23-load/`; `python3 tools/compare_diagnostic_load.py app/build/reports/rc23-load` on hosted runner. Bind inputs, run order and results to candidate SHA.

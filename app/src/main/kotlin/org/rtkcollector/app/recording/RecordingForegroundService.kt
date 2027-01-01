@@ -718,7 +718,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     private fun requestRecoveryPermission(device: UsbDevice) {
-        val ticket = usbConsent.request() ?: return
+        val ticket = usbConsent.request() ?: run {
+            if (usbConsent.requiresReattachForRequest()) {
+                usbRecoveryStatus("permission-reattach",
+                    "USB access is no longer available. Reconnect the receiver to request permission again.",
+                    DiagnosticCode.USB_RECOVERY_PERMISSION_REQUIRED, DiagnosticCause.PERMISSION)
+            }
+            return
+        }
         usbRecoveryStatus("permission-pending", "Approve USB permission to resume receiver recording.",
             DiagnosticCode.USB_RECOVERY_PERMISSION_REQUIRED, DiagnosticCause.PERMISSION)
         alarmMain.post {

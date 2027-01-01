@@ -414,9 +414,9 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
             routingPreference(flight.preview) === preference
         fun progress(status: AlarmEffectStatus) { flight.ticket?.let { flight.session?.progress(it, status) } }
         val group = focusOwner ?: return
-        if (request == null) {
+        fun buildFocusRequest(): AudioFocusRequest {
             val token = Any().also { focusToken = it }
-            request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            return AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                 .setAudioAttributes(attributes).setAcceptsDelayedFocusGain(true)
                 .setOnAudioFocusChangeListener({ change ->
                     if (focusToken === token) {
@@ -445,7 +445,10 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
             return
         }
         if (decision.requestFocus && admitted()) {
-            val result = requestManagedAlarmFocus({ manager.requestAudioFocus(checkNotNull(request)) }) { issue ->
+            val result = requestManagedAlarmFocus({
+                val focusRequest = request ?: buildFocusRequest().also { request = it }
+                manager.requestAudioFocus(focusRequest)
+            }) { issue ->
                 abandonFocus()
                 if (ownsFlightIdentity(flight)) {
                     statusBrief = "Alarm audio focus unavailable."

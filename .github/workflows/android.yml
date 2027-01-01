@@ -502,6 +502,15 @@ jobs:
 
   visual-comparison:
     needs: [kotlin-tests, visual-reference, alarm-evidence-policy]
+    # Development can inspect completed renders even if a different unit test
+    # fails. Release qualification still requires success of every job.
+    if: >-
+      ${{ !cancelled() &&
+          needs.visual-reference.result == 'success' &&
+          needs.alarm-evidence-policy.result == 'success' &&
+          (needs.kotlin-tests.result == 'success' ||
+           (github.event_name == 'push' && github.ref == 'refs/heads/codex/rc23-recovery-design' &&
+            needs.kotlin-tests.result == 'failure')) }}
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository

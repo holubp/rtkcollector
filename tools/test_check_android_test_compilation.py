@@ -152,6 +152,11 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
         self.assertIn("needs: [kotlin-tests, assurance, native, release-variant, debug-apk, visual-reference, "
                       "visual-comparison, alarm-evidence-policy]", jobs)
         self.assertIn("needs: [kotlin-tests, visual-reference, alarm-evidence-policy]", jobs)
+        comparison = jobs.split("\n  visual-comparison:\n", 1)[1].split("    steps:", 1)[0]
+        self.assertIn("needs.kotlin-tests.result == 'success'", comparison)
+        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/codex/rc23-recovery-design'", comparison)
+        self.assertIn("needs.kotlin-tests.result == 'failure'", comparison)
+        self.assertIn('test "$RESULTS" = "success success success success success success success success"', jobs)
         self.assertIn("tools/compare_rc20_visual_anchors.py", jobs)
         script = (root / "scripts/pre_push_check.sh").read_text()
         self.assertIn("tools/specification/spec_check.py --root . --full --summary-json", jobs)

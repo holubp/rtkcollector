@@ -36,15 +36,24 @@ class ReceiverStreamPolicyTest {
         invalid.reset(0)
         for (now in 0L..14_000L step 1_000L) {
             assertTrue(invalid.recordReceiverRead(1, now).isEmpty())
-            invalid.recordReceiverProtocolBytes(1, now)
+            assertTrue(invalid.observeConfirmedReceiverProtocolBytes(1, now, true, "um980-n4").isEmpty())
         }
-        assertTrue(invalid.checkReceiverProtocol(14_999L, !sparse.opaque, "um980-n4").isEmpty())
+        invalid.receiverReopened(14_999L)
         assertTrue(invalid.recordReceiverRead(1, 15_000L).isEmpty())
-        invalid.recordReceiverProtocolBytes(1, 15_000L)
         assertEquals(
             listOf(RecordingHealthEvent.ReceiverProtocolStalled("um980-n4", 15_000L, 16L)),
-            invalid.checkReceiverProtocol(15_000L, !sparse.opaque, "um980-n4"),
+            invalid.observeConfirmedReceiverProtocolBytes(1, 15_000L, true, "um980-n4"),
         )
+    }
+
+    @Test fun isolatedBytesDoNotTurnSparseSilenceIntoCorruption() {
+        val monitor = RecordingHealthMonitor(receiverStallMillis = 60_000L)
+        monitor.reset(0)
+        assertTrue(monitor.observeConfirmedReceiverProtocolBytes(3, 5_000L, true, "um980").isEmpty())
+        assertTrue(monitor.recordReceiverRead(0, 20_000L).isEmpty())
+        assertTrue(monitor.observeConfirmedReceiverProtocolBytes(2, 26_000L, true, "um980").isEmpty())
+        assertTrue(monitor.observeConfirmedReceiverProtocolBytes(1, 27_000L, false, "um980").isEmpty())
+        assertTrue(monitor.recordValidReceiverProtocolFrame(30_000L, "um980").isEmpty())
     }
 
     @Test fun importedAndRenamedProfilesUseCommandsWithoutChangingThem() {

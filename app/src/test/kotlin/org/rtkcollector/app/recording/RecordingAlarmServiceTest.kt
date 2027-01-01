@@ -2053,6 +2053,45 @@ class RecordingAlarmServiceTest {
         }
     }
 
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `partial input followed by configured sparse silence does not reopen USB`() {
+        val io = StartupIo("sparse-traffic")
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+        val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            config = base.config.copy(profileBaud = 230400, serialBaud = 230400,
+                baudSwitchCommands = emptyList(), initCommands = emptyList(),
+                modeCommands = listOf("GNGGA COM1 30"), shutdownCommands = emptyList()))
+        fun state() = field("state").get(service) as RecordingServiceState
+        try {
+            armStreamProof(service, io)
+            startWithUsb(service, snapshot)
+            awaitUsbCondition("initial expected frame never verified") { state().rawRecordingActive }
+            val health = requireNotNull(field("recordingHealthMonitor").get(service))
+            io.incoming.add(noFixStreamProof.copyOf(18))
+            awaitUsbCondition("health observer never saw partial input") {
+                ReflectionHelpers.getField<Long>(health, "receiverBytesSinceLastProtocolFrame") > 0
+            }
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(20))
+            val recorder = requireNotNull(field("activeRecorder").get(service))
+            RecordingForegroundService::class.java.getDeclaredMethod("checkReceiverHealth", recorder.javaClass)
+                .apply { isAccessible = true }.invoke(service, recorder)
+            assertTrue(state().rawRecordingActive)
+            assertEquals(1, io.successfulOpens.get())
+            assertNull(field("usbReconnectThread").get(service))
+            service.onStartCommand(confirmedStopForTest(service), 0, 3)
+            awaitStop(service)
+        } finally {
+            controller.destroy()
+            awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId)
+            startupIo = null
+        }
+    }
+
     private fun awaitUsbCondition(label: String, condition: () -> Boolean) {
         val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
         while (!condition() && System.nanoTime() < until) {

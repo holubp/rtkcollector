@@ -24,6 +24,7 @@ class RecordingHealthMonitor(
     private var receiverBytesSinceLastProtocolFrame: Long = 0L
     private var protocolBytesBeforeReopen: Long = 0L
     private var unresolvedProtocolSinceMillis: Long? = null
+    private var lastConfirmedInvalidAtMillis: Long? = null
     private var lastCorrectionBytesAtMillis: Long = 0L
     private var lastReceiverStallEventAtMillis: Long? = null
     private var lastReceiverProtocolStallEventAtMillis: Long? = null
@@ -50,6 +51,7 @@ class RecordingHealthMonitor(
         receiverBytesSinceLastProtocolFrame = 0L
         protocolBytesBeforeReopen = 0L
         unresolvedProtocolSinceMillis = null
+        lastConfirmedInvalidAtMillis = null
         lastCorrectionBytesAtMillis = nowMillis
         lastReceiverStallEventAtMillis = null
         lastReceiverProtocolStallEventAtMillis = null
@@ -87,6 +89,7 @@ class RecordingHealthMonitor(
         lastReceiverProtocolFrameAtMillis = nowMillis
         receiverBytesSinceLastProtocolFrame = 0L
         if (!receiverProtocolStalled && protocolBytesBeforeReopen == 0L) unresolvedProtocolSinceMillis = null
+        if (unresolvedProtocolSinceMillis == null) lastConfirmedInvalidAtMillis = null
     }
 
     @Synchronized
@@ -132,6 +135,28 @@ class RecordingHealthMonitor(
         }
     }
 
+    /**
+     * The decoder may be behind USB and an incomplete frame may precede scheduled
+     * silence. Evaluate only when new checked bytes continue an invalid interval.
+     */
+    @Synchronized
+    fun observeConfirmedReceiverProtocolBytes(byteCount: Int, receivedMs: Long, caughtUp: Boolean,
+        receiverFamily: String): List<RecordingHealthEvent> {
+        if (byteCount <= 0) return emptyList()
+        val previous = lastConfirmedInvalidAtMillis
+        if (previous != null && receivedMs < previous) return emptyList()
+        if (!receiverProtocolStalled && previous != null &&
+            receivedMs - previous >= DEFAULT_RECEIVER_STALL_MILLIS) {
+            unresolvedProtocolSinceMillis = null
+            receiverBytesSinceLastProtocolFrame = 0L
+            protocolBytesBeforeReopen = 0L
+        }
+        if (unresolvedProtocolSinceMillis == null) unresolvedProtocolSinceMillis = receivedMs
+        lastConfirmedInvalidAtMillis = receivedMs
+        receiverBytesSinceLastProtocolFrame += byteCount.toLong()
+        return if (caughtUp) checkReceiverProtocol(receivedMs, true, receiverFamily) else emptyList()
+    }
+
     @Synchronized
     fun recordValidReceiverProtocolFrame(
         nowMillis: Long,
@@ -141,6 +166,7 @@ class RecordingHealthMonitor(
         receiverBytesSinceLastProtocolFrame = 0L
         protocolBytesBeforeReopen = 0L
         unresolvedProtocolSinceMillis = null
+        lastConfirmedInvalidAtMillis = null
         lastReceiverProtocolStallEventAtMillis = null
         return if (receiverProtocolStalled) {
             receiverProtocolStalled = false

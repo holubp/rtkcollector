@@ -3548,16 +3548,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     markRecovery(RecoveryStage.FIRST_VALID_STREAM, progress.validMs)
                 }
                 val invalid = progress.end - maxOf(read.checkedEnd, progress.validEnd)
-                recordingHealthMonitor.recordReceiverProtocolBytes(
-                    invalid.coerceIn(0, Int.MAX_VALUE.toLong()).toInt(), progress.receivedMs)
+                if (!policy.opaque) {
+                    // Idle ticks and undecoded RX cannot corroborate corruption.
+                    events += recordingHealthMonitor.observeConfirmedReceiverProtocolBytes(
+                        invalid.coerceIn(0, Int.MAX_VALUE.toLong()).toInt(), progress.receivedMs,
+                        caughtUp = raw != null && progress.end >= raw.end, receiverFamily = activeReceiverFamily)
+                }
                 read.checkedEnd = progress.end
-            }
-            // A decoder backlog (including a currently unchecked dropped chunk)
-            // is not evidence that the physical receiver is sending corrupt data.
-            val decodedThrough = if (raw != null && (progress == null || progress.end < raw.end))
-                progress?.receivedMs ?: Long.MIN_VALUE else now
-            if (!policy.opaque && decodedThrough != Long.MIN_VALUE) {
-                events += recordingHealthMonitor.checkReceiverProtocol(decodedThrough, true, activeReceiverFamily)
             }
             if (read != null && (provisional == null || read.configuredAt != null)) {
                 events += recordingHealthMonitor.recordReceiverRead(0, now, policy.silenceMs)

@@ -889,7 +889,11 @@ class MockGpsServiceTest {
             f.io.beforeRead = gate::block
             f.await("capture read in flight") { gate.entered.count == 0L }
             val clock = android.os.SystemClock.elapsedRealtime()
-            health.recordReceiverProtocolBytes(3, clock)
+            // Seed an already confirmed protocol failure. A stale byte alone
+            // must not become a protocol failure on a later idle watchdog tick.
+            health.observeConfirmedReceiverProtocolBytes(1, clock - 15_000, true, "um980")
+            health.observeConfirmedReceiverProtocolBytes(1, clock - 7_500, true, "um980")
+            health.observeConfirmedReceiverProtocolBytes(1, clock, true, "um980")
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(16))
             f.awaitWorker("joint stall recorded") {
                 health.isCurrent(org.rtkcollector.core.capture.RecordingHealthEvent.ReceiverRxStalled(0)) &&

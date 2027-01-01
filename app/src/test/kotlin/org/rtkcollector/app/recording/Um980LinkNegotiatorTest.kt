@@ -115,6 +115,28 @@ class Um980LinkNegotiatorTest {
     }
 
     @Test
+    fun `invalid plan and fatal audit failure do not cause blind replay`() {
+        val port = FakePort()
+        val invalid = Um980BaudTransitionPlan(listOf(
+            Um980BaudStep.OpenHostAtProfileBaud(initialBaud),
+            Um980BaudStep.ReconfigureHostBaud(operatingBaud),
+        ))
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException::class.java) {
+            Um980LinkNegotiator.runAttempt(invalid, port) { true }
+        }
+        assertTrue(port.trace.isEmpty())
+        val error = java.io.IOException("audit failure")
+        val failingPort = object : LinkPort by port {
+            override fun send(stage: String, commands: List<String>) { throw error }
+        }
+        val thrown = org.junit.jupiter.api.Assertions.assertThrows(java.io.IOException::class.java) {
+            Um980LinkNegotiator.runAttempt(plan, failingPort) { true }
+        }
+        assertEquals(error, thrown)
+        assertTrue(port.trace.all { it is Check })
+    }
+
+    @Test
     fun `ownership loss fences each remaining operation and the configured result`() {
         val baseline = FakePort()
         assertEquals(LinkResult.CONFIGURED, attempt(baseline))

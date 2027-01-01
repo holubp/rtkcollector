@@ -114,8 +114,8 @@ class AlarmSettingsRenderTest {
             assertEquals("Custom return", connection.recoveryText)
             assertFalse(settings.value.disableTtsInBaseMode)
             assertTrue(settings.value.disableBeepingInBaseMode)
-            compose.onNodeWithText("GPS receiver communication failed. Attempting recovery.").assertExists()
-            compose.onNodeWithText("GPS receiver reconnected. Waiting for position.").assertExists()
+            assertNativePhrase("GPS receiver communication failed. Attempting recovery.")
+            assertNativePhrase("GPS receiver reconnected. Waiting for position.")
             assertEquals(8, settings.value.categories.size)
         }
     }
@@ -136,17 +136,17 @@ class AlarmSettingsRenderTest {
         compose.onNodeWithText(AlarmCategory.CONNECTION_LOST.title).performScrollTo().performClick()
         val failure = "Communication failure phrase"
         val waiting = "Waiting for position phrase"
-        compose.onNodeWithText(failure).performScrollTo().performTextClearance()
-        compose.onNodeWithText(failure).performTextInput("Custom failure")
+        compose.onNodeWithText(failure).performScrollTo()
+        editNativePhrase("GPS receiver communication failed. Attempting recovery.", "Custom failure")
         compose.onNodeWithContentDescription("Preview $failure").performScrollTo().performClick()
         assertEquals(AlarmPreview.Phrase("Custom failure", "missing-voice", 1.3f), previews.last())
         compose.onAllNodesWithText("Save")[2].performScrollTo().performClick()
-        compose.onNodeWithText(waiting).performScrollTo().performTextClearance()
-        compose.onNodeWithText(waiting).performTextInput("Custom waiting")
+        compose.onNodeWithText(waiting).performScrollTo()
+        editNativePhrase("GPS receiver reconnected. Waiting for position.", "Custom waiting")
         compose.onAllNodesWithText("Save")[3].performScrollTo().performClick()
         compose.runOnIdle { settings.value = AlarmSettingsStore(compose.activity).read() }
-        compose.onNodeWithText("Custom failure").assertExists()
-        compose.onNodeWithText("Custom waiting").assertExists()
+        assertNativePhrase("Custom failure")
+        assertNativePhrase("Custom waiting")
         val saved = settings.value.categories.getValue(AlarmCategory.CONNECTION_LOST)
         assertEquals(initial.categories.getValue(AlarmCategory.CONNECTION_LOST),
             saved.copy(communicationFailureText = initial.categories.getValue(AlarmCategory.CONNECTION_LOST).communicationFailureText,
@@ -155,14 +155,15 @@ class AlarmSettingsRenderTest {
         assertEquals(initial.voiceId, settings.value.voiceId)
         assertEquals(initial.voiceRate, settings.value.voiceRate, 0.001f)
         compose.onAllNodesWithText("Reset")[2].performScrollTo().performClick()
-        compose.onNodeWithText("GPS receiver communication failed. Attempting recovery.").assertExists()
-        compose.onNodeWithText("Custom waiting").assertExists()
-        compose.onNodeWithText(waiting).performScrollTo().performTextClearance()
+        assertNativePhrase("GPS receiver communication failed. Attempting recovery.")
+        assertNativePhrase("Custom waiting")
+        compose.onNodeWithText(waiting).performScrollTo()
+        editNativePhrase("Custom waiting", "")
         compose.onNodeWithContentDescription("Preview $waiting").performScrollTo().performClick()
         assertEquals(AlarmPreview.Phrase("GPS receiver reconnected. Waiting for position.", "missing-voice", 1.3f), previews.last())
         compose.onAllNodesWithText("Save")[3].performScrollTo().performClick()
         compose.runOnIdle { settings.value = AlarmSettingsStore(compose.activity).read() }
-        compose.onNodeWithText("GPS receiver reconnected. Waiting for position.").assertExists()
+        assertNativePhrase("GPS receiver reconnected. Waiting for position.")
     }
 
     @Test fun receiverPhraseEditorEnforces180Characters() {
@@ -175,12 +176,29 @@ class AlarmSettingsRenderTest {
         compose.onNodeWithText(AlarmCategory.CONNECTION_LOST.title).performScrollTo().performClick()
         val field = compose.onNodeWithText("Communication failure phrase")
         val accepted = "a".repeat(180)
-        field.performScrollTo().performTextClearance()
-        field.performTextInput(accepted)
-        field.performTextInput("b")
+        field.performScrollTo()
+        editNativePhrase("GPS receiver communication failed. Attempting recovery.", accepted)
+        editNativePhrase(accepted, accepted + "b")
         compose.onNodeWithContentDescription("Preview Communication failure phrase").performScrollTo().performClick()
         assertEquals(AlarmPreview.Phrase(accepted, null, 1f), previews.last())
         compose.onAllNodesWithText("Save")[2].performScrollTo().performClick()
-        compose.onNodeWithText(accepted).assertExists()
+        assertNativePhrase(accepted)
+    }
+
+    private fun assertNativePhrase(expected: String) {
+        compose.runOnIdle { nativePhrase(expected) }
+    }
+
+    private fun editNativePhrase(previous: String, next: String) {
+        compose.runOnIdle { nativePhrase(previous).setText(next) }
+    }
+
+    private fun nativePhrase(value: String): android.widget.EditText {
+        fun edits(view: android.view.View): Sequence<android.widget.EditText> = when (view) {
+            is android.widget.EditText -> sequenceOf(view)
+            is android.view.ViewGroup -> (0 until view.childCount).asSequence().flatMap { edits(view.getChildAt(it)) }
+            else -> emptySequence()
+        }
+        return edits(compose.activity.window.decorView).single { it.text.toString() == value }
     }
 }

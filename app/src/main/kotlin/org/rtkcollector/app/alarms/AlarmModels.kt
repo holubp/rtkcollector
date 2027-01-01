@@ -52,13 +52,16 @@ fun isValidAlarmVoiceRate(rate: Float): Boolean = rate.isFinite() && rate in 0.5
 data class AlarmCauseKey(val category: AlarmCategory, val component: String, val code: String)
 data class AlarmEpisodeId(val generation: Long, val cause: AlarmCauseKey, val revision: Long)
 data class AlarmPositionEvidence(val sourceId: String, val sequence: Long, val receivedElapsedMillis: Long, val valid: Boolean)
-enum class ReceiverFault { DISCONNECTED, UNDECODABLE }
+enum class ReceiverFault(val safeDetail: String) {
+    DISCONNECTED("Receiver disconnected. Attempting recovery."),
+    UNDECODABLE("Receiver communication failed. Attempting recovery."),
+}
 data class AlarmEpisode(val id: AlarmEpisodeId, val detail: String, val terminal: Boolean,
     val acknowledged: Boolean = false, val waiting: Boolean = false, val failureIncident: TransferIncident? = null,
     val receiverFault: ReceiverFault? = null)
 data class AlarmRow(val token: String, val category: AlarmCategory, val detail: String,
     val acknowledged: Boolean, val waiting: Boolean, val terminal: Boolean, val solutionSaving: Boolean = false,
-    val failureIncident: TransferIncident? = null) {
+    val failureIncident: TransferIncident? = null, val receiverFault: ReceiverFault? = null) {
     internal fun exactTransferIncident(generation: Long): TransferIncident? = failureIncident?.takeIf {
         !terminal && generation >= 0 && it.generation == generation && it.direction == category.transferDirection() &&
             it.physicalAttempt > 0
@@ -69,7 +72,7 @@ data class AlarmRow(val token: String, val category: AlarmCategory, val detail: 
             episode.id.cause.category, episode.id.cause.category.title,
             episode.acknowledged, episode.waiting, episode.terminal,
             solutionSaving = episode.id.cause == RecordingAlarmEvidence.SOLUTION_SAVING,
-            failureIncident = episode.failureIncident)
+            failureIncident = episode.failureIncident, receiverFault = episode.receiverFault)
     }
 }
 data class AlarmEpisodeEvidence(val firstElapsedMillis: Long, val lastElapsedMillis: Long, val detail: String)
@@ -109,7 +112,11 @@ sealed interface AlarmCommand {
     data class UserStop(override val generation: Long, val nowElapsedMillis: Long) : AlarmCommand
     data class TerminalStop(override val generation: Long, val key: AlarmCauseKey, val detail: String, val nowElapsedMillis: Long) : AlarmCommand
     data class DeliveryChanged(override val generation: Long, val status: AlarmDeliveryStatus, val nowElapsedMillis: Long) : AlarmCommand
+    data class CueStarted(val ticket: AlarmCueAttempt, val nowElapsedMillis: Long) : AlarmCommand {
+        override val generation get() = ticket.generation
+    }
+    /** After a lease expires, a cancelled result can only settle the exact already-started wait. */
     data class CueFinished(override val generation: Long, val cue: AlarmCueId, val attempt: Long,
         val played: Boolean, val nowElapsedMillis: Long, val dueAt: Long? = null,
-        val repeatOnFailure: Boolean = true) : AlarmCommand
+        val repeatOnFailure: Boolean = true, val cancelled: Boolean = false) : AlarmCommand
 }

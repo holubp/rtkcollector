@@ -981,10 +981,25 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         if (ownsAlarmAttempt(ticket)) managedAlarmDeadline.progress(ticket, status, SystemClock.elapsedRealtime())
     }
 
+    override fun alarmCueStarted(ticket: AlarmCueAttempt, startedElapsedMillis: Long) {
+        if (ticket.cue.receiverWaiting && ownsAlarmAttempt(ticket)) {
+            alarmController?.post(AlarmCommand.CueStarted(ticket, startedElapsedMillis))
+        }
+    }
+
+    private fun cancelReceiverWaitingAttempt(ticket: AlarmCueAttempt, now: Long) {
+        if (!ticket.cue.receiverWaiting || !ownsAlarmGeneration(ticket.generation)) return
+        alarmController?.post(AlarmCommand.CueFinished(ticket.generation, ticket.cue, ticket.attempt,
+            played = false, nowElapsedMillis = now, dueAt = ticket.dueAt, repeatOnFailure = false, cancelled = true))
+    }
+
     override fun endAlarmCue(ticket: AlarmCueAttempt, played: Boolean?, repeatOnFailure: Boolean) {
         val current = played != null && ownsAlarmAttempt(ticket)
         managedAlarmDeadline.release(ticket)
-        if (!current || played == null) return
+        if (!current || played == null) {
+            cancelReceiverWaitingAttempt(ticket, SystemClock.elapsedRealtime())
+            return
+        }
         if (!played) {
             val settingsRevision = alarmSettingsFence.validatedRevision
             alarmMain.post {
@@ -1002,6 +1017,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     override fun managedAlarmFailed(ticket: AlarmCueAttempt) {
         if (!ownsAlarmAttempt(ticket) || !managedAlarmDeadline.fail(ticket)) return
+        cancelReceiverWaitingAttempt(ticket, SystemClock.elapsedRealtime())
         val desired = alarmController?.snapshot() ?: return
         if (desired.generation == ticket.generation) {
             alarmDeliveryFailed("audio", desired)
@@ -1057,7 +1073,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
     }
     private fun checkAlarmPlaybackDeadline(now: Long) {
-        if (managedAlarmDeadline.expire(alarmGeneration, now)) {
+        if (managedAlarmDeadline.expire(alarmGeneration, now) { cancelReceiverWaitingAttempt(it, now) }) {
             alarmController?.snapshot()?.let {
                 alarmDeliveryFailed("audio (timeout)", it)
                 requestAlarmReconcile(it)

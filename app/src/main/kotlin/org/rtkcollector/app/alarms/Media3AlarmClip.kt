@@ -81,7 +81,7 @@ private class LocalAlarmSource(private val delegate: DataSource, private val loc
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class Media3AlarmClip(context: Context, handler: Handler, private val request: ClipRequest,
     private val devices: AlarmAudioDevices?, private val routes: AlarmRoutingPolicy,
-    private val current: () -> Boolean) : AlarmClipPlayback {
+    private val current: () -> Boolean, private val onPlaybackStarted: (Long) -> Unit = {}) : AlarmClipPlayback {
     constructor(context: Context, handler: Handler, uri: Uri, builtIn: Boolean, devices: AlarmAudioDevices,
         current: () -> Boolean) : this(context, handler, ClipRequest(uri, true, builtIn, 0), devices,
         AlarmRoutingPolicy(), current)
@@ -175,7 +175,13 @@ internal class Media3AlarmClip(context: Context, handler: Handler, private val r
                         } finally {
                             if (buffer.position() > before) {
                                 lastWrittenRoute = route
-                                firstPcmAt.compareAndSet(-1, SystemClock.elapsedRealtime())
+                                if (firstPcmAt.get() < 0) {
+                                    val startedAt = SystemClock.elapsedRealtime()
+                                    if (firstPcmAt.compareAndSet(-1, startedAt) && alive.get() && current()) {
+                                        // Delivery evidence must not wait for the next progress poll.
+                                        runCatching { onPlaybackStarted(startedAt) }
+                                    }
+                                }
                             }
                             fault?.let { writeFailure.compareAndSet(null, it) }
                         }

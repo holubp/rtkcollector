@@ -2,7 +2,7 @@ package org.rtkcollector.app.alarms
 
 enum class CuePhase { FIRST_SOUND, WARNING, RECOVERY, REPEAT }
 
-data class AlarmCueId(val episode: AlarmEpisodeId, val phase: CuePhase)
+data class AlarmCueId(val episode: AlarmEpisodeId, val phase: CuePhase, val receiverWaiting: Boolean = false)
 
 sealed interface AlarmCueMaterial {
     data class Pattern(val sound: AlarmSoundChoice) : AlarmCueMaterial

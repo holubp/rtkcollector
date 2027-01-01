@@ -91,6 +91,34 @@ class AlarmPresentationTest {
         assertFalse(row.toString().contains("private"))
     }
 
+    @Test fun receiverFaultUpdatesPublicDetailWithoutChangingTheAckTarget() {
+        val context = RuntimeEnvironment.getApplication()
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val publisher = AlarmNotificationPublisher(context)
+        val id = AlarmEpisodeId(71, RecordingAlarmEvidence.CONNECTION, 1)
+        val category = id.cause.category
+        val warnings = ReceiverFault.entries.mapIndexed { index, fault ->
+            val episode = AlarmEpisode(id, "private receiver detail", false, receiverFault = fault)
+            val wire = Intent().putAlarmSnapshot(AlarmBroadcastSnapshot(id.generation,
+                rows = listOf(AlarmRow.fromEpisode(episode))))
+            val decoded = wire.readAlarmSnapshot()
+            val warning = alarmWarningRows(decoded.generation, decoded.rows, decoded.terminalPending).single()
+            assertEquals(fault, decoded.rows.single().receiverFault)
+            assertEquals(fault.safeDetail, warning.detail)
+            assertFalse(wire.extras.toString().contains("private receiver detail"))
+
+            publisher.apply(AlarmDesiredState(id.generation, index + 1L, listOf(episode), null, false)) { true }
+            val posted = manager.activeNotifications.single { it.id == AlarmNotificationPublisher.notificationId(category) }
+            assertEquals("alarm-71-1", posted.tag)
+            assertEquals(fault.safeDetail, posted.notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT))
+            val action = shadowOf(posted.notification.actions.single().actionIntent).savedIntent
+            assertEquals(AlarmActions.token(id), action.getStringExtra(AlarmActions.TOKEN))
+            warning
+        }
+        assertEquals(warnings.first().key, warnings.last().key)
+        assertEquals(warnings.first().ackToken, warnings.last().ackToken)
+    }
+
     @Test fun dashboardAndAlarmWireProofGiveOneCopyableWarningWithoutShippingReasonOnAlarmLane() {
         val proof = TransferIncident(7, TransferDirection.DOWNLOAD, 23)
         val reason = "HTTP 403 Forbidden: token=<redacted>; access not granted"

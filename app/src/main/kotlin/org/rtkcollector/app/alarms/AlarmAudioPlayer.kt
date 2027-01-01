@@ -126,6 +126,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
     private class CueFlight(val cue: AlarmCue, val ticket: AlarmCueAttempt?, val session: ManagedAlarmSession?,
         val preview: Preview?, var speech: SpeechResult.Ready?, var readyBy: Long?) {
         @Volatile var live = true
+        val playbackStarted = AtomicBoolean(false)
         var nativeAttempt: Long? = null
         var fallback = false
         var interrupted = false
@@ -453,7 +454,12 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
             clips.install({
                 val audioDevices = if (preference.enabled)
                     devices ?: AlarmAudioDevices(manager, handler).also { devices = it } else null
-                Media3AlarmClip(context, handler, clip, audioDevices, routes, ::current)
+                Media3AlarmClip(context, handler, clip, audioDevices, routes, ::current) { startedAt ->
+                    val ticket = flight.ticket
+                    if (ticket != null && current() && flight.playbackStarted.compareAndSet(false, true)) {
+                        flight.session?.started(ticket, startedAt)
+                    }
+                }
             }, ::current, attempt = clip.attempt)
         }
         val result = clips.poll(SystemClock.elapsedRealtime()) ?: return
@@ -509,9 +515,12 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
     private fun settleManaged(flight: CueFlight, played: Boolean?, repeatOnFailure: Boolean) {
         cueFlight = null
         flight.ticket?.let {
-            if (played == null) cueQueue.abandon(it.cue, it.attempt)
-            else cueQueue.complete(it.cue, it.attempt, played)
-            flight.session?.end(it, played, repeatOnFailure)
+            // Once waiting has begun, cancel as an unsuccessful delivery rather than
+            // relinquishing it for a second playback of the same words.
+            val result = played ?: false.takeIf { _ -> it.cue.receiverWaiting && flight.playbackStarted.get() }
+            if (result == null) cueQueue.abandon(it.cue, it.attempt)
+            else cueQueue.complete(it.cue, it.attempt, result)
+            flight.session?.end(it, result, repeatOnFailure)
         }
         flight.preview?.let(::clearPreview)
     }

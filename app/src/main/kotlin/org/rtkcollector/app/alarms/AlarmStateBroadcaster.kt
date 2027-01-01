@@ -80,6 +80,14 @@ private const val ROW_FLAGS = "alarmRowFlags"
 private const val ROW_FAILURE_ATTEMPTS = "alarmRowFailureAttempts"
 private const val RETIRED_TRANSFER_INCIDENTS = "alarmRetiredTransferIncidents"
 private const val AUDIBLE_ENABLED = "alarmAudibleEnabled"
+private const val RECEIVER_DISCONNECTED = 16
+private const val RECEIVER_UNDECODABLE = 32
+
+private val ReceiverFault?.rowFlags get() = when (this) {
+    ReceiverFault.DISCONNECTED -> RECEIVER_DISCONNECTED
+    ReceiverFault.UNDECODABLE -> RECEIVER_UNDECODABLE
+    null -> 0
+}
 
 fun Intent.putAlarmSnapshot(snapshot: AlarmBroadcastSnapshot): Intent {
     val rows = snapshot.rows.take(32)
@@ -93,8 +101,9 @@ fun Intent.putAlarmSnapshot(snapshot: AlarmBroadcastSnapshot): Intent {
             .toLongArray())
         .putExtra(RETIRED_TRANSFER_INCIDENTS, snapshot.retiredTransferIncidents.takeLast(RETIRED_TRANSFER_LIMIT)
             .flatMap { it.toWire().asIterable() }.toLongArray())
-        .putExtra(ROW_FLAGS, rows.map { (if (it.acknowledged) 1 else 0) or
-            (if (it.waiting) 2 else 0) or (if (it.terminal) 4 else 0) or (if (it.solutionSaving) 8 else 0) }.toIntArray())
+        .putExtra(ROW_FLAGS, rows.map { row -> (if (row.acknowledged) 1 else 0) or
+            (if (row.waiting) 2 else 0) or (if (row.terminal) 4 else 0) or (if (row.solutionSaving) 8 else 0) or
+            row.receiverFault.takeIf { row.category == AlarmCategory.CONNECTION_LOST }.rowFlags }.toIntArray())
 }
 
 fun Intent.readAlarmSnapshot(): AlarmBroadcastSnapshot {
@@ -113,7 +122,13 @@ fun Intent.readAlarmSnapshot(): AlarmBroadcastSnapshot {
             solutionSaving = category == AlarmCategory.RECORDING_INTERRUPTED && flags[index] and 12 == 8,
             failureIncident = failureAttempts?.getOrNull(index)?.takeIf {
                 generation >= 0 && flags[index] and 4 == 0 && it > 0
-            }?.let { attempt -> category.transferDirection()?.let { TransferIncident(generation, it, attempt) } })
+            }?.let { attempt -> category.transferDirection()?.let { TransferIncident(generation, it, attempt) } },
+            receiverFault = if (category != AlarmCategory.CONNECTION_LOST) null
+                else when (flags[index] and (RECEIVER_DISCONNECTED or RECEIVER_UNDECODABLE)) {
+                    RECEIVER_DISCONNECTED -> ReceiverFault.DISCONNECTED
+                    RECEIVER_UNDECODABLE -> ReceiverFault.UNDECODABLE
+                    else -> null
+                })
     }
     return AlarmBroadcastSnapshot(generation = generation,
         message = rows.map { it.detail }.distinct().joinToString("; ").ifBlank { null },

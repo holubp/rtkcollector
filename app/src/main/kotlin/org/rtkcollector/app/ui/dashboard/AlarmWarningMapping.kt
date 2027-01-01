@@ -15,7 +15,7 @@ fun alarmWarningRows(generation: Long, rows: List<AlarmRow>, terminalPending: Bo
             key = if (row.solutionSaving) savingWarningKey(generation)
                 else incident?.warningKey() ?: WarningKey(generation, "alarm:${row.token}", 0),
             title = if (row.solutionSaving) NO_POSITIONS_SAVING_MESSAGE else row.category.title,
-            detail = listOfNotNull(row.detail.takeUnless { it == row.category.title },
+            detail = listOfNotNull(row.receiverFault?.safeDetail ?: row.detail.takeUnless { it == row.category.title },
                 "Acknowledged".takeIf { row.acknowledged }, "Waiting".takeIf { row.waiting }).joinToString(" · ").ifBlank { null },
             ackToken = row.token,
             pinned = row.terminal || row.solutionSaving,

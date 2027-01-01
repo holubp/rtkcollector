@@ -99,11 +99,14 @@ internal class ManagedAlarmDeadline {
         }
     }
 
-    fun expire(generation: Long, now: Long): Boolean {
+    fun expire(generation: Long, now: Long, onExpiredAttempt: (AlarmCueAttempt) -> Unit = {}): Boolean {
         while (true) {
             val old = lease.get() ?: return false
             if (old.generation != generation || !old.work || old.expired || !old.overdue(now)) return false
-            if (lease.compareAndSet(old, old.copy(expired = true, attempt = null))) return true
+            if (lease.compareAndSet(old, old.copy(expired = true, attempt = null))) {
+                old.attempt?.let(onExpiredAttempt)
+                return true
+            }
         }
     }
 

@@ -33,6 +33,9 @@ class AlarmCueQueueTest {
 
         fun finish(cue: AlarmCue, attempt: Long, at: Long, played: Boolean = true) =
             transition(AlarmCommand.CueFinished(1, cue.id, attempt, played, at, cue.dueAt))
+
+        fun start(cue: AlarmCue, attempt: Long, at: Long) =
+            transition(AlarmCommand.CueStarted(AlarmCueAttempt(cue.id, cue.dueAt, attempt), at))
     }
 
     private fun phrase(cue: AlarmCue?) = (cue?.material as? AlarmCueMaterial.Phrase)?.text
@@ -66,12 +69,14 @@ class AlarmCueQueueTest {
             assertEquals("GPS receiver reconnected. Waiting for position.", phrase(waiting))
             assertEquals(waiting, run.queue.nextManagedReady(10_000, waiting, preparingSpeech = false) { true })
             val attempt = requireNotNull(run.queue.claim(waiting.id))
+            run.start(waiting, attempt, 10_001)
 
             val fixed = run.fix(10_010)
             assertTrue(fixed.activeEpisodes.isEmpty())
             assertTrue(fixed.cues.none { phrase(it) == "Position acquired again." })
             assertTrue(run.queue.owns(waiting.id, attempt))
             assertNull(run.queue.nextReady(10_010) { true })
+            assertEquals(fixed, run.finish(waiting, attempt + 1, 10_011))
             assertTrue(run.queue.complete(waiting.id, attempt, played))
             val settled = run.finish(waiting, attempt, 10_020, played)
             assertTrue(settled.activeEpisodes.isEmpty())
@@ -87,6 +92,69 @@ class AlarmCueQueueTest {
         }
     }
 
+    @Test fun queueClaimIsNotPlaybackStartAndCannotKeepStaleWaitingWords() {
+        val run = ReceiverRecovery()
+        val waiting = requireNotNull(run.queue.nextPhrase(10_000) { true })
+        assertEquals(waiting, run.queue.nextManagedReady(10_000, waiting, preparingSpeech = false) { true })
+        val attempt = requireNotNull(run.queue.claim(waiting.id))
+        val replaced = run.fix(10_010)
+        assertEquals(listOf("GPS receiver reconnected."), replaced.cues.map(::phrase))
+        assertFalse(run.queue.owns(waiting.id, attempt))
+        assertEquals(replaced, run.start(waiting, attempt, 10_011))
+        assertEquals(replaced, run.finish(waiting, attempt, 10_012))
+    }
+
+    @Test fun delayedPositionFromBeforeDetachDoesNotReplaceWaiting() {
+        val run = ReceiverRecovery()
+        assertEquals(run.returned, run.fix(90))
+        assertEquals(listOf("GPS receiver reconnected."), run.fix(10_001, sequence = 3).cues.map(::phrase))
+    }
+
+    @Test fun completionWithoutPlayerStartDoesNotArmAWaitingFollowUp() {
+        val run = ReceiverRecovery()
+        val waiting = run.returned.cues.single()
+        assertTrue(run.finish(waiting, 1, 10_001).cues.isEmpty())
+        assertTrue(run.fix(10_010).cues.isEmpty())
+        assertTrue(run.transition(AlarmCommand.Tick(1, 15_010)).cues.any { phrase(it) == "Position lost." })
+    }
+
+    @Test fun playingWaitingDoesNotArmPositionOnFirstAcquisition() {
+        val run = ReceiverRecovery(previousFix = false)
+        val waiting = run.returned.cues.single()
+        run.start(waiting, 1, 10_001)
+        assertEquals(listOf(waiting), run.fix(10_010).cues)
+        assertTrue(run.finish(waiting, 1, 10_020).cues.isEmpty())
+    }
+
+    @Test fun retiringStartedWaitReleasesPositionSpeechAndCannotBeOverruledByLateSuccess() {
+        val run = ReceiverRecovery()
+        val waiting = run.returned.cues.single()
+        run.start(waiting, 1, 10_001)
+        val graceExpired = run.transition(AlarmCommand.Tick(1, 15_000))
+        assertTrue(graceExpired.cues.any { it.id.phase == CuePhase.FIRST_SOUND })
+        assertTrue(graceExpired.cues.none { phrase(it) == "Position lost." })
+        val cancelled = run.transition(AlarmCommand.CueFinished(1, waiting.id, 1, played = false,
+            nowElapsedMillis = 15_001, dueAt = waiting.dueAt, cancelled = true))
+        assertEquals(graceExpired.visibleEpisodes, cancelled.visibleEpisodes)
+        assertTrue(cancelled.cues.any { phrase(it) == "Position lost." })
+        assertEquals(cancelled, run.finish(waiting, 1, 15_002))
+        assertTrue(run.fix(15_003).cues.isEmpty())
+    }
+
+    @Test fun positionRecoverySettingRevokesFollowUpWhileWaitingIsPlaying() {
+        val run = ReceiverRecovery()
+        val waiting = run.returned.cues.single()
+        run.start(waiting, 1, 10_001)
+        run.fix(10_002)
+        val defaults = AlarmSettingsSnapshot.defaults()
+        val position = AlarmCategory.POSITION_LOST
+        val disabled = defaults.copy(categories = defaults.categories +
+            (position to defaults.categories.getValue(position).copy(speakOnRecovery = false)))
+        run.transition(AlarmCommand.SettingsChanged(1, disabled, 10_003, 1))
+        run.transition(AlarmCommand.SettingsChanged(1, defaults, 10_004, 2))
+        assertTrue(run.finish(waiting, 1, 10_005).cues.isEmpty())
+    }
+
     @Test fun renewedFailureOrStopRevokesWaitingAndRejectsLateDelivery() {
         for (stop in listOf(false, true)) {
             val run = ReceiverRecovery()
@@ -94,6 +162,7 @@ class AlarmCueQueueTest {
             assertEquals("GPS receiver reconnected. Waiting for position.", phrase(waiting))
             assertEquals(waiting, run.queue.nextManagedReady(10_000, waiting, preparingSpeech = false) { true })
             val attempt = requireNotNull(run.queue.claim(waiting.id))
+            run.start(waiting, attempt, 10_001)
             val retired = run.transition(if (stop) AlarmCommand.UserStop(1, 10_010)
                 else AlarmCommand.CauseRaised(1, run.key, "Detached again", 10_010,
                     receiverFault = ReceiverFault.DISCONNECTED))

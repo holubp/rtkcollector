@@ -4,14 +4,30 @@ package org.rtkcollector.app.alarms
 internal class AlarmCuePolicy {
     private data class Active(val at: Long, var opening: Boolean, var warning: Boolean,
         var warningWasSpoken: Boolean = false, var repeatAt: Long? = null)
+    private data class PositionReturn(val episode: AlarmEpisodeId?, val ordinaryRecovery: Boolean, val at: Long,
+        var recoveryAllowed: Boolean)
+    private data class ReceiverWait(val episode: AlarmEpisodeId, val at: Long, val armed: Boolean,
+        var started: AlarmCueAttempt? = null, var played: Boolean = false, var fix: PositionReturn? = null) {
+        val cue get() = AlarmCueId(episode, CuePhase.RECOVERY, receiverWaiting = true)
+    }
 
     private val active = mutableMapOf<AlarmEpisodeId, Active>()
     private val recoveries = linkedMapOf<AlarmEpisodeId, Long>()
+    private var receiverWait: ReceiverWait? = null
+    private var receiverFollowUp: AlarmEpisodeId? = null
 
-    fun clear() { active.clear(); recoveries.clear() }
+    fun clear() { active.clear(); recoveries.clear(); receiverWait = null; receiverFollowUp = null }
 
     fun raise(episode: AlarmEpisodeId, settings: AlarmCategorySettings, at: Long) {
         recoveries.keys.removeAll { it.cause == episode.cause || sameTransferLane(it.cause, episode.cause) }
+        when (episode.cause) {
+            RecordingAlarmEvidence.CONNECTION -> {
+                receiverWait = null
+                receiverFollowUp?.let(recoveries::remove)
+                receiverFollowUp = null
+            }
+            RecordingAlarmEvidence.POSITION -> receiverWait?.fix?.recoveryAllowed = false
+        }
         active[episode] = Active(at, settings.acoustic, settings.speech)
     }
 
@@ -31,11 +47,53 @@ internal class AlarmCuePolicy {
         recoveries.keys.removeAll { it.cause == cause }
     }
 
-    fun remove(episode: AlarmEpisodeId, settings: AlarmCategorySettings, at: Long, acked: Boolean, announce: Boolean) {
+    fun remove(episode: AlarmEpisodeId, settings: AlarmCategorySettings, at: Long, acked: Boolean, announce: Boolean,
+        waitForPosition: Boolean = false, positionArmed: Boolean = false) {
         val previous = active.remove(episode)
-        if (announce && settings.speech && settings.speakOnRecovery && (acked || previous?.warningWasSpoken == true)) {
-            if (recoveries.size >= MAX_EPISODES) recoveries.remove(recoveries.keys.first())
-            recoveries[episode] = at
+        if (announce && settings.allowsRecovery() && (acked || previous?.warningWasSpoken == true)) {
+            if (waitForPosition) receiverWait = ReceiverWait(episode, at, positionArmed)
+            else recover(episode, at)
+        }
+    }
+
+    private fun recover(episode: AlarmEpisodeId, at: Long) {
+        if (recoveries.size >= MAX_EPISODES) recoveries.remove(recoveries.keys.first())
+        recoveries[episode] = at
+    }
+
+    fun started(ticket: AlarmCueAttempt) {
+        receiverWait?.takeIf { it.cue == ticket.cue && it.at == ticket.dueAt && it.started == null }
+            ?.started = ticket
+    }
+
+    /** Returns true if this wait owns the position episode's recovery speech. */
+    fun positionReturned(episode: AlarmEpisodeId?, acked: Boolean, at: Long, settings: AlarmCategorySettings): Boolean {
+        val wait = receiverWait ?: return false
+        if (wait.started == null) {
+            receiverWait = null
+            recover(wait.episode, wait.at)
+            return false
+        }
+        if (!wait.armed) return false
+        if (wait.fix == null) {
+            wait.fix = PositionReturn(episode, acked || episode?.let { active[it]?.warningWasSpoken } == true,
+                at, recoveryAllowed = settings.allowsRecovery())
+        }
+        if (wait.played) settlePositionReturn(wait, settings, at)
+        return true
+    }
+
+    private fun settlePositionReturn(wait: ReceiverWait, settings: AlarmCategorySettings, at: Long) {
+        val fix = wait.fix ?: return
+        receiverWait = null
+        if (!fix.recoveryAllowed || !settings.allowsRecovery()) return
+        if (wait.played) {
+            // Correlate with the real position incident if raised; otherwise use a cue-only ID.
+            val id = fix.episode ?: wait.episode.copy(cause = RecordingAlarmEvidence.POSITION)
+            recover(id, maxOf(fix.at, at))
+            receiverFollowUp = id
+        } else if (fix.ordinaryRecovery && fix.episode != null) {
+            recover(fix.episode, maxOf(fix.at, at))
         }
     }
 
@@ -47,8 +105,25 @@ internal class AlarmCuePolicy {
         }
         recoveries.keys.removeAll {
             val row = settings.categories.getValue(it.cause.category)
-            !row.speech || !row.speakOnRecovery
+            !row.allowsRecovery()
         }
+        receiverWait?.let { wait ->
+            if (!settings.categories.getValue(AlarmCategory.POSITION_LOST).allowsRecovery()) {
+                wait.fix?.recoveryAllowed = false
+            }
+            if (!wait.played && !settings.categories.getValue(AlarmCategory.CONNECTION_LOST).allowsRecovery()) {
+                receiverWait = null
+            }
+        }
+    }
+
+    fun finishWaiting(command: AlarmCommand.CueFinished, at: Long, positionSettings: AlarmCategorySettings): Boolean {
+        val wait = receiverWait?.takeIf { it.cue == command.cue && it.at == command.dueAt && !it.played } ?: return false
+        if (wait.started?.attempt?.let { it != command.attempt } == true || command.cancelled && wait.started == null) return false
+        wait.played = command.played && !command.cancelled && wait.started != null && wait.armed
+        if (wait.fix != null) settlePositionReturn(wait, positionSettings, at)
+        else if (!wait.played) receiverWait = null
+        return true
     }
 
     fun finished(cue: AlarmCueId, played: Boolean, at: Long, settings: AlarmCategorySettings, repeatOnFailure: Boolean) {
@@ -81,9 +156,13 @@ internal class AlarmCuePolicy {
             if (entry.opening && row.acoustic) {
                 add(AlarmCue(AlarmCueId(episode.id, CuePhase.FIRST_SOUND), entry.at, material = sound))
             }
-            if (entry.warning && row.speech) {
+            // Temporarily hold position speech while waiting is actually playing. A failed
+            // clip releases the hold; a completed wait owns the same position gap.
+            val heldPositionSpeech = episode.id.cause == RecordingAlarmEvidence.POSITION &&
+                receiverWait?.let { it.armed && it.started != null && it.fix == null } == true
+            if (entry.warning && row.speech && !heldPositionSpeech) {
                 val text = if (episode.receiverFault == ReceiverFault.UNDECODABLE)
-                    row.communicationFailureText.ifBlank { row.warningText } else row.warningText
+                    row.communicationFailureText.ifBlank { AlarmDefaults.COMMUNICATION_FAILURE_TEXT } else row.warningText
                 add(phrase(episode.id, CuePhase.WARNING, entry.at, text, settings))
             }
             if (bestRepeat == null && !episode.waiting && episode.id.cause !in repeatHeld &&
@@ -95,7 +174,13 @@ internal class AlarmCuePolicy {
         }
         if (!terminal) for ((episode, at) in recoveries) {
             val row = settings.categories.getValue(episode.cause.category)
-            if (row.speech && row.speakOnRecovery) add(phrase(episode, CuePhase.RECOVERY, at, row.recoveryText, settings))
+            if (row.allowsRecovery()) add(phrase(episode, CuePhase.RECOVERY, at, row.recoveryText, settings))
+        }
+        if (!terminal) receiverWait?.takeUnless { it.played }?.let {
+            val row = settings.categories.getValue(AlarmCategory.CONNECTION_LOST)
+            if (row.allowsRecovery()) add(AlarmCue(it.cue, it.at,
+                material = AlarmCueMaterial.Phrase(row.waitingForPositionText.ifBlank { AlarmDefaults.WAITING_FOR_POSITION_TEXT },
+                    settings.voiceId, settings.voiceRate)))
         }
         bestRepeat?.let(::add)
     }
@@ -105,6 +190,8 @@ internal class AlarmCuePolicy {
 
     private fun sameTransferLane(left: AlarmCauseKey, right: AlarmCauseKey) =
         left.component.startsWith("NTRIP ") && left.component == right.component
+
+    private fun AlarmCategorySettings.allowsRecovery() = speech && speakOnRecovery
 
     private companion object { const val MAX_EPISODES = 32 }
 }

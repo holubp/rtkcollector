@@ -23,6 +23,8 @@ interface AlarmForegroundHost {
     fun ownsAlarmAttempt(ticket: AlarmCueAttempt): Boolean = false
     fun ownsAlarmSettings(generation: Long, revision: Long): Boolean = ownsAlarmGeneration(generation)
     fun alarmCueProgress(ticket: AlarmCueAttempt, status: AlarmEffectStatus) {}
+    /** Called on the audio output thread after the owned player accepts its first PCM. */
+    fun alarmCueStarted(ticket: AlarmCueAttempt, startedElapsedMillis: Long) {}
     fun endAlarmCue(ticket: AlarmCueAttempt, played: Boolean?, repeatOnFailure: Boolean) {}
     fun managedAlarmFailed(ticket: AlarmCueAttempt) {}
 }
@@ -34,6 +36,7 @@ interface ManagedAlarmSession {
     /** A superseded request may settle its ticket but may not start native playback. */
     fun canPlay(ticket: AlarmCueAttempt): Boolean = owns(ticket)
     fun progress(ticket: AlarmCueAttempt, status: AlarmEffectStatus)
+    fun started(ticket: AlarmCueAttempt, startedElapsedMillis: Long) {}
     /** A null result relinquishes the attempt without reporting a playback completion. */
     fun end(ticket: AlarmCueAttempt, played: Boolean?, repeatOnFailure: Boolean)
     fun fail(ticket: AlarmCueAttempt)
@@ -106,6 +109,10 @@ class AlarmEffectsRuntime internal constructor(notificationFactory: () -> AlarmE
                     override fun canPlay(ticket: AlarmCueAttempt) = settingsOwner()?.ownsAlarmAttempt(ticket) == true
                     override fun progress(ticket: AlarmCueAttempt, status: AlarmEffectStatus) {
                         settingsOwner()?.alarmCueProgress(ticket, status)
+                    }
+                    override fun started(ticket: AlarmCueAttempt, startedElapsedMillis: Long) {
+                        settingsOwner()?.takeIf { it.ownsAlarmAttempt(ticket) }
+                            ?.alarmCueStarted(ticket, startedElapsedMillis)
                     }
                     override fun end(ticket: AlarmCueAttempt, played: Boolean?, repeatOnFailure: Boolean) {
                         owner()?.endAlarmCue(ticket, played, repeatOnFailure)

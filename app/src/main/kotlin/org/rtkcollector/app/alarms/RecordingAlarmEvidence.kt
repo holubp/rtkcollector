@@ -11,6 +11,7 @@ object RecordingAlarmEvidence {
             lat in -90.0..90.0 && lon in -180.0..180.0
 
     val CONNECTION = AlarmCauseKey(AlarmCategory.CONNECTION_LOST, "receiver", "unavailable")
+    internal val POSITION = AlarmCauseKey(AlarmCategory.POSITION_LOST, "position", "stale")
     val CORRECTIONS = AlarmCauseKey(AlarmCategory.RECORDING_INTERRUPTED, "corrections", "unavailable")
     val UPLOAD = AlarmCauseKey(AlarmCategory.RECORDING_INTERRUPTED, "upload", "unavailable")
     val RTKLIB = AlarmCauseKey(AlarmCategory.RTKLIB_FAILED, "processing", "unavailable")

@@ -22,7 +22,10 @@ class AlarmPlaybackDeadlineTest {
         assertFalse(deadline.fail(a))
         deadline.progress(a, AlarmEffectStatus.ACTIVE, 30_099)
         assertTrue(deadline.owns(b, 30_099))
-        assertTrue(deadline.expire(7, 30_100))
+        val expired = mutableListOf<AlarmCueAttempt>()
+        assertTrue(deadline.expire(7, 30_100) { expired.add(it) })
+        assertFalse(deadline.expire(7, 30_101) { expired.add(it) })
+        assertEquals(listOf(b), expired)
         assertFalse(deadline.allowed(7, 30_100))
         assertFalse(deadline.owns(b, 30_100))
     }

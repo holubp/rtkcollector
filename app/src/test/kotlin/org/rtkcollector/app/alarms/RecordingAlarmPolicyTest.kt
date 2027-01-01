@@ -66,6 +66,7 @@ class RecordingAlarmPolicyTest {
             assertEquals(CuePhase.RECOVERY, waiting.id.phase)
             assertEquals("GPS receiver reconnected. Waiting for position.",
                 (waiting.material as? AlarmCueMaterial.Phrase)?.text)
+            p.accept(AlarmCommand.CueStarted(AlarmCueAttempt(waiting.id, waiting.dueAt, 1), returnedAt))
             p.accept(AlarmCommand.CueFinished(1, waiting.id, 1, true, returnedAt + 1, waiting.dueAt))
 
             val beforeExpiry = p.accept(AlarmCommand.Tick(1, returnedAt + 4_999))
@@ -89,6 +90,24 @@ class RecordingAlarmPolicyTest {
             val followUp = fixed.cues.single()
             p.accept(AlarmCommand.CueFinished(1, followUp.id, 2, true, returnedAt + elapsed + 1, followUp.dueAt))
             assertTrue(valid(p, time = returnedAt + elapsed + 2, sequence = 3).cues.isEmpty())
+        }
+    }
+
+    @Test fun onlyFreshSelectedEvidenceFromAfterTheFaultCanAvoidWaitingAtStreamReturn() {
+        for ((fixAt, expected) in listOf(
+            90L to AlarmDefaults.WAITING_FOR_POSITION_TEXT,
+            101L to AlarmDefaults.WAITING_FOR_POSITION_TEXT,
+            9_999L to "GPS receiver reconnected.",
+        )) {
+            val p = started()
+            val key = RecordingAlarmEvidence.CONNECTION
+            valid(p, time = fixAt.coerceAtMost(90L))
+            val loss = p.accept(AlarmCommand.CauseRaised(1, key, "Detached", 100,
+                receiverFault = ReceiverFault.DISCONNECTED))
+            p.accept(AlarmCommand.Acknowledge(1, setOf(loss.activeEpisodes.single().id), 100))
+            if (fixAt > 100) valid(p, time = fixAt, sequence = 2)
+            val returned = p.accept(AlarmCommand.CauseRecovered(1, key, 10_000, positionExpected = true))
+            assertEquals(expected, (returned.cues.single().material as AlarmCueMaterial.Phrase).text)
         }
     }
 

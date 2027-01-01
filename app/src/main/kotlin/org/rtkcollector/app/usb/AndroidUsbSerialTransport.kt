@@ -22,6 +22,7 @@ class AndroidUsbSerialTransport(
     @Volatile private var ready = false
     private var claimedInterface: UsbInterface? = null
     @Volatile private var completions: UsbCompletionQueue<UsbRequest>? = null
+    @Volatile private var closedByQueue: UsbDeviceConnection? = null
     private var input: EndpointTransfer? = null
     private var output: EndpointTransfer? = null
     private var ftdiMode: Boolean = false
@@ -48,7 +49,11 @@ class AndroidUsbSerialTransport(
                 "Unable to claim USB interface ${selected.usbInterface.id}."
             }
             claimedInterface = selected.usbInterface
-            val queue = UsbCompletionQueue<UsbRequest>({ opened.requestWait(it) }, { it.cancel() })
+            val queue = UsbCompletionQueue<UsbRequest>({ opened.requestWait(it) }, { it.cancel() }) {
+                ready = false
+                opened.close()
+                closedByQueue = opened
+            }
             completions = queue
             input = EndpointTransfer(opened, selected.inEndpoint, queue, 16 * 1024)
             output = selected.outEndpoint?.let { EndpointTransfer(opened, it, queue, MAX_WRITE_CHUNK) }
@@ -79,14 +84,17 @@ class AndroidUsbSerialTransport(
         // An IN/OUT waiter can exit just before its asynchronously cancelled URB returns.
         // Give that cancellation one bounded grace interval before retrying retirement.
         completions?.requireRetirable(cancellationWaitMillis = 250)
-        val iface = claimedInterface
-        val releaseFailure = if (iface != null) runCatching { opened.releaseInterface(iface) }.exceptionOrNull() else null
-        try { opened.close() } catch (failure: Throwable) {
-            if (releaseFailure != null && releaseFailure !== failure) failure.addSuppressed(releaseFailure)
-            throw failure
+        if (closedByQueue !== opened) {
+            val iface = claimedInterface
+            val releaseFailure = if (iface != null) runCatching { opened.releaseInterface(iface) }.exceptionOrNull() else null
+            try { opened.close() } catch (failure: Throwable) {
+                if (releaseFailure != null && releaseFailure !== failure) failure.addSuppressed(releaseFailure)
+                throw failure
+            }
         }
         if (connection === opened) {
             connection = null
+            closedByQueue = null
             claimedInterface = null
             completions = null
             try { input?.close() } finally { output?.close() }

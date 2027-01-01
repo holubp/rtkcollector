@@ -93,6 +93,7 @@ class ReceiverRecoveryOwnershipTest {
         val queue = org.rtkcollector.app.usb.UsbCompletionQueue<String>(
             waitNext = { completions.poll(it, TimeUnit.MILLISECONDS) ?: throw java.util.concurrent.TimeoutException() },
             cancel = { cancelled.add(it); completions.add(it) },
+            retireConnection = { error("Successful cancel should not force-close the connection") },
         )
         val pool = Executors.newFixedThreadPool(2)
         val reading = CountDownLatch(1)
@@ -112,17 +113,18 @@ class ReceiverRecoveryOwnershipTest {
     @Test fun `idle USB timeout cancels and drains once before reuse while device error fails immediately`() {
         val completion = java.util.concurrent.atomic.AtomicReference<Int?>()
         val queue = org.rtkcollector.app.usb.UsbCompletionQueue<Int>(
-            waitNext = { completion.get() ?: throw java.util.concurrent.TimeoutException() }, cancel = { completion.set(it) })
+            waitNext = { completion.get() ?: throw java.util.concurrent.TimeoutException() },
+            cancel = { completion.set(it); true }, retireConnection = {})
         queue.transfer(1, 5) { true }
         assertEquals(1, completion.get())
         queue.transfer(1, 10) { true }
-        val absent = org.rtkcollector.app.usb.UsbCompletionQueue<Int>({ null }, {})
+        val absent = org.rtkcollector.app.usb.UsbCompletionQueue<Int>({ null }, { true }, {})
         assertThrows(IllegalStateException::class.java) { absent.transfer(2, 5000) { true } }
     }
 
     @Test fun `cancellation racing a USB submission fences the next transfer and drains the late one`() {
         val submitted = AtomicBoolean()
-        val queue = org.rtkcollector.app.usb.UsbCompletionQueue<Int>({ 1 }, { submitted.set(true) })
+        val queue = org.rtkcollector.app.usb.UsbCompletionQueue<Int>({ 1 }, { submitted.set(true); true }, {})
         queue.transfer(1, 500) { queue.cancelAll(); true }
         assertTrue(queue.awaitCancellation(1, 2_000))
         assertTrue(submitted.get())
@@ -136,7 +138,7 @@ class ReceiverRecoveryOwnershipTest {
             waitNext = { timeout ->
                 check(submitted.await(2, TimeUnit.SECONDS))
                 if (timeout > 0) null else ready.poll()
-            }, cancel = {},
+            }, cancel = { true }, retireConnection = {},
         )
         val pool = Executors.newFixedThreadPool(2)
         val raw = java.io.ByteArrayOutputStream()
@@ -161,6 +163,7 @@ class ReceiverRecoveryOwnershipTest {
         val queue = org.rtkcollector.app.usb.UsbCompletionQueue<Int>(
             waitNext = { ready.poll(it, TimeUnit.MILLISECONDS) ?: throw java.util.concurrent.TimeoutException() },
             cancel = { entered.countDown(); release.await(5, TimeUnit.SECONDS) },
+            retireConnection = { error("Retirement requires the native cancel to settle") },
         )
         val pool = Executors.newFixedThreadPool(2)
         try {
@@ -195,6 +198,7 @@ class ReceiverRecoveryOwnershipTest {
                 if (timeout != 0L) null else completed.poll().also { drained.countDown() }
             },
             cancel = { request -> release.await(5, TimeUnit.SECONDS); completed.add(request) },
+            retireConnection = { error("The IN completion should be reaped without force-closing") },
         )
         val pool = Executors.newSingleThreadExecutor()
         val raw = java.io.ByteArrayOutputStream()
@@ -219,7 +223,7 @@ class ReceiverRecoveryOwnershipTest {
             waitNext = { timeout ->
                 if (timeout == 0L && cancelled.get() && afterCancel.incrementAndGet() == 3) 1 else null
             },
-            cancel = { cancelled.set(true) },
+            cancel = { cancelled.set(true); true }, retireConnection = {},
         )
         queue.transfer(1, 200) { true }
         assertEquals(3, afterCancel.get())
@@ -233,7 +237,7 @@ class ReceiverRecoveryOwnershipTest {
             waitNext = { timeout ->
                 if (timeout != 0L) null else completed.poll().also { firstDrain.countDown() }
             },
-            cancel = { cancelReturned.countDown() },
+            cancel = { cancelReturned.countDown(); true }, retireConnection = {},
         )
         val worker = Executors.newSingleThreadExecutor()
         val raw = java.io.ByteArrayOutputStream()
@@ -266,6 +270,32 @@ class ReceiverRecoveryOwnershipTest {
             awaitProducer = { lateHandle = true; true }, // Producer acquired a handle, then self-cleared.
         ))
         assertEquals(2, retireCalls)
+    }
+
+    @Test fun `failed cancel without completion terminates the native handle before releasing ticket`() {
+        val retireCalls = java.util.concurrent.atomic.AtomicInteger()
+        val closed = AtomicBoolean()
+        val queue = org.rtkcollector.app.usb.UsbCompletionQueue<Int>(
+            waitNext = { check(!closed.get()); null },
+            cancel = { throw java.io.IOException("native cancel failed") },
+            retireConnection = {
+                if (retireCalls.incrementAndGet() == 1) throw java.io.IOException("native close failed")
+                closed.set(true)
+            },
+        )
+        val worker = Executors.newSingleThreadExecutor()
+        try {
+            val transfer = worker.submit {
+                assertThrows(IllegalStateException::class.java) { queue.transfer(1, 200) { true } }
+                assertTrue(closed.get(), "the request must remain registered until native close succeeds")
+            }
+            transfer.get(4, TimeUnit.SECONDS)
+            assertEquals(2, retireCalls.get())
+            queue.requireRetirable()
+            assertThrows(IllegalStateException::class.java) { queue.transfer(2, 200) { true } }
+        } finally {
+            worker.shutdownNow()
+        }
     }
 
     @Test fun `initial handle retirement does not waive a still-running capture producer`() {

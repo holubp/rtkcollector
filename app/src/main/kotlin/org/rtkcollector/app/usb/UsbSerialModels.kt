@@ -55,11 +55,14 @@ internal const val USB_RETIRE_DRAIN_MILLIS = 1_000L
 
 internal class UsbCompletionQueue<T : Any>(
     private val waitNext: (Long) -> T?,
-    private val cancel: (T) -> Unit,
+    private val cancel: (T) -> Boolean,
+    private val retireConnection: () -> Unit,
 ) {
     private class Ticket {
         var submitted = false
         var cancelling = false
+        var cancelAccepted: Boolean? = null
+        var readyToRetire = false
         @Volatile var done = false
     }
 
@@ -67,6 +70,9 @@ internal class UsbCompletionQueue<T : Any>(
     private val cancelling = mutableMapOf<T, java.util.concurrent.CountDownLatch>()
     private val reaper = java.util.concurrent.locks.ReentrantLock(true)
     private var stopped = false
+    // Accessed only by the reaper owner.
+    private var retired = false
+    private var lastRetireAttempt: Long? = null
 
     fun cancelAll() = synchronized(pending) {
         stopped = true
@@ -80,8 +86,11 @@ internal class UsbCompletionQueue<T : Any>(
             cancelling[request] = finished
             // A driver can wait for URB termination in cancel. Keep both the waiter and Stop free.
             Thread({
-                try { runCatching { cancel(request) } } finally {
-                    synchronized(pending) { cancelling.remove(request); finished.countDown() }
+                val accepted = runCatching { cancel(request) }.getOrDefault(false)
+                synchronized(pending) {
+                    ticket.cancelAccepted = accepted
+                    cancelling.remove(request)
+                    finished.countDown()
                 }
             }, "rtkcollector-usb-cancel").apply { isDaemon = true; start() }
         }
@@ -121,7 +130,7 @@ internal class UsbCompletionQueue<T : Any>(
         }
     }
 
-    private fun cancelAndDrain(request: T, ticket: Ticket) {
+    private fun cancelAndDrain(ticket: Ticket) {
         cancelAll()
         // Keep the transfer's read lock, ticket and buffer until the final
         // retirement probe, even if Android cancel() has already returned.
@@ -130,15 +139,8 @@ internal class UsbCompletionQueue<T : Any>(
         var interrupted = false
         try {
             do {
-                reaper.withLock { drainReady() }
-                if (ticket.done) return
+                if (reaper.withLock { drainedOrRetired(ticket, deadline) }) return
                 val remaining = deadline - System.nanoTime()
-                if (remaining <= 0 && synchronized(pending) { request !in cancelling }) {
-                    // Observe the settled cancel before checking its completion queue.
-                    // A close timeout can be retried; it cannot retire a live ticket.
-                    reaper.withLock { drainReady() }
-                    return
-                }
                 interrupted = Thread.interrupted() || interrupted
                 java.util.concurrent.locks.LockSupport.parkNanos(
                     if (remaining > 0) minOf(remaining, 10_000_000L) else 10_000_000L,
@@ -147,6 +149,29 @@ internal class UsbCompletionQueue<T : Any>(
         } finally {
             if (interrupted) Thread.currentThread().interrupt()
         }
+    }
+
+    private fun drainedOrRetired(ticket: Ticket, deadline: Long): Boolean {
+        if (retired || ticket.done) return true
+        drainReady()
+        if (ticket.done) return true
+        val now = System.nanoTime()
+        if (now < deadline) return false
+        val accepted = synchronized(pending) { ticket.cancelAccepted } ?: return false
+        // Check the completion queue again after observing the settled native cancel.
+        drainReady()
+        if (ticket.done || accepted) return true
+        // A refused or failed cancel does not relinquish the request or its buffer.
+        // Stop submissions and wait for every other endpoint and cancel call to
+        // leave its native operation before closing under the completion lock.
+        val canRetire = synchronized(pending) {
+            ticket.readyToRetire = true
+            cancelling.isEmpty() && pending.values.all { it.done || it.readyToRetire }
+        }
+        if (!canRetire || lastRetireAttempt?.let { now - it < 250_000_000L } == true) return false
+        lastRetireAttempt = now
+        retired = runCatching { retireConnection() }.isSuccess
+        return retired
     }
 
     fun transfer(request: T, timeoutMillis: Int, submit: () -> Boolean) {
@@ -182,7 +207,7 @@ internal class UsbCompletionQueue<T : Any>(
         } catch (failure: Throwable) {
             // Never reuse a buffer if the corresponding request was not returned.
             if (!ticket.submitted) throw failure
-            cancelAndDrain(request, ticket)
+            cancelAndDrain(ticket)
             if (!ticket.done) throw failure
         } finally {
             synchronized(pending) { pending.remove(request) }

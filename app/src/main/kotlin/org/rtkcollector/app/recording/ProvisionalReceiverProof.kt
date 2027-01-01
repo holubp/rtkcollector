@@ -24,7 +24,7 @@ internal class ProvisionalReceiverProof(
     fun readToken(): Long = token.get().let {
         when {
             it > 0 -> it
-            it == CLOSED || it == 0L || handoff.get()?.sealedThrough != null -> 0L
+            it == CLOSED || it == 0L -> 0L
             else -> -it
         }
     }
@@ -73,7 +73,10 @@ internal class ProvisionalReceiverProof(
     fun hasPositionHandoff(): Boolean = handoff.get() != null
 
     fun offer(attempt: Long, admitted: RxAdmission, receivedMs: Long, bytes: ByteArray) {
-        if (attempt > 0 && readToken() == attempt) tap.offer(attempt, admitted, receivedMs, bytes)
+        if (attempt <= 0 || readToken() != attempt) return
+        val sealed = handoff.get()?.sealedThrough
+        if (sealed != null && admitted.rxStart - sealed >= MAX_POSITION_TAIL_BYTES) return
+        tap.offer(attempt, admitted, receivedMs, bytes)
     }
 
     /** Called by the reader before its first ordinary read. No verifier work or wait here. */
@@ -88,15 +91,24 @@ internal class ProvisionalReceiverProof(
     fun takePositionHandoff(): List<ReceiverVerificationTap.Position> {
         val current = handoff.get() ?: return emptyList()
         val attempt = -token.get()
-        if (attempt <= 0 || elapsedMs() >= current.expiresAt || tap.attemptFailed(attempt)) {
+        if (attempt <= 0 || tap.attemptFailed(attempt)) {
             close()
             return emptyList()
         }
-        val through = current.sealedThrough ?: return emptyList()
-        val proof = tap.witness(attempt)?.takeIf { it.checkedThrough >= through } ?: return emptyList()
+        val expired = elapsedMs() >= current.expiresAt
+        val through = current.sealedThrough
+        val proof = through?.let { end -> tap.witness(attempt)?.takeIf { it.checkedThrough >= end } }
+        if (proof == null || through == null) {
+            if (expired) close()
+            return emptyList()
+        }
+        // Continue only to finish a candidate already started on the provisional
+        // side. Newly started live frames belong to the normal advisory parser.
+        if (!expired && proof.pendingFrameStart?.let { it < through } == true &&
+            proof.checkedThrough - through < MAX_POSITION_TAIL_BYTES) return emptyList()
         if (!handoff.compareAndSet(current, null)) return emptyList()
         close()
-        return proof.positions.filter { it.completedReadEnd > current.appliedThrough && it.completedReadEnd <= through }
+        return proof.positions.filter { it.completedReadEnd > current.appliedThrough && it.frameStart < through }
     }
 
     fun arm(policy: ReceiverStreamPolicy? = null): Long {
@@ -132,6 +144,7 @@ internal class ProvisionalReceiverProof(
         const val POLL_MS = 20L
         const val PROMOTION_WAIT_MS = 500L
         const val POSITION_HANDOFF_MS = 2_000L
+        const val MAX_POSITION_TAIL_BYTES = 65_535L + 8L // Largest framed UBX message.
         const val CLOSED = Long.MIN_VALUE
         const val MAX_WAIT_MS = 300_000L
     }

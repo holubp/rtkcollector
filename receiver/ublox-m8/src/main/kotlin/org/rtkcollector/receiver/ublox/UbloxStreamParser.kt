@@ -19,6 +19,9 @@ class UbloxStreamParser(private val validateRtcmFrame: ((ByteArray) -> Boolean)?
     private var pending = ByteArray(0)
     private var discardingOversizedNmea = false
 
+    /** Bytes of an incomplete candidate retained between reads. */
+    val retainedByteCount: Int get() = pending.size
+
     fun accept(input: ByteArray): List<UbloxStreamRecord> {
         val retained = pending.size
         val data = pending + input

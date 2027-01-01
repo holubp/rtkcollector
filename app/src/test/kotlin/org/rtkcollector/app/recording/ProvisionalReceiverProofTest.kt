@@ -170,10 +170,11 @@ class ProvisionalReceiverProofTest {
         }
     }
 
-    @Test fun positionSplitAcrossClaimIsDeliveredOnceAfterTheLastProvisionalReadDecodes() {
-        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05"), SessionMode.ROVER)
+    @Test fun positionSplitAcrossTheLastProvisionalAndFirstLiveReadIsDeliveredOnce() {
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05", "GNGGA COM1 1"), SessionMode.ROVER)
         val noFix = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L, hasFix = false)
         val fix = MockGpsServiceTest.bestnavAtUtc(1_710_000_001_000L)
+        val ordinaryLiveGga = "\$GNGGA,120000,5000.000,N,01400.000,E,0,00,99.9,,,,,,*57\r\n".encodeToByteArray()
         var now = 100L
         val cursor = RoverAdmission()
         val tasks = ArrayDeque<Runnable>()
@@ -184,21 +185,24 @@ class ProvisionalReceiverProofTest {
             tasks.removeFirst().run()
             val prefix = requireNotNull(proof.preparePromotion(attempt, 1_000) { true })
             val head = fix.copyOfRange(0, 40)
-            val tail = fix.copyOfRange(40, fix.size)
+            val tail = fix.copyOfRange(40, fix.size) + ordinaryLiveGga
             proof.offer(attempt, cursor.admit(head.size, 7L), ++now, head)
             val claimed = requireNotNull(proof.claim(attempt, 1_000, prefix, keepPositionHandoff = true))
             assertNull(claimed.positions.single().candidate)
             assertEquals(attempt, proof.readToken())
-            proof.offer(attempt, cursor.admit(tail.size, 7L), ++now, tail)
             proof.sealPositionHandoff()
-            assertEquals(0L, proof.readToken())
+            tasks.removeFirst().run()
             assertEquals(emptyList<ReceiverVerificationTap.Position>(), proof.takePositionHandoff())
+            assertEquals(attempt, proof.readToken(), "a frame that starts before the seal can still finish")
+            proof.offer(attempt, cursor.admit(tail.size, 7L), ++now, tail)
             tasks.removeFirst().run()
             val position = proof.takePositionHandoff().single()
+            assertEquals("UM980-BESTNAV", position.source, "newly started live GGA belongs only to the ordinary parser")
             assertEquals(101L, position.receivedMs, "position age is still measured from its first byte")
             assertEquals(cursor.observedEnd(), position.completedReadEnd)
             assertNotNull(position.candidate)
             assertEquals(emptyList<ReceiverVerificationTap.Position>(), proof.takePositionHandoff())
+            assertEquals(0L, proof.readToken())
         }
     }
 

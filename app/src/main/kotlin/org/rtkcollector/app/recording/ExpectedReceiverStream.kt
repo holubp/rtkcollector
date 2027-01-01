@@ -18,6 +18,7 @@ internal class ExpectedReceiverStream(private val family: String, private val po
         validateRtcmFrame = if (policy.accepts(StreamKind.BASE_RTCM)) ::validRtcmCrc else null,
     ) else null
     private val mixed = if (ublox == null) Um980StreamParser(validateRtcmFrame = ::validRtcmCrc) else null
+    val retainedByteCount: Int get() = ublox?.retainedByteCount ?: mixed?.retainedByteCount ?: 0
 
     fun accept(bytes: ByteArray): Boolean = lastMatchStart(bytes) != null
 

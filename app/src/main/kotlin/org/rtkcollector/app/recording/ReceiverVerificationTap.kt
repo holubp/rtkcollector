@@ -34,6 +34,7 @@ internal class ReceiverVerificationTap(
         val positions: List<Position>,
         val checkedFaultAfter: Long,
         val firstAfterFault: StreamReceipt?,
+        val pendingFrameStart: Long?,
     ) {
         fun recoveryReceivedMs(afterFaultOffset: Long): Long {
             val boundary = maxOf(afterFaultOffset, checkedFaultAfter)
@@ -267,6 +268,8 @@ internal class ReceiverVerificationTap(
                 }
                 if (!continuous && !owner.overflow.get() && current.get() === owner) {
                     val previous = owner.proof.get()
+                    val retained = owner.stream?.retainedByteCount ?: 0
+                    val pendingStart = if (retained > 0) owner.nextOffset - retained else null
                     if (match != null) {
                         val frameStart = chunk.admission.rxStart + match
                         if (owner.checkedFaultAfter >= 0 && frameStart >= owner.checkedFaultAfter && owner.firstAfterFault == null) {
@@ -274,10 +277,11 @@ internal class ReceiverVerificationTap(
                         }
                         owner.proof.set(Proof(previous?.receivedMs ?: chunk.receivedMs, previous?.firstFrameStart ?: frameStart,
                             chunk.receivedMs, frameStart, owner.nextOffset, owner.positions.values.toList(),
-                            owner.checkedFaultAfter, owner.firstAfterFault))
+                            owner.checkedFaultAfter, owner.firstAfterFault, pendingStart))
                     } else if (previous != null) {
                         owner.proof.set(previous.copy(checkedThrough = owner.nextOffset,
-                            checkedFaultAfter = owner.checkedFaultAfter, firstAfterFault = owner.firstAfterFault))
+                            checkedFaultAfter = owner.checkedFaultAfter, firstAfterFault = owner.firstAfterFault,
+                            pendingFrameStart = pendingStart))
                     }
                 }
                 if (continuous && !owner.overflow.get()) {

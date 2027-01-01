@@ -77,6 +77,9 @@ class Um980StreamParser(private val validateRtcmFrame: ((ByteArray) -> Boolean)?
     private var textScan = 0
     private var recoveringBinary = false
 
+    /** Bytes of an incomplete candidate retained between reads. */
+    val retainedByteCount: Int get() = end - start
+
     fun accept(input: ByteArray): List<Um980StreamRecord> = parse(input, eof = false)
 
     /** Only for an actual end of input. A partial USB read must never split a valid outer frame. */

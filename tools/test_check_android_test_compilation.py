@@ -10,6 +10,63 @@ import check_android_test_compilation as gate
 
 
 class AndroidTestCompilationGateTest(unittest.TestCase):
+    def test_rc23_pairs_reject_mismatch(self) -> None:
+        import json
+        import struct
+        import zlib
+
+        from compare_alarm_anchors import compare_rc23_pair
+
+        def image(path, blank=False):
+            def chunk(kind, data):
+                return (struct.pack(">I", len(data)) + kind + data
+                        + struct.pack(">I", zlib.crc32(kind + data)))
+
+            raster = b"".join(b"\x00" + bytes([255 if blank or (x + y) % 2 else 0
+                                               for x in range(320)]) for y in range(640))
+            path.write_bytes(b"\x89PNG\r\n\x1a\n"
+                             + chunk(b"IHDR", struct.pack(">IIBBBBB", 320, 640, 8, 0, 0, 0, 0))
+                             + chunk(b"IDAT", zlib.compress(raster)) + chunk(b"IEND", b""))
+
+        sha = "a" * 40
+        stem = "rc23/320x640-light-1.0/mixed"
+        def box(x, y, w=48, h=48):
+            return dict(x=x, y=y, w=w, h=h)
+
+        with tempfile.TemporaryDirectory() as temp:
+            ref, native = Path(temp) / "browser", Path(temp) / "native"
+            base = {
+                "source_sha": sha, "viewport": "320x640-light-1.0", "state": "mixed",
+                "width": 320, "height": 640, "theme": "light", "font_scale": 1.0,
+                "screen": box(0, 0, 320, 640), "footer": box(0, 580, 320, 60),
+                "hideAll": box(110, 585), "restore": box(159, 585),
+                "openCount": "2", "minimizedCount": "1",
+                "panel": box(6, 480, 308, 95),
+                "rows": [{"key": "usb", "bounds": box(6, 510, 308, 50),
+                          "ack": box(190, 511), "close": box(244, 511)}],
+            }
+            for root in (ref, native):
+                (root / stem).parent.mkdir(parents=True)
+                (root / f"{stem}.json").write_text(json.dumps(base))
+                image(root / f"{stem}.png")
+            compare_rc23_pair(ref, native, stem, sha)
+            for changes, cause in (
+                ({"source_sha": "b" * 40}, "SHA"),
+                ({"hideAll": box(140, 585)}, "overlap"),
+                ({"openCount": "1", "minimizedCount": "2"}, "count"),
+            ):
+                with self.subTest(cause=cause):
+                    (native / f"{stem}.json").write_text(json.dumps(base | changes))
+                    with self.assertRaisesRegex(ValueError, cause):
+                        compare_rc23_pair(ref, native, stem, sha)
+            (native / f"{stem}.json").write_text(json.dumps(base))
+            image(native / f"{stem}.png", blank=True)
+            with self.assertRaisesRegex(ValueError, "blank"):
+                compare_rc23_pair(ref, native, stem, sha)
+            (native / f"{stem}.png").unlink()
+            with self.assertRaises((ValueError, FileNotFoundError)):
+                compare_rc23_pair(ref, native, stem, sha)
+
     def test_assurance_requires_both_discovery_roots(self) -> None:
         root = Path(__file__).resolve().parents[1]
         script = (root / "scripts/pre_push_check.sh").read_text()

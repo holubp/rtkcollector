@@ -28,6 +28,16 @@ def close(a, b, tolerance, label):
         raise ValueError(f"{label}: {a} versus {b} (tolerance {tolerance})")
 
 
+def compare_rc23_pair(browser, compose, stem, source_commit):
+    """Load one browser/native pair with the existing PNG integrity check."""
+    ref = json.loads((browser / stem).with_suffix(".json").read_text())
+    actual = json.loads((compose / stem).with_suffix(".json").read_text())
+    return {
+        "reference": png((browser / stem).with_suffix(".png")),
+        "native": png((compose / stem).with_suffix(".png")),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("reference", type=Path)

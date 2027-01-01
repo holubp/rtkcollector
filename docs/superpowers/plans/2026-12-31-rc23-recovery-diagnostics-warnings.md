@@ -386,7 +386,9 @@ Native close ordering now treats either cancel result as nonterminal and
 waits for OUT submission to return even when its completion was reaped.
 [Pre-fix](https://github.com/holubp/rtkcollector/actions/runs/53182468318)
 at `3158ccdc` and [post-fix](https://github.com/holubp/rtkcollector/actions/runs/53182509501)
-at `3e922fdd` cover those two traces with exact raw bytes and no early replacement.
+at `3e922fdd` reproduce and pass respectively on API 33 and 35 in both
+variants, with exact raw bytes and no early replacement. The post-fix
+combined lane failed the unrelated altitude-less base export fixtures.
 At `e43b1502`, a confirmed provisional protocol fault fences the claim by
 the checked byte boundary. A frame must begin at or after that boundary:
 neither appended noise nor a still-young older proof can clear the alarm.
@@ -419,6 +421,12 @@ and ordinary advisory routing are unchanged. The regression splits BESTNAV
 at the actual seal and adds new live GGA in the same read. [Hosted checks](https://github.com/holubp/rtkcollector/actions/runs/53184809064)
 include both repairs and corrected base export fixtures (`f816023a` supplies
 the required altitude; the earlier failure happened before cache or delivery).
+The Mock GPS isolation fixture at `e43b1502` also observed a stale
+provisional stream-wait message once recording was live. At `b836c363`,
+the verified receiver cleanup and initial RECORDING publication use one
+visible state change. [Hosted validation](https://github.com/holubp/rtkcollector/actions/runs/53185195396)
+includes an ownership fixture that inspects the verified state passed to the
+startup publication and compares the resulting raw artifact.
 
 **In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. 2afb13fa fixes a constructor-order mismatch. The ordinary suites in [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) passed after 59d41190 corrected the three service fixtures; the combined run failed the separate allocation gate. c432a6a5 preserves one acknowledgement across provisional re-detach. The replay now tests each observed invalid-byte count against the 15 s deadline, a late frame from the old attempt and fresh no-fix recovery. Actual receiver field checks and independent review remain open.
 

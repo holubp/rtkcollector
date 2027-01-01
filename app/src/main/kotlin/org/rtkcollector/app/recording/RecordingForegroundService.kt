@@ -2561,7 +2561,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             provisionalUsbRx = null
             provisionalRead = null
             read.verification.firstRx?.let { markRecovery(RecoveryStage.FIRST_RX, it.receivedMs, recoveryAttempt) }
-            markRecovery(RecoveryStage.FIRST_VALID_STREAM, firstVerifiedAt, recoveryAttempt)
+            // A fault can create a new incident on this handle during initialization.
+            markRecovery(RecoveryStage.FIRST_VALID_STREAM, firstVerifiedAt,
+                recoveryEvidence.at(alarmGeneration, firstVerifiedAt) ?: recoveryAttempt)
             setReceiverStreamVerified(read, witness.latestReceivedMs,
                 witness.positions.filter { it.frameStart >= faultBoundary }, firstVerifiedAt, startupPublication)
             usbRecoveryNeeded.set(false)
@@ -3663,7 +3665,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 read.gapReported = true
                 verifierGap = true
             }
-            if (read != null && progress != null && read.checkedEnd < progress.end) {
+            if (read != null && progress != null && read.checkedEnd < progress.checkedProtocolEnd) {
                 if (progress.gap != read.checkedGap) {
                     recordingHealthMonitor.breakProtocolContinuity(progress.receivedMs)
                     read.checkedGap = progress.gap
@@ -3693,15 +3695,16 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     }
                 }
                 val firstInvalidMs = progress.invalidSinceMs
-                if (!policy.opaque && firstInvalidMs != null) {
-                    val invalid = progress.end - maxOf(read.checkedEnd, progress.validEnd, progress.invalidStart)
+                val invalidReceivedMs = progress.invalidReceivedMs
+                if (!policy.opaque && firstInvalidMs != null && invalidReceivedMs != null) {
+                    val invalid = progress.checkedProtocolEnd - maxOf(read.checkedEnd, progress.validEnd, progress.invalidStart)
                     // Idle ticks and undecoded RX cannot corroborate corruption.
                     events += recordingHealthMonitor.observeConfirmedReceiverProtocolBytes(
-                        invalid.coerceIn(0, Int.MAX_VALUE.toLong()).toInt(), progress.receivedMs,
+                        invalid.coerceIn(0, Int.MAX_VALUE.toLong()).toInt(), invalidReceivedMs,
                         caughtUp = raw != null && progress.end >= raw.end, receiverFamily = activeReceiverFamily,
                         firstInvalidMs = firstInvalidMs)
                 }
-                read.checkedEnd = progress.end
+                read.checkedEnd = progress.checkedProtocolEnd
             }
             if (read != null && (provisional == null || read.configuredAt != null)) {
                 events += recordingHealthMonitor.recordReceiverRead(0, now, policy.silenceMs)
@@ -3720,7 +3723,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 if (provisional != null) {
                     if (protocol != null && progress != null) {
                         // Undecodable bytes advancing the cursor do not make a prior valid frame fresh evidence.
-                        provisional.provisionalFaultAfterOffset = maxOf(provisional.provisionalFaultAfterOffset, progress.end)
+                        provisional.provisionalFaultAfterOffset = maxOf(provisional.provisionalFaultAfterOffset, progress.checkedProtocolEnd)
                     }
                     if (!provisional.verification.hasProof()) {
                         usbReadFence.detached { fenceProvisionalRetry(detail) }

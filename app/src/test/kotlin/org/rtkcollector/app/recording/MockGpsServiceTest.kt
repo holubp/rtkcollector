@@ -632,6 +632,34 @@ class MockGpsServiceTest {
     @Test fun minimalJournalCorrelatesTwoReceiverInterruptionsAndConfirmedPlaybackCallbacks() =
         verifyReceiverRecoveryJournal(DiagnosticLevel.MINIMAL)
 
+    @Test fun firstVerifiedStartupFrameIsJournaledAgainstTheInterveningCommunicationIncident() {
+        Fixture(enabled = false, logsBestnav = true).use { f ->
+            val service = f.service
+            f.beginStart()
+            f.await("initial stream proof has not yet been supplied") {
+                f.state.lastError == "Receiver profile applied; waiting for a fresh receiver stream."
+            }
+            val owner = ReflectionHelpers.getField<RecoveryEvidenceOwner>(service, "recoveryEvidence")
+            val before = requireNotNull(owner.current()).number
+            val fault = org.rtkcollector.app.alarms.ReceiverFault.UNDECODABLE
+            ReflectionHelpers.getField<AtomicBoolean>(service, "alarmReceiverLost").set(true)
+            RecordingForegroundService::class.java.getDeclaredMethod(
+                "raiseReceiverLossAlarm", String::class.java, Boolean::class.javaPrimitiveType, fault.javaClass,
+            ).apply { isAccessible = true }.invoke(service, "Checked invalid receiver stream.", false, fault)
+            val incident = requireNotNull(owner.current())
+            assertNotEquals(before, incident.number)
+            f.armProof()
+            f.awaitStarted()
+            val directory = java.io.File(requireNotNull(f.state.sessionPath))
+            f.stop()
+            f.assertRaw()
+            val journal = directory.resolve("events.jsonl").readLines().map { org.json.JSONObject(it) }
+            val verified = journal.single { it.optString("type") == "recovery-first-valid-stream" }
+            assertEquals(incident.number.toString(), verified.getString("incidentId"))
+            assertTrue(verified.getLong("elapsedRealtimeMillis") >= incident.startedAt)
+        }
+    }
+
     @Test fun debugRecoveryStagesStayOutOfTheSessionJournalWithoutDroppingEssentialEvidence() =
         verifyReceiverRecoveryJournal(DiagnosticLevel.DEBUG)
 

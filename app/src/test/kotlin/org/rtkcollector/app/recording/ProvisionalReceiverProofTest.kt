@@ -230,11 +230,13 @@ class ProvisionalReceiverProofTest {
                 if (!resumeStream) {
                     assertNull(proof.claim(attempt, 60_000, prepared))
                 } else {
-                    observe(frame, 17_000)
+                    observe(frame.copyOfRange(0, 40), 17_000)
+                    assertEquals(fault, requireNotNull(proof.witness(attempt)).checkedFaultAfter)
+                    observe(frame.copyOfRange(40, frame.size), 17_010)
                     observe(frame, 21_000)
                     val witness = requireNotNull(proof.claim(attempt, 60_000))
-                    assertEquals(17_000L, witness.recoveryReceivedMs(-1))
-                    assertEquals(17_000L, witness.recoveryReceivedMs(fault))
+                    assertEquals(17_010L, witness.recoveryReceivedMs(-1))
+                    assertEquals(17_010L, witness.recoveryReceivedMs(fault))
                     assertEquals(21_000L, witness.latestReceivedMs)
                 }
             }
@@ -260,6 +262,33 @@ class ProvisionalReceiverProofTest {
             tasks.removeFirst().run()
             assertEquals(emptyList<ReceiverVerificationTap.Position>(), proof.takePositionHandoff())
             assertEquals(0L, proof.readToken())
+        }
+    }
+
+    @Test fun tailReceiptMustPrecedeExpiryEvenWhenTheWatchdogPollsLate() {
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05"), SessionMode.ROVER)
+        val frame = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)
+        for (arrivedOnTime in listOf(false, true)) {
+            var now = 100L
+            val cursor = RoverAdmission()
+            val tasks = ArrayDeque<Runnable>()
+            ProvisionalReceiverProof("um980", 7L, cursor, { tasks.addLast(it) }, { now },
+                { now += it; true }).use { proof ->
+                val attempt = proof.arm(policy)
+                fun observe(bytes: ByteArray, at: Long) {
+                    now = at
+                    proof.offer(attempt, cursor.admit(bytes.size, 7L), at, bytes)
+                    while (tasks.isNotEmpty()) tasks.removeFirst().run()
+                }
+                observe(frame, 100)
+                assertNotNull(proof.claim(attempt, 5_000, keepPositionHandoff = true))
+                observe(frame.copyOfRange(0, 40), 110)
+                proof.sealPositionHandoff()
+                observe(frame.copyOfRange(40, frame.size), if (arrivedOnTime) 2_099 else 2_101)
+                now = 2_120
+                assertEquals(if (arrivedOnTime) 1 else 0, proof.takePositionHandoff().size)
+                assertEquals(0L, proof.readToken())
+            }
         }
     }
 

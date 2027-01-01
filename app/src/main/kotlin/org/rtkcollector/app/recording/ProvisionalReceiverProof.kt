@@ -74,7 +74,9 @@ internal class ProvisionalReceiverProof(
 
     fun offer(attempt: Long, admitted: RxAdmission, receivedMs: Long, bytes: ByteArray) {
         if (attempt <= 0 || readToken() != attempt) return
-        val sealed = handoff.get()?.sealedThrough
+        val activeHandoff = handoff.get()
+        if (activeHandoff != null && receivedMs >= activeHandoff.expiresAt) return
+        val sealed = activeHandoff?.sealedThrough
         if (sealed != null && admitted.rxStart - sealed >= MAX_POSITION_TAIL_BYTES) return
         tap.offer(attempt, admitted, receivedMs, bytes)
     }

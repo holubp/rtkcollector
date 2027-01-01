@@ -186,6 +186,9 @@ an Activity or enabled audible alarms. The shared policy owner suppresses
 duplicate UI/background reports, retries admission refusal and does not
 clear on an unknown policy result. [Hosted verification](https://github.com/holubp/rtkcollector/actions/runs/53172206299)
 is pending; the background regression was submitted separately at `6eca88b7`.
+[Pre-fix reports](https://github.com/holubp/rtkcollector/actions/runs/53170837193)
+confirmed the intended missing-evidence assertion on API 33 and 35 in both
+distributions.
 
 **Formal conflict (open):** CORR-UPLOAD-001 requires exact invalid RTCM bytes
 as Base64 in `events.jsonl`; SEC-DIAGNOSTICS-001 forbids payloads in session
@@ -254,6 +257,21 @@ by Tasks 13 and 18.
 - [x] GREEN `feat: verify UM980 readiness and operating baud adaptively`; fake both rates, delayed boot, same baud, quiet receiver, wrong model, blocked write, delayed parser and cancellation at every boundary.
 
 ### 13. Keep one stoppable session across startup and reconnect
+
+**Scoped Astra re-review of `6eca88b7`:** Open findings: retain the IN ticket
+while native cancellation is outstanding; distinguish a checked, historical
+interval break from fresh recovery; retain selected-source fixes even when
+secondary navigation or observations also arrive; use frame-start receiver
+receipt for position freshness, completion for stream evidence; latch first
+RX and first qualified stream without watchdog races and resolve equal-clock
+loss only with a proven byte boundary; keep alarm RTKLIB receipts for the
+configured interval without extending Android mock freshness. No new blocker
+found in consent guidance or managed focus construction.
+[Pre-fix service tests](https://github.com/holubp/rtkcollector/actions/runs/53172623628)
+at `8392558c` cover delayed native cancellation and interrupted corruption;
+results pending. `5c2c5771` separates the historical break from active
+recovery; `e9ddd6e7` keeps polling the owned USB ticket beyond the normal
+retirement interval if cancel is still executing. Green evidence is pending.
 
 **In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. 2afb13fa fixes a constructor-order mismatch. The ordinary suites in [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) passed after 59d41190 corrected the three service fixtures; the combined run failed the separate allocation gate. c432a6a5 preserves one acknowledgement across provisional re-detach. The replay now tests each observed invalid-byte count against the 15 s deadline, a late frame from the old attempt and fresh no-fix recovery. Actual receiver field checks and independent review remain open.
 

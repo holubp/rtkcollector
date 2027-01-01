@@ -10,6 +10,23 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26, 27, 33])
 class AlarmSettingsStoreTest {
+    @Test fun customReceiverPhrasesAreLocalAndExcludedFromSettingsBackups() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = AlarmSettingsStore(context)
+        val original = store.read()
+        val failure = "Private communication phrase canary"
+        val waiting = "Private waiting phrase canary"
+        val connection = original.categories.getValue(AlarmCategory.CONNECTION_LOST).copy(
+            communicationFailureText = failure, waitingForPositionText = waiting)
+        store.write(original.copy(categories = original.categories + (AlarmCategory.CONNECTION_LOST to connection)))
+        assertEquals(connection, store.read().categories.getValue(AlarmCategory.CONNECTION_LOST))
+        val backup = org.rtkcollector.app.profile.ProfileStores(context)
+            .buildCommittedBackup(org.rtkcollector.app.profile.SettingsSetExportOptions()).portableJson()
+        for (privateValue in listOf(failure, waiting, "communicationFailureText", "waitingForPositionText")) {
+            assertFalse(backup.contains(privateValue))
+        }
+    }
+
     @Test fun receiverPhrasesMigrateRoundTripAndInvalidValuesAreIsolated() {
         val context = RuntimeEnvironment.getApplication()
         val prefs = context.getSharedPreferences("rtkcollector-alarms", 0)

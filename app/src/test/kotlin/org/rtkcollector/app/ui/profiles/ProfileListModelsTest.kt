@@ -2,13 +2,38 @@ package org.rtkcollector.app.ui.profiles
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.rtkcollector.app.diagnostics.DiagnosticCause
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.DiagnosticSeverity
+import org.rtkcollector.app.diagnostics.OperatorDiagnostic
+import org.rtkcollector.app.diagnostics.assertSafeUiDiagnostic
 import org.rtkcollector.app.profile.NtripMountpointOverride
 import org.rtkcollector.app.profile.RecordingSettingsSet
 import org.rtkcollector.app.profile.SettingsSetOverrides
 import org.junit.jupiter.api.Test
 
 class ProfileListModelsTest {
+    @Test
+    fun `profile creation returns a target only after persistence and reports action failures once`() {
+        val events = mutableListOf<OperatorDiagnostic>()
+        val report: (OperatorDiagnostic) -> Boolean = { events += it; false }
+        val privateProfile = "private profile text at content://local/profile"
+
+        assertEquals("new-id", persistProfileCreation(ProfileCreation.ADD, report) { "new-id" })
+        assertTrue(events.isEmpty())
+        assertNull(persistProfileCreation<String>(ProfileCreation.ADD, report) {
+            throw java.io.IOException(privateProfile)
+        })
+        assertSafeUiDiagnostic(events.single(), DiagnosticCode.PROFILE_ADD_FAILED,
+            DiagnosticSeverity.ERROR, DiagnosticCause.IO, privateProfile)
+        events.clear()
+        assertNull(persistProfileCreation<String>(ProfileCreation.COPY, report) { null })
+        assertSafeUiDiagnostic(events.single(), DiagnosticCode.PROFILE_COPY_FAILED,
+            DiagnosticSeverity.WARNING, DiagnosticCause.ABSENT, privateProfile)
+    }
+
     @Test
     fun `factory badge does not depend on reset availability`() {
         val factory = ProfileListRow("factory", "Factory", true, false, showFactoryBadge = true)

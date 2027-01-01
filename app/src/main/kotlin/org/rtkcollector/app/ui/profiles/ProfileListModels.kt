@@ -1,5 +1,12 @@
 package org.rtkcollector.app.ui.profiles
 
+import java.util.concurrent.CancellationException
+import org.rtkcollector.app.diagnostics.DiagnosticCause
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.DiagnosticSeverity
+import org.rtkcollector.app.diagnostics.OperatorDiagnostic
+import org.rtkcollector.app.diagnostics.operatorFailureCause
+import org.rtkcollector.app.diagnostics.reportOperatorDecision
 import org.rtkcollector.app.profile.RecordingSettingsSet
 import org.rtkcollector.app.profile.StationKey
 import org.rtkcollector.app.profile.effectiveCommandProfileRef
@@ -9,6 +16,30 @@ import org.rtkcollector.app.profile.storageValue
 import org.rtkcollector.app.profile.withSettingsModificationMarker
 import org.rtkcollector.core.correction.NtripTlsVerification
 import org.rtkcollector.core.correction.NtripTransportMode
+
+internal enum class ProfileCreation(val failure: DiagnosticCode, val errorMessage: String) {
+    ADD(DiagnosticCode.PROFILE_ADD_FAILED, "Could not add the profile."),
+    COPY(DiagnosticCode.PROFILE_COPY_FAILED, "Could not copy the profile."),
+}
+
+internal fun <T : Any> persistProfileCreation(
+    action: ProfileCreation,
+    report: (OperatorDiagnostic) -> Boolean,
+    operation: () -> T?,
+): T? {
+    val created = try {
+        operation()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        reportOperatorDecision(report, action.failure, DiagnosticSeverity.ERROR, operatorFailureCause(failure))
+        return null
+    }
+    if (created == null) {
+        reportOperatorDecision(report, action.failure, DiagnosticSeverity.WARNING, DiagnosticCause.ABSENT)
+    }
+    return created
+}
 
 enum class ProfileRowTone {
     DEFAULT,

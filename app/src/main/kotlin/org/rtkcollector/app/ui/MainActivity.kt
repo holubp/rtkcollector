@@ -299,6 +299,7 @@ import org.rtkcollector.app.ui.profiles.uploadSelectionLabel
 import org.rtkcollector.app.ui.profiles.casterDiscoveryOnlyEdit
 import org.rtkcollector.app.ui.profiles.EditableProfileField
 import org.rtkcollector.app.ui.profiles.EditableProfileOption
+import org.rtkcollector.app.ui.profiles.ProfileCreation
 import org.rtkcollector.app.ui.profiles.ProfileEditorAction
 import org.rtkcollector.app.ui.profiles.ProfileEditorData
 import org.rtkcollector.app.ui.profiles.ProfileEditorFinding
@@ -307,6 +308,7 @@ import org.rtkcollector.app.ui.profiles.ProfileListScreen
 import org.rtkcollector.app.ui.profiles.ProfileListRow
 import org.rtkcollector.app.ui.profiles.ProfileSelectorDialog
 import org.rtkcollector.app.ui.profiles.ProfileReorderBinding
+import org.rtkcollector.app.ui.profiles.persistProfileCreation
 import org.rtkcollector.app.ui.profiles.inPresentationOrder
 import org.rtkcollector.app.profile.DisplayFamily
 import org.rtkcollector.app.profile.OrderViewScope
@@ -1773,6 +1775,17 @@ fun RtkCollectorApp(
             }
         }
     }
+    fun createProfile(action: ProfileCreation, persist: () -> ProfileEditorTarget?) {
+        val target = persistProfileCreation(action, reportVerbose, persist)
+        if (target == null) {
+            Toast.makeText(context, action.errorMessage, Toast.LENGTH_LONG).show()
+            return
+        }
+        profileEditorTarget = target
+        profileRevision++
+        screen = AppScreen.PROFILE_EDITOR
+    }
+
     fun renameProfile(kind: ProfileKind, id: String, name: String): Boolean {
         if (kind == ProfileKind.SETTINGS_SET && id == selectedSettingsSetId &&
             !canChangeActiveSetup(state.isRecording, startInProgress)) {
@@ -2897,30 +2910,30 @@ fun RtkCollectorApp(
                         screen = AppScreen.PROFILE_EDITOR
                     },
                     onCopy = { id ->
-                        val source = settingsSets.firstOrNull { it.id == id }
-                        if (source != null) {
-                            val copy = source.copySet(profileStore.duplicateId("settings"), "${source.name} copy")
-                            val updated = settingsSets + copy
-                            settingsSets = updated
-                            profileStore.saveSettingsSets(updated)
-                            profileEditorTarget = ProfileEditorTarget(ProfileKind.SETTINGS_SET, copy.id)
-                            profileRevision++
-                            screen = AppScreen.PROFILE_EDITOR
+                        createProfile(ProfileCreation.COPY) {
+                            val source = settingsSets.firstOrNull { it.id == id }
+                            if (source != null) {
+                                val copy = source.copySet(profileStore.duplicateId("settings"), "${source.name} copy")
+                                val updated = settingsSets + copy
+                                profileStore.saveSettingsSets(updated)
+                                settingsSets = updated
+                                ProfileEditorTarget(ProfileKind.SETTINGS_SET, copy.id)
+                            } else null
                         }
                     },
                     onRename = { id, name -> renameProfile(ProfileKind.SETTINGS_SET, id, name) },
                     onDelete = { id -> deleteProfile(ProfileKind.SETTINGS_SET, id) },
                     onAdd = {
-                        val newSet = RecordingSettingsSet.builtInRoverNtrip().copySet(
-                            id = profileStore.duplicateId("settings"),
-                            name = "New settings set",
-                        )
-                        val updated = settingsSets + newSet
-                        settingsSets = updated
-                        profileStore.saveSettingsSets(updated)
-                        profileEditorTarget = ProfileEditorTarget(ProfileKind.SETTINGS_SET, newSet.id)
-                        profileRevision++
-                        screen = AppScreen.PROFILE_EDITOR
+                        createProfile(ProfileCreation.ADD) {
+                            val newSet = RecordingSettingsSet.builtInRoverNtrip().copySet(
+                                id = profileStore.duplicateId("settings"),
+                                name = "New settings set",
+                            )
+                            val updated = settingsSets + newSet
+                            profileStore.saveSettingsSets(updated)
+                            settingsSets = updated
+                            ProfileEditorTarget(ProfileKind.SETTINGS_SET, newSet.id)
+                        }
                     },
                     onBack = { screen = AppScreen.SETTINGS },
                 )
@@ -2935,28 +2948,28 @@ fun RtkCollectorApp(
                         screen = AppScreen.PROFILE_EDITOR
                     },
                     onCopy = { id ->
-                        val profiles = profileStore.ntripCasterProfiles()
-                        profiles.firstOrNull { it.id == id }?.let { source ->
-                            val copy = source.copyProfile(profileStore.duplicateId("caster"), "${source.name} copy")
-                            profileStore.saveNtripCasterProfiles(
-                                profiles + copy,
-                            )
-                            profileEditorTarget = ProfileEditorTarget(ProfileKind.NTRIP_CASTER, copy.id)
-                            profileRevision++
-                            screen = AppScreen.PROFILE_EDITOR
+                        createProfile(ProfileCreation.COPY) {
+                            val profiles = profileStore.ntripCasterProfiles()
+                            profiles.firstOrNull { it.id == id }?.let { source ->
+                                val copy = source.copyProfile(profileStore.duplicateId("caster"), "${source.name} copy")
+                                profileStore.saveNtripCasterProfiles(
+                                    profiles + copy,
+                                )
+                                ProfileEditorTarget(ProfileKind.NTRIP_CASTER, copy.id)
+                            }
                         }
                     },
                     onRename = { id, name -> renameProfile(ProfileKind.NTRIP_CASTER, id, name) },
                     onDelete = { id -> deleteProfile(ProfileKind.NTRIP_CASTER, id) },
                     onAdd = {
-                        val profile = NtripCasterProfile(
-                            id = profileStore.duplicateId("caster"),
-                            name = "New NTRIP caster",
-                        )
-                        profileStore.saveNtripCasterProfiles(profileStore.ntripCasterProfiles() + profile)
-                        profileEditorTarget = ProfileEditorTarget(ProfileKind.NTRIP_CASTER, profile.id)
-                        profileRevision++
-                        screen = AppScreen.PROFILE_EDITOR
+                        createProfile(ProfileCreation.ADD) {
+                            val profile = NtripCasterProfile(
+                                id = profileStore.duplicateId("caster"),
+                                name = "New NTRIP caster",
+                            )
+                            profileStore.saveNtripCasterProfiles(profileStore.ntripCasterProfiles() + profile)
+                            ProfileEditorTarget(ProfileKind.NTRIP_CASTER, profile.id)
+                        }
                     },
                     onBack = { screen = AppScreen.SETTINGS },
                     supportsSelection = false,
@@ -2985,26 +2998,26 @@ fun RtkCollectorApp(
                         }
                     },
                     onCopy = { id ->
-                        val profiles = profileStore.ntripCasterUploadProfiles()
-                        profiles.firstOrNull { it.id == id }?.let { source ->
-                            val copy = source.copyProfile(profileStore.duplicateId("caster-upload"), "${source.name} copy")
-                            profileStore.saveNtripCasterUploadProfiles(profiles + copy)
-                            profileEditorTarget = ProfileEditorTarget(ProfileKind.NTRIP_CASTER_UPLOAD, copy.id)
-                            profileRevision++
-                            screen = AppScreen.PROFILE_EDITOR
+                        createProfile(ProfileCreation.COPY) {
+                            val profiles = profileStore.ntripCasterUploadProfiles()
+                            profiles.firstOrNull { it.id == id }?.let { source ->
+                                val copy = source.copyProfile(profileStore.duplicateId("caster-upload"), "${source.name} copy")
+                                profileStore.saveNtripCasterUploadProfiles(profiles + copy)
+                                ProfileEditorTarget(ProfileKind.NTRIP_CASTER_UPLOAD, copy.id)
+                            }
                         }
                     },
                     onRename = { id, name -> renameProfile(ProfileKind.NTRIP_CASTER_UPLOAD, id, name) },
                     onDelete = { id -> deleteProfile(ProfileKind.NTRIP_CASTER_UPLOAD, id) },
                     onAdd = {
-                        val profile = NtripCasterUploadProfile(
-                            id = profileStore.duplicateId("caster-upload"),
-                            name = "New caster upload",
-                        )
-                        profileStore.saveNtripCasterUploadProfiles(profileStore.ntripCasterUploadProfiles() + profile)
-                        profileEditorTarget = ProfileEditorTarget(ProfileKind.NTRIP_CASTER_UPLOAD, profile.id)
-                        profileRevision++
-                        screen = AppScreen.PROFILE_EDITOR
+                        createProfile(ProfileCreation.ADD) {
+                            val profile = NtripCasterUploadProfile(
+                                id = profileStore.duplicateId("caster-upload"),
+                                name = "New caster upload",
+                            )
+                            profileStore.saveNtripCasterUploadProfiles(profileStore.ntripCasterUploadProfiles() + profile)
+                            ProfileEditorTarget(ProfileKind.NTRIP_CASTER_UPLOAD, profile.id)
+                        }
                     },
                     onBack = { screen = AppScreen.SETTINGS },
                     supportsSelection = settingsSets.firstOrNull { it.id == selectedSettingsSetId }
@@ -3023,30 +3036,30 @@ fun RtkCollectorApp(
                         screen = AppScreen.PROFILE_EDITOR
                     },
                     onCopy = { id ->
-                        val profiles = profileStore.ntripMountpointProfiles()
-                        profiles.firstOrNull { it.id == id }?.let { source ->
-                            val copy = source.copyProfile(profileStore.duplicateId("mount"), "${source.name} copy")
-                            profileStore.saveNtripMountpointProfiles(
-                                profiles + copy,
-                            )
-                            profileEditorTarget = ProfileEditorTarget(ProfileKind.NTRIP_MOUNTPOINT, copy.id)
-                            profileRevision++
-                            screen = AppScreen.PROFILE_EDITOR
+                        createProfile(ProfileCreation.COPY) {
+                            val profiles = profileStore.ntripMountpointProfiles()
+                            profiles.firstOrNull { it.id == id }?.let { source ->
+                                val copy = source.copyProfile(profileStore.duplicateId("mount"), "${source.name} copy")
+                                profileStore.saveNtripMountpointProfiles(
+                                    profiles + copy,
+                                )
+                                ProfileEditorTarget(ProfileKind.NTRIP_MOUNTPOINT, copy.id)
+                            }
                         }
                     },
                     onRename = { id, name -> renameProfile(ProfileKind.NTRIP_MOUNTPOINT, id, name) },
                     onDelete = { id -> deleteProfile(ProfileKind.NTRIP_MOUNTPOINT, id) },
                     onAdd = {
-                        val casterId = profileStore.ntripCasterProfiles().firstOrNull()?.id ?: "ntrip-caster-default"
-                        val profile = NtripMountpointProfile(
-                            id = profileStore.duplicateId("mount"),
-                            name = "New mountpoint",
-                            casterProfileId = casterId,
-                        )
-                        profileStore.saveNtripMountpointProfiles(profileStore.ntripMountpointProfiles() + profile)
-                        profileEditorTarget = ProfileEditorTarget(ProfileKind.NTRIP_MOUNTPOINT, profile.id)
-                        profileRevision++
-                        screen = AppScreen.PROFILE_EDITOR
+                        createProfile(ProfileCreation.ADD) {
+                            val casterId = profileStore.ntripCasterProfiles().firstOrNull()?.id ?: "ntrip-caster-default"
+                            val profile = NtripMountpointProfile(
+                                id = profileStore.duplicateId("mount"),
+                                name = "New mountpoint",
+                                casterProfileId = casterId,
+                            )
+                            profileStore.saveNtripMountpointProfiles(profileStore.ntripMountpointProfiles() + profile)
+                            ProfileEditorTarget(ProfileKind.NTRIP_MOUNTPOINT, profile.id)
+                        }
                     },
                     onBack = { screen = AppScreen.SETTINGS },
                     supportsSelection = false,
@@ -3068,29 +3081,29 @@ fun RtkCollectorApp(
                         screen = AppScreen.PROFILE_EDITOR
                     },
                     onCopy = { id ->
-                        val profiles = profileStore.commandProfiles()
-                        profiles.firstOrNull { it.id == id }?.let { source ->
-                            val copy = source.copyProfile(profileStore.duplicateId("commands"), "${source.name} copy")
-                            profileStore.saveCommandProfiles(
-                                profiles + copy,
-                            )
-                            profileEditorTarget = ProfileEditorTarget(ProfileKind.COMMANDS, copy.id)
-                            profileRevision++
-                            screen = AppScreen.PROFILE_EDITOR
+                        createProfile(ProfileCreation.COPY) {
+                            val profiles = profileStore.commandProfiles()
+                            profiles.firstOrNull { it.id == id }?.let { source ->
+                                val copy = source.copyProfile(profileStore.duplicateId("commands"), "${source.name} copy")
+                                profileStore.saveCommandProfiles(
+                                    profiles + copy,
+                                )
+                                ProfileEditorTarget(ProfileKind.COMMANDS, copy.id)
+                            }
                         }
                     },
                     onRename = { id, name -> renameProfile(ProfileKind.COMMANDS, id, name) },
                     onDelete = { id -> deleteProfile(ProfileKind.COMMANDS, id) },
                     onAdd = {
-                        val profile = CommandProfile(
-                            id = profileStore.duplicateId("commands"),
-                            name = "New command profile",
-                            runtimeScript = ProfileStores.UM980_BINARY_MULTI_HZ_SCRIPT,
-                        )
-                        profileStore.saveCommandProfiles(profileStore.commandProfiles() + profile)
-                        profileEditorTarget = ProfileEditorTarget(ProfileKind.COMMANDS, profile.id)
-                        profileRevision++
-                        screen = AppScreen.PROFILE_EDITOR
+                        createProfile(ProfileCreation.ADD) {
+                            val profile = CommandProfile(
+                                id = profileStore.duplicateId("commands"),
+                                name = "New command profile",
+                                runtimeScript = ProfileStores.UM980_BINARY_MULTI_HZ_SCRIPT,
+                            )
+                            profileStore.saveCommandProfiles(profileStore.commandProfiles() + profile)
+                            ProfileEditorTarget(ProfileKind.COMMANDS, profile.id)
+                        }
                     },
                     onBack = { screen = AppScreen.SETTINGS },
                     supportsSelection = false,
@@ -3106,28 +3119,28 @@ fun RtkCollectorApp(
                         screen = AppScreen.PROFILE_EDITOR
                     },
                     onCopy = { id ->
-                        val profiles = profileStore.recordingPolicyProfiles()
-                        profiles.firstOrNull { it.id == id }?.let { source ->
-                            val copy = source.copyProfile(profileStore.duplicateId("recording"), "${source.name} copy")
-                            profileStore.saveRecordingPolicyProfiles(
-                                profiles + copy,
-                            )
-                            profileEditorTarget = ProfileEditorTarget(ProfileKind.RECORDING_OUTPUTS, copy.id)
-                            profileRevision++
-                            screen = AppScreen.PROFILE_EDITOR
+                        createProfile(ProfileCreation.COPY) {
+                            val profiles = profileStore.recordingPolicyProfiles()
+                            profiles.firstOrNull { it.id == id }?.let { source ->
+                                val copy = source.copyProfile(profileStore.duplicateId("recording"), "${source.name} copy")
+                                profileStore.saveRecordingPolicyProfiles(
+                                    profiles + copy,
+                                )
+                                ProfileEditorTarget(ProfileKind.RECORDING_OUTPUTS, copy.id)
+                            }
                         }
                     },
                     onRename = { id, name -> renameProfile(ProfileKind.RECORDING_OUTPUTS, id, name) },
                     onDelete = { id -> deleteProfile(ProfileKind.RECORDING_OUTPUTS, id) },
                     onAdd = {
-                        val profile = RecordingPolicyProfile(
-                            id = profileStore.duplicateId("recording"),
-                            name = "New recording output",
-                        )
-                        profileStore.saveRecordingPolicyProfiles(profileStore.recordingPolicyProfiles() + profile)
-                        profileEditorTarget = ProfileEditorTarget(ProfileKind.RECORDING_OUTPUTS, profile.id)
-                        profileRevision++
-                        screen = AppScreen.PROFILE_EDITOR
+                        createProfile(ProfileCreation.ADD) {
+                            val profile = RecordingPolicyProfile(
+                                id = profileStore.duplicateId("recording"),
+                                name = "New recording output",
+                            )
+                            profileStore.saveRecordingPolicyProfiles(profileStore.recordingPolicyProfiles() + profile)
+                            ProfileEditorTarget(ProfileKind.RECORDING_OUTPUTS, profile.id)
+                        }
                     },
                     onBack = { screen = AppScreen.SETTINGS },
                     supportsSelection = false,
@@ -3143,26 +3156,26 @@ fun RtkCollectorApp(
                         screen = AppScreen.PROFILE_EDITOR
                     },
                     onCopy = { id ->
-                        val profiles = profileStore.rtklibProfiles()
-                        profiles.firstOrNull { it.id == id }?.let { source ->
-                            val copy = source.copyProfile(profileStore.duplicateId("rtklib"), "${source.name} copy")
-                            profileStore.saveRtklibProfiles(profiles + copy)
-                            profileEditorTarget = ProfileEditorTarget(ProfileKind.RTKLIB, copy.id)
-                            profileRevision++
-                            screen = AppScreen.PROFILE_EDITOR
+                        createProfile(ProfileCreation.COPY) {
+                            val profiles = profileStore.rtklibProfiles()
+                            profiles.firstOrNull { it.id == id }?.let { source ->
+                                val copy = source.copyProfile(profileStore.duplicateId("rtklib"), "${source.name} copy")
+                                profileStore.saveRtklibProfiles(profiles + copy)
+                                ProfileEditorTarget(ProfileKind.RTKLIB, copy.id)
+                            }
                         }
                     },
                     onRename = { id, name -> renameProfile(ProfileKind.RTKLIB, id, name) },
                     onDelete = { id -> deleteProfile(ProfileKind.RTKLIB, id) },
                     onAdd = {
-                        val profile = RtklibProfile(
-                            id = profileStore.duplicateId("rtklib"),
-                            name = "New RTKLIB profile",
-                        )
-                        profileStore.saveRtklibProfiles(profileStore.rtklibProfiles() + profile)
-                        profileEditorTarget = ProfileEditorTarget(ProfileKind.RTKLIB, profile.id)
-                        profileRevision++
-                        screen = AppScreen.PROFILE_EDITOR
+                        createProfile(ProfileCreation.ADD) {
+                            val profile = RtklibProfile(
+                                id = profileStore.duplicateId("rtklib"),
+                                name = "New RTKLIB profile",
+                            )
+                            profileStore.saveRtklibProfiles(profileStore.rtklibProfiles() + profile)
+                            ProfileEditorTarget(ProfileKind.RTKLIB, profile.id)
+                        }
                     },
                     onBack = { screen = AppScreen.SETTINGS },
                     supportsSelection = false,
@@ -3178,26 +3191,26 @@ fun RtkCollectorApp(
                         screen = AppScreen.PROFILE_EDITOR
                     },
                     onCopy = { id ->
-                        val profiles = profileStore.solutionPolicyProfiles()
-                        profiles.firstOrNull { it.id == id }?.let { source ->
-                            val copy = source.copyProfile(profileStore.duplicateId("solution"), "${source.name} copy")
-                            profileStore.saveSolutionPolicyProfiles(profiles + copy)
-                            profileEditorTarget = ProfileEditorTarget(ProfileKind.SOLUTION_POLICY, copy.id)
-                            profileRevision++
-                            screen = AppScreen.PROFILE_EDITOR
+                        createProfile(ProfileCreation.COPY) {
+                            val profiles = profileStore.solutionPolicyProfiles()
+                            profiles.firstOrNull { it.id == id }?.let { source ->
+                                val copy = source.copyProfile(profileStore.duplicateId("solution"), "${source.name} copy")
+                                profileStore.saveSolutionPolicyProfiles(profiles + copy)
+                                ProfileEditorTarget(ProfileKind.SOLUTION_POLICY, copy.id)
+                            }
                         }
                     },
                     onRename = { id, name -> renameProfile(ProfileKind.SOLUTION_POLICY, id, name) },
                     onDelete = { id -> deleteProfile(ProfileKind.SOLUTION_POLICY, id) },
                     onAdd = {
-                        val profile = SolutionPolicyProfile(
-                            id = profileStore.duplicateId("solution"),
-                            name = "New solution policy",
-                        )
-                        profileStore.saveSolutionPolicyProfiles(profileStore.solutionPolicyProfiles() + profile)
-                        profileEditorTarget = ProfileEditorTarget(ProfileKind.SOLUTION_POLICY, profile.id)
-                        profileRevision++
-                        screen = AppScreen.PROFILE_EDITOR
+                        createProfile(ProfileCreation.ADD) {
+                            val profile = SolutionPolicyProfile(
+                                id = profileStore.duplicateId("solution"),
+                                name = "New solution policy",
+                            )
+                            profileStore.saveSolutionPolicyProfiles(profileStore.solutionPolicyProfiles() + profile)
+                            ProfileEditorTarget(ProfileKind.SOLUTION_POLICY, profile.id)
+                        }
                     },
                     onBack = { screen = AppScreen.SETTINGS },
                     supportsSelection = false,
@@ -3213,28 +3226,28 @@ fun RtkCollectorApp(
                         screen = AppScreen.PROFILE_EDITOR
                     },
                     onCopy = { id ->
-                        val profiles = profileStore.storageProfiles()
-                        profiles.firstOrNull { it.id == id }?.let { source ->
-                            val copy = source.copyProfile(profileStore.duplicateId("storage"), "${source.name} copy")
-                            profileStore.saveStorageProfiles(
-                                profiles + copy,
-                            )
-                            profileEditorTarget = ProfileEditorTarget(ProfileKind.STORAGE, copy.id)
-                            profileRevision++
-                            screen = AppScreen.PROFILE_EDITOR
+                        createProfile(ProfileCreation.COPY) {
+                            val profiles = profileStore.storageProfiles()
+                            profiles.firstOrNull { it.id == id }?.let { source ->
+                                val copy = source.copyProfile(profileStore.duplicateId("storage"), "${source.name} copy")
+                                profileStore.saveStorageProfiles(
+                                    profiles + copy,
+                                )
+                                ProfileEditorTarget(ProfileKind.STORAGE, copy.id)
+                            }
                         }
                     },
                     onRename = { id, name -> renameProfile(ProfileKind.STORAGE, id, name) },
                     onDelete = { id -> deleteProfile(ProfileKind.STORAGE, id) },
                     onAdd = {
-                        val profile = StorageProfile(
-                            id = profileStore.duplicateId("storage"),
-                            name = "New storage location",
-                        )
-                        profileStore.saveStorageProfiles(profileStore.storageProfiles() + profile)
-                        profileEditorTarget = ProfileEditorTarget(ProfileKind.STORAGE, profile.id)
-                        profileRevision++
-                        screen = AppScreen.PROFILE_EDITOR
+                        createProfile(ProfileCreation.ADD) {
+                            val profile = StorageProfile(
+                                id = profileStore.duplicateId("storage"),
+                                name = "New storage location",
+                            )
+                            profileStore.saveStorageProfiles(profileStore.storageProfiles() + profile)
+                            ProfileEditorTarget(ProfileKind.STORAGE, profile.id)
+                        }
                     },
                     onBack = { screen = AppScreen.SETTINGS },
                     supportsSelection = false,
@@ -3250,26 +3263,26 @@ fun RtkCollectorApp(
                         screen = AppScreen.PROFILE_EDITOR
                     },
                     onCopy = { id ->
-                        val profiles = profileStore.usbBaudProfiles()
-                        profiles.firstOrNull { it.id == id }?.let { source ->
-                            val copy = source.copyProfile(profileStore.duplicateId("baud"), "${source.name} copy")
-                            profileStore.saveUsbBaudProfiles(profiles + copy)
-                            profileEditorTarget = ProfileEditorTarget(ProfileKind.USB_BAUD, copy.id)
-                            profileRevision++
-                            screen = AppScreen.PROFILE_EDITOR
+                        createProfile(ProfileCreation.COPY) {
+                            val profiles = profileStore.usbBaudProfiles()
+                            profiles.firstOrNull { it.id == id }?.let { source ->
+                                val copy = source.copyProfile(profileStore.duplicateId("baud"), "${source.name} copy")
+                                profileStore.saveUsbBaudProfiles(profiles + copy)
+                                ProfileEditorTarget(ProfileKind.USB_BAUD, copy.id)
+                            }
                         }
                     },
                     onRename = { id, name -> renameProfile(ProfileKind.USB_BAUD, id, name) },
                     onDelete = { id -> deleteProfile(ProfileKind.USB_BAUD, id) },
                     onAdd = {
-                        val profile = UsbBaudProfile(
-                            id = profileStore.duplicateId("baud"),
-                            name = "New USB/baud profile",
-                        )
-                        profileStore.saveUsbBaudProfiles(profileStore.usbBaudProfiles() + profile)
-                        profileEditorTarget = ProfileEditorTarget(ProfileKind.USB_BAUD, profile.id)
-                        profileRevision++
-                        screen = AppScreen.PROFILE_EDITOR
+                        createProfile(ProfileCreation.ADD) {
+                            val profile = UsbBaudProfile(
+                                id = profileStore.duplicateId("baud"),
+                                name = "New USB/baud profile",
+                            )
+                            profileStore.saveUsbBaudProfiles(profileStore.usbBaudProfiles() + profile)
+                            ProfileEditorTarget(ProfileKind.USB_BAUD, profile.id)
+                        }
                     },
                     onBack = { screen = AppScreen.SETTINGS },
                     supportsSelection = false,

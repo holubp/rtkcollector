@@ -39,7 +39,7 @@ class DiagnosticsStore(
 
     fun applyRetention(policy: DiagnosticsRetention) = synchronized(shared) {
         retention = policy
-        prune(runtimeDir, policy.maxOptionalBytes, policy.maxOptionalAgeDays)
+        reconcile(runtimeDir, policy.maxOptionalBytes, policy.maxOptionalAgeDays, clock())
     }
 
     fun status(
@@ -69,15 +69,27 @@ class DiagnosticsStore(
 
     fun deleteDiagnostics() = synchronized(shared) {
         listOf(runtimeDir, essentialDir, performanceDir).forEach {
+            shared.bounds.remove(it)
             if (it.exists()) check(it.deleteRecursively()) { "Unable to delete diagnostic logs." }
         }
     }
 
     // Copy bounded files before ZIP streaming; no raw-capture code uses this lock.
     fun snapshot(destination: File, performance: Boolean): List<Pair<String, File>> = synchronized(shared) {
+        copySnapshot(destination, performance)
+    }
+
+    internal fun snapshotWithStatus(destination: File, performance: Boolean, requested: DiagnosticsStatus):
+        Pair<List<Pair<String, File>>, DiagnosticsStatus> = synchronized(shared) {
+        applyRetention(retentionProvider?.invoke() ?: retention)
+        val captured = status(requested.runtimeLoggingEnabled, requested.performanceMonitoringEnabled, requested.level)
+        copySnapshot(destination, performance) to captured
+    }
+
+    private fun copySnapshot(destination: File, performance: Boolean): List<Pair<String, File>> {
         check(destination.mkdirs() || destination.isDirectory)
         val dirs = if (performance) listOf(performanceDir) else listOf(essentialDir, runtimeDir)
-        dirs.flatMap { dir -> files(dir).map { file ->
+        return dirs.flatMap { dir -> files(dir).map { file ->
             val name = "${dir.name}/${file.name}"
             val copy = destination.resolve(name)
             val parent = checkNotNull(copy.parentFile)
@@ -92,36 +104,66 @@ class DiagnosticsStore(
 
     private fun appendBounded(directory: File, file: File, line: String, maxBytes: Long, days: Int = Int.MAX_VALUE) {
         check(directory.mkdirs() || directory.isDirectory)
-        prune(directory, maxBytes, days)
         val bytes = (line + "\n").toByteArray(Charsets.UTF_8)
         val fileCap = (maxBytes / 4).coerceAtLeast(minOf(maxBytes, 1024L))
         if (bytes.size > minOf(fileCap, 16_384)) { noteDropped(); return }
-        if (file.length() + bytes.size > fileCap) {
-            val name = file.nameWithoutExtension
-            val oldest = directory.resolve("$name-3.jsonl")
-            if (oldest.exists()) check(oldest.delete())
-            for (index in 2 downTo 1) {
-                val old = directory.resolve("$name-$index.jsonl")
-                if (old.exists()) check(old.renameTo(directory.resolve("$name-${index + 1}.jsonl")))
+        val now = clock()
+        try {
+            val known = shared.bounds[directory]?.takeIf {
+                it.maxBytes == maxBytes && it.days == days && now >= it.checkedAt &&
+                    now - it.checkedAt < RETENTION_RECHECK_MS
+            } ?: reconcile(directory, maxBytes, days, now)
+            val rotated = file.length() + bytes.size > fileCap
+            if (rotated) {
+                val name = file.nameWithoutExtension
+                val oldest = directory.resolve("$name-3.jsonl")
+                if (oldest.exists()) check(oldest.delete())
+                for (index in 2 downTo 1) {
+                    val old = directory.resolve("$name-$index.jsonl")
+                    if (old.exists()) check(old.renameTo(directory.resolve("$name-${index + 1}.jsonl")))
+                }
+                if (file.exists()) check(file.renameTo(directory.resolve("$name-1.jsonl")))
             }
-            if (file.exists()) check(file.renameTo(directory.resolve("$name-1.jsonl")))
+            file.appendBytes(bytes)
+            check(file.setLastModified(now))
+            val total = known.totalBytes + bytes.size
+            if (rotated || total > maxBytes) reconcile(directory, maxBytes, days, now)
+            else shared.bounds[directory] = known.copy(totalBytes = total)
+        } catch (failure: Exception) {
+            shared.bounds.remove(directory)
+            throw failure
         }
-        file.appendBytes(bytes)
-        check(file.setLastModified(clock()))
-        prune(directory, maxBytes, days)
     }
 
-    private fun prune(directory: File, cap: Long, days: Int) {
-        files(directory).filter { clock() - it.lastModified() > days * 86_400_000L }
-            .forEach { check(it.delete()) { "Unable to expire diagnostic log." } }
-        val ordered = files(directory).sortedWith(compareBy<File> { it.lastModified() }.thenBy { it.name })
+    private fun reconcile(directory: File, cap: Long, days: Int, now: Long): Bounds {
+        shared.bounds.remove(directory)
+        val retained = files(directory).filter {
+            if (now - it.lastModified() <= days * 86_400_000L) true
+            else {
+                check(it.delete()) { "Unable to expire diagnostic log." }
+                false
+            }
+        }
+        val ordered = retained.sortedWith(compareBy<File> { it.lastModified() }
+            .thenByDescending { rotationGeneration(it) }.thenBy { it.name })
         var total = ordered.sumOf(File::length)
         ordered.forEach { if (total > cap) { val size = it.length(); check(it.delete()); total -= size } }
+        return Bounds(total, cap, days, now).also { shared.bounds[directory] = it }
     }
 
     private fun files(directory: File): List<File> = directory.listFiles()?.filter(File::isFile).orEmpty()
-    private class SharedState { val dropped = AtomicLong(); val failures = AtomicLong() }
-    companion object { private val stores = ConcurrentHashMap<String, SharedState>() }
+    private fun rotationGeneration(file: File): Int =
+        file.nameWithoutExtension.substringAfterLast('-', "").toIntOrNull() ?: 0
+    private data class Bounds(val totalBytes: Long, val maxBytes: Long, val days: Int, val checkedAt: Long)
+    private class SharedState {
+        val dropped = AtomicLong()
+        val failures = AtomicLong()
+        val bounds = mutableMapOf<File, Bounds>()
+    }
+    companion object {
+        private val stores = ConcurrentHashMap<String, SharedState>()
+        private const val RETENTION_RECHECK_MS = 60_000L
+    }
 }
 
 private fun File.totalBytes(): Long =

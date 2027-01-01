@@ -30,7 +30,7 @@
 
 ## Checkpoints and ownership
 
-**2/18 completed.** One ledger for four separately testable slices sharing the same service, alarm and CI contracts. All are required. Task 01 gates product work. After it, 02-04 (Home), 05-09 (diagnostics), 10-13 (USB) and 14 (settings) can proceed independently except where noted. 15 joins 13+14; 16 joins 08+09+13+15; 17 measures the integrated result; 18 closes all slices. Serialize edits to shared files, especially HomeDashboard, MainActivity, RecordingForegroundService, AlarmModels and android.yml. Do not assign competing writers to one worktree.
+**3/18 completed.** One ledger for four separately testable slices sharing the same service, alarm and CI contracts. All are required. Task 01 gates product work. After it, 02-04 (Home), 05-09 (diagnostics), 10-13 (USB) and 14 (settings) can proceed independently except where noted. 15 joins 13+14; 16 joins 08+09+13+15; 17 measures the integrated result; 18 closes all slices. Serialize edits to shared files, especially HomeDashboard, MainActivity, RecordingForegroundService, AlarmModels and android.yml. Do not assign competing writers to one worktree.
 
 Keep new pure JVM tests free of Android runtime dependencies. Extend existing Robolectric suites for device/UI cases, including reset via ReorderControlsTest. If a new Robolectric class becomes necessary, include its compatibility-only exclusion in `app/build.gradle.kts` in the same commit, as required by `tools/check_android_test_compilation.py`; never exclude it from hosted tests.
 
@@ -76,7 +76,7 @@ on d1d5b1ac returned zero structural findings. Task 02 (controller): [RED](https
 at 65ea5bb4 confirmed both intended count assertions in Google Play XML.
 [Fix](https://github.com/holubp/rtkcollector/actions/runs/53097181440) 5a6a9f2c
 passed all 12 DashboardWarningsTest cases in both variants, no skips. Task 03: [RED](https://github.com/holubp/rtkcollector/actions/runs/53097190912)
-at 8e66f074 confirmed missing mixed action and old U-turn silhouette; d748fb45 Google Play XML on [53098301857](https://github.com/holubp/rtkcollector/actions/runs/53098301857) passed all 16 overlay and 5 profile tests. Sideload and visual gates pending. Local reference hash
+at 8e66f074 confirmed missing mixed action and old U-turn silhouette; d748fb45 Google Play XML on [53098301857](https://github.com/holubp/rtkcollector/actions/runs/53098301857) passed all 16 overlay and 5 profile tests. Both build variants also passed all 36 overlay and 5 profile-control tests without skips in [53100932295](https://github.com/holubp/rtkcollector/actions/runs/53100932295). Paired visual gate remains Task 04. Local reference hash
 matches approved design. Task 05: Russell inventoried 58 groups; controller
 added privacy and advisory tests. Tasks 10 and 14: RED fixtures integrated.
 The first batched run did not compile the Compose text action chain in 14;
@@ -105,9 +105,9 @@ corrected in 9d253314. [Hosted RED](https://github.com/holubp/rtkcollector/actio
 **Interfaces:** add typed `WarningIcon` to `DashboardWarning` with generic fallback. `WarningRecallControl(bulk: WarningBulk, sounding: Boolean, onMinimize: (List<WarningKey>) -> Unit, onRestore: (List<WarningKey>) -> Unit)` consumes 02; route unread jump separately inside overlay.
 
 - [x] RED `mixedBellActionsAndAnchor`: 2 open/1 minimized, tap left then restore; assert counts 0/3 then 3/0, first restored row visible, same card offset, no underlying action. `resetIsCircular` must distinguish the old U-turn from the new top-arrow circular reference.
-- [ ] Replace the center action in both layouts, reserving its width even when empty. Match 132 x 48 dp where possible, split divider when mixed, down/up counts, tint for an unacknowledged alarm. Keep at least 48 dp per target, a 16 dp X on a 36 dp translucent circle after Ack/Fix it, and chevrons for pinned detail. Wrap actions when needed; no long press, row hide or tap-through. Keep the unread jump separate in the overlay. Follow the newest only at end, retain the first visible warning and pixel offset when reading older items, and preserve independent drag, capped blur/fallback, old action order and final-card clearance.
-- [ ] Map licensed reference-quality outline icons by typed cause: USB, position, download, upload, battery, DND, mute, Debug, storage, recording, RTKLIB, configuration, firmware, acknowledged and fallback. Keep copy/details, battery, firmware, Stop and suppression actions. Use the same near-full circular arrow ending at the top for every reset-to-built-in action, never a U-turn. Keep confirmation and reset semantics.
-- [ ] GREEN `feat: match compact warning controls and circular profile reset`; check accessibility labels/counts, with and without Ack, new arrivals, pinned-only, empty slot, fixed actions and existing drag tests.
+- [x] Replace the center action in both layouts, reserving its width even when empty. Match 132 x 48 dp where possible, split divider when mixed, down/up counts, tint for an unacknowledged alarm. Keep at least 48 dp per target, a 16 dp X on a 36 dp translucent circle after Ack/Fix it, and chevrons for pinned detail. Wrap actions when needed; no long press, row hide or tap-through. Keep the unread jump separate in the overlay. Follow the newest only at end, retain the first visible warning and pixel offset when reading older items, and preserve independent drag, capped blur/fallback, old action order and final-card clearance.
+- [x] Map licensed reference-quality outline icons by typed cause: USB, position, download, upload, battery, DND, mute, Debug, storage, recording, RTKLIB, configuration, firmware, acknowledged and fallback. Keep copy/details, battery, firmware, Stop and suppression actions. Use the same near-full circular arrow ending at the top for every reset-to-built-in action, never a U-turn. Keep confirmation and reset semantics.
+- [x] GREEN `feat: match compact warning controls and circular profile reset`; check accessibility labels/counts, with and without Ack, new arrivals, pinned-only, empty slot, fixed actions and existing drag tests.
 
 ### 04. Require actual visual comparisons
 
@@ -149,7 +149,7 @@ corrected in 9d253314. [Hosted RED](https://github.com/holubp/rtkcollector/actio
 
 **Interfaces:** 06 flush boundary -> `DiagnosticsStore.snapshot(destination: File, performance: Boolean)` and `DiagnosticsStatus`; return snapshot counters from the same boundary, not a pre-flush status read.
 
-- [ ] RED `equalTimestampsRetainNewest`, `exportDuringBurstAndRotation`: shrink 50 to 5 MB with equal mtimes, keep newest complete records; export between repeats while rotating. Assert one summary, exact counters, readable JSONL/ZIP, no secret canaries in entries or names.
+- [x] RED `equalTimestampsRetainNewest`, `exportDuringBurstAndRotation`: shrink 50 to 5 MB with equal mtimes, keep newest complete records; export between repeats while rotating. Assert one summary, exact counters, readable JSONL/ZIP, no secret canaries in entries or names.
 - [ ] Maintain bounded per-directory totals on workers, reconcile on open/rotation/retention change/expiry and failed mutations. Break ties by generation (active newest). Preserve optional 5/10/25/50 MB, 1/7/30 days, defaults 10,000,000 bytes/7 days, independent 1,000,000-byte essential and separate performance store. No scans twice per append, unbounded archive or deletion of session events.
 - [ ] Flush 06 on export/level change off main; snapshot immutable files before ZIP streaming. Cover failed copy, no space, stale temporary shares, concurrent deletion and safe historical reads.
 - [ ] GREEN `fix: retain newest diagnostic evidence and snapshot repeat counters`; verify caps and essential evidence independent of optional-log pressure.

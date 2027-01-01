@@ -31,15 +31,15 @@ class DiagnosticsZipExporter(private val cacheDir: File) {
         }
         val current = store.status(status.runtimeLoggingEnabled, status.performanceMonitoringEnabled, status.level)
         store.applyRetention(current.retention)
-        val retained = store.status(status.runtimeLoggingEnabled, status.performanceMonitoringEnabled, status.level)
         check(cacheDir.mkdirs() || cacheDir.isDirectory)
-        val inputBytes = if (performance) retained.performanceBytes else retained.runtimeBytes + retained.essentialBytes
+        val preflight = store.status(status.runtimeLoggingEnabled, status.performanceMonitoringEnabled, status.level)
+        val inputBytes = if (performance) preflight.performanceBytes else preflight.runtimeBytes + preflight.essentialBytes
         if (cacheDir.usableSpace < inputBytes * 2 + 64_000_000L) {
             throw IOException("Not enough free space to share diagnostics safely. Free storage and retry.")
         }
         val snapshot = cacheDir.resolve("diagnostic-snapshot-${UUID.randomUUID()}")
         try {
-            val files = store.snapshot(snapshot, performance)
+            val (files, retained) = store.snapshotWithStatus(snapshot, performance, status)
             return export(if (performance) "rtkcollector-performance-logs" else "rtkcollector-runtime-logs",
                 if (performance) "performance-summary.json" else "diagnostic-summary.json",
                 retained.toSummaryJson(if (performance) "performance" else "runtime"), files)
@@ -119,6 +119,7 @@ private fun DiagnosticsStatus.toSummaryJson(kind: String): String =
         .put("essentialBytes", essentialBytes)
         .put("droppedRecords", droppedRecords)
         .put("writeFailures", writeFailures)
+        .put("summarizedRepeats", summarizedRepeats)
         .put("runtimeLoggingEnabled", runtimeLoggingEnabled)
         .put("performanceMonitoringEnabled", performanceMonitoringEnabled)
         .put("runtimeBytes", runtimeBytes)

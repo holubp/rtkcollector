@@ -11,13 +11,13 @@ submission. Release readiness alone does not close this goal.
 **In progress (development branch).** The owner approved the [design](specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md)
 at `afd7312f` on top of `v1.0-RC22` (`a66f7e23`). The
 [18-task plan](plans/2026-12-31-rc23-recovery-diagnostics-warnings.md)
-has owner-approved contracts at 855dd8a6, 2/18 completed. One-tap individual and bulk warning
+has owner-approved contracts at 855dd8a6, 3/18 completed. One-tap individual and bulk warning
 controls, matching icons and circular reset, app-wide Verbose coverage,
 Debug-only disclosure, rotation and measured recording overhead are required
 alongside verified USB recovery and context-aware alarm speech. The plan
 holds the checkpoint ledger. The [binding run](https://github.com/holubp/rtkcollector/actions/runs/53096134245)
 returned zero structural findings. This is not semantic or release qualification.
-Warning-state tests passed in both variants at 5a6a9f2c; UI verification is in flight; Task 05 has a
+Warning-state tests passed in both variants at 5a6a9f2c; warning controls and reset tests passed both JVM variants at 60c988c4; paired visual verification is in flight; Task 05 has a
 [source inventory](../diagnostic-coverage.md), not verified coverage.
 No device result or release is claimed.
 

@@ -51,11 +51,12 @@ class RecordingAlarmPolicyTest {
 
     @Test fun streamProofWithFixAnnouncesConnectionWithoutWaiting() {
         val p = started()
-        val loss = p.accept(AlarmCommand.CauseRaised(1, connection, "Detached", 100,
+        val key = RecordingAlarmEvidence.CONNECTION
+        val loss = p.accept(AlarmCommand.CauseRaised(1, key, "Detached", 100,
             receiverFault = ReceiverFault.DISCONNECTED))
         p.accept(AlarmCommand.Acknowledge(1, setOf(loss.activeEpisodes.single().id), 110))
         val received = 10_000L
-        val recovered = p.accept(AlarmCommand.CauseRecovered(1, connection, received, positionExpected = true,
+        val recovered = p.accept(AlarmCommand.CauseRecovered(1, key, received, positionExpected = true,
             streamProofPosition = AlarmPositionEvidence("NMEA-GGA", 1, received, true)))
         val phrase = recovered.cues.single().material as AlarmCueMaterial.Phrase
         assertEquals("GPS receiver reconnected.", phrase.text)

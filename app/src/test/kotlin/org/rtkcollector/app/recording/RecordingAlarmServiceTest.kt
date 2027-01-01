@@ -1139,9 +1139,10 @@ class RecordingAlarmServiceTest {
                         }.onFailure {
                             if (phase.endsWith("failure")) {
                                 val actual = (it as? java.lang.reflect.InvocationTargetException)?.targetException ?: it
+                                val fence = field("usbReadFence").get(service) as ReceiverReadRecoveryFence
                                 RecordingForegroundService::class.java.declaredMethods.single {
                                     it.name == "handleCaptureReadOrRawFlushFailure" }.apply { isAccessible = true }
-                                    .invoke(service, actual, recorder)
+                                    .invoke(service, actual, recorder, fence.beforeRead(), { true })
                             } else failure.set(it)
                         }
                     }
@@ -1458,6 +1459,11 @@ class RecordingAlarmServiceTest {
             service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
             shadowOf(Looper.getMainLooper()).idle()
             awaitUsbCondition("detach did not open a replacement while startup TX was blocked") { io.successfulOpens.get() == 2 }
+            val replacementCommand = "UNLOG COM1\r\n".encodeToByteArray()
+            awaitUsbCondition("replacement did not replay its own audited initialization") {
+                io.serialTx.size() == replacementCommand.size
+            }
+            assertArrayEquals(replacementCommand, io.serialTx.toByteArray())
             assertFalse("detach must preserve the admitted raw writer", "receiver-rx.raw" in io.closedDocuments)
             assertEquals(RecordingLifecycleState.STARTING, state().lifecycle)
             assertNotEquals(RecordingErrorSeverity.FATAL, state().errorSeverity)
@@ -1468,7 +1474,8 @@ class RecordingAlarmServiceTest {
             io.release.countDown()
             awaitStop(service)
             assertEquals(RecordingStopReason.USER, (field("stopContext").get(service) as RecordingStopContext).initiator)
-            assertEquals(0, io.serialTx.size())
+            // Unblocking the retired writer may finish its audit, not a second USB write.
+            assertArrayEquals(replacementCommand, io.serialTx.toByteArray())
         } finally {
             io.release.countDown(); controller.destroy(); awaitStop(service)
             RecordingSetupBridge.stop(snapshot.sessionId); startupIo = null

@@ -1019,6 +1019,7 @@ class MockGpsServiceTest {
                     playback.retainOldSolution = true
                     val device = f.service.getSystemService(UsbManager::class.java).deviceList.values.single()
                     f.service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
+                    f.armProof()
                     f.await("receiver promoted after detach") { f.runtime !== prior }
                     f.sendRover(3)
                     f.await("new input reached solver with a different stamp") { playback.generations.any { it > oldProof.generation } }

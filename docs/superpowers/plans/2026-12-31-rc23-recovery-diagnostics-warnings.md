@@ -337,6 +337,15 @@ watchdog updates. A delayed pre-boundary read at the same clock tick cannot
 qualify. Opaque-stream recovery emits the milestone at the sustained receipt.
 [Hosted checks](https://github.com/holubp/rtkcollector/actions/runs/53180838467)
 are pending. No new reader, parser or blocking call runs on raw capture.
+Failed native cancellation now keeps the ticket and its buffer while any
+other endpoint or cancel call could still be using the handle. When all are
+quiescent, the completion owner makes a final drain and closes the native
+connection before relinquishing an uncancelled request. A failed close can
+retry without allowing another owner. [Service pre-fix](https://github.com/holubp/rtkcollector/actions/runs/53181080963)
+at `69e87846` and [post-fix](https://github.com/holubp/rtkcollector/actions/runs/53181264376)
+at `2894936c` are pending. The latter also tests throwing cancel and transient
+close failure. Scoped Astra review of the five repairs was requested at that
+commit; no exact final review or hardware validation is implied.
 
 **In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. 2afb13fa fixes a constructor-order mismatch. The ordinary suites in [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) passed after 59d41190 corrected the three service fixtures; the combined run failed the separate allocation gate. c432a6a5 preserves one acknowledgement across provisional re-detach. The replay now tests each observed invalid-byte count against the 15 s deadline, a late frame from the old attempt and fresh no-fix recovery. Actual receiver field checks and independent review remain open.
 

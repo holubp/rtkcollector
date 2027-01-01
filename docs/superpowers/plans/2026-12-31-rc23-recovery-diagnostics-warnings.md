@@ -134,6 +134,8 @@ corrected in 9d253314. [Hosted RED](https://github.com/holubp/rtkcollector/actio
 
 ### 06. Aggregate before bounded admission and account for loss
 
+**Evidence:** Hosted run [53102803564](https://github.com/holubp/rtkcollector/actions/runs/53102803564) on ed3718cb has zero skips or failures in 7 DiagnosticRepeatsTest, 7 RuntimeDiagnosticsTest and 8 SessionDiagnosticsTest cases per distribution. Required owner-side flush edges and integrated isolation are still open.
+
 **Files:** D:`{+DiagnosticRepeats,RuntimeDiagnostics,SessionDiagnostics,DiagnosticsModels}.kt`, R:`SessionDiagnosticOwner.kt`, DT:`{+DiagnosticRepeatsTest,RuntimeDiagnosticsTest,SessionDiagnosticsTest}.kt`.
 
 **Interfaces:** `DiagnosticRepeats.offer(event: OperatorDiagnostic): Boolean`, `drain(nowMs: Long, force: Boolean): List<DiagnosticBatch>` on a worker; `DiagnosticBatch(first: OperatorDiagnostic, additional: Long, firstRepeatMs: Long?, lastRepeatMs: Long?)`. Expose `RuntimeDiagnostics.report(event: OperatorDiagnostic): Boolean` and worker-only `flushForSnapshot(): Boolean`.
@@ -145,6 +147,8 @@ corrected in 9d253314. [Hosted RED](https://github.com/holubp/rtkcollector/actio
 
 ### 07. Rotate oldest first and snapshot the same counts
 
+**Evidence:** The same hosted run passed 9 DiagnosticsStoreTest and 6 DiagnosticsZipExporterTest cases per distribution without skips. This is scoped storage/export evidence, not proof of every transition or of rotation during the measured capture load.
+
 **Files:** D:`{DiagnosticsStore,DiagnosticsSettings,DiagnosticsZipExporter,DiagnosticsModels}.kt`, U:`{MainActivity,diagnostics/AppDiagnosticsScreen}.kt`, DT:`{DiagnosticsStoreTest,DiagnosticsZipExporterTest}.kt`.
 
 **Interfaces:** 06 flush boundary -> `DiagnosticsStore.snapshot(destination: File, performance: Boolean)` and `DiagnosticsStatus`; return snapshot counters from the same boundary, not a pre-flush status read.
@@ -155,6 +159,8 @@ corrected in 9d253314. [Hosted RED](https://github.com/holubp/rtkcollector/actio
 - [ ] GREEN `fix: retain newest diagnostic evidence and snapshot repeat counters`; verify caps and essential evidence independent of optional-log pressure.
 
 ### 08. Close operator-facing coverage gaps
+
+**In progress (controller):** 8efb731f wires backup preparation/chooser, import validation, protected reset, NMEA share selection and station refresh to typed Verbose diagnostics. Await hosted run [53104199021](https://github.com/holubp/rtkcollector/actions/runs/53104199021). Continue with the remaining inventory owners, including import apply, settings persistence, console, firmware and session tasks.
 
 **Files:** inventory from 05; U:`{MainActivity,imports/SettingsImportScreen,profiles/ProfileScreens,sessions/SessionsScreen,console/DeviceConsoleScreen,receiver/FirmwareScreen,ntrip/NtripSwitchingRoute,ntrip/NtripSwitchingScreen,alarms/AlarmSettingsScreen}.kt`, D:`SessionTaskDiagnostics.kt`, DT:`{SessionTaskDiagnosticsTest,+OperatorUiCoverageTest}.kt`.
 
@@ -252,6 +258,8 @@ corrected in 9d253314. [Hosted RED](https://github.com/holubp/rtkcollector/actio
 - [ ] GREEN `feat: correlate receiver recovery and speech delivery evidence`; require no duplicate first milestones, no logging at every fix and no effect on RX with unavailable audio or diagnostic worker.
 
 ### 17. Quantify logging overhead and recording isolation
+
+**In progress (controller):** 077f315a implements the fail-closed comparator; 4d38aa71 adds the deterministic input schedule, independent stream fingerprints and frame checks. Hosted fixture validation [53103867068](https://github.com/holubp/rtkcollector/actions/runs/53103867068) is pending. Next: run the capture and diagnostic workers against that schedule, measure at actual boundaries, and add the mandatory Actions step.
 
 **Files:** RT:`+DiagnosticCaptureLoadTest.kt`, DT:`+DiagnosticLoadFixture.kt`, `tools/+compare_diagnostic_load.py`, `tools/test_check_android_test_compilation.py`, `.github/workflows/android.yml`.
 

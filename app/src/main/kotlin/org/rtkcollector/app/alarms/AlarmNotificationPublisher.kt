@@ -79,7 +79,8 @@ class AlarmNotificationPublisher(context: Context) : AlarmEffect {
                     else -> "Recording"
                 } }.distinct().joinToString(", ")
                 val text = when (category) {
-                    AlarmCategory.CONNECTION_LOST -> "Receiver data unavailable. Reconnecting."
+                    AlarmCategory.CONNECTION_LOST -> if (episode.receiverFault == ReceiverFault.UNDECODABLE)
+                        "Receiver communication failed. Attempting recovery." else "Receiver data unavailable. Reconnecting."
                     AlarmCategory.POSITION_LOST -> "No fresh valid position. Receiver data may still be recording."
                     AlarmCategory.RECORDING_INTERRUPTED -> when {
                         episodes.any { it.terminal } -> "$components: recording stopped unexpectedly. Open app for details."

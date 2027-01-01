@@ -84,8 +84,10 @@ class RecordingAlarmPolicy {
                     remove(RecordingAlarmEvidence.RTKLIB)
                     cuePolicy.retirement(RecordingAlarmEvidence.RTKLIB)
                 }
-                if (command.newEpisode) remove(command.key)
-                now = maxOf(now, command.nowElapsedMillis); raise(command.key, command.detail, false)
+                val receiverFault = command.receiverFault.takeIf { command.key == RecordingAlarmEvidence.CONNECTION }
+                if (command.newEpisode && receiverFault == null) remove(command.key)
+                now = maxOf(now, command.nowElapsedMillis)
+                raise(command.key, command.detail, false, receiverFault = receiverFault)
                 // This uploader's eligible RTCM is audited from the USB receiver only.
                 // A fresh admitted frame, not USB enumeration, ends its prerequisite wait.
                 if (command.key == RecordingAlarmEvidence.CONNECTION) {
@@ -185,12 +187,13 @@ class RecordingAlarmPolicy {
         }
     }
 
-    private fun raise(key: AlarmCauseKey, detail: String, fatal: Boolean, failureIncident: TransferIncident? = null) {
+    private fun raise(key: AlarmCauseKey, detail: String, fatal: Boolean, failureIncident: TransferIncident? = null,
+        receiverFault: ReceiverFault? = null) {
         val previous = causes[key]
         if (previous == null && causes.size >= 32) return
-        val episode = previous?.copy(detail = detail.take(240))
+        val episode = previous?.copy(detail = detail.take(240), receiverFault = receiverFault ?: previous.receiverFault)
             ?: AlarmEpisode(AlarmEpisodeId(generation, key, ++episodeRevision), detail.take(240), fatal,
-                failureIncident = failureIncident)
+                failureIncident = failureIncident, receiverFault = receiverFault)
         causes[key] = episode
         if (previous == null) cuePolicy.raise(episode.id, settings.categories.getValue(key.category), now)
         val first = evidence[episode.id]?.firstElapsedMillis ?: now

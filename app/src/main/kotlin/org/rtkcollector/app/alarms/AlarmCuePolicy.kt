@@ -82,7 +82,9 @@ internal class AlarmCuePolicy {
                 add(AlarmCue(AlarmCueId(episode.id, CuePhase.FIRST_SOUND), entry.at, material = sound))
             }
             if (entry.warning && row.speech) {
-                add(phrase(episode.id, CuePhase.WARNING, entry.at, row.warningText, settings))
+                val text = if (episode.receiverFault == ReceiverFault.UNDECODABLE)
+                    row.communicationFailureText.ifBlank { row.warningText } else row.warningText
+                add(phrase(episode.id, CuePhase.WARNING, entry.at, text, settings))
             }
             if (bestRepeat == null && !episode.waiting && episode.id.cause !in repeatHeld &&
                 row.acoustic && row.repeat && !entry.opening) {

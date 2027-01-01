@@ -2,6 +2,11 @@ package org.rtkcollector.app.ui.ntrip
 
 import org.junit.Assert.*
 import org.junit.Test
+import org.rtkcollector.app.diagnostics.DiagnosticCause
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.DiagnosticSeverity
+import org.rtkcollector.app.diagnostics.OperatorDiagnostic
+import org.rtkcollector.app.diagnostics.assertSafeUiDiagnostic
 import org.rtkcollector.app.profile.NtripMountpointProfile
 import org.rtkcollector.app.profile.StationKey
 import org.rtkcollector.app.profile.CachedStations
@@ -12,6 +17,34 @@ import org.rtkcollector.core.correction.StationRow
 import org.rtkcollector.core.correction.StationService
 
 class StationRankingTest {
+    @Test
+    fun unlistedDiscoverySelectionReportsOnlyTheConfirmedWarningPath() {
+        val revision = CasterRevision("private-caster", 1)
+        val station = NtripMountpointProfile("private-id", "Private station", revision.casterId, "PRIVATE-MOUNT")
+        val choice = CorrectionChoice.saved(station)
+        val emptyTable = CachedStations(revision, emptyList(), 1L)
+        val listed = emptyTable.copy(rows = listOf(StationRow(station.mountpoint, "", "", null, null, emptyList(),
+            StationService.PHYSICAL, StationGga.NOT_REQUIRED, true)))
+        val diagnostics = mutableListOf<OperatorDiagnostic>()
+        val actions = mutableListOf<String>()
+        fun dispatch(cacheLoaded: Boolean, table: CachedStations?) = dispatchSavedStationDecision(
+            savedStationDecision(choice, revision, cacheLoaded, table, 2L),
+            reportDiagnostic = { diagnostics.add(it); false },
+            waitForCache = { actions += "wait" },
+            confirmUnlisted = { actions += "confirm" },
+            select = { actions += "select" },
+        )
+
+        dispatch(false, null)
+        dispatch(true, listed)
+        assertTrue(diagnostics.isEmpty())
+        dispatch(true, emptyTable)
+        assertEquals(listOf("wait", "select", "confirm"), actions)
+        assertEquals("Unlisted discovery warning needs a Verbose entry", 1, diagnostics.size)
+        assertSafeUiDiagnostic(diagnostics.single(), DiagnosticCode.MOUNTPOINT_SUSPECT_INVALID,
+            DiagnosticSeverity.WARNING, DiagnosticCause.UNAVAILABLE, station.mountpoint, station.id, revision.casterId)
+    }
+
     @Test
     fun savedOnlyStationsKeepTheirIdentityAndFreshUnlistedEvidence() {
         val revision = CasterRevision("caster", 1)

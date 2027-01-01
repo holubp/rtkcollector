@@ -135,8 +135,8 @@ formal payload conflict below still need closure.
 
 - [x] RED `onlyDebugHasAdvisory`: Minimal/Verbose null, Debug "Debug logging enabled" idle and recording. `untrustedInputNeverBecomesDetail`: exception class and bounded cause classes survive null/cyclic failures, canaries never reach serialized records.
 - [ ] Inventory app-wide producers by exact file/function, typed code, level, owning transition, impacted surfaces and test. Include toasts, inline validation, callbacks, dialogs, services and notification-only cases; classify normal success/progress separately. Use the inventory to enumerate additional files for 08/09 before those tasks begin. No arbitrary message, user input, URI, identifier containing a secret, payload, coordinates, stack text, command or speech in keys or logs.
-- [ ] Make `DiagnosticLevel.advisory` Debug-only. Preserve level choices and genuine warnings. Keep Minimal essential events; optional diagnostic detail is additive, not a second emission per surface.
-- [ ] GREEN `feat: classify operator diagnostics and show only the debug advisory`; inspect idle and recording Home, including actual failures in Verbose.
+- [x] Make `DiagnosticLevel.advisory` Debug-only. Preserve level choices and genuine warnings. Keep Minimal essential events; optional diagnostic detail is additive, not a second emission per surface.
+- [x] Verify the logging advisory in idle and recording Home: [hosted XML at `4aeb117b`](https://github.com/holubp/rtkcollector/actions/runs/53204541399) passed all 3 DiagnosticPolicyTest and 37 WarningOverlayRenderTest cases, without skips, in both distributions. The Compose test shows the real USB failure in each logging mode and the logging advisory only in Debug. App-wide source coverage remains open above and in 08/09.
 
 ### 06. Aggregate before bounded admission and account for loss
 
@@ -203,6 +203,23 @@ repeat, recovery and subsequent failure transitions. The
 passes that case in both distributions; only the earlier sparse-input
 fixture failed in that run.
 
+Two remaining Activity/route paths confirmed in source: the generic Home
+picker and saved-mountpoint picker can reject an action while Start is
+pending before they reach the existing typed selection owner; the discovery
+route can present the Mountpoint not listed confirmation without the warning
+already emitted by the other two mountpoint pickers. Verify these paths at
+the action/result boundary, including the no-log loading/cancel controls,
+and keep dispatch and recording ownership unchanged.
+
+A behavior-neutral extraction of the discovery decision dispatcher now
+allows a regression for the missing warning: advisory rejection by the
+diagnostic sink must not stop confirmation, and loading or listed
+selection must not report a warning. A separate test-only change captures
+read count, report count, dialog/loading state, lifecycle and frame clock
+on the saved-password reveal timeout. The repeated timeout is visible
+in the Sideload report at `8993c981`, with no reveal-text assertion
+weakened and no production password changes.
+
 **In progress (controller):** 8efb731f wires backup preparation/chooser, import validation, protected reset, NMEA share selection and station refresh to typed Verbose diagnostics. [53104199021](https://github.com/holubp/rtkcollector/actions/runs/53104199021) passed the five scoped suites (8, 54, 39, 2 and 7 cases per distribution respectively, no skips). Continue with the remaining inventory owners, including import apply, settings persistence, console, firmware and session tasks.
 
 941dd346 and 65f0ef08 add import-apply outcomes, profile actions, firmware and console owners. [53107383670](https://github.com/holubp/rtkcollector/actions/runs/53107383670) verified both variants' six import outcome cases, 37 overlay cases and 13 alarm presentation cases; the combined run failed unrelated service fixtures. [477a9c46](https://github.com/holubp/rtkcollector/actions/runs/53109580483) adds typed Start, state-query and permission diagnostics. The next batch replaces free-form session task and native postprocess logging and classifies NMEA regeneration failures; hosted verification and remaining inventory owners are still open.
@@ -267,7 +284,19 @@ old source was restored and when its owner had changed. Both variants
 passed successful handover and deliberate Stop controls. The service now
 reports the typed outcome only after it accepts the rejection receipt,
 independently of transport errors and without using the operator message.
-Hosted recheck is pending.
+Both returned/rejected proof cases, success and deliberate Stop controls
+passed in the [hosted XML at `8993c981`](https://github.com/holubp/rtkcollector/actions/runs/53209114161):
+18 Rc20RecordingMatrixTest cases per distribution, no skips. The full run
+still failed the Sideload saved-password reveal fixture.
+
+Scoped Astra xhigh review of `8993c981` confirmed that rejected RTCM no
+longer duplicates payload bytes, and that uncertain ranges are not turned
+into raw offsets. It found a distinct pre-dial gap: a fresh competing source
+request can be rejected by `prepareSource` while proof is pending, but the
+service only publishes the receipt. A replay uses that same receipt and must
+not produce an extra diagnostic. [Hosted RED candidate at `20ff9cd1`](https://github.com/holubp/rtkcollector/actions/runs/53209902818)
+tests both through the real loopback service fixture. No implementation or
+final candidate review is inferred from this scoped audit.
 
 **Formal conflict (revision approved, implementation pending):** The old CORR-UPLOAD-001
 requires exact invalid RTCM bytes as Base64 in `events.jsonl`; SEC-DIAGNOSTICS-001
@@ -292,7 +321,9 @@ worker only for raw-enabled upload sessions, writes a numeric reference
 or explicit null, and leaves routing and raw capture unchanged. The
 companion tests use a real split RTCM frame and cover gaps, receiver
 changes, missing admission, out-of-range and offsets above 4 GiB.
-Hosted GREEN is pending.
+The [same hosted XML](https://github.com/holubp/rtkcollector/actions/runs/53209114161)
+passes all 6 BaseCasterUploadFrameRouterTest and 11 SessionDiagnosticsTest
+cases, without skips, in both distributions. This is scoped GREEN only.
 
 After exact approval: drive the existing router, journal and upload tests
 from generated mixed/invalid frames. Require split-frame ranges to resolve
@@ -747,6 +778,15 @@ Resolve and re-review these findings against the follow-up candidate:
 Follow-up implementations with validation pending: proof-frame fix `80a8ce2b`,
 RTKLIB receipt `e53d0679`, Stop ordering and metadata `101483ae`, USB consent
 and focus `142f735a`, and verification in the timed workload `5bb7a1e8`.
+
+Later verification at [`4aeb117b`](https://github.com/holubp/rtkcollector/actions/runs/53204541399):
+both distribution reports contain 160 RecordingAlarmServiceTest cases and
+44 AlarmPlatformTest cases without skips or failures. The named assertions
+include confirmed Stop sending shutdown before retiring USB, metadata
+failure retaining exception class and correlation, partial input within the
+silence window not reopening USB, and Android audio focus request
+construction throwing on API 26/27/33. These satisfy the hosted checks for
+those repair cases at that source, not the independent final or device gate.
 
 **Independent repair audit (Astra xhigh, `c72aac79`): hold promotion.**
 The verification hooks are now present in the timed workload. A passing run

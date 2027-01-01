@@ -3,6 +3,7 @@ package org.rtkcollector.app.ui.profiles
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -40,7 +41,7 @@ class SavedPasswordRevealTest {
         compose.onNodeWithText("Show typed password").assertDoesNotExist()
         assertEquals(0, reads.get())
 
-        revealAndHide(demo) {
+        revealAndHide(demo, reads, diagnostics) {
             assertEquals(1, reads.get())
         }
         compose.onNodeWithText("Save").performClick()
@@ -50,34 +51,51 @@ class SavedPasswordRevealTest {
 
     @Test
     fun unreadableSavedPasswordReportsOnlyTheRequestedFailure() {
+        val reads = AtomicInteger()
         val diagnostics = AtomicInteger()
         val unavailable = "The saved password cannot be read. Enter a replacement to repair it."
         compose.setContent {
             MaterialTheme {
                 ProfileEditorScreen(ProfileEditorData("Edit caster", credentialEditorFields("Password", true)),
                     onBack = {}, onSave = {},
-                    readSavedPassword = { throw IllegalStateException("private store failure canary") },
+                    readSavedPassword = {
+                        reads.incrementAndGet()
+                        throw IllegalStateException("private store failure canary")
+                    },
                     onSavedPasswordUnavailable = { diagnostics.incrementAndGet() })
             }
         }
         assertEquals(0, diagnostics.get())
-        revealAndHide(unavailable) {
+        revealAndHide(unavailable, reads, diagnostics) {
+            assertEquals(1, reads.get())
             assertEquals(1, diagnostics.get())
             compose.onNodeWithText("private store failure canary").assertDoesNotExist()
         }
         assertEquals(1, diagnostics.get())
     }
 
-    private fun revealAndHide(expected: String, inspect: () -> Unit) {
+    private fun revealAndHide(expected: String, reads: AtomicInteger, diagnostics: AtomicInteger, inspect: () -> Unit) {
         // The real IO read is not driven by Compose virtual time. Advance only
         // render frames while it completes; don't auto-advance the 30 s expiry.
         val previous = compose.mainClock.autoAdvance
         compose.mainClock.autoAdvance = false
         try {
             compose.onNodeWithText("Show saved password").performClick()
-            compose.waitUntil(5_000) {
-                compose.mainClock.advanceTimeByFrame()
-                compose.onAllNodesWithText(expected).fetchSemanticsNodes().isNotEmpty()
+            val initialFrame = compose.mainClock.currentTime
+            try {
+                compose.waitUntil(5_000) {
+                    compose.mainClock.advanceTimeByFrame()
+                    compose.onAllNodesWithText(expected).fetchSemanticsNodes().isNotEmpty()
+                }
+            } catch (timeout: ComposeTimeoutException) {
+                val dialog = compose.onAllNodesWithText("Hide").fetchSemanticsNodes().isNotEmpty()
+                val reading = compose.onAllNodesWithText("Reading saved password...").fetchSemanticsNodes().isNotEmpty()
+                throw AssertionError(
+                    "Saved password dialog timed out: reads=${reads.get()}, reports=${diagnostics.get()}, " +
+                        "dialog=$dialog, loading=$reading, lifecycle=${compose.activity.lifecycle.currentState}, " +
+                        "renderMillis=${compose.mainClock.currentTime - initialFrame}",
+                    timeout,
+                )
             }
             compose.onNodeWithText(expected).assertIsDisplayed()
             inspect()

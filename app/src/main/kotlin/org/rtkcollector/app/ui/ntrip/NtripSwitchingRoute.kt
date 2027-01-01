@@ -40,6 +40,20 @@ internal data class DiscoveryInputs(
     val saved: List<NtripMountpointProfile> = emptyList(),
 )
 
+internal fun dispatchSavedStationDecision(
+    decision: SavedStationDecision,
+    reportDiagnostic: (OperatorDiagnostic) -> Boolean,
+    waitForCache: () -> Unit,
+    confirmUnlisted: () -> Unit,
+    select: () -> Unit,
+) {
+    when (decision) {
+        SavedStationDecision.WAIT_FOR_CACHE -> waitForCache()
+        SavedStationDecision.CONFIRM_UNLISTED -> confirmUnlisted()
+        SavedStationDecision.SELECT -> select()
+    }
+}
+
 @Composable
 internal fun NtripSwitchingRoute(
     store: ProfileStores,
@@ -377,18 +391,19 @@ internal fun NtripSwitchingRoute(
                 if (ui.validateSelection(action.row, action.savedId)) {
                     runCatching { resolve(action.row, action.savedId) }.onSuccess { choice ->
                         val revision = action.row.revision
-                        when (savedStationDecision(choice, revision, checkedCatalogs, tables[revision], System.currentTimeMillis())) {
-                            SavedStationDecision.WAIT_FOR_CACHE ->
-                                notice = "Reading the saved sourcetable. Select again in a moment."
-                            SavedStationDecision.CONFIRM_UNLISTED -> {
+                        dispatchSavedStationDecision(
+                            savedStationDecision(choice, revision, checkedCatalogs, tables[revision], System.currentTimeMillis()),
+                            reportDiagnostic,
+                            waitForCache = { notice = "Reading the saved sourcetable. Select again in a moment." },
+                            confirmUnlisted = {
                                 details = null
                                 onUnlistedSelection(choice.source, revision)
-                            }
-                            SavedStationDecision.SELECT -> {
+                            },
+                            select = {
                                 details = null
                                 onSelected(choice, revision)
-                            }
-                        }
+                            },
+                        )
                     }.onFailure {
                         notice = it.message
                         reportChoiceFailure(DiagnosticCause.STALE)

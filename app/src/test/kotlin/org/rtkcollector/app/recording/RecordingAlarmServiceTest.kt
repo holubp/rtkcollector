@@ -3385,22 +3385,43 @@ class RecordingAlarmServiceTest {
         val settings = org.rtkcollector.app.diagnostics.DiagnosticsSettings(service)
         val journal = org.rtkcollector.app.diagnostics.DiagnosticsStore(service.filesDir)
         val code = org.rtkcollector.app.diagnostics.DiagnosticCode.BATTERY_OPTIMISATION_ACTIVE.wireCode
+        val evidence = org.rtkcollector.app.permissions.batteryRestrictionEvidence
+        val previousLevel = settings.level
+        val previouslyExempt = power.isIgnoringBatteryOptimizations(service.packageName)
+        fun reportCount() = journal.runtimeFiles().sumOf { file ->
+            file.readLines().count { line ->
+                runCatching { org.json.JSONObject(line).optString("type") == code }.getOrDefault(false)
+            }
+        }
         try {
+            // The UI and every service instance share the restriction incident within this process.
+            shadowOf(power).setIgnoringBatteryOptimizations(service.packageName, true)
+            val exemption = org.rtkcollector.app.permissions.batteryOptimisationExemption(service)
+            assertEquals(true, exemption)
+            evidence.observe(exemption) { error("Battery exemption must not report a restriction") }
+            val baseline = reportCount()
             shadowOf(power).setIgnoringBatteryOptimizations(service.packageName, false)
+            assertEquals(false, org.rtkcollector.app.permissions.batteryOptimisationExemption(service))
             settings.level = org.rtkcollector.app.diagnostics.DiagnosticLevel.VERBOSE
-            shadowOf(Looper.getMainLooper()).idle()
+            awaitUsbCondition("service did not observe Verbose logging") {
+                field("observedDiagnosticLevel").get(service) == org.rtkcollector.app.diagnostics.DiagnosticLevel.VERBOSE
+            }
             running.set(true)
             field("alarmGeneration").setLong(service, 23)
-            ReflectionHelpers.callInstanceMethod<Unit>(service, "sampleAlarmEnvironment",
-                ClassParameter.from(Long::class.javaPrimitiveType!!, android.os.SystemClock.elapsedRealtime()))
+            val sample = RecordingForegroundService::class.java.getDeclaredMethod(
+                "sampleAlarmEnvironment", Long::class.javaPrimitiveType!!,
+            ).apply { isAccessible = true }
             awaitUsbCondition("battery policy was not logged without the Activity or alarm audio") {
-                journal.runtimeFiles().any { file -> file.readLines().any { line ->
-                    runCatching { org.json.JSONObject(line).optString("type") == code }.getOrDefault(false)
-                } }
+                // Exercise the real five-second cadence; a busy zero-backlog probe can drop one sample.
+                sample.invoke(service, android.os.SystemClock.elapsedRealtime())
+                reportCount() > baseline
             }
+            assertEquals(baseline + 1, reportCount())
         } finally {
             running.set(false)
-            settings.level = org.rtkcollector.app.diagnostics.DiagnosticLevel.MINIMAL
+            evidence.observe(true) { error("Battery exemption must not report a restriction") }
+            shadowOf(power).setIgnoringBatteryOptimizations(service.packageName, previouslyExempt)
+            settings.level = previousLevel
             owner.destroy()
         }
     }

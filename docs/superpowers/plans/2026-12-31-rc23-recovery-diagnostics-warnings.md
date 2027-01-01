@@ -160,7 +160,7 @@ corrected in 9d253314. [Hosted RED](https://github.com/holubp/rtkcollector/actio
 
 ### 08. Close operator-facing coverage gaps
 
-**In progress (controller):** 8efb731f wires backup preparation/chooser, import validation, protected reset, NMEA share selection and station refresh to typed Verbose diagnostics. Await hosted run [53104199021](https://github.com/holubp/rtkcollector/actions/runs/53104199021). Continue with the remaining inventory owners, including import apply, settings persistence, console, firmware and session tasks.
+**In progress (controller):** 8efb731f wires backup preparation/chooser, import validation, protected reset, NMEA share selection and station refresh to typed Verbose diagnostics. [53104199021](https://github.com/holubp/rtkcollector/actions/runs/53104199021) passed the five scoped suites (8, 54, 39, 2 and 7 cases per distribution respectively, no skips). Continue with the remaining inventory owners, including import apply, settings persistence, console, firmware and session tasks.
 
 **Files:** inventory from 05; U:`{MainActivity,imports/SettingsImportScreen,profiles/ProfileScreens,sessions/SessionsScreen,console/DeviceConsoleScreen,receiver/FirmwareScreen,ntrip/NtripSwitchingRoute,ntrip/NtripSwitchingScreen,alarms/AlarmSettingsScreen}.kt`, D:`SessionTaskDiagnostics.kt`, DT:`{SessionTaskDiagnosticsTest,+OperatorUiCoverageTest}.kt`.
 
@@ -215,6 +215,8 @@ corrected in 9d253314. [Hosted RED](https://github.com/holubp/rtkcollector/actio
 
 ### 13. Keep one stoppable session across startup and reconnect
 
+**In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. Hosted compile found a constructor-order mismatch; 2afb13fa fixes it with named arguments. [53106246441](https://github.com/holubp/rtkcollector/actions/runs/53106246441) is pending. Actual receiver field checks and independent review remain open.
+
 **Files:** R:`{RecordingForegroundService,RecordingStartupOwner,ReceiverRecoveryOwnership,RecordingServiceState}.kt`, A:`RecordingAlarmEvidence.kt`, RT:`{RecordingStartupOwnerTest,ReceiverRecoveryOwnershipTest,RecordingServiceStateUsbRecoveryTest,RecordingForegroundServiceTest,+ReceiverRecoveryTraceTest}.kt`, AT:`RecordingAlarmEvidenceTest.kt`.
 
 **Interfaces:** 10-12 consumed by `initializeRecording`, `tryReconnectUsb` and the existing capture loop. Add `ReceiverAlarmRecovery.streamVerified(receivedAt: Long): Boolean`; reopened handle, verified rate, verified stream and position remain separate.
@@ -240,7 +242,7 @@ corrected in 9d253314. [Hosted RED](https://github.com/holubp/rtkcollector/actio
 
 ### 15. Speak the right recovery once
 
-**In progress (Nash, controller):** e45fd406 integrates typed cue identities, first accepted playback notification, deadline cancellation and position follow-up policy. [Hosted run 53104685282](https://github.com/holubp/rtkcollector/actions/runs/53104685282) is pending. The generation-qualified receiver/fix adapter from Task 13 and the telemetry from Task 16 still need integration.
+**In progress (Nash, controller):** e45fd406 integrates typed cue identities, first accepted playback notification, deadline cancellation and position follow-up policy. [53104685282](https://github.com/holubp/rtkcollector/actions/runs/53104685282) passed 17 cue-queue and 31 alarm-policy cases per distribution with no skips. Recheck after the integrated receiver/fix adapter and telemetry from Tasks 13/16, including actual playback outcomes and hardware.
 
 **Files:** A:`{RecordingAlarmEvidence,RecordingAlarmPolicy,RecordingAlarmController,AlarmModels,AlarmCuePolicy,AlarmCueQueue,AlarmEffectsRuntime,AlarmNotificationPublisher,AlarmStateBroadcaster}.kt`, R:`RecordingForegroundService.kt`, U:`dashboard/AlarmWarningMapping.kt`, AT:`{RecordingAlarmPolicyTest,RecordingAlarmControllerTest,AlarmCueQueueTest,AlarmEffectsRuntimeTest}.kt`, RT:`RecordingAlarmServiceTest.kt`.
 
@@ -253,6 +255,8 @@ corrected in 9d253314. [Hosted RED](https://github.com/holubp/rtkcollector/actio
 
 ### 16. Make the field timeline reconstructible
 
+**In progress (controller):** 2afb13fa wires capture and alarm milestones into the live service and session journal, preserving monotonic receipt times and sealed-writer behavior. Player attempt correlation and cancellation evidence, end-to-end replay, and scope review remain.
+
 **Files:** D:`{DiagnosticsModels,SessionDiagnostics,+RecoveryTimeline}.kt`, R:`RecordingForegroundService.kt`, A:`{AlarmEffectsRuntime,AlarmClipPlayback,Media3AlarmClip}.kt`, DT:`+RecoveryTimelineTest.kt`, RT:`{RecordingAlarmIsolationTest,SessionDiagnosticsIsolationTest}.kt`.
 
 **Interfaces:** `RecoveryTimeline.mark(stage: RecoveryStage, generation: Long, attempt: Long, elapsedMs: Long)` -> 06 bounded evidence with session correlation, wall and monotonic time. No raw fields or speech content.
@@ -263,7 +267,7 @@ corrected in 9d253314. [Hosted RED](https://github.com/holubp/rtkcollector/actio
 
 ### 17. Quantify logging overhead and recording isolation
 
-**In progress (controller):** 077f315a implements the fail-closed comparator; 4d38aa71 adds the deterministic schedule, independent stream fingerprints and frame checks. Hosted fixture validation [53103867068](https://github.com/holubp/rtkcollector/actions/runs/53103867068) is pending. 4d983f6a adds actual journal outcome and capture writer probes, covered by the e45fd406 Actions run. Captured-boundary timing, process and allocation measurements, and ordinary-suite overload assertions are staged next. Still required: all fifteen serial timed reports with warmup, export and rotation, six separate fault reports and mandatory CI comparison.
+**In progress (controller):** 077f315a implements the fail-closed comparator; 4d38aa71 adds the deterministic schedule, independent fingerprints and frame checks, passed in both variants on [53103867068](https://github.com/holubp/rtkcollector/actions/runs/53103867068). The two held-sink/storage-fault tests passed in both variants on [53104685282](https://github.com/holubp/rtkcollector/actions/runs/53104685282). f93a0ae4 adds the timed producer and required hosted comparison; 2afb13fa fixes a compile-target file API mismatch. All fifteen timed reports and six fault reports still need hosted verification.
 
 **Files:** RT:`+DiagnosticCaptureLoadTest.kt`, DT:`+DiagnosticLoadFixture.kt`, `tools/+compare_diagnostic_load.py`, `tools/test_check_android_test_compilation.py`, `.github/workflows/android.yml`.
 
@@ -275,6 +279,8 @@ corrected in 9d253314. [Hosted RED](https://github.com/holubp/rtkcollector/actio
 - [ ] GREEN `test: measure bounded diagnostics under concurrent capture`; archive raw measurements, comparison, and fault-injection results. Require successful comparison in the aggregate and inspect the first real device evidence separately.
 
 ### 18. Qualify the combined RC23 candidate
+
+**In progress (controller):** [53105567313](https://github.com/holubp/rtkcollector/actions/runs/53105567313) rejected the absent RC23 selector and version binding as intended while the stale-SHA guard passed. e0f232f0 adds RC23 identity and scoped operator guidance. No signing dispatch, tag or release.
 
 **Files:** `docs/{android-background-operation,user-workflows,session-format,diagnostic-coverage}.md`, `docs/superpowers/plan-status.md`, S:`{verification-matrix.md,capability-map.json,evidence-receipts.json,semantic-review.json}`, `app/build.gradle.kts`, `.github/workflows/release-debug-apk.yml`, `tools/{test_sign_sideload_apk,test_check_android_test_compilation}.py`.
 

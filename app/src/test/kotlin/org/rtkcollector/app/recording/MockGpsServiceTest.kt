@@ -630,9 +630,15 @@ class MockGpsServiceTest {
     }
 
     @Test fun minimalJournalCorrelatesTwoReceiverInterruptionsAndConfirmedPlaybackCallbacks() =
+        verifyReceiverRecoveryJournal(DiagnosticLevel.MINIMAL)
+
+    @Test fun debugRecoveryStagesStayOutOfTheSessionJournalWithoutDroppingEssentialEvidence() =
+        verifyReceiverRecoveryJournal(DiagnosticLevel.DEBUG)
+
+    private fun verifyReceiverRecoveryJournal(level: DiagnosticLevel) =
         Fixture(enabled = false, logsBestnav = true).use { f ->
             val service = f.service
-            DiagnosticsSettings(service).level = DiagnosticLevel.MINIMAL
+            DiagnosticsSettings(service).level = level
             val effects = ReflectionHelpers.getField<Any?>(service, "alarmEffects")
             ReflectionHelpers.setField(service, "alarmEffects", null)
             try {
@@ -692,6 +698,11 @@ class MockGpsServiceTest {
                 val session = directory.resolve("events.jsonl").readLines().map { org.json.JSONObject(it) }
                 val essential = service.filesDir.resolve("diagnostics/essential").listFiles().orEmpty()
                     .filter { it.isFile }.flatMap { file -> file.readLines().map { org.json.JSONObject(it) } }
+                val optional = service.filesDir.resolve("diagnostics/runtime").listFiles().orEmpty()
+                    .filter { it.isFile }.flatMap { file -> file.readLines().map { org.json.JSONObject(it) } }
+                fun org.json.JSONObject.isProvisionalDetail() = optString("type").startsWith("recovery-provisional-")
+                assertFalse(session.any { it.isProvisionalDetail() })
+                assertFalse(essential.any { it.isProvisionalDetail() })
                 for ((i, incident) in incidents.withIndex()) {
                     val sessionEvents = session.filter { it.optString("incidentId") == incident.toString() }
                     fun recorded(stage: RecoveryStage) = sessionEvents.single {
@@ -711,6 +722,16 @@ class MockGpsServiceTest {
                         else listOf("recovery-player-claimed", "recovery-player-cancelled"), playback.map { it.getString("type") })
                     val fixes = sessionEvents.count { it.optString("type") == "recovery-first-selected-fix" }
                     assertEquals(if (i == 0) 1 else 0, fixes)
+                    val stages = optional.filter {
+                        it.isProvisionalDetail() &&
+                            it.optJSONObject("attributes")?.optString("incidentId") == incident.toString()
+                    }
+                    if (level == DiagnosticLevel.DEBUG) {
+                        assertEquals(listOf("recovery-provisional-initializing", "recovery-provisional-awaiting-stream"),
+                            stages.map { it.getString("type") })
+                        assertTrue(stages.first().getLong("elapsedRealtimeMillis") <= stages.last().getLong("elapsedRealtimeMillis"))
+                        assertTrue(stages.all { it.getString("severity") == "DEBUG" })
+                    } else assertTrue(stages.isEmpty())
                 }
             } finally {
                 ReflectionHelpers.setField(service, "alarmEffects", effects)

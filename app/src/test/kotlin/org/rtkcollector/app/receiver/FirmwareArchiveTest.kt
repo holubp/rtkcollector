@@ -1,9 +1,20 @@
 package org.rtkcollector.app.receiver
 
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 
 class FirmwareArchiveTest {
+    @Test fun archiveComparisonOutcomeDoesNotDependOnDisplayText() {
+        val installed = "R4.10Build25621"
+        assertEquals(FirmwareArchiveOutcome.COMPARED,
+            FirmwareArchive.compareResult(installed, listing("UM980_R4.10Build25621.pkg")).outcome)
+        assertEquals(FirmwareArchiveOutcome.COMPARISON_UNAVAILABLE,
+            FirmwareArchive.compareResult(installed, "not-json").outcome)
+        assertEquals(FirmwareArchiveOutcome.COMPARISON_UNAVAILABLE,
+            FirmwareArchive.compareResult("private unrecognized value", listing("UM980_R4.10Build25622.pkg")).outcome)
+    }
+
     @Test
     fun `reports newer build in same series`() {
         val result = FirmwareArchive.compare("R4.10Build25621", listing("UM980_R4.10Build25622.pkg"))

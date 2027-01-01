@@ -4,10 +4,27 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.OperatorDiagnostic
 import org.rtkcollector.core.transport.SerialTransport
 import java.util.concurrent.CopyOnWriteArrayList
 
 class DeviceConsoleControllerTest {
+    @Test
+    fun `console reports permission and send failures without recording private input`() {
+        val events = mutableListOf<OperatorDiagnostic>()
+        val privateCommand = "private receiver command"
+        val controller = DeviceConsoleController({ false },
+            { throw DeviceConsoleUsbPermissionRequired("private receiver metadata") },
+            {}, { events += it; false })
+        assertTrue(controller.connect().isFailure)
+        assertTrue(controller.send(privateCommand, DeviceConsoleLineEnding.CRLF).isFailure)
+        assertEquals(listOf(DiagnosticCode.CONSOLE_USB_ACCESS_REQUIRED, DiagnosticCode.CONSOLE_SEND_FAILED),
+            events.map(OperatorDiagnostic::code))
+        assertEquals("PERMISSION", events.first().cause.name)
+        assertTrue(events.none { it.toRecord().toJsonLine().contains("private receiver") })
+    }
+
     @Test
     fun `console cannot claim a receiver held by maintenance or early service startup`() {
         val transport = FakeTransport()

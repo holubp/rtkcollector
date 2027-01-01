@@ -83,6 +83,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import org.rtkcollector.app.console.DeviceConsoleController
+import org.rtkcollector.app.console.DeviceConsoleUsbPermissionRequired
 import org.rtkcollector.app.console.DeviceConsoleState
 import org.rtkcollector.app.diagnostics.DiagnosticCategory
 import org.rtkcollector.app.diagnostics.ProcessDiagnosticIdentity
@@ -3774,6 +3775,7 @@ fun RtkCollectorApp(
                                 } }
                             },
                             onBack = { screen = AppScreen.SETTINGS },
+                            report = reportVerbose,
                         )
                     }
                 }
@@ -3804,11 +3806,11 @@ fun RtkCollectorApp(
                         onInputChange = { consoleInput = it },
                         createController = { profile, baud, onState ->
                             createDeviceConsoleController(
-                                context, { latestState.value.receiverBusy || startInProgress }, profile, baud, onState,
+                                context, { latestState.value.receiverBusy || startInProgress }, profile, baud, onState, reportVerbose,
                             )
                         },
                         onConnectFailure = { profile, error ->
-                            if (error.message == DEVICE_CONSOLE_PERMISSION_REQUIRED) {
+                            if (error is DeviceConsoleUsbPermissionRequired) {
                                 requestUsbPermissionForProfile(context, profile.id, state.isRecording)
                                 Toast.makeText(context, "Approve USB access, then tap Connect again.", Toast.LENGTH_LONG).show()
                             }
@@ -7362,6 +7364,7 @@ private fun createDeviceConsoleController(
     usbProfile: UsbBaudProfile,
     hostBaud: Int,
     onState: (DeviceConsoleState) -> Unit,
+    report: (OperatorDiagnostic) -> Boolean,
 ): DeviceConsoleController {
     val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
     return DeviceConsoleController(
@@ -7370,7 +7373,7 @@ private fun createDeviceConsoleController(
             val device = usbManager.selectUsbDevice(usbProfile)
                 ?: error("Selected USB receiver is not connected.")
             if (!usbManager.hasPermission(device)) {
-                error(DEVICE_CONSOLE_PERMISSION_REQUIRED)
+                throw DeviceConsoleUsbPermissionRequired(DEVICE_CONSOLE_PERMISSION_REQUIRED)
             }
             AndroidUsbSerialTransport(
                 usbManager = usbManager,
@@ -7379,6 +7382,7 @@ private fun createDeviceConsoleController(
             )
         },
         stateListener = onState,
+        diagnostic = report,
     )
 }
 

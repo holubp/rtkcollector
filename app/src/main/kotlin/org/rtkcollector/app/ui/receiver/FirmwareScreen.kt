@@ -14,8 +14,15 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.rtkcollector.app.console.consoleBaudRates
+import org.rtkcollector.app.diagnostics.DiagnosticCause
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.DiagnosticSeverity
+import org.rtkcollector.app.diagnostics.OperatorDiagnostic
+import org.rtkcollector.app.diagnostics.operatorFailureCause
+import org.rtkcollector.app.diagnostics.reportOperatorDecision
 import org.rtkcollector.app.profile.UsbBaudProfile
 import org.rtkcollector.app.receiver.FirmwareArchive
+import org.rtkcollector.app.receiver.FirmwareArchiveOutcome
 import org.rtkcollector.app.receiver.FirmwareProtocol
 import org.rtkcollector.app.receiver.FirmwareVersion
 import org.rtkcollector.app.receiver.Um980ListedFirmware
@@ -37,6 +44,7 @@ internal fun FirmwareScreen(
     createPort: (Int) -> SerialTransport,
     onArchiveUpdate: (Um980ListedFirmware?) -> Unit,
     onBack: () -> Unit,
+    report: (OperatorDiagnostic) -> Boolean = { false },
 ) {
     val scope = rememberCoroutineScope()
     val browser = LocalUriHandler.current
@@ -67,6 +75,8 @@ internal fun FirmwareScreen(
         if (reading) {
             kotlinx.coroutines.delay(if (closing) 1_000L else 5_000L)
             if (reading && current()) {
+                reportOperatorDecision(report, DiagnosticCode.FIRMWARE_QUERY_UNAVAILABLE,
+                    DiagnosticSeverity.WARNING, DiagnosticCause.TIMEOUT)
                 failure = if (closing) "Waiting for USB close. Reconnect the adapter if this persists."
                 else "Waiting for USB. Reconnect the adapter if this persists."
             }
@@ -121,6 +131,8 @@ internal fun FirmwareScreen(
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
+                        reportOperatorDecision(report, DiagnosticCode.FIRMWARE_QUERY_FAILED, DiagnosticSeverity.ERROR,
+                            operatorFailureCause(error))
                         if (current()) failure = error.message ?: "Could not read the firmware version."
                     } finally {
                         closing = false
@@ -138,7 +150,19 @@ internal fun FirmwareScreen(
                         scope.launch {
                             try {
                                 if (!current()) return@launch
-                                val listing = withContext(Dispatchers.IO) { FirmwareArchive.check(installed.version) }
+                                val listing = withContext(Dispatchers.IO) {
+                                    FirmwareArchive.check(installed.version).also { result ->
+                                        when (result.outcome) {
+                                            FirmwareArchiveOutcome.LOOKUP_FAILED -> reportOperatorDecision(report,
+                                                DiagnosticCode.FIRMWARE_ARCHIVE_LOOKUP_FAILED, DiagnosticSeverity.ERROR,
+                                                DiagnosticCause.UNAVAILABLE)
+                                            FirmwareArchiveOutcome.COMPARISON_UNAVAILABLE -> reportOperatorDecision(report,
+                                                DiagnosticCode.FIRMWARE_ARCHIVE_COMPARISON_UNAVAILABLE, DiagnosticSeverity.WARNING,
+                                                DiagnosticCause.INVALID)
+                                            FirmwareArchiveOutcome.COMPARED -> Unit
+                                        }
+                                    }
+                                }
                                 if (current()) {
                                     comparison = listing.message
                                     onArchiveUpdate(listing.update)
@@ -152,6 +176,8 @@ internal fun FirmwareScreen(
                     Text("Third-party archive on GitHub. Verify compatibility with your supplier before using UPrecise to upgrade.")
                     TextButton(onClick = {
                         runCatching { browser.openUri(FirmwareArchive.LINK) }.onFailure {
+                            reportOperatorDecision(report, DiagnosticCode.FIRMWARE_LINK_FAILED, DiagnosticSeverity.ERROR,
+                                operatorFailureCause(it))
                             failure = "No browser available to open the archive."
                         }
                     }) { Text("Open UM980 archive") }

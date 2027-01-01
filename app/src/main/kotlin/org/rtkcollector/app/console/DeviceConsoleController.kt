@@ -1,15 +1,27 @@
 package org.rtkcollector.app.console
 
+import org.rtkcollector.app.diagnostics.DiagnosticCause
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.DiagnosticSeverity
+import org.rtkcollector.app.diagnostics.OperatorDiagnostic
+import org.rtkcollector.app.diagnostics.operatorFailureCause
+import org.rtkcollector.app.diagnostics.reportOperatorDecision
 import org.rtkcollector.app.recording.ProcessReceiverConnectionOwnership
 import org.rtkcollector.app.recording.retireReceiverConnection
 import org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry
 import org.rtkcollector.core.transport.SerialTransport
 
-class DeviceConsoleController(
+internal class DeviceConsoleUsbPermissionRequired(message: String) : SecurityException(message)
+
+class DeviceConsoleController internal constructor(
     private val recordingActive: () -> Boolean,
     private val transportFactory: () -> SerialTransport,
     private val stateListener: (DeviceConsoleState) -> Unit,
+    private val diagnostic: (OperatorDiagnostic) -> Boolean,
 ) {
+    constructor(recordingActive: () -> Boolean, transportFactory: () -> SerialTransport,
+        stateListener: (DeviceConsoleState) -> Unit) : this(recordingActive, transportFactory, stateListener, { false })
+
     private val lifecycle = Any()
     @Volatile private var transport: SerialTransport? = null
     @Volatile private var disposed = false
@@ -62,8 +74,12 @@ class DeviceConsoleController(
         if (transport != null) return Result.success(Unit)
         update { it.copy(status = DeviceConsoleConnectionStatus.CONNECTING, lastError = null) }
         var candidate: SerialTransport? = null
+        var rejection: DiagnosticCode? = null
         runCatching {
-            check(!disposed && !receiverOwned()) { "Stop recording before opening the device console." }
+            if (disposed || receiverOwned()) {
+                if (!disposed) rejection = DiagnosticCode.CONSOLE_RECORDING_BLOCKED
+                error("Stop recording before opening the device console.")
+            }
             lease = checkNotNull(ProcessReceiverConnectionOwnership.tryAcquire()) { "USB receiver is busy." }
             val opened = transportFactory()
             candidate = opened
@@ -73,6 +89,13 @@ class DeviceConsoleController(
             update { it.copy(status = DeviceConsoleConnectionStatus.CONNECTED) }
             startReader(opened)
         }.onFailure { error ->
+            when {
+                error is DeviceConsoleUsbPermissionRequired -> reportOperatorDecision(diagnostic,
+                    DiagnosticCode.CONSOLE_USB_ACCESS_REQUIRED, DiagnosticSeverity.WARNING, DiagnosticCause.PERMISSION)
+                rejection != null -> reportOperatorDecision(diagnostic, checkNotNull(rejection),
+                    DiagnosticSeverity.WARNING, DiagnosticCause.REJECTED)
+                !disposed -> reportConsoleFailure(DiagnosticCode.CONSOLE_CONNECT_FAILED, error)
+            }
             transport = null
             retire(candidate)
             update { it.copy(status = DeviceConsoleConnectionStatus.DISCONNECTED,
@@ -97,6 +120,7 @@ class DeviceConsoleController(
             update { it.copy(sentBytes = it.sentBytes + payload.size, lastError = null) }
         }
     }.onFailure { error ->
+        if (!disposed) reportConsoleFailure(DiagnosticCode.CONSOLE_SEND_FAILED, error)
         update { it.copy(lastError = error.message ?: "Device console send failed.") }
     }
 
@@ -117,9 +141,17 @@ class DeviceConsoleController(
     }
 
     private fun retire(opened: SerialTransport?) {
-        if (opened != null) retireReceiverConnection({ opened.close() }, { error ->
-            update { it.copy(lastError = error.message ?: "Waiting for USB close.") }
-        })
+        if (opened != null) {
+            var disclosed = false
+            retireReceiverConnection({ opened.close() }, { error ->
+                if (!disclosed) {
+                    disclosed = true
+                    reportOperatorDecision(diagnostic, DiagnosticCode.CONSOLE_CLOSE_PENDING,
+                        DiagnosticSeverity.WARNING, operatorFailureCause(error))
+                }
+                update { it.copy(lastError = error.message ?: "Waiting for USB close.") }
+            })
+        }
         lease?.close()
         lease = null
     }
@@ -138,7 +170,10 @@ class DeviceConsoleController(
                     }
                 }
             } catch (error: Exception) {
-                if (transport === opened) update { it.copy(lastError = error.message ?: "Device console read failed.") }
+                if (transport === opened) {
+                    if (!disposed) reportConsoleFailure(DiagnosticCode.CONSOLE_READ_FAILED, error)
+                    update { it.copy(lastError = error.message ?: "Device console read failed.") }
+                }
             } finally {
                 synchronized(lifecycle) { if (transport === opened) disconnect() }
             }
@@ -147,6 +182,11 @@ class DeviceConsoleController(
             isDaemon = true
             start()
         }
+    }
+
+    private fun reportConsoleFailure(code: DiagnosticCode, error: Throwable) {
+        if (error !is InterruptedException && error !is java.util.concurrent.CancellationException)
+            reportOperatorDecision(diagnostic, code, DiagnosticSeverity.ERROR, operatorFailureCause(error))
     }
 
     @Synchronized private fun update(change: (DeviceConsoleState) -> DeviceConsoleState) {

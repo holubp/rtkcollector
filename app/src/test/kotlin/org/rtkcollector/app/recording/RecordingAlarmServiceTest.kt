@@ -2417,7 +2417,15 @@ class RecordingAlarmServiceTest {
 
     @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
-    fun `continuous corrupt input triggers stall after a delayed watchdog sample`() {
+    fun `continuous corrupt input triggers stall after a delayed watchdog sample`() =
+        verifyDelayedCorruptionWatchdog(insertFrame = false)
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `a checked but no longer fresh frame breaks corruption without clearing an alarm`() =
+        verifyDelayedCorruptionWatchdog(insertFrame = true)
+
+    private fun verifyDelayedCorruptionWatchdog(insertFrame: Boolean) {
         val io = StartupIo("delayed-health-sample")
         startupIo = io
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
@@ -2446,17 +2454,27 @@ class RecordingAlarmServiceTest {
             val noise = ByteArray(20) { 0x55 }
             val main = shadowOf(Looper.getMainLooper())
             var expectedEnd = initial.size.toLong()
-            repeat(16) { i ->
-                if (i != 0) main.idleFor(java.time.Duration.ofSeconds(1))
-                expectedEnd += noise.size
-                io.incoming.add(noise)
-                awaitUsbCondition("verifier did not check corrupt read $i") {
+            fun submit(bytes: ByteArray, time: Int) {
+                if (time != 0) main.idleFor(java.time.Duration.ofSeconds(1))
+                expectedEnd += bytes.size
+                io.incoming.add(bytes)
+                awaitUsbCondition("verifier did not check read at $time") {
                     (verification.progress()?.end ?: 0L) >= expectedEnd
                 }
-                if (i == 0) checkHealth.invoke(service, recorder)
+            }
+            val firstSample = if (insertFrame) 18 else 15
+            for (time in 0..firstSample) {
+                submit(if (insertFrame && time == 8) initial else noise, time)
+                if (time == 0) checkHealth.invoke(service, recorder)
             }
             assertFalse(ReflectionHelpers.getField<Boolean>(monitor, "receiverProtocolStalled"))
             checkHealth.invoke(service, recorder)
+            if (insertFrame) {
+                assertFalse("a stale valid frame separated the two corrupt intervals",
+                    ReflectionHelpers.getField<Boolean>(monitor, "receiverProtocolStalled"))
+                for (time in 19..24) submit(noise, time)
+                checkHealth.invoke(service, recorder)
+            }
             assertTrue("watchdog missed 15 seconds of verified continuous corruption",
                 ReflectionHelpers.getField<Boolean>(monitor, "receiverProtocolStalled"))
         } finally {

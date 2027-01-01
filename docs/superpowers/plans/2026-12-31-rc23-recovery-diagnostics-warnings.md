@@ -280,6 +280,11 @@ reason, message type when known, length and a proved zero-based offset, or
 an explicit unavailable indicator. The old approval and evidence remain
 historical; implementation and privacy verification are not yet closed.
 Solution-only recording already disallows caster upload.
+The [hosted RED candidate at `c7f39a23`](https://github.com/holubp/rtkcollector/actions/runs/53207092074)
+removes the old exception from the test expectation; the production writer
+still accepts Base64 until the fix. Its hosted assurance context recognizes
+both exact approvals. All remaining structural findings are evidence or
+matrix bindings, not missing approvals or unmapped code.
 
 After exact approval: drive the existing router, journal and upload tests
 from generated mixed/invalid frames. Require split-frame ranges to resolve
@@ -666,6 +671,14 @@ Verbose paired median deltas: append p99 +59 ns, inter-read p99 -17,801 ns,
 CPU effectively unchanged, and allocation +638,838 bytes/s. Debug overhead
 was +638,292 bytes/s. The required limits were unchanged. This verifies the
 measurement at that SHA, not the current release candidate or phone behavior.
+
+[The next timed run at `4aeb117b`](https://github.com/holubp/rtkcollector/actions/runs/53204541399)
+also passed the unchanged gate after the Mock GPS diagnostics fix.
+All 15 trials and six fault cases are present, with 98,880 receiver bytes
+per trial. Verbose paired median deltas: append p99 -2,285 ns, inter-read
+p99 -4,069 ns, CPU +0.65 percentage points and allocation +638,146 bytes/s.
+Debug allocation was +637,970 bytes/s. No diagnostic waits or stalls were
+reported in the fault cases.
 
 **Files:** RT:`+DiagnosticCaptureLoadTest.kt`, DT:`+DiagnosticLoadFixture.kt`, `tools/+compare_diagnostic_load.py`, `tools/test_check_android_test_compilation.py`, `.github/workflows/android.yml`.
 

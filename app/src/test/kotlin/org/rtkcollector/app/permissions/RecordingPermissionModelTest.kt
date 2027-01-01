@@ -79,4 +79,17 @@ class RecordingPermissionModelTest {
         assertFalse(warning.show)
         assertEquals("", warning.message)
     }
+
+    @Test
+    fun batteryRestrictionEvidenceRetriesRefusalAndDeduplicatesAcrossObservers() {
+        val evidence = BatteryRestrictionEvidence()
+        val emitted = mutableListOf<Long>()
+        evidence.observe(false) { false }
+        evidence.observe(false) { emitted.add(it.incident) }
+        evidence.observe(null) { emitted.add(-1) }
+        evidence.observe(false) { emitted.add(it.incident) }
+        evidence.observe(true) { emitted.add(-2) }
+        evidence.observe(false) { emitted.add(it.incident) }
+        assertEquals(listOf(1L, 2L), emitted)
+    }
 }

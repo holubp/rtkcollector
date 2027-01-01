@@ -54,6 +54,8 @@ import org.rtkcollector.app.mocklocation.MockGpsRequest
 import org.rtkcollector.app.mocklocation.MockGpsStatus
 import org.rtkcollector.app.mocklocation.MockRoverEpochs
 import org.rtkcollector.app.profile.CasterDialSnapshot
+import org.rtkcollector.app.permissions.batteryOptimisationExemption
+import org.rtkcollector.app.permissions.batteryRestrictionEvidence
 import org.rtkcollector.app.profile.ProfileStores
 import org.rtkcollector.app.profile.ObservedStationBands
 import org.rtkcollector.app.profile.StationBandOwner
@@ -1326,9 +1328,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun sampleAlarmEnvironment(now: Long) {
         val generation = alarmGeneration
-        fun current(): Boolean {
-            if (generation < 0 || !ownsAlarmGeneration(generation) || !running.get() || stopping.get() ||
-                observedDiagnosticLevel?.includes(DiagnosticLevel.VERBOSE) != true) return false
+        fun current() = generation >= 0 && ownsAlarmGeneration(generation) && running.get() &&
+            !stopping.get() && observedDiagnosticLevel?.includes(DiagnosticLevel.VERBOSE) == true
+        fun audible(): Boolean {
             val presentation = alarmBroadcast
             return presentation.generation == generation && presentation.audibleEnabled
         }
@@ -1338,9 +1340,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             // A stalled platform query never queues another query or holds the alarm/capture worker.
             alarmEnvironmentProbe.execute {
                 if (!current()) return@execute
+                val batteryExempt = batteryOptimisationExemption(this)
+                if (current()) batteryRestrictionEvidence.observe(batteryExempt) {
+                    current() && runtimeDiagnostics.report(it, DiagnosticLevel.VERBOSE)
+                }
+                if (!current() || !audible()) return@execute
                 val environment = readAlarmAudioEnvironment(this)
-                if (current()) alarmAudibilityEvidence.observe(generation, environment) { code ->
-                    if (current()) serviceDiagnostic(code, DiagnosticSeverity.WARNING,
+                if (current() && audible()) alarmAudibilityEvidence.observe(generation, environment) { code ->
+                    if (current() && audible()) serviceDiagnostic(code, DiagnosticSeverity.WARNING,
                         DiagnosticCause.UNAVAILABLE, DiagnosticLevel.VERBOSE)
                 }
             }

@@ -17,7 +17,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.PowerManager
 import android.widget.Toast
 import org.rtkcollector.app.ui.common.StopRecordingConfirmation
 import org.rtkcollector.app.ui.ntrip.NtripSwitchingRoute
@@ -123,6 +122,8 @@ import org.rtkcollector.app.base.FixedBaseSettingsSetCandidate
 import org.rtkcollector.app.base.FixedBaseProfileMaterializer
 import org.rtkcollector.app.permissions.batteryOptimisationWarning
 import org.rtkcollector.app.permissions.openBatteryOptimisationSettings
+import org.rtkcollector.app.permissions.batteryOptimisationExemption
+import org.rtkcollector.app.permissions.batteryRestrictionEvidence
 import org.rtkcollector.app.permissions.runtimePermissionsRequiredBeforeRecording
 import org.rtkcollector.app.profile.ActiveRecordingConfig
 import org.rtkcollector.app.profile.ActiveSetupOptionKey
@@ -2111,28 +2112,25 @@ fun RtkCollectorApp(
             }
         }
     }
-    val powerManager = remember(context) { context.getSystemService(PowerManager::class.java) }
-    var isIgnoringBatteryOptimisations by remember(context, powerManager) {
-        mutableStateOf(powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true)
+    var batteryExempt by remember(context) {
+        mutableStateOf(batteryOptimisationExemption(context))
     }
-    DisposableEffect(context, powerManager) {
+    DisposableEffect(context) {
         val activity = context as? ComponentActivity
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                isIgnoringBatteryOptimisations = powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true
+                batteryExempt = batteryOptimisationExemption(context)
             }
         }
         activity?.lifecycle?.addObserver(observer)
         onDispose { activity?.lifecycle?.removeObserver(observer) }
     }
     val batteryWarning = batteryOptimisationWarning(
-        isIgnoringBatteryOptimisations = isIgnoringBatteryOptimisations,
+        isIgnoringBatteryOptimisations = batteryExempt == true,
         isRecording = state.isRecording,
     )
-    LaunchedEffect(isIgnoringBatteryOptimisations) {
-        if (!isIgnoringBatteryOptimisations) {
-            reportWarning(DiagnosticCode.BATTERY_OPTIMISATION_ACTIVE, DiagnosticCause.PERMISSION)
-        }
+    LaunchedEffect(batteryExempt, diagnosticLevel) {
+        batteryRestrictionEvidence.observe(batteryExempt, reportVerbose)
     }
     val firmwareWarning = firmwareEvidence?.takeIf {
         it.eligible(firmwareConnection, dismissedFirmwareEvidence, suppressedFirmwareVersions)

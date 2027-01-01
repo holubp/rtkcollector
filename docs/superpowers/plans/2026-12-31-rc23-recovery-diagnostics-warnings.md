@@ -785,6 +785,13 @@ four supporting and two overlapping requirement digest findings) are all
 snapshot is fixed, without turning any pending evidence into a pass.
 The existing Play data review receipt is still blocked.
 
+The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
+was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
+and the source file matches the run SHA. APK SHA-256:
+`80ebf8472334aab30f67af31061eb951b35b9bee7fc5b1d003986ecb10071b77`.
+This verifies the field-check artifact path only. It is not the final
+candidate, has a debug signature and has not been installed or field-tested.
+
 The [RC23 reconnect field check](../../android-background-operation.md#rc23-reconnect-field-check)
 defines split recovery/speech measurements and how to reconcile loss. The
 development-branch debug artifact is separate from signed upgrade validation.

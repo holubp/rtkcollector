@@ -109,9 +109,25 @@ data class EditableProfileField(
     val plaintextGgaUploadEnabled: Boolean = false,
     val hidden: Boolean = false,
     val hasSavedCredential: Boolean = false,
+    val validationFinding: ProfileEditorFinding? = null,
 ) {
     val hasError: Boolean get() = !errorText.isNullOrBlank()
     val hasHelper: Boolean get() = !helperText.isNullOrBlank()
+}
+
+enum class ProfileEditorFinding {
+    INVALID_MOUNTPOINT, SUSPECT_MOUNTPOINT, LEGACY_TRANSPORT_UNRESOLVED,
+    INVALID_FIXED_RETRY_DELAY, INVALID_ADAPTIVE_RETRY_DELAY,
+}
+
+internal class ProfileEditorFindingTransitions {
+    private var active = emptySet<ProfileEditorFinding>()
+
+    fun accept(findings: Set<ProfileEditorFinding>, report: (ProfileEditorFinding) -> Unit) {
+        val added = findings - active
+        active = findings
+        added.forEach { runCatching { report(it) } }
+    }
 }
 
 fun ntripSecurityEditorFields(
@@ -181,8 +197,16 @@ fun EditableProfileField.withRuntimeProfileValidation(values: Map<String, String
                     "\u26A0 Plaintext \u2014 NTRIP username/password are sent unencrypted."
                 else -> "TLS uses system trust and hostname verification."
             },
+            validationFinding = ProfileEditorFinding.LEGACY_TRANSPORT_UNRESOLVED
+                .takeIf { values["requiresTlsVerificationChoice"] == "true" },
         )
         "mountpoint" -> withRuntimeMountpointValidation(values, currentValue)
+        "fixedReconnectDelaySeconds", "adaptiveInitialDelaySeconds" -> {
+            val invalid = currentValue.isNotBlank() && currentValue.trim().toIntOrNull()?.let { it < 10 } != false
+            copy(value = currentValue, errorText = "Enter a delay of at least 10 seconds.".takeIf { invalid },
+                validationFinding = if (!invalid) null else if (key == "fixedReconnectDelaySeconds")
+                    ProfileEditorFinding.INVALID_FIXED_RETRY_DELAY else ProfileEditorFinding.INVALID_ADAPTIVE_RETRY_DELAY)
+        }
         "username" -> if (sourceUploadUsername) {
             withRuntimeSourceUploadUsernameState(values, currentValue)
         } else {
@@ -215,14 +239,21 @@ private fun EditableProfileField.withRuntimeMountpointValidation(
     val runtimeError = if (currentValue.isNotBlank() && selectedCasterId.isNotBlank() &&
         runCatching { StationKey(selectedCasterId, currentValue.trim().removePrefix("/")) }.isFailure
     ) "Enter a valid NTRIP mountpoint name." else null
+    val listingAbsent = selectedCasterId in confirmedOptionGroups && currentValue.isNotBlank() &&
+        currentValue.trim().removePrefix("/") !in knownMountpoints
     val advice = when {
         currentValue.isBlank() || runtimeError != null -> null
         selectedCasterId !in confirmedOptionGroups -> "No current sourcetable. Refresh to check this mountpoint."
-        currentValue.trim().removePrefix("/") !in knownMountpoints ->
+        listingAbsent ->
             "Not listed in the last table for this caster. You can refresh or keep this name."
         else -> null
     }
-    return copy(value = currentValue, optionItems = runtimeOptions, errorText = runtimeError, helperText = advice)
+    return copy(value = currentValue, optionItems = runtimeOptions, errorText = runtimeError, helperText = advice,
+        validationFinding = when {
+            runtimeError != null -> ProfileEditorFinding.INVALID_MOUNTPOINT
+            listingAbsent -> ProfileEditorFinding.SUSPECT_MOUNTPOINT
+            else -> null
+        })
 }
 
 private fun EditableProfileField.withRuntimeSourceUploadUsernameState(

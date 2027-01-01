@@ -697,6 +697,7 @@ fun ProfileEditorScreen(
     onSave: (Map<String, String>) -> Unit,
     actions: List<ProfileEditorAction> = emptyList(),
     readSavedPassword: (() -> StoredNtripPassword)? = null,
+    onValidationFinding: (ProfileEditorFinding) -> Unit = {},
 ) {
     val activeActions = if (data.readOnly) emptyList() else actions
     val destructiveActions = activeActions.filter { it.destructive }
@@ -714,6 +715,13 @@ fun ProfileEditorScreen(
         .map { field -> field.withRuntimeProfileValidation(values) }
         .filterNot { it.hidden }
         .map { field -> if (data.readOnly) field.copy(readOnly = true) else field }
+    val findings = runtimeFields.mapNotNullTo(mutableSetOf()) { it.validationFinding }
+    val transitions = remember { ProfileEditorFindingTransitions() }
+    val reportFinding by rememberUpdatedState(onValidationFinding)
+    LaunchedEffect(findings) {
+        if (findings.isNotEmpty()) delay(400L)
+        transitions.accept(findings, reportFinding)
+    }
     val offerExample = data.offerEurefExample && !data.readOnly
     val example = if (offerExample) eurefExample(values) else null
     val needsAccount = offerExample && needsEurefCredentials(values)
@@ -731,6 +739,7 @@ fun ProfileEditorScreen(
         }
     }
     val leaveEditor = {
+        transitions.accept(findings, reportFinding)
         if (data.readOnly || unsavedState.canLeaveWithoutPrompt) {
             onBack()
         } else {
@@ -738,6 +747,7 @@ fun ProfileEditorScreen(
         }
     }
     fun runAction(action: ProfileEditorAction) {
+        transitions.accept(findings, reportFinding)
         action.onClickWithValues?.invoke(profileEditorSubmissionValues(data.fields, values)) ?: action.onClick()
     }
     BackHandler(onBack = leaveEditor)

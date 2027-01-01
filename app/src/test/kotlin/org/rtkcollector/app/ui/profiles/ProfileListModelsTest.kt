@@ -319,6 +319,22 @@ class ProfileListModelsTest {
     }
 
     @Test
+    fun `validation emits typed transitions without copying field content or repeating a stable issue`() {
+        val delay = EditableProfileField("fixedReconnectDelaySeconds", "Fixed retry delay", "10")
+        val invalid = delay.withRuntimeProfileValidation(mapOf(delay.key to "private-invalid-input"))
+        val otherInvalid = delay.withRuntimeProfileValidation(mapOf(delay.key to "9"))
+        val corrected = delay.withRuntimeProfileValidation(mapOf(delay.key to "10"))
+        assertTrue(invalid.hasError)
+        assertFalse(corrected.hasError)
+        val owner = ProfileEditorFindingTransitions()
+        val events = mutableListOf<ProfileEditorFinding>()
+        for (field in listOf(invalid, otherInvalid, corrected, invalid)) {
+            owner.accept(setOfNotNull(field.validationFinding)) { events.add(it) }
+        }
+        assertEquals(List(2) { ProfileEditorFinding.INVALID_FIXED_RETRY_DELAY }, events)
+    }
+
+    @Test
     fun `profile editor actions are non destructive by default`() {
         val action = ProfileEditorAction(label = "Refresh", onClick = {})
 

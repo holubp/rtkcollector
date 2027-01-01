@@ -185,7 +185,9 @@ policy on the existing zero-backlog environment worker without requiring
 an Activity or enabled audible alarms. The shared policy owner suppresses
 duplicate UI/background reports, retries admission refusal and does not
 clear on an unknown policy result. [Hosted verification](https://github.com/holubp/rtkcollector/actions/runs/53172206299)
-is pending; the background regression was submitted separately at `6eca88b7`.
+passed the battery regression on API 33 and 35 in both distributions at
+`e581c40a`. The combined Kotlin job failed a separate intermittent SAF
+finalization assertion.
 [Pre-fix reports](https://github.com/holubp/rtkcollector/actions/runs/53170837193)
 confirmed the intended missing-evidence assertion on API 33 and 35 in both
 distributions.
@@ -268,10 +270,13 @@ loss only with a proven byte boundary; keep alarm RTKLIB receipts for the
 configured interval without extending Android mock freshness. No new blocker
 found in consent guidance or managed focus construction.
 [Pre-fix service tests](https://github.com/holubp/rtkcollector/actions/runs/53172623628)
-at `8392558c` cover delayed native cancellation and interrupted corruption;
-results pending. `5c2c5771` separates the historical break from active
+at `8392558c` failed at the intended byte-admission and corruption assertions,
+on API 33 and 35 in both distributions. `5c2c5771` separates the historical break from active
 recovery; `e9ddd6e7` keeps polling the owned USB ticket beyond the normal
 retirement interval if cancel is still executing. Green evidence is pending.
+Subsequent fixes separate the alarm retention window from Mock GPS
+(`ccbd7d97`), retain selected receiver source and first-byte age (`9a3f21d4`),
+and anchor same-handle recovery to its first proven receipt (`00f0d4a9`).
 
 **In progress (Kepler, controller):** c51bf9e7 integrates provisional, one-reader startup/reconnect and typed alarm/position hooks. 2afb13fa fixes a constructor-order mismatch. The ordinary suites in [53108205143](https://github.com/holubp/rtkcollector/actions/runs/53108205143) passed after 59d41190 corrected the three service fixtures; the combined run failed the separate allocation gate. c432a6a5 preserves one acknowledgement across provisional re-detach. The replay now tests each observed invalid-byte count against the 15 s deadline, a late frame from the old attempt and fresh no-fix recovery. Actual receiver field checks and independent review remain open.
 

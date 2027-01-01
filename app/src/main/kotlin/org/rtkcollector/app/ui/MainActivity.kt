@@ -299,6 +299,7 @@ import org.rtkcollector.app.ui.profiles.EditableProfileField
 import org.rtkcollector.app.ui.profiles.EditableProfileOption
 import org.rtkcollector.app.ui.profiles.ProfileEditorAction
 import org.rtkcollector.app.ui.profiles.ProfileEditorData
+import org.rtkcollector.app.ui.profiles.ProfileEditorFinding
 import org.rtkcollector.app.ui.profiles.ProfileEditorScreen
 import org.rtkcollector.app.ui.profiles.ProfileListScreen
 import org.rtkcollector.app.ui.profiles.ProfileListRow
@@ -3984,6 +3985,18 @@ fun RtkCollectorApp(
                         }
                         ProfileEditorScreen(
                             data = data,
+                            onValidationFinding = { finding ->
+                                when (finding) {
+                                    ProfileEditorFinding.INVALID_MOUNTPOINT,
+                                    ProfileEditorFinding.INVALID_FIXED_RETRY_DELAY,
+                                    ProfileEditorFinding.INVALID_ADAPTIVE_RETRY_DELAY ->
+                                        reportWarning(DiagnosticCode.PROFILE_FIELD_INVALID, DiagnosticCause.INVALID)
+                                    ProfileEditorFinding.SUSPECT_MOUNTPOINT ->
+                                        reportWarning(DiagnosticCode.MOUNTPOINT_SUSPECT_INVALID, DiagnosticCause.UNAVAILABLE)
+                                    ProfileEditorFinding.LEGACY_TRANSPORT_UNRESOLVED ->
+                                        reportWarning(DiagnosticCode.SETUP_MIGRATION_REVIEW, DiagnosticCause.UNSUPPORTED)
+                                }
+                            },
                             readSavedPassword = when (target.kind) {
                                 ProfileKind.NTRIP_CASTER -> casterBaseline?.first?.let { revision ->
                                     { profileStore.readSavedCorrectionEditorPassword(revision) }
@@ -5929,13 +5942,11 @@ private fun ProfileStores.profileEditorData(
                         "fixedReconnectDelaySeconds",
                         "Fixed reconnect delay seconds (minimum 10; values under 10 cannot be entered)",
                         profile.fixedReconnectDelaySeconds.toString(),
-                        errorText = "Minimum 10 seconds.".takeIf { profile.fixedReconnectDelaySeconds < 10 },
                     ),
                     EditableProfileField(
                         "adaptiveInitialDelaySeconds",
                         "Adaptive initial delay seconds (minimum 10)",
                         profile.adaptiveInitialDelaySeconds.toString(),
-                        errorText = "Minimum 10 seconds.".takeIf { profile.adaptiveInitialDelaySeconds < 10 },
                     ),
                     EditableProfileField(
                         "adaptiveMaxDelaySeconds",

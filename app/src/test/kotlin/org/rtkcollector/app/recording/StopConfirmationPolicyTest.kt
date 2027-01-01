@@ -58,4 +58,19 @@ class StopConfirmationPolicyTest {
         val request = requireNotNull(authority.open("home", 0, StopConfirmationTiming()))
         assertTrue(authority.consume(request.requestId, 2000, "A"))
     }
+
+    @Test fun `presentation or dispatch failure retires only that confirmation`() {
+        val authority = StopConfirmationAuthority()
+        val outcomes = mutableListOf<String>()
+        authority.activate("A") { outcome, _ -> outcomes += outcome }
+        val presentation = requireNotNull(authority.open("home", 0, StopConfirmationTiming()))
+        authority.cancel(presentation.requestId, "unavailable")
+        val dispatch = requireNotNull(authority.open("home", 500, StopConfirmationTiming()))
+        authority.cancel(dispatch.requestId, "dispatch-failed")
+        assertFalse(authority.consume(presentation.requestId, 3_000, "A"))
+        assertFalse(authority.consume(dispatch.requestId, 3_000, "A"))
+        val next = requireNotNull(authority.open("home", 3_000, StopConfirmationTiming()))
+        assertTrue(authority.consume(next.requestId, 5_000, "A"))
+        assertEquals(listOf("opened", "unavailable", "opened", "dispatch-failed", "opened", "confirmed"), outcomes)
+    }
 }

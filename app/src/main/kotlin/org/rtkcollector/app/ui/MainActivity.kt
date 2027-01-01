@@ -1098,6 +1098,7 @@ fun RtkCollectorApp(
         profile: NtripMountpointProfile, temporary: Boolean = false, requiredRevision: CasterRevision? = null,
     ) {
         if (rejectFixedOption(ActiveSetupOptionKey.NTRIP_MOUNTPOINT)) return
+        var attemptedDispatchId: String? = null
         runCatching {
             val caster = requireNotNull(profileStore.ntripCasterProfiles().singleOrNull { it.id == profile.casterProfileId }) {
                 "Selected source's caster profile is missing."
@@ -1134,7 +1135,8 @@ fun RtkCollectorApp(
                     retry = retry,
                     canPublishSelection = { false }, // The service publishes the proof-bound selection.
                 )
-                context.startService(intent)
+                attemptedDispatchId = request.requestId
+                checkNotNull(context.startService(intent)) { "Recording service unavailable." }
             } else {
                 val selectedSet = requireNotNull(settingsSets.firstOrNull { it.id == selectedSettingsSetId }) {
                     "Selected settings set was not found."
@@ -1153,11 +1155,15 @@ fun RtkCollectorApp(
                 if (!temporary) profileStore.saveLastActiveNtripMountpointProfileId(profile.id)
                 refreshProfileUi()
             }
-        }.onSuccess {
         }.onFailure { error ->
+            val dispatchId = attemptedDispatchId
+            if (dispatchId != null) reportFailure(DiagnosticCode.LIVE_SETUP_DISPATCH_FAILED, error)
+            else reportWarning(DiagnosticCode.CORRECTION_SELECTION_REJECTED, operatorFailureCause(error))
             val message = if (error is IllegalArgumentException) error.message ?: "Cannot select NTRIP mountpoint."
                 else "Source selection could not be applied. Check its profile and credentials."
-            pendingSetupSelection = pendingSetupSelection?.copy(failure = message)
+            pendingSetupSelection?.takeIf { it.request.requestId == dispatchId }?.let {
+                pendingSetupSelection = it.copy(failure = message)
+            }
             Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         }
     }
@@ -1172,10 +1178,12 @@ fun RtkCollectorApp(
             return false
         }
         val (revision, cached) = sources[profile.casterProfileId] ?: run {
+            reportWarning(DiagnosticCode.CORRECTION_CASTER_UNAVAILABLE, DiagnosticCause.UNAVAILABLE)
             Toast.makeText(context, "The correction caster changed or is unavailable. Reopen the picker.", Toast.LENGTH_LONG).show()
             return false
         }
         if (profileStore.ifCurrentCaster(revision) { true } != true) {
+            reportWarning(DiagnosticCode.CORRECTION_SELECTION_STALE, DiagnosticCause.STALE)
             Toast.makeText(context, "The correction caster changed. Select again after the list reloads.", Toast.LENGTH_LONG).show()
             profileRevision++
             return false
@@ -1532,6 +1540,7 @@ fun RtkCollectorApp(
             return
         }
         if (currentRunning == null && rejectFixedOption(ActiveSetupOptionKey.RECORDING_OUTPUT)) return
+        var attemptedDispatchId: String? = null
         runCatching {
             val set = requireNotNull(settingsSets.firstOrNull { it.id == selectedSettingsSetId })
             val running = currentRunning
@@ -1596,14 +1605,20 @@ fun RtkCollectorApp(
                     request.expectedRevision.toString(), request.selectionRevision.toString(), set.id,
                     owner.id, owner.toJson().toString(), derived.id, derived.toJson().toString(),
                     canPublishAtDispatch.toString())
-                context.startService(intent)
+                attemptedDispatchId = request.requestId
+                checkNotNull(context.startService(intent)) { "Recording service unavailable." }
             } else {
                 profileStore.saveActiveSelections(choices)
                 refreshProfileUi()
             }
         }.onFailure {
+            val dispatchId = attemptedDispatchId
+            reportFailure(if (dispatchId == null) DiagnosticCode.SETUP_SELECTION_SAVE_FAILED
+                else DiagnosticCode.LIVE_SETUP_DISPATCH_FAILED, it)
             val message = "Mock output change could not be dispatched. Query recording state before retrying."
-            pendingSetupSelection = pendingSetupSelection?.copy(failure = message)
+            pendingSetupSelection?.takeIf { it.request.requestId == dispatchId }?.let { pending ->
+                pendingSetupSelection = pending.copy(failure = message)
+            }
             Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         }
     }
@@ -1884,6 +1899,7 @@ fun RtkCollectorApp(
         }
         if (pending.expectedOutput != null && !matchesPendingMockReceipt(
                 pending.request, pending.settingsSetId, pending.expectedOutput, running, receipt)) {
+            if (pending.failure == null) reportWarning(DiagnosticCode.LIVE_SETUP_OWNER_CHANGED, DiagnosticCause.STALE)
             pendingSetupSelection = pending.copy(failure = "Recording state changed; discard this update and review the current setting.")
             return
         }
@@ -1894,10 +1910,12 @@ fun RtkCollectorApp(
                     pending.selections, pending.option, receipt.selectionRevision)
                 RecordingSetupBridge.consumePublishedSelections(receipt, consumed)
             }.onFailure {
+                reportWarning(DiagnosticCode.LIVE_SETUP_NEXT_SELECTION_RETAINED, DiagnosticCause.STALE)
                 Toast.makeText(context,
                     "Recording changed; newer next-start choices were retained.", Toast.LENGTH_LONG).show()
             }
         } else if (receipt.correctionGeneration == null) {
+            reportWarning(DiagnosticCode.LIVE_SETUP_NEXT_SELECTION_RETAINED, DiagnosticCause.STALE)
             Toast.makeText(context,
                 "Recording change accepted; newer next-start choices were retained.", Toast.LENGTH_LONG).show()
         }
@@ -1909,6 +1927,7 @@ fun RtkCollectorApp(
         val expected = pending.expectedOutput ?: return false
         val current = RecordingSetupBridge.current() ?: return false
         if (!matchesPendingMockSnapshot(pending.request, pending.settingsSetId, expected, current)) return false
+        if (pending.failure == null) reportWarning(DiagnosticCode.LIVE_SETUP_RECEIPT_MISSING, DiagnosticCause.INCOMPLETE)
         pendingSetupSelection = pending.copy(failure =
             "The recording matches this change, but its acknowledgement is unavailable. Discard and review the next-start selection.")
         return true
@@ -1941,6 +1960,7 @@ fun RtkCollectorApp(
         }.getOrNull() }
         if (pendingMockIdentity != saved) return@LaunchedEffect
         if (restored == null) {
+            reportWarning(DiagnosticCode.MOCK_RESTORE_FAILED, DiagnosticCause.STALE)
             pendingMockRestoreError = true
         } else {
             pendingSetupSelection = restored
@@ -2079,6 +2099,7 @@ fun RtkCollectorApp(
             val receipt = RecordingSetupBridge.result(pending.request.requestId)
             if (receipt != null) reconcilePendingSetup(pending, receipt)
             else if (!reconcileMissingMockReceipt(pending)) {
+                reportWarning(DiagnosticCode.LIVE_SETUP_RECEIPT_MISSING, DiagnosticCause.TIMEOUT)
                 pendingSetupSelection = pending.copy(failure = "No acknowledgement received. Retry checks the accepted recording state first.")
             }
         }
@@ -4268,6 +4289,7 @@ fun RtkCollectorApp(
                                 (currentSetup == null || currentSetup.sessionId != pending.request.sessionId ||
                                     currentSetup.settingsSetId != pending.settingsSetId ||
                                     currentSetup.revision != pending.request.expectedRevision)) {
+                                reportWarning(DiagnosticCode.LIVE_SETUP_RETRY_BLOCKED, DiagnosticCause.STALE)
                                 pendingSetupSelection = pending.copy(failure = "Recording state changed without an acknowledgement. Discard and review the current setting.")
                                 return@TextButton
                             }
@@ -4293,6 +4315,7 @@ fun RtkCollectorApp(
                                     reconcilePendingSetup(pending, it)
                                 }
                                 is LiveSetupRetryDecision.Blocked -> {
+                                    reportWarning(DiagnosticCode.LIVE_SETUP_RETRY_BLOCKED, DiagnosticCause.REJECTED)
                                     pendingSetupSelection = pending.copy(failure = retryDecision.reason)
                                 }
                                 is LiveSetupRetryDecision.Dispatch -> runCatching {
@@ -4303,7 +4326,7 @@ fun RtkCollectorApp(
                                         retryDecision.request.selectionRevision,
                                     )
                                     val retryIntent = pending.retry(attempt)
-                                    context.startService(retryIntent)
+                                    checkNotNull(context.startService(retryIntent)) { "Recording service unavailable." }
                                     pendingSetupSelection = pending.copy(
                                         request = attempt,
                                         intent = retryIntent,
@@ -4320,6 +4343,7 @@ fun RtkCollectorApp(
                                         }
                                     }
                                 }.onFailure {
+                                    reportFailure(DiagnosticCode.LIVE_SETUP_DISPATCH_FAILED, it)
                                     pendingSetupSelection = pending.copy(failure = "Retry could not be dispatched.")
                                 }
                             }

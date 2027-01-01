@@ -111,7 +111,9 @@ object StopRecordingConfirmation {
                     request.window.phase(SystemClock.elapsedRealtime()) == StopConfirmationPhase.ACTIVE) {
                     submitted = true
                     dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
-                    runCatching { activity.startService(RecordingForegroundService.confirmedStopIntent(activity, request.requestId)) }
+                    runCatching {
+                        checkNotNull(activity.startService(RecordingForegroundService.confirmedStopIntent(activity, request.requestId)))
+                    }
                         .onSuccess { outcome = "submitted"; dispatchedRequestId = request.requestId }
                         .onFailure {
                             outcome = "dispatch-failed"
@@ -140,6 +142,9 @@ object StopRecordingConfirmation {
             activity.application.unregisterActivityLifecycleCallbacks(callbacks)
             RecordingStopConfirmation.cancel(request.requestId, "unavailable")
             if (active?.dialog === dialog) active = null
+            dialog.setOnDismissListener(null)
+            runCatching { dialog.dismiss() }
+            Toast.makeText(activity, "Could not open Stop confirmation. Recording continues.", Toast.LENGTH_LONG).show()
         }
     }
 }

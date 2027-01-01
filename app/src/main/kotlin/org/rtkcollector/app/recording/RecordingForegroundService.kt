@@ -1566,8 +1566,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
         startedSetupState = requireNotNull(RecordingSetupBridge.current())
         RecordingStopConfirmation.activate(snapshot.sessionId) { outcome, request ->
-            recordRuntimeDiagnostic(DiagnosticCategory.SERVICE, "NOTICE", { "Stop confirmation: $outcome" },
-                { mapOf("controlId" to request.controlId, "ownerId" to request.ownerId, "requestId" to request.requestId) })
+            when (outcome) {
+                "dispatch-failed" -> serviceDiagnostic(DiagnosticCode.STOP_DISPATCH_FAILED,
+                    DiagnosticSeverity.ERROR, DiagnosticCause.UNAVAILABLE)
+                "unavailable" -> serviceDiagnostic(DiagnosticCode.STOP_CONFIRMATION_UNAVAILABLE,
+                    DiagnosticSeverity.WARNING, DiagnosticCause.UNAVAILABLE, DiagnosticLevel.VERBOSE)
+                else -> recordRuntimeDiagnostic(DiagnosticCategory.SERVICE, "NOTICE", { "Stop confirmation: $outcome" },
+                    { mapOf("controlId" to request.controlId, "ownerId" to request.ownerId, "requestId" to request.requestId) })
+            }
             sessionDiagnostics?.record("stop-confirmation", outcome, critical = true,
                 correlationId = stopContext.correlationId,
                 fields = mapOf("controlId" to request.controlId, "ownerId" to request.ownerId,

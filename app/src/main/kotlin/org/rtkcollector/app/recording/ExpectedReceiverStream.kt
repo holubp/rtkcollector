@@ -76,7 +76,7 @@ internal class ExpectedReceiverStream(private val family: String, private val po
 
     private inline fun <Frame> latestExpected(
         records: List<Frame>,
-        proofFix: ((SolutionCandidate?) -> Unit)?,
+        noinline proofFix: ((SolutionCandidate?) -> Unit)?,
         start: (Frame) -> Int,
         kind: (Frame) -> StreamKind?,
         reportsPosition: (Frame) -> Boolean,

@@ -251,7 +251,7 @@ class RecordingAlarmServiceTest {
     }
 
     @Test fun tentativeCorrectionSolverFixNeedsCommittedHandover() {
-        for (accept in listOf(false, true)) {
+        for ((accept, parserFirst) in listOf(false to true, true to true, true to false)) {
             val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
             val service = controller.get()
             val running = field("running").get(service) as java.util.concurrent.atomic.AtomicBoolean
@@ -275,7 +275,8 @@ class RecordingAlarmServiceTest {
                 ReceiverHandleVerification::class.java, receipts.javaClass).apply { isAccessible = true }
                 .newInstance(stamp, 1L, verification, receipts)
             originType.getDeclaredMethod("promote").apply { isAccessible = true }.invoke(origin)
-            receipts.record(rover, stamp.readTag(), clock())
+            val observedAt = clock()
+            if (parserFirst) receipts.record(rover, stamp.readTag(), observedAt)
             val factory: () -> RtklibBackendFactory = {
                 object : RtklibBackendFactory {
                     override fun create(): RtklibBackend = object : RtklibBackend {
@@ -319,7 +320,7 @@ class RecordingAlarmServiceTest {
                         val worker = field("rtklibWorker").get(service) as RtklibWorker
                         assertTrue(worker.offerRoverBytes(rover, clock(), null, stamp.readTag()).accepted)
                         awaitUsbCondition("tentative native worker never produced its fix") {
-                            worker.snapshot().latestSolution?.timestampMillis == gpst - 18_000L
+                            worker.latestSolutionReceipt()?.solution?.timestampMillis == gpst - 18_000L
                         }
                         assertNull(ingress.acceptedGeneration())
                         assertFalse("a tentative solver cannot prove position", attempt.has(fix))
@@ -335,7 +336,24 @@ class RecordingAlarmServiceTest {
                 else assertEquals("Correction admission expired or was cancelled.",
                     runCatching { dial.onStatus(id, CorrectionStatus(NtripConnectionState.STREAMING)) }.exceptionOrNull()?.message)
                 assertEquals(id.takeIf { accept }, ingress.acceptedGeneration())
-                assertEquals(accept, attempt.has(fix))
+                assertEquals(accept && parserFirst, attempt.has(fix))
+                if (!parserFirst) {
+                    // Feed the genuine advisory receipt only after the native result
+                    // has run both its callback and the post-commit snapshot hook.
+                    val readType = Class.forName("org.rtkcollector.app.recording.MockAdvisoryRead")
+                    val read = readType.declaredConstructors.single().apply { isAccessible = true }
+                        .newInstance(null)
+                    val context = org.rtkcollector.core.capture.AdvisoryReadContext(origin, stamp.readTag(),
+                        observedAt, rover.size, false, recorder.admission.admit(rover.size, 1))
+                    readType.getDeclaredMethod("beginChunk", context.javaClass).apply { isAccessible = true }
+                        .invoke(read, context)
+                    readType.getDeclaredMethod("beginFrame", Int::class.javaPrimitiveType).apply { isAccessible = true }
+                        .invoke(read, 0)
+                    RecordingForegroundService::class.java
+                        .getDeclaredMethod("recordAlarmRoverReceipt", readType, ByteArray::class.java)
+                        .apply { isAccessible = true }.invoke(service, read, rover)
+                    assertTrue("native-first solution was dropped when its observation was indexed", attempt.has(fix))
+                }
                 dial.endDial(id)
                 generation = null
             } finally {

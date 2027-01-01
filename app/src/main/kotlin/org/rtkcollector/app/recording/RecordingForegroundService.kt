@@ -443,8 +443,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val generation: Long,
         val worker: RtklibWorker,
         val publishCommittedSnapshot: () -> Unit,
+        val observeIndexedRover: (MockRoverEpochs.Receipt) -> Unit,
     )
-    private data class StandaloneSolverObserver(val worker: RtklibWorker, val publish: (RtklibEngineSnapshot) -> Unit)
+    private data class StandaloneSolverObserver(val worker: RtklibWorker, val publish: (RtklibEngineSnapshot) -> Unit,
+        val observeIndexedRover: (MockRoverEpochs.Receipt) -> Unit)
     @Volatile private var standaloneSolverObserver: StandaloneSolverObserver? = null
     @Volatile private var correctionSolver: CorrectionSolver? = null
     @Volatile private var correctionSolverStart: ((Long) -> Boolean)? = null
@@ -3823,6 +3825,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         alarmRtklibEpoch.accept(receipt.solution.timestampMillis) != null
                 }
             }
+            fun observeIndexedRover(receipt: MockRoverEpochs.Receipt) {
+                val latest = worker.latestSolutionReceipt() ?: return
+                val proof = latest.solution.mockProvenance ?: return
+                if (proof.generation == receipt.generation && proof.roverEpochMillis == receipt.epochMs) {
+                    observeCommittedPosition(latest)
+                }
+            }
             fun observeCommittedSnapshot(snapshot: RtklibEngineSnapshot) {
                 if (stopping.get() || !ownsCommittedSolver() || liveSolutionWriters !== solutions) return
                 if (snapshot.running) worker.latestSolutionReceipt()?.let(::observeCommittedPosition)
@@ -3852,10 +3861,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 solutionSink = ::observeCommittedPosition,
             )
             rtklibWorker = worker
-            standaloneSolverObserver = if (generation == null) StandaloneSolverObserver(worker, ::observeCommittedSnapshot) else null
-            correctionSolver = generation?.let { CorrectionSolver(it, worker) {
-                observeCommittedSnapshot(worker.snapshot())
-            } }
+            standaloneSolverObserver = if (generation == null)
+                StandaloneSolverObserver(worker, ::observeCommittedSnapshot, ::observeIndexedRover) else null
+            correctionSolver = generation?.let { id ->
+                CorrectionSolver(id, worker, { observeCommittedSnapshot(worker.snapshot()) }, ::observeIndexedRover)
+            }
             val admission = worker.startAsync(config)
             if (!admission.started && solverFailureLogged.compareAndSet(false, true)) serviceDiagnostic(
                 DiagnosticCode.RTKLIB_ADMISSION_FAILED, DiagnosticSeverity.ERROR, DiagnosticCause.UNAVAILABLE)
@@ -3885,6 +3895,16 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         if (correctionSolverStart == null) return rtklibWorker
         val solver = correctionSolver ?: return null
         return solver.worker.takeIf { activeRecorder?.correctionIngress?.acceptedGeneration() == solver.generation }
+    }
+
+    private fun recordAlarmRoverReceipt(read: MockAdvisoryRead, bytes: ByteArray) {
+        val receipt = read.recordAlarmRoverReceipt(bytes) ?: return
+        if (read.context.origin !== receiverRead || stopping.get() || !running.get()) return
+        // Native output may precede the advisory parser. Recheck the existing
+        // latest result from this lane instead of waiting on either producer.
+        val observe = if (correctionSolverStart == null) standaloneSolverObserver?.observeIndexedRover
+            else correctionSolver?.observeIndexedRover
+        runCatching { observe?.invoke(receipt) }
     }
 
     private fun rtklibPresetFrom(value: String?): RtklibPreset =
@@ -6187,7 +6207,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         }
                     }
                     record.bytes.getOrNull(2) == 0x02.toByte() && record.bytes.getOrNull(3) == 0x15.toByte() -> {
-                        mockRead.recordAlarmRoverReceipt(record.bytes)
+                        recordAlarmRoverReceipt(mockRead, record.bytes)
                         mockRead.recordRover(record.bytes, activeReceiverFamily, ::receivingRtklib)
                         ubloxFrequencyTracker.record(UbloxMessageKind.RAWX, nowMillis)
                         offerSatelliteMonitorObservations(
@@ -6578,7 +6598,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                 when (Um980BinaryParser.messageId(record.bytes)) {
                                     12, 138 -> {
                                         recordCorrectionRoverClock(mockRead, MockDeviceTime.unicoreBinary(record.bytes))
-                                        mockRead.recordAlarmRoverReceipt(record.bytes)
+                                        recordAlarmRoverReceipt(mockRead, record.bytes)
                                         mockRead.recordRover(record.bytes, activeReceiverFamily, ::receivingRtklib)
                                     }
                                 }
@@ -7632,13 +7652,13 @@ private class MockAdvisoryRead(private val session: RecordingMockSession?) {
         active.feed.observeDevice(candidate, generation, receipt, time)
     }
 
-    fun recordAlarmRoverReceipt(frame: ByteArray) {
-        val origin = context.origin as? ReceiverAdvisoryRead ?: return
-        val receipt = receiverFrameReceivedMillis ?: return
+    fun recordAlarmRoverReceipt(frame: ByteArray): MockRoverEpochs.Receipt? {
+        val origin = context.origin as? ReceiverAdvisoryRead ?: return null
+        val receipt = receiverFrameReceivedMillis ?: return null
         val tag = receiverFrameReadTag
         if (context.admission?.usbGeneration != origin.physicalGeneration ||
-            tag <= 0 || tag != context.generation || tag != origin.readTag()) return
-        origin.alarmRoverReceipts?.record(frame, tag, receipt)
+            tag <= 0 || tag != context.generation || tag != origin.readTag()) return null
+        return origin.alarmRoverReceipts?.recordReceipt(frame, tag, receipt)
     }
 
     fun recordRover(frame: ByteArray, receiverFamily: String, currentWorker: () -> RtklibWorker?) {

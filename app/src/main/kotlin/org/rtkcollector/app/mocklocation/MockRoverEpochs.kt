@@ -29,10 +29,14 @@ class MockRoverEpochs private constructor(
     private var frontier = Long.MIN_VALUE
 
     fun record(frame: ByteArray, generation: Long, receivedMs: Long) {
+        recordReceipt(frame, generation, receivedMs)
+    }
+
+    internal fun recordReceipt(frame: ByteArray, generation: Long, receivedMs: Long): Receipt? {
         val epoch = when {
             frame.size >= 24 && frame[0] == 0xb5.toByte() -> rawxEpoch(frame)
             else -> unicoreEpoch(frame)
-        } ?: return
+        } ?: return null
         synchronized(this) {
             if (generation > newestGeneration) {
                 receipts.values.forEach(Receipt::revoke)
@@ -42,15 +46,15 @@ class MockRoverEpochs private constructor(
             if (epoch <= frontier) {
                 // A repeated bucket is ambiguous, including duplicates of a previous connection.
                 receipts.remove(epoch)?.revoke()
-                return
+                return null
             }
             frontier = epoch
-            if (generation <= 0 || generation != newestGeneration || receivedMs < 0) return
+            if (generation <= 0 || generation != newestGeneration || receivedMs < 0) return null
             if (pruneExpiredOnArrival) receipts.values.removeAll {
                 (receivedMs - it.receivedMs > maxAgeMs).also { expired -> if (expired) it.revoke() }
             }
             if (receipts.size == maxEpochs) receipts.remove(receipts.keys.first())?.revoke()
-            receipts[epoch] = Receipt(generation, receivedMs, epoch)
+            return Receipt(generation, receivedMs, epoch).also { receipts[epoch] = it }
         }
     }
 

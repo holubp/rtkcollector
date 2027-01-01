@@ -30,7 +30,7 @@
 
 ## Checkpoints and ownership
 
-**6/18 completed.** One ledger for four separately testable slices sharing the same service, alarm and CI contracts. All are required. Task 01 gates product work. After it, 02-04 (Home), 05-09 (diagnostics), 10-13 (USB) and 14 (settings) can proceed independently except where noted. 15 joins 13+14; 16 joins 08+09+13+15; 17 measures the integrated result; 18 closes all slices. Serialize edits to shared files, especially HomeDashboard, MainActivity, RecordingForegroundService, AlarmModels and android.yml. Do not assign competing writers to one worktree.
+**7/18 completed.** One ledger for four separately testable slices sharing the same service, alarm and CI contracts. All are required. Task 01 gates product work. After it, 02-04 (Home), 05-09 (diagnostics), 10-13 (USB) and 14 (settings) can proceed independently except where noted. 15 joins 13+14; 16 joins 08+09+13+15; 17 measures the integrated result; 18 closes all slices. Serialize edits to shared files, especially HomeDashboard, MainActivity, RecordingForegroundService, AlarmModels and android.yml. Do not assign competing writers to one worktree.
 
 Keep new pure JVM tests free of Android runtime dependencies. Extend existing Robolectric suites for device/UI cases, including reset via ReorderControlsTest. If a new Robolectric class becomes necessary, include its compatibility-only exclusion in `app/build.gradle.kts` in the same commit, as required by `tools/check_android_test_compilation.py`; never exclude it from hosted tests.
 
@@ -200,21 +200,21 @@ message type. Solution-only recording already disallows caster upload.
 
 ### 10. Separate readiness, stream and fix evidence
 
-**Evidence:** [53151038553](https://github.com/holubp/rtkcollector/actions/runs/53151038553)
+**Complete:** [53151038553](https://github.com/holubp/rtkcollector/actions/runs/53151038553)
 passed all 11 stream-policy cases in each distribution and all 11 shared
-health-monitor cases, including the independent corrections watchdog. The original
-[pre-fix run](https://github.com/holubp/rtkcollector/actions/runs/53097622885)
-stopped at unrelated alarm test compilation before executing these cases. The
-same pre-fix policy adapter is isolated at `e4ab63d6` on
-`test/rc23-task10-behavioral-red`; its hosted assertion result is pending.
+health-monitor cases, including the independent corrections watchdog.
+The [isolated pre-fix replay](https://github.com/holubp/rtkcollector/actions/runs/53156193743)
+at `61054aa5` compiled and failed the expected stream-policy assertions,
+including `sparseIsNotCorrupt`, base RTCM and navigation/maintenance separation.
+Hardware and integrated recovery remain separately required in Tasks 13 and 18.
 
 **Files:** R:`+ReceiverStreamPolicy.kt`, C:`RecordingHealthMonitor.kt`, RT:`+ReceiverStreamPolicyTest.kt`, CT:`RecordingHealthMonitorTest.kt`.
 
 **Interfaces:** `streamPolicy(family: String, commands: List<String>, mode: SessionMode): ReceiverStreamPolicy` from validated configuration. Expose `accepts(kind: StreamKind): Boolean`, `silenceMs: Long`, `opaque: Boolean`, `expectsPosition: Boolean`. Extend existing health monitor with a defaulted silence threshold and a monotonic unresolved-incident clock.
 
-- [ ] RED `sparseIsNotCorrupt`: 30 s periodic-only output permits 60 s silence, mixed 20 Hz + 30 s uses ordinary 10 s; 15 s continuous invalid traffic still fails. At 14,999 ms reopen, fail at 15,000, not 29,999. Parser backlog alone is not corruption.
-- [ ] Classify checked UM980 binary/ASCII, UBX, NMEA, observations-only and base RTCM outputs; exclude maintenance responses, GGA sent to caster and unrelated secondary traffic. Explicit no-fix navigation proves stream only. Use fastest recognized required periodic stream with `max(10_000, 2 * periodMs)`; unknown cadence on known framed families keeps RC22 validation. Only genuinely opaque byte capture can use protected sustained RX. No script mutation or new required fields.
-- [ ] GREEN `feat: classify receiver stream proof and sparse silence budgets`; cover imported, empty, renamed and on-change-only scripts; preserve correction watchdog independence.
+- [x] RED `sparseIsNotCorrupt`: 30 s periodic-only output permits 60 s silence, mixed 20 Hz + 30 s uses ordinary 10 s; 15 s continuous invalid traffic still fails. At 14,999 ms reopen, fail at 15,000, not 29,999. Parser backlog alone is not corruption.
+- [x] Classify checked UM980 binary/ASCII, UBX, NMEA, observations-only and base RTCM outputs; exclude maintenance responses, GGA sent to caster and unrelated secondary traffic. Explicit no-fix navigation proves stream only. Use fastest recognized required periodic stream with `max(10_000, 2 * periodMs)`; unknown cadence on known framed families keeps RC22 validation. Only genuinely opaque byte capture can use protected sustained RX. No script mutation or new required fields.
+- [x] GREEN `feat: classify receiver stream proof and sparse silence budgets`; cover imported, empty, renamed and on-change-only scripts; preserve correction watchdog independence.
 
 ### 11. Observe provisional reads safely
 

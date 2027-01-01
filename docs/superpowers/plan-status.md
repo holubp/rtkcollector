@@ -11,7 +11,7 @@ submission. Release readiness alone does not close this goal.
 **In progress (development branch).** The owner approved the [design](specs/2026-12-31-rc23-recovery-diagnostics-warnings-design.md)
 at `afd7312f` on top of `v1.0-RC22` (`a66f7e23`). The
 [18-task plan](plans/2026-12-31-rc23-recovery-diagnostics-warnings.md)
-has owner-approved contracts at 855dd8a6, 6/18 completed. One-tap individual and bulk warning
+has owner-approved contracts at 855dd8a6, 7/18 completed. One-tap individual and bulk warning
 controls, matching icons and circular reset, app-wide Verbose coverage,
 Debug-only disclosure, rotation and measured recording overhead are required
 alongside verified USB recovery and context-aware alarm speech. The plan
@@ -19,6 +19,8 @@ holds the checkpoint ledger. The [binding run](https://github.com/holubp/rtkcoll
 returned zero structural findings. This is not semantic or release qualification.
 Warning-state tests passed in both variants at 5a6a9f2c; warning controls and reset tests passed both JVM variants at 60c988c4; paired visual verification passed at 7017ea65 (160 RC23 pairs and retained prior checks); the bounded receiver tap and capture tests passed at that SHA; Task 05 has a
 [source inventory](../diagnostic-coverage.md), not verified coverage.
+Task 10 has a demonstrated pre-fix assertion failure and passing regression
+suites for receiver stream classification and silence/corruption timing.
 Task 14's alarm phrase editors, migration and exclusion from portable backups
 passed scoped hosted tests in both distributions; delivery remains open.
 The [first complete timed workload](https://github.com/holubp/rtkcollector/actions/runs/53108205143)

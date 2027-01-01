@@ -407,6 +407,21 @@ Repeat the gate on the exact final candidate.
 
 ### 18. Qualify the combined RC23 candidate
 
+**Assurance checkpoint, not a release candidate approval.** The
+[GitHub review context](https://github.com/holubp/rtkcollector/actions/runs/53178419625)
+for `3d9ee6fd31200b192b2f0407d7c5c7526f3cf544` binds scope
+`sha256:c39b993779746292eea145d88ce25482c4b66b344cb2bc1e61ba0801df502110`.
+Its 468 findings comprise one stale map approval, 315 stale implementation
+receipt bindings, four stale supporting receipt bindings and 148 stale matrix
+rows. All 319 affected receipts are already `not-run`; none of the 68 other
+receipts, including the blocked `PLAY-DATA-001` review, require a digest refresh
+at this SHA. This is a count and state check, not an update to evidence.
+Map approval remains pending for
+`sha256:88452112a95a2564144f57411342ea1689fc6c69036eb31622fc1af8f1c76b55`.
+The RTCM payload contract conflict in Task 09 is independent. Recompute these
+bindings after the final product changes; neither a refresh nor scoped
+Astra closure replaces exact-candidate semantic review or physical evidence.
+
 **In progress (controller):** [53105567313](https://github.com/holubp/rtkcollector/actions/runs/53105567313) rejected the absent RC23 selector and version binding as intended while the stale-SHA guard passed. e0f232f0 adds RC23 identity and scoped operator guidance. No signing dispatch, tag or release.
 
 **Independent audit (Astra xhigh, `a5fe4fd7`): hold promotion.**

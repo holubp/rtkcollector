@@ -256,7 +256,10 @@ receiver recording. Both distributions reproduced the missing warning
 on API 29/33 while navigation and byte checks passed. The repair reports
 at initial request admission only when Mock GPS is enabled and no observer
 exists. Existing observation still owns backend failures when available.
-Hosted GREEN is pending.
+[Hosted GREEN at `4aeb117b`](https://github.com/holubp/rtkcollector/actions/runs/53204541399):
+both Kotlin suites passed. Their XML shows the enabled/Off check passed
+on API 29/33 in both variants, including byte-exact recording and no leak
+of the observer exception text.
 
 **Formal conflict (revision pending approval):** The old CORR-UPLOAD-001
 requires exact invalid RTCM bytes as Base64 in `events.jsonl`; SEC-DIAGNOSTICS-001
@@ -521,6 +524,9 @@ raw continuity in hosted tests; hardware validation remains independent.
 passed both full Kotlin suites, including the split-frame, genuine continuity
 gap, sparse-frame and password-dialog cases (executed XML in both variants).
 Timed load and the final exact-candidate gate are separate.
+At this SHA, both release variants, debug APK, native, visual comparison
+and timed load also passed. The aggregate still failed assurance at this
+pre-approval source revision.
 Astra rechecked `b4a265ce` and closed the split-frame finding in source:
 the existing attempt remains intact, a stale witness cannot promote, expiry
 and ownership are rechecked at claim, and the initializer waits without

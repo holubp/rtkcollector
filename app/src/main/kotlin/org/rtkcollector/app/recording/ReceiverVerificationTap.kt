@@ -73,6 +73,10 @@ internal class ReceiverVerificationTap(private val family: String, private val w
         return owner.verifiedAt.get()?.takeIf { current.get() === owner && !owner.overflow.get() }
     }
 
+    fun hasVerificationGap(attempt: Long): Boolean =
+        pending.get() != 0 || draining.get() ||
+            (current.get()?.let { it.id != attempt || it.overflow.get() } ?: true)
+
     private fun dispatch() {
         if (!draining.compareAndSet(false, true)) return
         try {

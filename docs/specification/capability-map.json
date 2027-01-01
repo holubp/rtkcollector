@@ -2189,6 +2189,13 @@
           ]
         },
         {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/ProvisionalReceiverProof.kt",
+          "requirement_ids": [
+            "ANDROID-USB-002",
+            "ANDROID-USB-004"
+          ]
+        },
+        {
           "pattern": "core/capture/src/main/kotlin/org/rtkcollector/core/capture/RecordingHealthMonitor.kt",
           "requirement_ids": [
             "ANDROID-USB-003",

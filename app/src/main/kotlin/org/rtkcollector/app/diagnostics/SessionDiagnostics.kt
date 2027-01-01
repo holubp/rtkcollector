@@ -79,6 +79,7 @@ internal class SessionDiagnostics(
     }
 
     internal fun recordRecovery(milestone: RecoveryMilestone): Boolean = synchronized(lock) {
+        if (milestone.stage.diagnosticLevel != DiagnosticLevel.MINIMAL) return@synchronized false
         admit(milestone.code, milestone.code, "NOTICE", null, false, milestone.fields(),
             milestone.wallMs, milestone.elapsedMs)
     }

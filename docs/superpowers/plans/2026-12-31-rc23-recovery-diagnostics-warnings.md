@@ -343,6 +343,15 @@ whole-candidate assurance result.
 
 **In progress (controller):** 2afb13fa wires capture and alarm milestones into the live service and session journal, preserving monotonic receipt times and sealed-writer behavior. 14b86633 adds applied-alarm evidence, owner-bound playback attempt identifiers and cancellation; end-to-end replay and scope review remain.
 
+The [hosted replay at `6ac18ffa`](https://github.com/holubp/rtkcollector/actions/runs/53176143216)
+passed both distributions on API 29/33. It reconstructs two real service
+recovery attempts from Minimal and session events, including completed
+playback on the first, cancellation at confirmed Stop on the second, no
+invented fix or player start, and unchanged receiver bytes. Both
+distributions also passed the timeline, storage-isolation and audio-isolation
+suites. This is a simulated delivery callback, not acoustic or hardware
+evidence. The optional diagnostic-level changes still need hosted verification.
+
 **Files:** D:`{DiagnosticsModels,SessionDiagnostics,+RecoveryTimeline}.kt`, R:`RecordingForegroundService.kt`, A:`{AlarmEffectsRuntime,AlarmClipPlayback,Media3AlarmClip}.kt`, DT:`+RecoveryTimelineTest.kt`, RT:`{RecordingAlarmIsolationTest,SessionDiagnosticsIsolationTest}.kt`.
 
 **Interfaces:** `RecoveryTimeline.mark(stage: RecoveryStage, generation: Long, attempt: Long, elapsedMs: Long)` -> 06 bounded evidence with session correlation, wall and monotonic time. No raw fields or speech content.

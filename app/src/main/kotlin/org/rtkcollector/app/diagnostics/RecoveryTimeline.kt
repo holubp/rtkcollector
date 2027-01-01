@@ -9,6 +9,14 @@ internal enum class RecoveryStage {
     FIRST_RX, FIRST_VALID_STREAM, FIRST_SELECTED_FIX, ALARM_RAISED, ALARM_ACKNOWLEDGED, ALARM_CLEARED,
     PLAYER_CLAIMED, PLAYER_STARTED, PLAYER_FINISHED, PLAYER_FAILED, PLAYER_CANCELLED, STOP_CONFIRMED,
     SPEECH_QUEUED, SPEECH_REQUESTED, SPEECH_READY, SPEECH_FAILED, SPEECH_CANCELLED,
+    PROVISIONAL_RETRY, PROVISIONAL_INITIALIZING, PROVISIONAL_APPLYING_PROFILE, PROVISIONAL_AWAITING_STREAM,
+    ;
+
+    val diagnosticLevel: DiagnosticLevel get() = when (this) {
+        PROVISIONAL_RETRY -> DiagnosticLevel.VERBOSE
+        PROVISIONAL_INITIALIZING, PROVISIONAL_APPLYING_PROFILE, PROVISIONAL_AWAITING_STREAM -> DiagnosticLevel.DEBUG
+        else -> DiagnosticLevel.MINIMAL
+    }
 }
 
 /** A recording generation and its current interruption, not the USB device or profile ID. */
@@ -50,12 +58,16 @@ internal data class RecoveryMilestone(
     val elapsedMs: Long,
     val playbackAttempt: Long? = null,
     val cue: RecoveryCueEvidence? = null,
+    val failureCode: DiagnosticCode? = null,
+    val reason: DiagnosticCause? = null,
 ) {
-    val code: String get() = "recovery-" + stage.name.lowercase(java.util.Locale.ROOT).replace('_', '-')
+    val code: String get() = failureCode?.wireCode
+        ?: "recovery-" + stage.name.lowercase(java.util.Locale.ROOT).replace('_', '-')
     fun fields(): Map<String, String> = buildMap {
         put("ownerId", generation.toString())
         put("incidentId", attempt.toString())
         playbackAttempt?.let { put("playbackAttempt", it.toString()) }
+        reason?.let { put("causeCode", it.name) }
         cue?.let {
             put("cuePhase", it.phase.name)
             put("cueDueElapsedMs", it.dueAt.toString())
@@ -66,8 +78,12 @@ internal data class RecoveryMilestone(
 
     fun toRecord(): RuntimeDiagnosticRecord = RuntimeDiagnosticRecord(
         timestampMillis = wallMs,
-        category = DiagnosticCategory.SERVICE,
-        severity = "NOTICE",
+        category = if (stage.diagnosticLevel == DiagnosticLevel.MINIMAL) DiagnosticCategory.SERVICE else DiagnosticCategory.USB,
+        severity = when (stage.diagnosticLevel) {
+            DiagnosticLevel.MINIMAL -> "NOTICE"
+            DiagnosticLevel.VERBOSE -> "WARNING"
+            DiagnosticLevel.DEBUG -> "DEBUG"
+        },
         message = code,
         attributes = fields(),
         code = code,
@@ -83,6 +99,8 @@ internal class RecoveryTimeline(
     private val offer: (RecoveryMilestone) -> Boolean,
 ) {
     fun mark(stage: RecoveryStage, generation: Long, attempt: Long, elapsedMs: Long,
-        playbackAttempt: Long? = null, cue: RecoveryCueEvidence? = null): Boolean =
-        runCatching { offer(RecoveryMilestone(stage, generation, attempt, wallMs(), elapsedMs, playbackAttempt, cue)) }.getOrDefault(false)
+        playbackAttempt: Long? = null, cue: RecoveryCueEvidence? = null,
+        failureCode: DiagnosticCode? = null, reason: DiagnosticCause? = null): Boolean =
+        runCatching { offer(RecoveryMilestone(stage, generation, attempt, wallMs(), elapsedMs, playbackAttempt, cue,
+            failureCode, reason)) }.getOrDefault(false)
 }

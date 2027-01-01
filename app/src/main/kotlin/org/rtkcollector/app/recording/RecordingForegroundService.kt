@@ -478,10 +478,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     )
     private val recoveryPlayback = java.util.concurrent.atomic.AtomicReference<RecoveryPlayback?>()
     private val recoveryTimeline = RecoveryTimeline(System::currentTimeMillis) { event ->
-        val session = sessionDiagnostics
         if (event.generation != alarmGeneration) false else {
-            runCatching { runtimeDiagnostics.record(event.toRecord(), DiagnosticLevel.MINIMAL) }
-            session?.recordRecovery(event) ?: false
+            val level = event.stage.diagnosticLevel
+            runCatching { runtimeDiagnostics.record(event.toRecord(), level) }
+            if (level == DiagnosticLevel.MINIMAL) sessionDiagnostics?.recordRecovery(event) ?: false else true
         }
     }
 
@@ -2596,8 +2596,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun retryProvisional(revision: Long, current: () -> Boolean, message: String,
         code: DiagnosticCode, cause: DiagnosticCause) {
+        val recoveryAttempt = recoveryEvidence.current()
         if (!usbReadFence.invalidate(revision, current) { fenceProvisionalRetry(message) }) return
-        serviceDiagnostic(code, DiagnosticSeverity.WARNING, cause, DiagnosticLevel.VERBOSE)
+        if (observedDiagnosticLevel?.includes(DiagnosticLevel.VERBOSE) == true) {
+            recoveryAttempt?.let { attempt ->
+                recoveryTimeline.mark(RecoveryStage.PROVISIONAL_RETRY, attempt.generation, attempt.number,
+                    SystemClock.elapsedRealtime(), failureCode = code, reason = cause)
+            }
+        }
         recordSessionEvent("usb-reconnect-pending", "Receiver initialization did not qualify; retrying.")
         queueReceiverDashboard()
     }
@@ -2610,6 +2616,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     private fun provisionalStatus(revision: Long, current: () -> Boolean, stage: String, message: String) {
+        val attempt = recoveryEvidence.current()
         var changed = false
         usbReadFence.publish(revision, current) {
             if (usbRecoveryStage != stage && !alarmProtocolLost.get()) {
@@ -2620,7 +2627,17 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
         }
         if (changed) {
-            recordRuntimeDiagnostic(DiagnosticCategory.USB, "NOTICE", { "USB recovery: $message" })
+            if (observedDiagnosticLevel == DiagnosticLevel.DEBUG) {
+                val detail = when (stage) {
+                    "initializing" -> RecoveryStage.PROVISIONAL_INITIALIZING
+                    "rate-verified" -> RecoveryStage.PROVISIONAL_APPLYING_PROFILE
+                    "awaiting-stream" -> RecoveryStage.PROVISIONAL_AWAITING_STREAM
+                    else -> null
+                }
+                if (detail != null && attempt != null) {
+                    recoveryTimeline.mark(detail, attempt.generation, attempt.number, SystemClock.elapsedRealtime())
+                }
+            }
             queueReceiverDashboard()
         }
     }

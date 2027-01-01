@@ -9,6 +9,21 @@ import org.junit.jupiter.api.Test
 import org.rtkcollector.app.alarms.CuePhase
 
 class RecoveryTimelineTest {
+    @Test fun optionalRecoveryStagesKeepTypedMetadataAndIndependentLoggingFloors() {
+        val essential = RecoveryMilestone(RecoveryStage.FIRST_RX, 3, 5, 1200, 100)
+        val retry = RecoveryMilestone(RecoveryStage.PROVISIONAL_RETRY, 3, 5, 1205, 105,
+            failureCode = DiagnosticCode.USB_RATE_VERIFICATION_FAILED, reason = DiagnosticCause.TIMEOUT)
+        val phase = RecoveryMilestone(RecoveryStage.PROVISIONAL_AWAITING_STREAM, 3, 6, 1210, 110)
+        assertEquals(listOf(DiagnosticLevel.MINIMAL, DiagnosticLevel.VERBOSE, DiagnosticLevel.DEBUG),
+            listOf(essential, retry, phase).map { it.stage.diagnosticLevel })
+        val record = JSONObject(retry.toRecord().toJsonLine())
+        assertEquals("usb-rate-verification-failed", record.getString("type"))
+        assertEquals(105L, record.getLong("elapsedRealtimeMillis"))
+        assertEquals("TIMEOUT", record.getJSONObject("attributes").getString("causeCode"))
+        assertEquals("5", record.getJSONObject("attributes").getString("incidentId"))
+        assertEquals("DEBUG", phase.toRecord().severity)
+    }
+
     @Test fun queuedAndSynthesizedSpeechDoesNotClaimPlayerStart() {
         val saved = mutableListOf<RecoveryMilestone>()
         val timeline = RecoveryTimeline({ 900L }) { saved.add(it) }

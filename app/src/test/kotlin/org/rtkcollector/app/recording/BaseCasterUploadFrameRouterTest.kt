@@ -3,11 +3,65 @@ package org.rtkcollector.app.recording
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.rtkcollector.core.capture.AdvisoryReadContext
+import org.rtkcollector.core.capture.RxAdmission
+import org.rtkcollector.core.correction.Rtcm3Extractor
 import org.rtkcollector.core.correction.Rtcm3Frame
 
 class BaseCasterUploadFrameRouterTest {
+    @Test
+    fun `split rejected RTCM points to the exact original bytes at a large offset`() {
+        val source = ReceiverRawFrameRange()
+        val extractor = Rtcm3Extractor(validateCrc = true)
+        val frame = byteArrayOf(0xd3.toByte(), 0, 2, 0x43, 0x20, 0, 0, 0)
+        val mixed = byteArrayOf(0x24, 0x55) + frame + byteArrayOf(0x55)
+        val fileStart = 4_294_967_296L
+        val chunks = listOf(mixed.copyOfRange(0, 3), mixed.copyOfRange(3, 5), mixed.copyOfRange(5, mixed.size))
+        var offset = fileStart
+        val parsed = chunks.flatMap { bytes ->
+            val read = advisoryRead(offset, bytes.size)
+            source.observe(read)
+            offset += bytes.size
+            extractor.accept(bytes)
+        }.single()
+        assertEquals(false, parsed.crcValid)
+        val rawOffset = requireNotNull(source.offset(parsed.startInInput, parsed.bytes.size))
+        assertEquals(fileStart + 2, rawOffset)
+        val frameIndex = (rawOffset - fileStart).toInt()
+        assertArrayEquals(frame, mixed.copyOfRange(frameIndex, frameIndex + parsed.bytes.size))
+    }
+
+    @Test
+    fun `raw offsets never join reads across an unproven boundary`() {
+        val source = ReceiverRawFrameRange()
+        val first = advisoryRead(100, 4)
+        for (next in listOf(
+            advisoryRead(108, 6), // Upstream bytes were skipped before admission to the advisory worker.
+            advisoryRead(104, 6, generation = 2),
+            advisoryRead(104, 6, gapBefore = true),
+        )) {
+            source.observe(first)
+            source.observe(next)
+            assertNull(source.offset(-2, 8))
+            assertEquals(next.admission?.rxStart, source.offset(0, 6))
+        }
+        source.observe(first)
+        source.observe(AdvisoryReadContext(null, 0, 0, 6, false))
+        assertNull(source.offset(0, 6))
+        source.observe(first)
+        source.observe(advisoryRead(104, 6).copy(byteCount = 5))
+        assertNull(source.offset(0, 5))
+        source.observe(advisoryRead(100, 6))
+        assertNull(source.offset(-1, 6))
+        assertNull(source.offset(1, 6))
+    }
+
+    private fun advisoryRead(start: Long, length: Int, generation: Long = 1, gapBefore: Boolean = false) =
+        AdvisoryReadContext(null, 0, 0, length, gapBefore, RxAdmission(start, start + length, generation, null))
+
     @Test
     fun `invalid rtcm frame is audited and evented but never offered for upload`() {
         val frameBytes = byteArrayOf(0xd3.toByte(), 0x00, 0x02, 0x43, 0x20, 0x00, 0x00, 0x00)

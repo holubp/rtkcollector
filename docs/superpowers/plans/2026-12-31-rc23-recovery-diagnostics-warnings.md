@@ -285,6 +285,14 @@ removes the old exception from the test expectation; the production writer
 still accepts Base64 until the fix. Its hosted assurance context recognizes
 both exact approvals. All remaining structural findings are evidence or
 matrix bindings, not missing approvals or unmapped code.
+Both Kotlin variants reproduced the legacy Base64 emission at the expected
+assertion. The repair removes the Base64 exception from event admission
+and serialization. It tracks contiguous admitted offsets on the advisory
+worker only for raw-enabled upload sessions, writes a numeric reference
+or explicit null, and leaves routing and raw capture unchanged. The
+companion tests use a real split RTCM frame and cover gaps, receiver
+changes, missing admission, out-of-range and offsets above 4 GiB.
+Hosted GREEN is pending.
 
 After exact approval: drive the existing router, journal and upload tests
 from generated mixed/invalid frames. Require split-frame ranges to resolve

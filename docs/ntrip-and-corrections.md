@@ -154,8 +154,11 @@ queue-dropped frames; it is not necessarily the bytes offered to or sent to the
 caster.
 If the queue is full, the frame is dropped for upload and the raw recording
 continues. CRC-invalid candidates never enter the RTCM3 upload artifact or
-queue; `events.jsonl` records their exact bytes as Base64 in a dropped-frame
-event for audit.
+queue. The dropped-frame event gives the rejection reason, message type
+when known, and frame length. If the receiver reads prove the exact range,
+it also gives the zero-based offset in `receiver-rx.raw`. The app does not
+copy the frame into the event log, and it reports an unknown offset rather
+than guessing after an input gap.
 
 Before upload can start, workflow validation and command-profile sanity checks
 must confirm:

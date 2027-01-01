@@ -261,8 +261,13 @@ external NTRIP caster write valid extracted RTCM3 upload candidates to
 The artifact can include queue-dropped candidates and therefore does not
 necessarily represent bytes offered to or sent to the caster. CRC-invalid
 candidate frames are never written to this RTCM3 stream. Invalid-frame
-events record the exact bytes as `frameBase64` with the `invalid-rtcm-crc`
-reason, subject to the bounded event queue. If the independent audit owner
+events record `reason: "invalid-rtcm-crc"`, `messageType` (or null),
+`frameBytes` (including header and CRC), and `rxOffsetBytes` (a zero-based
+offset in `receiver-rx.raw`, or null if unprovable), subject to the bounded
+event queue. They do not duplicate the frame payload. To recover the bytes,
+read `frameBytes` bytes at the recorded offset in the original raw receiver
+stream. Previously recorded session files are not rewritten.
+If the independent audit owner
 cannot accept or append a valid frame, it is not offered for upload; the
 receiver recording remains independent. This file is separate from `receiver-rx.raw`,
 `tx-to-receiver.raw`, `correction-input.raw` and `rtcm-extracted.rtcm3` so that

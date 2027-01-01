@@ -49,6 +49,10 @@ class SessionDiagnosticsTest {
             fields = mapOf("reason" to "invalid-rtcm-crc", "frameBytes" to 24, "rxOffsetBytes" to null)))
         assertTrue(log.record("different-event", "Not an upload audit.",
             fields = mapOf("rxOffsetBytes" to 12L, "frameBase64" to "0wAA")))
+        assertTrue(log.record("base-caster-upload-frame-dropped", "Invalid RTCM frame withheld.",
+            fields = mapOf("rxOffsetBytes" to "private-offset-canary")))
+        assertTrue(log.record("base-caster-upload-frame-dropped", "Invalid RTCM frame withheld.",
+            fields = mapOf("rxOffsetBytes" to -1L)))
         log.seal()
         assertTrue(log.awaitClosed(5_000))
         val entries = records.map(::JSONObject)
@@ -60,6 +64,9 @@ class SessionDiagnosticsTest {
         assertTrue(entries[1].has("rxOffsetBytes"))
         assertTrue(entries[1].isNull("rxOffsetBytes"))
         assertFalse(entries[2].has("rxOffsetBytes"))
+        assertFalse(entries[3].has("rxOffsetBytes"))
+        assertFalse(entries[4].has("rxOffsetBytes"))
+        assertFalse(records.any { "private-offset-canary" in it })
     }
 
     @Test fun `stop control owner and request survive serialized session evidence`() {

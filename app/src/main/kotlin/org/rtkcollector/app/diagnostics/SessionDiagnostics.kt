@@ -134,8 +134,8 @@ internal class SessionDiagnostics(
         val safeFields = if (fields.isEmpty()) emptyMap() else buildMap {
             for (key in SAFE_EVENT_FIELDS) if (fields.containsKey(key)) {
                 val value = fields[key]
-                if (key == "frameBase64" && (code != "base-caster-upload-frame-dropped" ||
-                        value !is String || value.length > 1_372 || !RTCM_BASE64.matches(value))) continue
+                if (key == "rxOffsetBytes" && (code != "base-caster-upload-frame-dropped" ||
+                        value != null && (value !is Long || value < 0))) continue
                 put(key, when {
                     value is String && value.length > 2048 -> {
                         clipped = true
@@ -269,8 +269,7 @@ internal class SessionDiagnostics(
             event.fields.forEach { (key, value) ->
                 json.put(key, when (value) {
                     null -> JSONObject.NULL
-                    is String -> if (key == "frameBase64") value
-                        else redactDiagnosticText(value).also { if (it.length > 1024) clipped = true }.take(1024)
+                    is String -> redactDiagnosticText(value).also { if (it.length > 1024) clipped = true }.take(1024)
                     is Number, is Boolean -> value
                     else -> "<unsupported>"
                 })
@@ -303,11 +302,10 @@ internal class SessionDiagnostics(
         private val RECOVERY_CODES = mapOf("receiver-rx-recovered" to "receiver-rx-stalled",
             "receiver-stream-verified" to "usb-rx-stalled", "receiver-protocol-recovered" to "receiver-protocol-stalled",
             "ntrip-corrections-recovered" to "ntrip-corrections-stalled")
-        private val RTCM_BASE64 = Regex("[A-Za-z0-9+/]+={0,2}")
         private val SAFE_EVENT_FIELDS = setOf("state", "uploadedBytes", "droppedBytes", "bitrateKbps",
             "rtcmHz", "stopReason", "controlId", "ownerId", "incidentId", "requestId", "playbackAttempt",
             "cuePhase", "cueDueElapsedMs", "alarmEpisodeRevision", "speechPreparation",
-            "kind", "sourceTimestampMillis", "configurationRevision", "usernamePresent", "commandCount", "frameBase64",
+            "kind", "sourceTimestampMillis", "configurationRevision", "usernamePresent", "commandCount", "rxOffsetBytes",
             "frameBytes", "messageType", "reason", "generation", "phase", "rxEnd", "correctionEnd") + FAILURE_DIAGNOSTIC_KEYS
     }
 }

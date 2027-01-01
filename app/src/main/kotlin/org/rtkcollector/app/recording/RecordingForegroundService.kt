@@ -366,6 +366,36 @@ internal fun routeBaseCasterUploadFrame(
     return enqueueAuditedUpload(frame.bytes, frame.messageType)
 }
 
+/** Advisory-worker proof of contiguous, already-recorded receiver bytes. */
+internal class ReceiverRawFrameRange {
+    private var contiguousStart = -1L
+    private var lastReadStart = -1L
+    private var lastReadEnd = -1L
+    private var usbGeneration = -1L
+
+    fun observe(read: AdvisoryReadContext) {
+        val admission = read.admission
+        if (admission == null || read.byteCount <= 0 || admission.rxStart < 0 ||
+            admission.rxEnd <= admission.rxStart || admission.rxEnd - admission.rxStart != read.byteCount.toLong()) {
+            lastReadStart = -1L
+            lastReadEnd = -1L
+            return
+        }
+        if (read.gapBefore || lastReadEnd != admission.rxStart || usbGeneration != admission.usbGeneration) {
+            contiguousStart = admission.rxStart
+        }
+        lastReadStart = admission.rxStart
+        lastReadEnd = admission.rxEnd
+        usbGeneration = admission.usbGeneration
+    }
+
+    fun offset(startInInput: Int, frameBytes: Int): Long? {
+        if (lastReadStart < 0 || frameBytes <= 0 || startInInput.toLong() >= lastReadEnd - lastReadStart) return null
+        val start = lastReadStart + startInInput
+        return start.takeIf { it >= contiguousStart && frameBytes.toLong() <= lastReadEnd - it }
+    }
+}
+
 class RecordingForegroundService : Service(), AlarmForegroundHost {
     private enum class CompilePhase { START, STOP }
     private enum class NtripReplacementAttempt { STARTED, DEFERRED, STALE }
@@ -6504,6 +6534,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val frequencyTracker = Um980MessageFrequencyTracker()
         val ubloxFrequencyTracker = UbloxMessageFrequencyTracker()
         var rtcmExtractor = Rtcm3Extractor(validateCrc = true)
+        val uploadRawRange = if (savesObservations && casterUploadController != null) ReceiverRawFrameRange() else null
         return AdvisoryFanout(
             eventSink = eventSink,
             discardPartialFrames = {
@@ -6779,7 +6810,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     fun ownsUpload() = uploader != null && uploader === casterUploadController && running.get() &&
                         origin != null && origin === receiverRead && !usbRecoveryNeeded.get() &&
                         startupUploadAdmitted && state.lifecycle == RecordingLifecycleState.RECORDING
-                    rtcmExtractor.accept(bytes).forEach { frame ->
+                    val frames = rtcmExtractor.accept(bytes)
+                    uploadRawRange?.observe(mockRead.context)
+                    frames.forEach { frame ->
                         val baseUploadQueued = routeBaseCasterUploadFrame(
                             frame = frame,
                             uploaderActive = ownsUpload() && mockRead.frameStartedOnPromotedReceiver(frame.startInInput),
@@ -6788,7 +6821,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                     critical = true,
                                     fields = mapOf("reason" to "invalid-rtcm-crc", "messageType" to invalid.messageType,
                                         "frameBytes" to invalid.bytes.size,
-                                        "frameBase64" to java.util.Base64.getEncoder().encodeToString(invalid.bytes)))
+                                        "rxOffsetBytes" to uploadRawRange?.offset(invalid.startInInput, invalid.bytes.size)))
                             },
                             enqueueAuditedUpload = { frameBytes, messageType ->
                                 solutions.offerBytes(SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3, frameBytes) { audited ->

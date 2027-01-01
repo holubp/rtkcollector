@@ -20,6 +20,14 @@ import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.util.ReflectionHelpers
 import org.rtkcollector.app.alarms.RecordingAlarmController
 import org.rtkcollector.app.alarms.RecordingAlarmEvidence
+import org.rtkcollector.app.alarms.AlarmCommand
+import org.rtkcollector.app.alarms.AlarmCueAttempt
+import org.rtkcollector.app.alarms.CuePhase
+import org.rtkcollector.app.diagnostics.DiagnosticLevel
+import org.rtkcollector.app.diagnostics.DiagnosticsSettings
+import org.rtkcollector.app.diagnostics.RecoveryEvidenceOwner
+import org.rtkcollector.app.diagnostics.RecoveryStage
+import org.rtkcollector.app.diagnostics.RuntimeDiagnostics
 import org.rtkcollector.app.mocklocation.MockGpsController
 import org.rtkcollector.app.mocklocation.MockFixFeed
 import org.rtkcollector.app.mocklocation.MockGpsPhase
@@ -592,6 +600,94 @@ class MockGpsServiceTest {
                 org.json.JSONObject(it).optString("type") == "receiver-protocol-stalled"
             })
     }
+
+    @Test fun minimalJournalCorrelatesTwoReceiverInterruptionsAndConfirmedPlaybackCallbacks() =
+        Fixture(enabled = false, logsBestnav = true).use { f ->
+            val service = f.service
+            DiagnosticsSettings(service).level = DiagnosticLevel.MINIMAL
+            val effects = ReflectionHelpers.getField<Any?>(service, "alarmEffects")
+            ReflectionHelpers.setField(service, "alarmEffects", null)
+            try {
+                f.beginStart()
+                f.feedUntil(fix(19, "07.038"), "initial startup publication") {
+                    f.state.lifecycle == RecordingLifecycleState.RECORDING
+                }
+                val directory = java.io.File(requireNotNull(f.state.sessionPath))
+                val alarms = ReflectionHelpers.getField<RecordingAlarmController>(service, "alarmController")
+                val ownership = ReflectionHelpers.getField<RecoveryEvidenceOwner>(service, "recoveryEvidence")
+                val incidents = mutableListOf<Long>()
+                val expectedPlayback = listOf(101L, 102L)
+                for (i in 0..1) {
+                    val opens = f.io.successfulOpens.get()
+                    val txSize = f.io.serialTx.size()
+                    f.detachReceiver()
+                    f.await("connection loss ${i + 1}") { f.connectionEpisode() != null }
+                    val episode = requireNotNull(f.connectionEpisode())
+                    val attempt = requireNotNull(ownership.current())
+                    incidents.add(attempt.number)
+                    assertTrue(alarms.post(AlarmCommand.Acknowledge(episode.generation, setOf(episode),
+                        android.os.SystemClock.elapsedRealtime())))
+                    f.await("connection acknowledgement ${i + 1}") {
+                        alarms.snapshot().activeEpisodes.any { it.id == episode && it.acknowledged }
+                    }
+                    f.await("replacement initialization ${i + 1}") {
+                        f.io.successfulOpens.get() > opens && f.io.serialTx.size() > txSize
+                    }
+                    val input = bestnavAtGps(2300, tow(20 + i), "07.138", 160, hasFix = i == 0)
+                    f.feedUntil(input, "verified replacement ${i + 1}") {
+                        f.connectionEpisode() == null && f.state.rawRecordingActive
+                    }
+                    f.await("connection recovery cue ${i + 1}") {
+                        alarms.snapshot().cues.any { it.id.episode == episode && it.id.phase == CuePhase.RECOVERY &&
+                            service.ownsAlarmCue(it) }
+                    }
+                    val cue = alarms.snapshot().cues.single { it.id.episode == episode && it.id.phase == CuePhase.RECOVERY }
+                    assertEquals(i == 1, cue.id.receiverWaiting)
+                    ReflectionHelpers.setField(service, "alarmPlaybackForeground", true)
+                    val ticket = AlarmCueAttempt(cue.id, cue.dueAt, expectedPlayback[i])
+                    assertTrue(service.beginAlarmCue(ticket))
+                    if (i == 0) {
+                        service.alarmCueStarted(ticket, android.os.SystemClock.elapsedRealtime())
+                        service.endAlarmCue(ticket, played = true, repeatOnFailure = false)
+                        f.await("first playback completed") { alarms.snapshot().cues.none { it.id == cue.id } }
+                    } else {
+                        service.onStartCommand(f.helpers.confirmedStopForTest(service), 0, 9)
+                        f.helpers.awaitStop(service)
+                        service.alarmCueStarted(ticket, android.os.SystemClock.elapsedRealtime())
+                        service.endAlarmCue(ticket, played = true, repeatOnFailure = false)
+                    }
+                }
+                assertEquals(2, incidents.toSet().size)
+                f.assertRaw(directory.resolve("receiver-rx.raw"))
+                assertTrue(ReflectionHelpers.getField<Lazy<RuntimeDiagnostics>>(service, "runtimeDiagnostics\$delegate")
+                    .value.flushForSnapshot())
+                val session = directory.resolve("events.jsonl").readLines().map { org.json.JSONObject(it) }
+                val essential = service.filesDir.resolve("diagnostics/essential").listFiles().orEmpty()
+                    .filter { it.isFile }.flatMap { file -> file.readLines().map { org.json.JSONObject(it) } }
+                for ((i, incident) in incidents.withIndex()) {
+                    val sessionEvents = session.filter { it.optString("incidentId") == incident.toString() }
+                    fun recorded(stage: RecoveryStage) = sessionEvents.single {
+                        it.getString("type") == "recovery-" + stage.name.lowercase(java.util.Locale.ROOT).replace('_', '-')
+                    }.getLong("elapsedRealtimeMillis")
+                    assertTrue(recorded(RecoveryStage.DISCONNECTED) <= recorded(RecoveryStage.ACCESS_GRANTED))
+                    assertTrue(recorded(RecoveryStage.COMMANDS_COMPLETE) <= recorded(RecoveryStage.FIRST_VALID_STREAM))
+                    assertTrue(recorded(RecoveryStage.FIRST_RX) <= recorded(RecoveryStage.FIRST_VALID_STREAM))
+                    assertTrue(recorded(RecoveryStage.ALARM_RAISED) <= recorded(RecoveryStage.ALARM_ACKNOWLEDGED))
+                    assertTrue(recorded(RecoveryStage.FIRST_VALID_STREAM) <= recorded(RecoveryStage.ALARM_CLEARED))
+                    if (i == 1) assertTrue(recorded(RecoveryStage.ALARM_CLEARED) <= recorded(RecoveryStage.STOP_CONFIRMED))
+                    val playback = essential.filter {
+                        it.optJSONObject("attributes")?.optString("playbackAttempt") == expectedPlayback[i].toString()
+                    }
+                    assertTrue(playback.all { it.getJSONObject("attributes").getString("incidentId") == incident.toString() })
+                    assertEquals(if (i == 0) listOf("recovery-player-claimed", "recovery-player-started", "recovery-player-finished")
+                        else listOf("recovery-player-claimed", "recovery-player-cancelled"), playback.map { it.getString("type") })
+                    val fixes = sessionEvents.count { it.optString("type") == "recovery-first-selected-fix" }
+                    assertEquals(if (i == 0) 1 else 0, fixes)
+                }
+            } finally {
+                ReflectionHelpers.setField(service, "alarmEffects", effects)
+            }
+        }
 
     @Test fun retiredServiceCannotRemoveTheNextServiceRegistration() = Fixture().use { first ->
         val gate = Barrier()

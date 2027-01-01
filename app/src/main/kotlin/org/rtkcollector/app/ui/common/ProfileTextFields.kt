@@ -37,6 +37,7 @@ fun ProfileSingleLineTextField(
     isError: Boolean = false,
     secretHidden: Boolean = false,
     secret: Boolean = secretHidden,
+    maxLength: Int? = null,
 ) {
     Column(
         modifier = modifier,
@@ -52,6 +53,7 @@ fun ProfileSingleLineTextField(
             isError = isError,
             secretHidden = secretHidden,
             secret = secret,
+            maxLength = maxLength,
         )
     }
 }
@@ -64,6 +66,7 @@ private fun ProfileSingleLineEditText(
     isError: Boolean,
     secretHidden: Boolean,
     secret: Boolean,
+    maxLength: Int?,
 ) {
     val latestOnValueChange by rememberUpdatedState(onValueChange)
     val updating = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
@@ -76,6 +79,7 @@ private fun ProfileSingleLineEditText(
     } else {
         MaterialTheme.colorScheme.outline.toArgb()
     }
+    val lengthFilter = remember(maxLength) { maxLength?.let { android.text.InputFilter.LengthFilter(it) } }
     AndroidView(
         modifier = Modifier
             .fillMaxWidth()
@@ -144,6 +148,9 @@ private fun ProfileSingleLineEditText(
             }
         },
         update = { view ->
+            if (lengthFilter != null && view.filters.none { it === lengthFilter }) {
+                view.filters = arrayOf(lengthFilter)
+            }
             view.setTextColor(textColor)
             view.backgroundTintList = null
             view.background = GradientDrawable().apply {

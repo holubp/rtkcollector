@@ -116,7 +116,8 @@ internal fun AlarmCategoryEditor(
 private fun AlarmPhraseEditor(label: String, value: String, default: String, voiceId: String?, rate: Float,
     enabled: Boolean, onPreview: ((AlarmPreview) -> Unit)?, onSave: (String) -> Unit) {
     var draft by remember(value) { mutableStateOf(value) }
-    ProfileSingleLineTextField(draft, { if (it.length <= 180) draft = it }, label = "$label phrase", readOnly = !enabled)
+    ProfileSingleLineTextField(draft, { if (it.length <= 180) draft = it }, label = "$label phrase",
+        readOnly = !enabled, maxLength = 180)
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text("${draft.length}/180", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
         TextButton(enabled = enabled && draft != value, onClick = { onSave(draft) }) { Text("Save") }

@@ -258,13 +258,26 @@ at initial request admission only when Mock GPS is enabled and no observer
 exists. Existing observation still owns backend failures when available.
 Hosted GREEN is pending.
 
-**Formal conflict (open):** CORR-UPLOAD-001 requires exact invalid RTCM bytes
-as Base64 in `events.jsonl`; SEC-DIAGNOSTICS-001 forbids payloads in session
-events. Preserve the existing narrow Base64 upload-audit exception pending
-owner resolution; do not mark privacy verification or release qualification
-complete. Proposed revision: require byte offset and length in the authoritative
-`receiver-rx.raw` instead, together with the typed rejection reason and
-message type. Solution-only recording already disallows caster upload.
+**Formal conflict (revision pending approval):** The old CORR-UPLOAD-001
+requires exact invalid RTCM bytes as Base64 in `events.jsonl`; SEC-DIAGNOSTICS-001
+forbids payloads in session events. On 2027-01-01 human:holubp chose
+raw-file references for rejected RTCM. The exact proposed CORR-UPLOAD-001
+revision is
+`sha256:8f7a6417605203870939a8a8012bc65a33f77fc6f2d7f6cc242f900b34dbc1e5`.
+The original raw bytes stay in `receiver-rx.raw`; the event carries the
+reason, message type when known, length and a proved zero-based offset, or
+an explicit unavailable indicator. The old approval and evidence remain
+historical; implementation and privacy verification are not yet closed.
+Solution-only recording already disallows caster upload.
+
+After exact approval: drive the existing router, journal and upload tests
+from generated mixed/invalid frames. Require split-frame ranges to resolve
+to the original contiguous admitted RX bytes; reject guessed references
+after a gap, generation change or absent admission. Require no payload in
+serialized events and no invalid frame in the audit or queue. Compute
+references in the advisory owner, not the USB capture path. Keep existing
+bounded admission and exact raw assertions. Then update the session-format
+and NTRIP documentation to match the verified format.
 
 **Files:** inventory from 05; R:`{RecordingForegroundService,RecordingNotificationRuntime,TransferAlarmEvidence}.kt`, A:`{AlarmEffectsRuntime,AlarmAudioReporting}.kt`, M:`mocklocation/MockGpsController.kt`, U:`{receiver/FirmwareHomeAdvisory,alarms/AlarmAudibilityWarningState}.kt`, DT:`+BackgroundDiagnosticCoverageTest.kt`, RT:`SessionDiagnosticsIsolationTest.kt`.
 
@@ -752,8 +765,9 @@ stale approval and evidence. The inventory now maps the helper to
 serialization model. The resulting canonical inventory digest is
 `sha256:f44158d94ecb7ef0d6c2e831224c0c10c9d8f6ce15381afa22484764266c38f2`;
 this replaces the previously requested `88452112...` inventory scope.
-Hosted recheck and exact human approval are still needed. Normative text
-and all evidence verdicts are unchanged.
+human:holubp approved this exact inventory on 2027-01-01 (decision
+`2027-01-01-rc23-capability-map`). Hosted recheck is still needed; no
+passing evidence is inferred from that approval.
 
 The [RC23 reconnect field check](../../android-background-operation.md#rc23-reconnect-field-check)
 defines split recovery/speech measurements and how to reconcile loss. The

@@ -5188,11 +5188,11 @@
     }
   ],
   "approval": {
-    "inventory_digest": "sha256:97f5e7cb3bdbad14a1f2eac880d73cb198d9513061df1b5304f27e68dae4bd46",
+    "inventory_digest": "sha256:f44158d94ecb7ef0d6c2e831224c0c10c9d8f6ce15381afa22484764266c38f2",
     "state": "approved",
     "approved_by": "human:holubp",
-    "approved_at": "2027-01-01T05:42:47Z",
-    "decision_ref": "2026-12-31-rc23-recovery-diagnostics-warnings"
+    "approved_at": "2027-01-01T21:47:58Z",
+    "decision_ref": "2027-01-01-rc23-capability-map"
   },
   "rc22_draft_approval": {
     "inventory_digest": "sha256:2e40403139f4953f38e321127f8149d4cda184ad3b137c3687819f05795b63c6",

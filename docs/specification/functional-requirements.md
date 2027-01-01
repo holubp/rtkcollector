@@ -226,18 +226,25 @@ Status: Normative
 Base upload MUST send only valid RTCM3 frames extracted from `receiver-rx.raw` to
 the caster upload pipeline. Non-RTCM payloads, including OBSVM/OBSVMCMPB/BESTSAT
 and NMEA records, MUST NOT be uploaded. Validity is a precondition for upload;
-invalid RTCM MUST NOT enter `base-caster-upload.rtcm3`. Its exact bytes MUST be
-recorded as Base64 in a dropped-frame event in `events.jsonl`, and it MUST NOT
-be offered to the upload queue. Valid frames remain in the upload audit even
-when the bounded queue drops them.
+invalid RTCM MUST NOT enter `base-caster-upload.rtcm3` or the upload queue.
+The originally recorded bytes MUST remain unchanged in `receiver-rx.raw`.
+Subject to bounded event delivery, the dropped-frame event in `events.jsonl`
+MUST record the rejection reason, RTCM message type when known, and frame byte
+length. When continuity proves the complete frame's source range, the event
+MUST include its zero-based offset in `receiver-rx.raw`. Otherwise it MUST
+explicitly indicate that the offset is unavailable, without guessing.
+The event MUST NOT include frame contents in any encoding. Valid frames
+remain in the upload audit even when the bounded queue drops them.
 
 Verification:
-- Automated: `BaseCasterUploadFrameRouterTest` valid/invalid/queue-drop coverage
-  and `NtripCasterUploadControllerTest`.
+- Automated: `BaseCasterUploadFrameRouterTest` valid/invalid/queue-drop coverage,
+  source offset for frames split across contiguous reads, rejection of
+  unproven ranges after an input gap or receiver change, payload-free event
+  serialization, and `NtripCasterUploadControllerTest`.
 - Manual: replay session with mixed OBSVM/RTCM confirms only RTCM bytes are offered
   to upload.
 
-Provenance: AGENTS.md; docs/ntrip-and-corrections.md; docs/superpowers/specs/2026-06-17-base-rtcm-ntrip-caster-upload-design.md; docs/superpowers/specs/2026-06-27-ntrip-caster-upload-monitor-and-safety-design.md
+Provenance: AGENTS.md; docs/ntrip-and-corrections.md; docs/superpowers/specs/2026-06-17-base-rtcm-ntrip-caster-upload-design.md; docs/superpowers/specs/2026-06-27-ntrip-caster-upload-monitor-and-safety-design.md; docs/superpowers/plans/2026-12-31-rc23-recovery-diagnostics-warnings.md
 
 Evidence obligations: EV-CORR-UPLOAD-001-AUTO, EV-CORR-UPLOAD-001-MANUAL
 

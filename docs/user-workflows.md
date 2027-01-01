@@ -983,8 +983,8 @@ known coordinate has been imported.
 User flow:
 
 1. Select a receiver profile that supports fixed-base mode.
-2. Enter the accepted coordinate manually or paste an imported
-   `base-position.json`.
+2. Enter the accepted coordinate manually or import a base-position JSON file
+   under **Menu > Base coordinates > Import**.
 3. Verify frame/datum, epoch, antenna height and antenna reference point.
 4. Choose which existing `MODE BASE` command profile should be used as the
    template for a new profile, or which editable `MODE BASE` profile should
@@ -1000,6 +1000,13 @@ ellipsoidal height into that field unless you have intentionally converted it
 to the receiver's expected altitude reference. A `base-position.json` may carry
 MSL altitude, ellipsoidal height and geoid separation separately so this choice
 is reviewable later.
+
+If you worked out the point in **Temporary base**, use **Base** on the
+monitoring screen to accept the current or averaged position and prepare the
+fixed base on this phone. No export or import is needed. To back up a saved
+point or transfer it to another phone, open it under **Menu > Base coordinates**
+and choose **Export JSON**. Android asks where to send or save the file. On
+the other phone, use **Import** and review the coordinate before starting.
 
 When caster upload is configured and enabled, the upload monitor shows live upload
 state, last error/safety stop, retry mode/delay/failure count, upload bytes,

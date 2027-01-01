@@ -91,4 +91,5 @@ data class DiagnosticsStatus(
     val essentialFiles: Int = 0,
     val droppedRecords: Long = 0,
     val writeFailures: Long = 0,
+    val summarizedRepeats: Long = 0,
 )

@@ -13,6 +13,12 @@ class RuntimeDiagnostics(
     val isEnabled: Boolean
         get() = true // Minimal errors remain enabled independently of optional detail.
 
+    // Task 06 RED API only; leave legacy recording behavior unchanged.
+    @Suppress("UNUSED_PARAMETER")
+    internal fun report(event: OperatorDiagnostic): Boolean = false
+
+    internal fun flushForSnapshot(): Boolean = false
+
     fun record(record: RuntimeDiagnosticRecord, minimumLevel: DiagnosticLevel =
         when (record.severity) { "DEBUG" -> DiagnosticLevel.DEBUG; "INFO" -> DiagnosticLevel.VERBOSE; else -> DiagnosticLevel.MINIMAL }) {
         val selected = level?.invoke() ?: if (enabled()) DiagnosticLevel.VERBOSE else DiagnosticLevel.MINIMAL

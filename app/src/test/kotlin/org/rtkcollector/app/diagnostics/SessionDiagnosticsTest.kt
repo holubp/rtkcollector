@@ -1,6 +1,7 @@
 package org.rtkcollector.app.diagnostics
 
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import org.junit.jupiter.api.Assertions.*
@@ -28,6 +29,49 @@ class SessionDiagnosticsTest {
         log.seal()
         assertTrue(log.awaitClosed(1000))
         assertFalse(lines.single().contains("oversize-secret-marker"))
+        assertEquals(1L, JSONObject(lines.single()).optLong("truncatedRecords", -1L))
+        assertEquals(0L, log.droppedRecords)
+    }
+
+    @Test fun blockedWriterDoesNotDelayProducerAndStopFlushesRepeats() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val lines = mutableListOf<String>()
+        val log = SessionDiagnostics("s", capacity = 8, write = {
+            entered.countDown()
+            release.await()
+            lines.add(it)
+        })
+        val producer = FutureTask {
+            val repeats = List(187) {
+                log.record("usb-rx-stalled", "No bytes", severity = "WARNING", correlationId = "stall-1")
+            }
+            val stop = log.record("stop-requested", "USER", correlationId = "stop-1", critical = true)
+            log.seal()
+            repeats.all { it } && stop
+        }
+        try {
+            assertTrue(log.record("usb-rx-stalled", "No bytes", severity = "WARNING", correlationId = "stall-1"))
+            assertTrue(entered.await(10, TimeUnit.SECONDS), "Session writer did not reach the held sink")
+            Thread(producer, "session-diagnostic-producer").apply { isDaemon = true; start() }
+            assertTrue(producer.get(10, TimeUnit.SECONDS), "Repeats and Stop must be accepted while the sink is held")
+            assertFalse(log.awaitClosed(0), "Cannot close while the sink is held")
+        } finally {
+            release.countDown()
+            producer.cancel(true)
+            log.seal()
+            assertTrue(log.awaitClosed(10_000))
+        }
+
+        val records = lines.map { JSONObject(it) }
+        val stopIndex = records.indexOfFirst { it.getString("type") == "stop-requested" }
+        val summaryIndex = records.indexOfFirst { it.optLong("additional") > 0L }
+        assertTrue(summaryIndex in 1 until stopIndex, "Expected the repeat summary before Stop")
+        assertEquals(187L, records[summaryIndex].getLong("additional"))
+        assertEquals(1, records.count { it.optLong("additional") > 0L })
+        assertEquals("stop-1", records[stopIndex].getString("correlationId"))
+        assertEquals(0L, log.droppedRecords)
+        assertEquals(0L, log.writeFailures)
     }
     @Test fun `interrupted drain does not throw or close an active writer`() {
         val entered = CountDownLatch(1)

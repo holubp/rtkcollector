@@ -153,7 +153,7 @@ formal payload conflict below still need closure.
 
 ### 07. Rotate oldest first and snapshot the same counts
 
-**Evidence:** The same hosted run passed 9 DiagnosticsStoreTest and 6 DiagnosticsZipExporterTest cases per distribution without skips. This is scoped storage/export evidence, not proof of every transition or of rotation during the measured capture load.
+**Evidence:** At `f69e68b6`, [both hosted Kotlin suites](https://github.com/holubp/rtkcollector/actions/runs/53161510239) passed all 12 DiagnosticsStoreTest and 8 DiagnosticsZipExporterTest cases per distribution, no skips. This includes independent caps, age and oldest-first rotation, copy failure, low space, historical sanitization, and immutable ZIP creation. The burst test is being tightened to assert the store's actual summarized-repeat counter before and after the snapshot. Timed capture remains a separate check.
 
 **Files:** D:`{DiagnosticsStore,DiagnosticsSettings,DiagnosticsZipExporter,DiagnosticsModels}.kt`, U:`{MainActivity,diagnostics/AppDiagnosticsScreen}.kt`, DT:`{DiagnosticsStoreTest,DiagnosticsZipExporterTest}.kt`.
 
@@ -360,6 +360,8 @@ does not resolve the following source findings:
 - [ ] Keep old USB read tickets and buffers through retirement. Reproduce a
   failed native wait followed by a positive completion after the 250 ms drain,
   with no usable replacement, and assert byte-exact capture without stale proof.
+  [Transport RED run](https://github.com/holubp/rtkcollector/actions/runs/53162735179)
+  at `68f242f3`; service-level follow-up is still required.
 - [ ] Preserve position evidence separately from the last qualifying frame in
   a read. Replay BESTNAVB followed by observations in one read, and a
   same-handle recovery while loss is set. Assert the real cue and grace deadline.
@@ -370,9 +372,13 @@ does not resolve the following source findings:
   changing mock delivery. Hold an old feed across detach and no-fix replacement
   promotion; reject that result for alarms. Exercise accepted and rejected
   correction handover with position output.
+  [Old-input USB handoff RED run](https://github.com/holubp/rtkcollector/actions/runs/53163309886)
+  at `60bd5db4`.
 - [ ] Preserve the confirmed invalid-byte receipt interval through delayed
   watchdog consumption. Assert the 15-second deadline under continuous
   invalid traffic and retain the sparse/partial no-false-alarm test.
+  [Delayed-watchdog service RED run](https://github.com/holubp/rtkcollector/actions/runs/53162963284)
+  at `2d0f14d1`; the sparse control passed at `f69e68b6` in both variants and SDKs.
 - [ ] If consent was requested and granted then revoked on the same attachment,
   retain the one-dialog limit and show reconnect guidance when no request is pending.
 - [ ] Include audio-focus request construction in the typed focus failure

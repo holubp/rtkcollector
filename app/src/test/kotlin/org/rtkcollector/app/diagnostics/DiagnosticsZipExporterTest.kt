@@ -24,13 +24,11 @@ class DiagnosticsZipExporterTest {
         fun append(id: Long, padding: Int) = store.appendRuntime(true, RuntimeDiagnosticRecord(
             id, DiagnosticCategory.NTRIP, "INFO", "password=$canary " + "x".repeat(padding),
         ))
-        fun persistRepeatSummary(additional: Long, firstMs: Long, lastMs: Long) =
-            store.appendEssentialJson(JSONObject()
-                .put("type", "diagnostic-repeat-summary")
-                .put("additional", additional)
-                .put("firstRepeatMs", firstMs)
-                .put("lastRepeatMs", lastMs)
-                .toString())
+        val incident = OperatorDiagnostic(DiagnosticCode.USB_RX_STALLED, 1, 1, DiagnosticSeverity.WARNING,
+            DiagnosticCause.TIMEOUT, atMs = now, elapsedMs = 0)
+        fun persistRepeatSummary(additional: Long, firstMs: Long, lastMs: Long) {
+            assertTrue(store.appendDiagnosticBatch(DiagnosticBatch(incident, additional, firstMs, lastMs), essential = true))
+        }
 
         append(1, 600)
         store.noteDropped()
@@ -84,6 +82,8 @@ class DiagnosticsZipExporterTest {
             val summary = JSONObject(contents.getValue("diagnostic-summary.json"))
             assertEquals(2L, summary.getLong("droppedRecords"))
             assertEquals(1L, summary.getLong("writeFailures"))
+            assertEquals(187L, summary.getLong("summarizedRepeats"))
+            assertEquals(190L, store.status(true, false).summarizedRepeats)
             assertEquals(0, summary.getInt("exportOmittedRecords"))
             assertEquals(atExport.runtimeBytes, summary.getLong("runtimeBytes"))
             assertEquals(atExport.essentialBytes, summary.getLong("essentialBytes"))

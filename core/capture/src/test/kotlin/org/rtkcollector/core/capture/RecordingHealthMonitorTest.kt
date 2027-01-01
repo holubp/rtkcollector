@@ -5,7 +5,52 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class RecordingHealthMonitorTest {
-    @Test fun `reopen resets receiver timers but does not claim recovery or reset corrections`() {
+    @Test fun `reopen just before the deadline does not restart an unresolved protocol incident`() {
+        val monitor = RecordingHealthMonitor(receiverStallMillis = 60_000L)
+        monitor.reset(0)
+        for (now in 0L..14_000L step 1_000L) {
+            monitor.recordReceiverProtocolBytes(128, now)
+        }
+        assertTrue(monitor.checkReceiverProtocol(14_999L, true, "um980-n4").isEmpty())
+
+        monitor.receiverReopened(14_999L)
+        assertTrue(monitor.checkReceiverProtocol(14_999L, true, "um980-n4").isEmpty())
+        // The replacement need not deliver another byte before an already
+        // unresolved incident is reported.
+        val events = monitor.checkReceiverProtocol(15_000L, true, "um980-n4")
+        val stalled = events.singleOrNull() as? RecordingHealthEvent.ReceiverProtocolStalled
+        assertEquals(15_000L, stalled?.staleForMillis, "Reopen must not move the deadline to 29,999 ms")
+        assertEquals("um980-n4", stalled?.receiverFamily)
+        assertEquals(
+            listOf(RecordingHealthEvent.CorrectionsStalled(15_000L)),
+            monitor.checkCorrections(15_000L, correctionsExpected = true),
+        )
+
+        assertEquals(
+            listOf(RecordingHealthEvent.ReceiverProtocolRecovered("um980-n4")),
+            monitor.recordValidReceiverProtocolFrame(15_001L, "um980-n4"),
+        )
+        monitor.recordReceiverProtocolBytes(128, 15_002L)
+        assertTrue(monitor.checkReceiverProtocol(15_002L, true, "um980-n4").isEmpty())
+    }
+
+    @Test fun `raw reads ahead of the decoder are not evidence of protocol corruption`() {
+        val monitor = RecordingHealthMonitor()
+        monitor.reset(0)
+        monitor.recordReceiverProtocolBytes(4, 100L)
+        monitor.recordValidReceiverProtocolFrame(100L, "um980-n4")
+        for (now in 1_000L..30_000L step 1_000L) {
+            assertTrue(monitor.recordReceiverRead(128, now).isEmpty())
+        }
+        // There is no confirmed invalid traffic; the decoder has not consumed
+        // these raw reads. A dropped decoder chunk is not an invalid frame either.
+        assertTrue(monitor.checkReceiverProtocol(30_000L, true, "um980-n4").isEmpty())
+        monitor.breakProtocolContinuity(30_000L)
+        assertTrue(monitor.checkReceiverProtocol(30_001L, true, "um980-n4").isEmpty())
+        assertTrue(monitor.recordValidReceiverProtocolFrame(30_002L, "um980-n4").isEmpty())
+    }
+
+    @Test fun `reopen restarts the RX silence window but does not claim recovery or reset corrections`() {
         val monitor = RecordingHealthMonitor(receiverStallMillis = 1_000,
             receiverProtocolStallMillis = 1_000, correctionStallMillis = 1_000)
         monitor.reset(0)

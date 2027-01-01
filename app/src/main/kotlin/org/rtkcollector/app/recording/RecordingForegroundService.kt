@@ -1434,7 +1434,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             running.get() && !sessionCancellation.isCancelled && !usbRecoveryNeeded.get() &&
                 !alarmReceiverLost.get() && receivedElapsedMillis >= alarmPositionAfter && admit()
         }) {
-            receiverRead?.noteLiveAlarmPosition(receivedElapsedMillis)
             alarmSolutionEvidence.accept(candidate, alarmPositionSequence.incrementAndGet(), receivedElapsedMillis,
                 screenSolutionPolicy, alarmSettingsSnapshot.positionLossDelayMillis)?.let {
                 if (it.valid) markRecovery(RecoveryStage.FIRST_SELECTED_FIX, it.receivedElapsedMillis)
@@ -3589,7 +3588,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         return events
     }
 
-    private fun selectCheckedPosition(reports: List<ReceiverVerificationTap.Position>): ReceiverVerificationTap.Position? {
+    private fun selectCheckedPosition(reports: List<ReceiverVerificationTap.Position>,
+        observedDeviceSources: Set<String> = emptySet()): ReceiverVerificationTap.Position? {
         if (reports.isEmpty()) return null
         val now = SystemClock.elapsedRealtime()
         val current = reports.filter {
@@ -3597,7 +3597,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             // Unknown receipt age retains source identity but cannot prove position.
             receipt == null || now - receipt in 0 until alarmSettingsSnapshot.positionLossDelayMillis
         }
-        val source = alarmSourceSelector.sourceForProof(current.map { it.source })
+        val source = alarmSourceSelector.sourceForProof(current.map { it.source } + observedDeviceSources)
         return current.firstOrNull { it.source == source }
     }
 
@@ -3611,9 +3611,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun deliverPromotedPosition(read: ReceiverAdvisoryRead) {
         val reports = read.verification.proof.takePositionHandoff()
         if (reports.isEmpty() || alarmReceiverLost.get() || alarmProtocolLost.get()) return
-        val selected = selectCheckedPosition(reports) ?: return
-        val receipt = selected.receivedMs ?: return
-        if (receipt <= read.latestLiveAlarmPositionMs || selected.frameStart < read.provisionalFaultAfterOffset) return
+        val selected = selectCheckedPosition(reports, read.livePositionOrder.observedSources()) ?: return
+        if (read.livePositionOrder.supersedes(selected) || selected.frameStart < read.provisionalFaultAfterOffset) return
         val position = acceptCheckedPosition(selected) ?: return
         if (position.valid) markRecovery(RecoveryStage.FIRST_SELECTED_FIX, position.receivedElapsedMillis)
         alarmController?.post(AlarmCommand.Position(alarmGeneration, position, orderedAfterReceiverFault = true))
@@ -6340,11 +6339,16 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         // Only decoded device navigation (GGA, BESTNAV or NAV-PVT) reaches here.
         // VERSION replies, NTRIP and RTKLIB output cannot clear the loss episode.
         val read = mockRead.context
-        val receipt = mockRead.receiverFrameReceivedMillis ?: return
-        val age = SystemClock.elapsedRealtime() - receipt
-        if (age !in 0L..5_000L) return
-        val receivedCandidate = candidate?.copy(updatedAtMillis = nowMillis - age)
+        val receipt = mockRead.receiverFrameReceivedMillis
+        val age = receipt?.let { SystemClock.elapsedRealtime() - it }
         if (!publishReceiverHealth(read.origin) {
+            val owner = receiverRead
+            val admitted = read.admission
+            if (owner != null && admitted != null && admitted.usbGeneration == owner.physicalGeneration &&
+                owner.verification.proof.hasPositionHandoff()) {
+                owner.livePositionOrder.observe(sourceId, admitted.rxEnd)
+            }
+            if (receipt == null || age == null || age !in 0L..5_000L) return@publishReceiverHealth
             if (candidate == null) {
                 solutionCandidates.remove(sourceId)
                 receiverSolutionReceipts.remove(sourceId)
@@ -6355,6 +6359,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 offerAlarmPosition(candidate, receipt)
             }
         }) return
+        if (age == null || age !in 0L..5_000L) return
+        val receivedCandidate = candidate?.copy(updatedAtMillis = nowMillis - age)
         if (isPrimaryScreenSource(sourceId, activeReceiverFamily)) {
             val result = synchronized(coordinateAveragingController) {
                 if (running.get()) {
@@ -7459,12 +7465,7 @@ private class ReceiverAdvisoryRead(
     var lastVerifiedMs = Long.MIN_VALUE
     var recoveryAfterOffset = -1L
     @Volatile var provisionalFaultAfterOffset = -1L
-    var latestLiveAlarmPositionMs = Long.MIN_VALUE
-        private set
-
-    fun noteLiveAlarmPosition(receivedMs: Long) {
-        latestLiveAlarmPositionMs = maxOf(latestLiveAlarmPositionMs, receivedMs)
-    }
+    val livePositionOrder = LiveReceiverPositionOrder()
 
     fun origin(): Any = if (promoted) this else transitionOrigin
     fun readTag(): Long = mockStamp?.readTag() ?: 0L

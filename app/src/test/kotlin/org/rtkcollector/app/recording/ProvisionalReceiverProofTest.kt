@@ -8,6 +8,22 @@ import org.rtkcollector.core.capture.RoverAdmission
 import org.rtkcollector.core.session.SessionMode
 
 class ProvisionalReceiverProofTest {
+    @Test fun liveDeviceNoFixSupersedesOnlyItsOwnSourceWithoutUsingItsClockOrFixStatus() {
+        val order = LiveReceiverPositionOrder()
+        val pending = ReceiverVerificationTap.Position("UM980-BESTNAV", 0, 100, 5, null, 250)
+        order.observe("RTKLIB", 1_000)
+        order.observe("NMEA-GGA", 400)
+        order.observe("UM980-BESTNAV", 249)
+        assertEquals(setOf("NMEA-GGA", "UM980-BESTNAV"), order.observedSources())
+        assertEquals(false, order.supersedes(pending))
+
+        // A live report must also advance this order when its parsed candidate
+        // is null, or its device receipt shares the same clock tick.
+        order.observe("UM980-BESTNAV", 251)
+        order.observe("UM980-BESTNAV", 200)
+        assertEquals(true, order.supersedes(pending))
+    }
+
     @Test fun promotionClaimsOnlyCurrentFreshProofAndCannotClaimTwice() {
         val policy = streamPolicy("um980", listOf("GNGGA COM1 1"), SessionMode.ROVER)
         val frame = "\$GNGGA,120000,5000.000,N,01400.000,E,0,00,99.9,,,,,,*57\r\n".encodeToByteArray()

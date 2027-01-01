@@ -70,6 +70,8 @@ internal class ProvisionalReceiverProof(
 
     fun attemptFailed(attempt: Long): Boolean = tap.attemptFailed(attempt)
 
+    fun hasPositionHandoff(): Boolean = handoff.get() != null
+
     fun offer(attempt: Long, admitted: RxAdmission, receivedMs: Long, bytes: ByteArray) {
         if (attempt > 0 && readToken() == attempt) tap.offer(attempt, admitted, receivedMs, bytes)
     }
@@ -132,5 +134,24 @@ internal class ProvisionalReceiverProof(
         const val POSITION_HANDOFF_MS = 2_000L
         const val CLOSED = Long.MIN_VALUE
         const val MAX_WAIT_MS = 300_000L
+    }
+}
+
+/** Advisory consumer state, confined to the current receiver's read fence. */
+internal class LiveReceiverPositionOrder {
+    private val latest = mutableMapOf<String, Long>()
+
+    fun observe(source: String, completedReadEnd: Long) {
+        if (source !in SOURCES) return
+        if (completedReadEnd > (latest[source] ?: -1L)) latest[source] = completedReadEnd
+    }
+
+    fun observedSources(): Set<String> = latest.keys
+
+    fun supersedes(report: ReceiverVerificationTap.Position): Boolean =
+        (latest[report.source] ?: -1L) >= report.completedReadEnd
+
+    private companion object {
+        val SOURCES = setOf("UM980-BESTNAV", "UBX-NAV-PVT", "NMEA-GGA")
     }
 }

@@ -39,17 +39,27 @@ class SessionDiagnosticsTest {
         assertFalse(json.toString().contains(canary))
     }
 
-    @Test fun existingUploadAuditExceptionAdmitsOnlyExplicitValidBase64() {
+    @Test fun rejectedUploadAuditSerializesOnlyTypedRawReferences() {
         val records = mutableListOf<String>()
         val log = SessionDiagnostics("generated-session", write = { records.add(it) })
         assertTrue(log.record("base-caster-upload-frame-dropped", "Invalid RTCM frame withheld.",
-            fields = mapOf("frameBase64" to "0wAA")))
+            fields = mapOf("reason" to "invalid-rtcm-crc", "frameBytes" to 24, "messageType" to 1005,
+                "rxOffsetBytes" to 4_294_967_296L, "frameBase64" to "0wAA")))
         assertTrue(log.record("base-caster-upload-frame-dropped", "Invalid RTCM frame withheld.",
-            fields = mapOf("frameBase64" to "invalid/path with spaces")))
+            fields = mapOf("reason" to "invalid-rtcm-crc", "frameBytes" to 24, "rxOffsetBytes" to null)))
+        assertTrue(log.record("different-event", "Not an upload audit.",
+            fields = mapOf("rxOffsetBytes" to 12L, "frameBase64" to "0wAA")))
         log.seal()
         assertTrue(log.awaitClosed(5_000))
-        assertEquals("0wAA", JSONObject(records[0]).getString("frameBase64"))
-        assertFalse(JSONObject(records[1]).has("frameBase64"))
+        val entries = records.map(::JSONObject)
+        assertTrue(entries.none { it.has("frameBase64") })
+        assertEquals(4_294_967_296L, entries[0].getLong("rxOffsetBytes"))
+        assertEquals(24, entries[0].getInt("frameBytes"))
+        assertEquals(1005, entries[0].getInt("messageType"))
+        assertEquals("invalid-rtcm-crc", entries[0].getString("reason"))
+        assertTrue(entries[1].has("rxOffsetBytes"))
+        assertTrue(entries[1].isNull("rxOffsetBytes"))
+        assertFalse(entries[2].has("rxOffsetBytes"))
     }
 
     @Test fun `stop control owner and request survive serialized session evidence`() {

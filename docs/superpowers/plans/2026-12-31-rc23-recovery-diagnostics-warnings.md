@@ -261,12 +261,12 @@ both Kotlin suites passed. Their XML shows the enabled/Off check passed
 on API 29/33 in both variants, including byte-exact recording and no leak
 of the observer exception text.
 
-**Formal conflict (revision pending approval):** The old CORR-UPLOAD-001
+**Formal conflict (revision approved, implementation pending):** The old CORR-UPLOAD-001
 requires exact invalid RTCM bytes as Base64 in `events.jsonl`; SEC-DIAGNOSTICS-001
 forbids payloads in session events. On 2027-01-01 human:holubp chose
-raw-file references for rejected RTCM. The exact proposed CORR-UPLOAD-001
-revision is
-`sha256:8f7a6417605203870939a8a8012bc65a33f77fc6f2d7f6cc242f900b34dbc1e5`.
+raw-file references for rejected RTCM and approved CORR-UPLOAD-001 revision
+`sha256:8f7a6417605203870939a8a8012bc65a33f77fc6f2d7f6cc242f900b34dbc1e5`
+under decision `2027-01-01-rc23-rejected-rtcm-raw-reference`.
 The original raw bytes stay in `receiver-rx.raw`; the event carries the
 reason, message type when known, length and a proved zero-based offset, or
 an explicit unavailable indicator. The old approval and evidence remain

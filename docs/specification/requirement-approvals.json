@@ -571,18 +571,18 @@
     },
     {
       "requirement_id": "CORR-UPLOAD-001",
-      "requirement_digest": "sha256:6f6e415ad376574dd3924c132f4f564b5935380d79f0d7a4c11f7d0a802c4dba",
+      "requirement_digest": "sha256:8f7a6417605203870939a8a8012bc65a33f77fc6f2d7f6cc242f900b34dbc1e5",
       "state": "approved",
       "approved_by": "human:holubp",
-      "approved_at": "2026-10-30T18:06:55Z",
-      "decision_ref": "2026-10-30-rc10-specification-baseline-approval",
+      "approved_at": "2027-01-01T22:07:04Z",
+      "decision_ref": "2027-01-01-rc23-rejected-rtcm-raw-reference",
       "previous_approval": {
         "requirement_id": "CORR-UPLOAD-001",
-        "requirement_digest": "sha256:a6b01898083453d22433b1ee85f78905a4a7aabd923b95de55473a5429d8e763",
+        "requirement_digest": "sha256:6f6e415ad376574dd3924c132f4f564b5935380d79f0d7a4c11f7d0a802c4dba",
         "state": "approved",
         "approved_by": "human:holubp",
-        "approved_at": "2026-09-23T14:02:05Z",
-        "decision_ref": "2026-09-23-specification-assurance-approval"
+        "approved_at": "2026-10-30T18:06:55Z",
+        "decision_ref": "2026-10-30-rc10-specification-baseline-approval"
       }
     },
     {

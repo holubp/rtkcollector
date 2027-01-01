@@ -66,6 +66,55 @@ class RecordingAlarmServiceTest {
         verifySolverFailureOwnership(SolverFailureTiming.BLOCKED_CLOSE, accept = true)
     }
 
+    @Test fun `solver position reaches the alarm with a wall clock mismatch and no dashboard publication`() {
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val running = field("running").get(service) as java.util.concurrent.atomic.AtomicBoolean
+        val solutions = LiveSolutionWriters(setOf(SessionArtifactFile.RTKLIB_SOLUTION_POS),
+            append = { _, _ -> }, flush = {}, close = { SessionWriterCloseReport(emptyList()) })
+        val factory: () -> RtklibBackendFactory = {
+            object : RtklibBackendFactory {
+                override fun create(): RtklibBackend = object : RtklibBackend {
+                    override fun start(config: RtklibConfig) = RtklibStartResult.started()
+                    override fun feed(chunk: RtklibInputChunk) = RtklibNativeOutputBatch(solution =
+                        org.rtkcollector.core.rtklib.RtklibSolutionSnapshot(
+                            org.rtkcollector.core.rtklib.RtklibFixClass.SINGLE,
+                            timestampMillis = chunk.timestampMillis, latDeg = 50.0, lonDeg = 14.0,
+                            ellipsoidalHeightM = 120.0))
+                    override fun snapshot() = RtklibEngineSnapshot(state = RtklibEngineState.RUNNING)
+                    override fun stop() = Unit
+                }
+            }
+        }
+        try {
+            field("rtklibBackendFactory").set(service, factory)
+            field("liveSolutionWriters").set(service, solutions)
+            field("screenSolutionPolicy").set(service, org.rtkcollector.core.solution.SolutionSourcePolicy.RTKLIB_ONLY)
+            running.set(true)
+            ReflectionHelpers.callInstanceMethod<Unit>(service, "beginAlarms",
+                ClassParameter.from(SessionMode::class.java, SessionMode.ROVER))
+            val intent = Intent().putExtra(RecordingForegroundService.EXTRA_RTKLIB_ENABLED, true)
+                .putExtra(RecordingForegroundService.EXTRA_RTKLIB_OUTPUT_POS, true)
+                .putExtra(RecordingForegroundService.EXTRA_RTKLIB_ROUTE_PLAN, "input_ubx")
+                .putExtra(RecordingForegroundService.EXTRA_RECEIVER_PROFILE_ID, "test-receiver")
+            ReflectionHelpers.callInstanceMethod<Unit>(service, "startRtklibWorkerIfEnabled",
+                ClassParameter.from(Intent::class.java, intent), ClassParameter.from(LiveSolutionWriters::class.java, solutions))
+            val worker = field("rtklibWorker").get(service) as RtklibWorker
+            // The emulated wall clock is behind the GNSS epoch. Receipt age
+            // still comes from elapsed realtime, without polling the dashboard.
+            assertTrue(worker.offerRoverBytes(byteArrayOf(1), System.currentTimeMillis() + 86_400_000L).accepted)
+            val recovery = field("recoveryEvidence").get(service) as org.rtkcollector.app.diagnostics.RecoveryEvidenceOwner
+            awaitUsbCondition("solver epoch never reached the position alarm") {
+                recovery.current()?.has(org.rtkcollector.app.diagnostics.RecoveryStage.FIRST_SELECTED_FIX) == true
+            }
+            val candidates = field("solutionCandidates").get(service) as Map<*, *>
+            assertFalse(candidates.containsKey("RTKLIB"))
+        } finally {
+            controller.destroy()
+            awaitStop(service)
+        }
+    }
+
     private fun verifySolverFailureOwnership(timing: SolverFailureTiming, accept: Boolean) {
         val serviceController = Robolectric.buildService(RecordingForegroundService::class.java).create()
         val service = serviceController.get()

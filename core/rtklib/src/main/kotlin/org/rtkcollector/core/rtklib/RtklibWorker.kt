@@ -7,6 +7,8 @@ class RtklibWorker(
     private val outputWriters: RtklibOutputWriters,
     private val clockMillis: () -> Long = System::currentTimeMillis,
     private val statusSink: ((RtklibEngineSnapshot) -> Unit)? = null,
+    private val elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val solutionSink: ((RtklibSolutionReceipt) -> Unit)? = null,
 ) : RtklibEngine {
     private val monitor = Object()
     private val queue = ArrayDeque<RtklibInputChunk>()
@@ -23,6 +25,7 @@ class RtklibWorker(
     private var outputPosLines = 0L
     private var latestSolution: RtklibSolutionSnapshot? = null
     @Volatile private var latestMockSolution: RtklibSolutionSnapshot? = null
+    @Volatile private var solutionReceipt: RtklibSolutionReceipt? = null
     private var lastWarning: String? = null
     private var lastError: String? = null
     private var lastWrittenNmeaLine: String? = null
@@ -296,6 +299,7 @@ class RtklibWorker(
                 if (!accepting) continue
                 latestMockSolution = batch.solution.verifiedForMock()
             }
+            observeNewSolution(batch.solution)
 
             val activeConfig = synchronized(monitor) { config } ?: continue
             val writableBatch = RtklibSolutionOutputSynthesizer
@@ -352,6 +356,7 @@ class RtklibWorker(
                     monitor.notifyAll()
                 }
             }
+            if (refreshed.running) observeNewSolution(refreshed.latestSolution)
         } catch (error: Throwable) {
             synchronized(monitor) {
                 lastWarning = "RTKLIB snapshot failed: ${error.message ?: error::class.java.simpleName}"
@@ -370,6 +375,21 @@ class RtklibWorker(
             }
         }
     }
+
+    // Called only on the solver owner, never under the queue monitor. Polling
+    // the same GNSS epoch must not give it a new elapsed receipt.
+    private fun observeNewSolution(solution: RtklibSolutionSnapshot?) {
+        val sink = solutionSink ?: return
+        val epoch = solution?.timestampMillis ?: return
+        if (!accepting || epoch <= (solutionReceipt?.solution?.timestampMillis ?: 0L)) return
+        runCatching {
+            val receipt = RtklibSolutionReceipt(solution, elapsedMillis())
+            solutionReceipt = receipt
+            sink(receipt)
+        }
+    }
+
+    fun latestSolutionReceipt(): RtklibSolutionReceipt? = solutionReceipt.takeIf { accepting }
 
     private fun RtklibNativeOutputBatch.filteredFor(config: RtklibConfig): RtklibNativeOutputBatch =
         copy(

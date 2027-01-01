@@ -148,6 +148,7 @@ import org.rtkcollector.core.rtklib.RtklibNativeBridge
 import org.rtkcollector.core.rtklib.RtklibOutputWriters
 import org.rtkcollector.core.rtklib.RtklibPreset
 import org.rtkcollector.core.rtklib.RtklibSatelliteUsage
+import org.rtkcollector.core.rtklib.RtklibSolutionReceipt
 import org.rtkcollector.core.solution.SolutionEngine
 import org.rtkcollector.core.rtklib.RtklibWorker
 import org.rtkcollector.core.session.AntennaMetadata
@@ -1406,11 +1407,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         if (!running.get() || !alarmSourceSelector.accept(candidate.sourceId)) return
         offerSelectedAlarmPosition(candidate, receivedElapsedMillis)
     }
-    private fun offerSelectedAlarmPosition(candidate: SolutionCandidate, receivedElapsedMillis: Long) {
+    private fun offerSelectedAlarmPosition(candidate: SolutionCandidate, receivedElapsedMillis: Long,
+        admit: () -> Boolean = { true }) {
         val revision = usbReadFence.beforeRead()
         usbReadFence.publish(revision, {
             running.get() && !sessionCancellation.isCancelled && !usbRecoveryNeeded.get() &&
-                !alarmReceiverLost.get() && receivedElapsedMillis >= alarmPositionAfter
+                !alarmReceiverLost.get() && receivedElapsedMillis >= alarmPositionAfter && admit()
         }) {
             alarmSolutionEvidence.accept(candidate, alarmPositionSequence.incrementAndGet(), receivedElapsedMillis,
                 screenSolutionPolicy, alarmSettingsSnapshot.positionLossDelayMillis)?.let {
@@ -3723,8 +3725,19 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     announceRecovery = transition == SolverTransition.RESUMED)
                 alarmController?.post(command)
             }
+            fun observeCommittedPosition(receipt: RtklibSolutionReceipt) {
+                if (!ownsCommittedSolver() || alarmGeneration != ownerAlarmGeneration) return
+                val candidate = RtklibSolutionCandidateMapper.toCandidate(receipt.solution, activeReceiverFamily) ?: return
+                offerSelectedAlarmPosition(candidate, receipt.receivedElapsedMillis) {
+                    val age = SystemClock.elapsedRealtime() - receipt.receivedElapsedMillis
+                    ownsCommittedSolver() && alarmGeneration == ownerAlarmGeneration &&
+                        age in 0 until alarmSettingsSnapshot.positionLossDelayMillis &&
+                        alarmRtklibEpoch.accept(receipt.solution.timestampMillis) != null
+                }
+            }
             fun observeCommittedSnapshot(snapshot: RtklibEngineSnapshot) {
                 if (stopping.get() || !ownsCommittedSolver() || liveSolutionWriters !== solutions) return
+                if (snapshot.running) worker.latestSolutionReceipt()?.let(::observeCommittedPosition)
                 if (snapshot.state == RtklibEngineState.FAILED) {
                     if (solverFailureLogged.compareAndSet(false, true)) serviceDiagnostic(DiagnosticCode.RTKLIB_ENGINE_FAILED,
                         DiagnosticSeverity.ERROR, DiagnosticCause.FAILED)
@@ -3747,6 +3760,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     runCatching { observeCommittedSnapshot(snapshot) }
                     if (ownsSolver()) appendRtklibStatus(solutions, snapshot, generation)
                 },
+                elapsedMillis = SystemClock::elapsedRealtime,
+                solutionSink = ::observeCommittedPosition,
             )
             rtklibWorker = worker
             standaloneSolverObserver = if (generation == null) StandaloneSolverObserver(worker, ::observeCommittedSnapshot) else null
@@ -5648,15 +5663,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             val candidate = solution?.let { RtklibSolutionCandidateMapper.toCandidate(it, activeReceiverFamily) }
             if (candidate == null) solutionCandidates.remove("RTKLIB")
             solution?.let { rtklibSolution ->
-                candidate?.let {
-                    val now = System.currentTimeMillis()
-                    val age = now - rtklibSolution.timestampMillis
-                    if (running.get() && alarmRtklibEpoch.acceptFresh(rtklibSolution.timestampMillis, now,
-                            alarmSettingsSnapshot.positionLossDelayMillis) != null) {
-                        offerSelectedAlarmPosition(it, SystemClock.elapsedRealtime() - age)
-                    }
-                    solutionCandidates[it.sourceId] = it
-                }
+                candidate?.let { solutionCandidates[it.sourceId] = it }
                 offerSatelliteMonitorObservations(
                     engines = listOf(SatelliteMonitorEngine.RTKLIB),
                     source = SatelliteMonitorSource.SOLUTION,

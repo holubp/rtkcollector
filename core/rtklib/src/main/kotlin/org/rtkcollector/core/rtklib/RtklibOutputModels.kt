@@ -39,6 +39,9 @@ data class RtklibSolutionSnapshot(
 /** Advisory only: full rover input provenance and UTC paired with this native solution. */
 data class RtklibMockProvenance(val generation: Long, val roverEpochMillis: Long, val solutionUtcMillis: Long)
 
+/** First worker receipt of a new solver epoch, on the injected monotonic clock. */
+data class RtklibSolutionReceipt(val solution: RtklibSolutionSnapshot, val receivedElapsedMillis: Long)
+
 data class RtklibSatelliteUsage(
     val satelliteId: String,
     val observationCode: String,

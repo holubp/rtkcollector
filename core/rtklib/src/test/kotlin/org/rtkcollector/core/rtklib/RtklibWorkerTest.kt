@@ -15,6 +15,42 @@ import org.rtkcollector.core.workflow.WorkflowExamples
 
 class RtklibWorkerTest {
     @Test
+    fun `new epochs get monotonic receipts without dashboard polls or wall clock freshness`() {
+        val wall = java.util.concurrent.atomic.AtomicLong(50_000)
+        val elapsed = java.util.concurrent.atomic.AtomicLong(100)
+        val receipts = java.util.concurrent.LinkedBlockingQueue<RtklibSolutionReceipt>()
+        val backend = object : RtklibBackend {
+            override fun start(config: RtklibConfig) = RtklibStartResult.started()
+            override fun feed(chunk: RtklibInputChunk) = RtklibNativeOutputBatch(solution =
+                RtklibSolutionSnapshot(RtklibFixClass.SINGLE, chunk.timestampMillis, latDeg = 50.0, lonDeg = 14.0))
+            override fun snapshot() = RtklibEngineSnapshot(state = RtklibEngineState.RUNNING)
+            override fun stop() = Unit
+        }
+        val worker = RtklibWorker(
+            backendFactory = object : RtklibBackendFactory { override fun create() = backend },
+            outputWriters = RtklibOutputWriters(null, null),
+            clockMillis = wall::get,
+            elapsedMillis = elapsed::get,
+            solutionSink = { receipts.offer(it) },
+        )
+        try {
+            assertTrue(worker.start(validConfig()).started)
+            assertTrue(worker.offerRoverBytes(byteArrayOf(1), 50_000).accepted)
+            val first = requireNotNull(receipts.poll(2, TimeUnit.SECONDS))
+            assertEquals(100L, first.receivedElapsedMillis)
+            wall.set(20)
+            elapsed.set(200)
+            assertTrue(worker.offerRoverBytes(byteArrayOf(2), 50_000).accepted)
+            assertTrue(worker.offerRoverBytes(byteArrayOf(3), 50_100).accepted)
+            val second = requireNotNull(receipts.poll(2, TimeUnit.SECONDS))
+            assertEquals(50_100L, second.solution.timestampMillis)
+            assertEquals(200L, second.receivedElapsedMillis)
+            assertEquals(second, worker.latestSolutionReceipt())
+            assertTrue(receipts.isEmpty())
+        } finally { assertTrue(worker.shutdown(2_000)) }
+    }
+
+    @Test
     fun `native UTC serves GGA and mock while native GPST serves synthetic POS`() {
         val utc = 1_798_329_600_125L
         val gps = utc + 18_000L

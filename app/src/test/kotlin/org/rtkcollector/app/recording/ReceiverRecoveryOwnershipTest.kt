@@ -225,6 +225,39 @@ class ReceiverRecoveryOwnershipTest {
         assertEquals(3, afterCancel.get())
     }
 
+    @Test fun `retired input retains a completion released after the short cancellation drain`() {
+        val firstDrain = CountDownLatch(1)
+        val cancelReturned = CountDownLatch(1)
+        val completed = java.util.concurrent.LinkedBlockingQueue<Int>()
+        val queue = org.rtkcollector.app.usb.UsbCompletionQueue<Int>(
+            waitNext = { timeout ->
+                if (timeout != 0L) null else completed.poll().also { firstDrain.countDown() }
+            },
+            cancel = { cancelReturned.countDown() },
+        )
+        val worker = Executors.newSingleThreadExecutor()
+        val raw = java.io.ByteArrayOutputStream()
+        try {
+            val input = worker.submit {
+                queue.transfer(1, 100) { true }
+                raw.write(byteArrayOf(9, 8, 7))
+            }
+            assertTrue(firstDrain.await(2, TimeUnit.SECONDS))
+            assertTrue(cancelReturned.await(2, TimeUnit.SECONDS))
+            // Return from cancel is not a completion, including after the first short drain.
+            Thread.sleep(400)
+            assertThrows(IllegalStateException::class.java) { queue.requireRetirable() }
+            completed.add(1)
+            input.get(2, TimeUnit.SECONDS)
+            assertArrayEquals(byteArrayOf(9, 8, 7), raw.toByteArray())
+            assertTrue(completed.isEmpty())
+            queue.requireRetirable()
+        } finally {
+            completed.offer(1)
+            worker.shutdownNow()
+        }
+    }
+
     @Test fun `capture self-cleared before barrier lookup still requires fresh USB retirement`() {
         var retireCalls = 0
         var lateHandle = false

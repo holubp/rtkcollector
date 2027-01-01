@@ -3443,6 +3443,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         category = DiagnosticCategory.USB,
                         severity = RecordingErrorSeverity.DEGRADED.name,
                         message = { message },
+                        code = DiagnosticCode.USB_RX_STALLED,
                     )
                     broadcastState()
                     updateForegroundNotification(force = true)
@@ -3469,6 +3470,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                 "bytesSinceLastValidFrame" to event.bytesSinceLastValidFrame.toString(),
                             )
                         },
+                        code = DiagnosticCode.USB_PROTOCOL_STALLED,
                     )
                     broadcastState()
                     updateForegroundNotification(force = true)
@@ -3926,6 +3928,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             boundNtripConfig(owner, requested, recorder, intent.getStringExtra(EXTRA_NTRIP_STATION_ID),
                 listOfNotNull(intent.getStringExtra(EXTRA_NTRIP_GGA)?.takeIf { it.isNotBlank() }))
         }.getOrElse {
+            serviceDiagnostic(DiagnosticCode.DOWNLOAD_CONFIG_INVALID, DiagnosticSeverity.ERROR,
+                operatorFailureCause(it), DiagnosticLevel.VERBOSE)
             state = state.copy(
                 ntripState = "CONFIG_ERROR",
                 correctionsActive = false,
@@ -4014,6 +4018,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val uploadRequest = runCatching {
             uploadNtripRequestFromIntent(intent, false)
         }.getOrElse {
+            serviceDiagnostic(DiagnosticCode.UPLOAD_CONFIG_INVALID, DiagnosticSeverity.ERROR,
+                operatorFailureCause(it), DiagnosticLevel.VERBOSE)
             state = state.copy(
                 lastError = it.message ?: "NTRIP caster upload request is invalid.",
                 errorCategory = RecordingErrorCategory.NTRIP,
@@ -4234,6 +4240,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             RecordingSetupBridge.consumePublishedSelections(receipt, consumed)
         }.onFailure {
             recordSessionEvent("ntrip-next-selection-not-updated", "The current source changed; the next recording keeps its existing choice.")
+            serviceDiagnostic(DiagnosticCode.LIVE_SETUP_NEXT_CHOICE_UNCHANGED, DiagnosticSeverity.WARNING,
+                operatorFailureCause(it), DiagnosticLevel.VERBOSE)
         }
     }
 
@@ -4351,6 +4359,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         state = state.copy(lastError = message ?: "Recording update requires a current validated request.",
             errorCategory = RecordingErrorCategory.SERVICE_LIFECYCLE,
             errorSeverity = RecordingErrorSeverity.DEGRADED)
+        serviceDiagnostic(DiagnosticCode.LIVE_SETUP_REQUEST_REJECTED, DiagnosticSeverity.WARNING,
+            DiagnosticCause.REJECTED, DiagnosticLevel.VERBOSE)
         broadcastState()
     }
 

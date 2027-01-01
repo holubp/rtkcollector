@@ -1338,6 +1338,37 @@ class RecordingAlarmServiceTest {
         } finally { controller.destroy(); awaitStop(service) }
     }
 
+    @Test fun `invalid download and upload settings are separately logged without credentials`() {
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val directory = java.nio.file.Files.createTempDirectory("invalid-ntrip-service-config")
+        val writers = PathRecordingSessionWriters.open(directory, filePlan = SessionFilePlan.raw(indexedCorrections = false))
+        val recorder = RecordingForegroundService.SessionRawRecorder(writers, false, false, 0)
+        val store = org.rtkcollector.app.diagnostics.DiagnosticsStore(directory.toFile())
+        val diagnostics = org.rtkcollector.app.diagnostics.RuntimeDiagnostics(store, submit = { _, task -> task.run() }) { true }
+        val request = Intent().putExtra(RecordingForegroundService.EXTRA_NTRIP_ENABLED, true)
+            .putExtra(RecordingForegroundService.EXTRA_BASE_CASTER_UPLOAD_ENABLED, true)
+            .putExtra(RecordingForegroundService.EXTRA_NTRIP_PASSWORD, "download-password-canary")
+            .putExtra(RecordingForegroundService.EXTRA_BASE_CASTER_UPLOAD_PASSWORD, "upload-password-canary")
+        try {
+            field("runtimeDiagnostics\$delegate").set(service, lazyOf(diagnostics))
+            assertNull(ReflectionHelpers.callInstanceMethod<Any?>(service, "ntripRuntimeConfig",
+                ClassParameter.from(Intent::class.java, request),
+                ClassParameter.from(RecordingForegroundService.SessionRawRecorder::class.java, recorder)))
+            assertNull(ReflectionHelpers.callInstanceMethod<Any?>(service, "casterUploadRuntimeConfig",
+                ClassParameter.from(Intent::class.java, request)))
+            assertTrue(diagnostics.flushForSnapshot())
+            val rows = store.runtimeFiles().flatMap { it.readLines() }.map { org.json.JSONObject(it) }
+            assertEquals(listOf("download-config-invalid", "upload-config-invalid"),
+                rows.map { it.getString("type") }.filter { it.endsWith("-config-invalid") })
+            assertFalse(rows.any { it.toString().contains("password-canary") })
+        } finally {
+            controller.destroy()
+            awaitStop(service)
+            writers.closeAll()
+        }
+    }
+
     @Test fun `final metadata write failure retains null-message exception and correlation`() {
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
         val service = controller.get()

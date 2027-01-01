@@ -21,9 +21,10 @@ class ProvisionalReceiverProofTest {
             while (jobs.isNotEmpty()) jobs.removeFirst().run()
             val deadline = now + policy.silenceMs
             now = deadline - 1
-            assertEquals(true, verifier.hasProof())
+            assertEquals(ProvisionalRetryEvidence.FRESH, verifier.retryEvidence(-1L))
             now = deadline
-            assertEquals(false, verifier.hasProof(), "A stale proof must not suppress watchdog retry")
+            assertEquals(ProvisionalRetryEvidence.NONE, verifier.retryEvidence(-1L),
+                "A stale proof must not suppress watchdog retry")
             assertEquals(attempt, verifier.readToken(), "The watchdog owns retirement of the handle")
         }
     }
@@ -284,6 +285,7 @@ class ProvisionalReceiverProofTest {
             val faultOffset = cursor.observedEnd()
             observe(frame.copyOfRange(0, 40), 17_000)
             assertEquals(faultOffset, requireNotNull(proof.witness(attempt)).pendingFrameStart)
+            assertEquals(ProvisionalRetryEvidence.PENDING, proof.retryEvidence(policy.silenceMs, faultOffset))
             onDelay = {
                 onDelay = null
                 observe(frame.copyOfRange(40, frame.size), now)
@@ -292,6 +294,7 @@ class ProvisionalReceiverProofTest {
                 error("An intact decoder must not be rearmed")
             })
             assertEquals(attempt, promotion.first)
+            assertEquals(ProvisionalRetryEvidence.FRESH, proof.retryEvidence(policy.silenceMs, faultOffset))
             val claimed = requireNotNull(proof.claim(promotion.first, policy.silenceMs, promotion.second, faultOffset))
             assertEquals(17_020L, claimed.recoveryReceivedMs(faultOffset))
             assertEquals(cursor.observedEnd(), claimed.checkedThrough)

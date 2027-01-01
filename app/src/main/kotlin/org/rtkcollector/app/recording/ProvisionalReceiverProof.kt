@@ -6,6 +6,8 @@ import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
+internal enum class ProvisionalRetryEvidence { FRESH, PENDING, NONE }
+
 /** One physical handle; wait runs on its initialization owner, not its reader. */
 internal class ProvisionalReceiverProof(
     family: String,
@@ -35,6 +37,15 @@ internal class ProvisionalReceiverProof(
     fun witness(attempt: Long): ReceiverVerificationTap.Proof? =
         tap.witness(attempt).takeIf { attempt > 0 && token.get() == attempt }
 
+    fun retryEvidence(maxAgeMs: Long, afterFaultOffset: Long): ProvisionalRetryEvidence {
+        val proof = witness(readToken()) ?: return ProvisionalRetryEvidence.NONE
+        val through = admission.observedEnd()
+        if (proof.eligible(through, maxAgeMs, afterFaultOffset)) return ProvisionalRetryEvidence.FRESH
+        val fault = maxOf(afterFaultOffset, proof.checkedFaultAfter)
+        return if (proof.checkedThrough < through || proof.pendingFrameStart?.let { it >= fault } == true)
+            ProvisionalRetryEvidence.PENDING else ProvisionalRetryEvidence.NONE
+    }
+
     fun awaitPromotion(initialAttempt: Long, policy: ReceiverStreamPolicy, faultOffset: () -> Long,
         current: () -> Boolean, onContinuityLost: () -> Unit): Pair<Long, Long>? {
         var attempt = initialAttempt
@@ -47,8 +58,8 @@ internal class ProvisionalReceiverProof(
                 onContinuityLost()
                 attempt = arm(policy)
             }
-            // The independent watchdog handles silence and corruption. Neither
-            // makes an intact decoder's pending post-fault frame disposable.
+            // The watchdog bounds how long the same handle can wait on an intact
+            // decoder; do not throw away a partial frame on each initializer poll.
         }
         return null
     }

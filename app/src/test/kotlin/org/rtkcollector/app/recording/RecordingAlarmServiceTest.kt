@@ -2858,7 +2858,8 @@ class RecordingAlarmServiceTest {
             val checkStallJournal = bestnavFirst == null && split == null
             if (checkStallJournal) {
                 repeat(2) {
-                    shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(5))
+                    shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(
+                        org.rtkcollector.core.capture.RecordingHealthMonitor.DEFAULT_REPEAT_MILLIS))
                     check.invoke(service, recorder)
                 }
             }

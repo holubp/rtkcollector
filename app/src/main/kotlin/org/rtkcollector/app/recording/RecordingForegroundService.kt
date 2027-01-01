@@ -659,6 +659,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private var alarmController: RecordingAlarmController? = null
     @Volatile private var alarmGeneration = -1L
     @Volatile private var alarmDeliveryDiagnosticOwner = OperatorDiagnosticOwner()
+    @Volatile private var receiverHealthDiagnosticOwner = OperatorDiagnosticOwner()
     private val alarmSettingsFence = AlarmSettingsFence()
     @Volatile private var alarmSettingsSnapshot = AlarmSettingsSnapshot.defaults()
     @Volatile private var alarmDestroyed = false
@@ -998,6 +999,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         alarmController?.userStop(alarmGeneration)
         alarmGeneration = alarmGenerationSequence.incrementAndGet()
         alarmDeliveryDiagnosticOwner = OperatorDiagnosticOwner()
+        receiverHealthDiagnosticOwner = OperatorDiagnosticOwner()
         recoveryEvidence.begin(alarmGeneration)
         val revision = alarmSettingsFence.bind(alarmGeneration)
         alarmReceiverLost.set(false); alarmProtocolLost.set(false); alarmPositionSequence.set(0)
@@ -2782,7 +2784,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     val replacement = transport?.deviceName?.let { attached[it] }
                     if (replacement != null && usbPolicy.mismatch(replacement) != null) reportUsbRecoveryMismatch()
                     else usbRecoveryStatus("absent", "Receiver absent; waiting for USB reconnection.")
-                } else usbRecoveryStatus("ambiguous", "Waiting for the original receiver. Disconnect other matching USB receivers.")
+                } else usbRecoveryStatus("ambiguous", "Waiting for the original receiver. Disconnect other matching USB receivers.",
+                    DiagnosticCode.USB_RECOVERY_DEVICE_AMBIGUOUS, DiagnosticCause.UNAVAILABLE)
                 return@attempt false
             }
             if (!usbManager.hasPermission(device)) {
@@ -3484,49 +3487,37 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     private fun handleRecordingHealthEvents(events: List<RecordingHealthEvent>) {
+        var receiverRecoveryReported = false
+        fun reportReceiverRecovery() {
+            if (receiverRecoveryReported) return
+            receiverRecoveryReported = true
+            reportReceiverHealth(DiagnosticCode.RECEIVER_STREAM_VERIFIED, DiagnosticSeverity.INFO, DiagnosticCause.RECOVERED)
+        }
         events.forEach { event ->
             if (!recordingHealthMonitor.isCurrent(event)) return@forEach
             when (event) {
                 is RecordingHealthEvent.ReceiverRxStalled -> {
-                    val message = "USB receiver produced no bytes for ${event.staleForMillis / 1000}s; reconnecting."
-                    recordSessionEvent("receiver-rx-stalled", message)
-                    recordRuntimeDiagnostic(
-                        category = DiagnosticCategory.USB,
-                        severity = RecordingErrorSeverity.DEGRADED.name,
-                        message = { message },
-                        code = DiagnosticCode.USB_RX_STALLED,
-                    )
+                    reportReceiverStall("receiver-rx-stalled", "USB receiver stopped sending bytes.",
+                        DiagnosticCode.USB_RX_STALLED, DiagnosticCause.TIMEOUT)
                     broadcastState()
                     updateForegroundNotification(force = true)
                 }
                 RecordingHealthEvent.ReceiverRxRecovered -> {
                     // Raw recovery is published with the read; alarm recovery is qualified separately.
                     // This delayed advisory event must not undo a newer detach.
-                    val message = "Fresh expected receiver stream resumed."
-                    recordSessionEvent("receiver-rx-recovered", message)
+                    reportReceiverRecovery()
+                    recordSessionEvent("receiver-rx-recovered", "Fresh expected receiver stream resumed.")
                     broadcastState()
                     updateForegroundNotification(force = true)
                 }
                 is RecordingHealthEvent.ReceiverProtocolStalled -> {
-                    val message = receiverProtocolStallMessage(event)
-                    recordSessionEvent("receiver-protocol-stalled", message)
-                    recordRuntimeDiagnostic(
-                        category = DiagnosticCategory.USB,
-                        severity = RecordingErrorSeverity.DEGRADED.name,
-                        message = { message },
-                        attributes = {
-                            mapOf(
-                                "receiverFamily" to event.receiverFamily,
-                                "staleForMillis" to event.staleForMillis.toString(),
-                                "bytesSinceLastValidFrame" to event.bytesSinceLastValidFrame.toString(),
-                            )
-                        },
-                        code = DiagnosticCode.USB_PROTOCOL_STALLED,
-                    )
+                    reportReceiverStall("receiver-protocol-stalled", "USB receiver stream could not be decoded.",
+                        DiagnosticCode.USB_PROTOCOL_STALLED, DiagnosticCause.INVALID)
                     broadcastState()
                     updateForegroundNotification(force = true)
                 }
                 is RecordingHealthEvent.ReceiverProtocolRecovered -> {
+                    reportReceiverRecovery()
                     val message = "Valid ${event.receiverFamily} receiver protocol frames resumed."
                     recordSessionEvent("receiver-protocol-recovered", message)
                     captureThread?.let(captureDashboard::offer)
@@ -3558,6 +3549,18 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 }
             }
         }
+    }
+
+    private fun reportReceiverStall(sessionCode: String, message: String, code: DiagnosticCode, cause: DiagnosticCause) {
+        val incident = recoveryEvidence.current()?.number ?: return
+        sessionDiagnostics?.record(sessionCode, message, "WARNING", correlationId = incident.toString())
+        reportReceiverHealth(code, DiagnosticSeverity.WARNING, cause, incident)
+    }
+
+    private fun reportReceiverHealth(code: DiagnosticCode, severity: DiagnosticSeverity, cause: DiagnosticCause,
+        incident: Long? = recoveryEvidence.current()?.number) {
+        val active = incident ?: return
+        runCatching { runtimeDiagnostics.report(receiverHealthDiagnosticOwner.event(active, code, severity, cause)) }
     }
 
     private fun receiverProtocolStallMessage(event: RecordingHealthEvent.ReceiverProtocolStalled): String =
@@ -3742,8 +3745,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         // Undecodable bytes advancing the cursor do not make a prior valid frame fresh evidence.
                         provisional.provisionalFaultAfterOffset = maxOf(provisional.provisionalFaultAfterOffset, progress.checkedProtocolEnd)
                     }
-                    if (!provisional.verification.hasProof()) {
-                        usbReadFence.detached { fenceProvisionalRetry(detail) }
+                    if (provisional.retryAfterFaultAt == null) {
+                        provisional.retryAfterFaultAt = now + PROVISIONAL_FAULT_PROOF_GRACE_MS
                     }
                 } else if (read != null && newLoss) {
                     read.recoveryAfterOffset = read.verification.beginSameHandleRecovery(now)
@@ -3751,6 +3754,17 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     if (read.mockStamp?.suspendForStall(read.readTag()) == true) {
                         dashboardPublicationEpoch.incrementAndGet()
                     }
+                }
+            }
+            val retryAt = provisional?.retryAfterFaultAt
+            if (provisional != null && retryAt != null) {
+                when (provisional.verification.retryEvidence(provisional.provisionalFaultAfterOffset)) {
+                    ProvisionalRetryEvidence.FRESH -> provisional.retryAfterFaultAt = null
+                    ProvisionalRetryEvidence.PENDING -> if (now >= retryAt) {
+                        usbReadFence.detached { fenceProvisionalRetry("Receiver stream proof did not complete; retrying.") }
+                    }
+                    ProvisionalRetryEvidence.NONE ->
+                        usbReadFence.detached { fenceProvisionalRetry("No fresh receiver stream proof; retrying.") }
                 }
             }
             if (provisional == null && read != null) deliverPromotedPosition(read)
@@ -7487,6 +7501,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 private const val RTCM_STATUS_RECENT_MILLIS = 10_000L
 private const val RTK_EVIDENCE_RECENT_MILLIS = 10_000L
 private const val RTK_STALE_DIFFERENTIAL_AGE_SECONDS = 5.0
+private const val PROVISIONAL_FAULT_PROOF_GRACE_MS = 500L
 
 private fun RunningSetupSnapshot.mockRequest(omitSatelliteExtras: Boolean) = MockGpsRequest(
     sessionId, revision, config.recording.enableMockLocation, config.recording.mockLocationRateHz, omitSatelliteExtras,
@@ -7511,6 +7526,7 @@ private class ReceiverAdvisoryRead(
     var lastVerifiedMs = Long.MIN_VALUE
     var recoveryAfterOffset = -1L
     @Volatile var provisionalFaultAfterOffset = -1L
+    var retryAfterFaultAt: Long? = null
     val livePositionOrder = LiveReceiverPositionOrder()
 
     fun origin(): Any = if (promoted) this else transitionOrigin
@@ -7526,7 +7542,7 @@ internal class ReceiverHandleVerification(
     private val generation: Long,
     private val admission: RoverAdmission,
     executor: java.util.concurrent.Executor,
-    policy: ReceiverStreamPolicy,
+    private val policy: ReceiverStreamPolicy,
     elapsedMs: () -> Long,
     delay: (Long) -> Boolean,
 ) : AutoCloseable {
@@ -7545,7 +7561,8 @@ internal class ReceiverHandleVerification(
         private set
 
     fun readToken(): Long = if (closed) 0 else proof.readToken().takeIf { it > 0 } ?: OBSERVE
-    fun hasProof(): Boolean = proof.proofAt(proof.readToken()) != null
+    fun retryEvidence(afterFaultOffset: Long): ProvisionalRetryEvidence =
+        proof.retryEvidence(policy.silenceMs, afterFaultOffset)
     fun progress(): ReceiverVerificationTap.Progress? = observer?.progress()
     fun droppedInput(): Boolean = observer?.droppedInput() == true
     fun beginSameHandleRecovery(now: Long): Long {

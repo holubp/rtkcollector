@@ -315,7 +315,6 @@ class MockGpsServiceTest {
                 val before = f.gps.published.size
                 val addsBefore = f.gps.addCalls
                 f.start()
-                val retainedBefore = f.state.receiverRxBytes
                 f.await("provider ready") { f.gps.registered }
                 for (second in 19..21) {
                     if (native) f.sendRover(second) else f.send(gga(second, "07.038"))
@@ -398,6 +397,7 @@ class MockGpsServiceTest {
             Fixture(playback = playback).use { f ->
                 val before = f.gps.published.size
                 f.start()
+                val retainedBefore = f.state.receiverRxBytes
                 f.await("provider ready") { f.gps.registered }
                 val runtime = requireNotNull(f.runtime)
                 val raw = ReflectionHelpers.getField<RawRecorder>(runtime, "recorder")
@@ -1174,7 +1174,7 @@ class MockGpsServiceTest {
         ublox: Boolean = playback != null,
         failMockObserver: Boolean = false,
         baudTransition: Boolean = false,
-        logsBestnav: Boolean = false,
+        private val logsBestnav: Boolean = false,
     ) : java.io.Closeable {
         val io = RecordingAlarmServiceTest.StartupIo(usbPhase).also {
             RecordingAlarmServiceTest.startupIo = it

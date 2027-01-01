@@ -30,7 +30,7 @@
 
 ## Checkpoints and ownership
 
-**8/18 completed.** One ledger for four separately testable slices sharing the same service, alarm and CI contracts. All are required. Task 01 gates product work. After it, 02-04 (Home), 05-09 (diagnostics), 10-13 (USB) and 14 (settings) can proceed independently except where noted. 15 joins 13+14; 16 joins 08+09+13+15; 17 measures the integrated result; 18 closes all slices. Serialize edits to shared files, especially HomeDashboard, MainActivity, RecordingForegroundService, AlarmModels and android.yml. Do not assign competing writers to one worktree.
+**10/18 completed (01-04, 06-07, 10-12, 14).** One ledger for four separately testable slices sharing the same service, alarm and CI contracts. All are required. Task 01 gates product work. After it, 02-04 (Home), 05-09 (diagnostics), 10-13 (USB) and 14 (settings) can proceed independently except where noted. 15 joins 13+14; 16 joins 08+09+13+15; 17 measures the integrated result; 18 closes all slices. Serialize edits to shared files, especially HomeDashboard, MainActivity, RecordingForegroundService, AlarmModels and android.yml. Do not assign competing writers to one worktree.
 
 Keep new pure JVM tests free of Android runtime dependencies. Extend existing Robolectric suites for device/UI cases, including reset via ReorderControlsTest. If a new Robolectric class becomes necessary, include its compatibility-only exclusion in `app/build.gradle.kts` in the same commit, as required by `tools/check_android_test_compilation.py`; never exclude it from hosted tests.
 

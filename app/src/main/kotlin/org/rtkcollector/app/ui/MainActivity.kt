@@ -346,6 +346,7 @@ import org.rtkcollector.app.share.cleanSettingsShares
 import org.rtkcollector.app.share.SETTINGS_SHARE_LIFETIME_MS
 import org.rtkcollector.app.share.settingsBackupFileName
 import org.rtkcollector.app.share.performSettingsBackupShare
+import org.rtkcollector.app.share.discoverNmeaShareSources
 import org.rtkcollector.app.share.selectNmeaShareEntries
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
@@ -3587,33 +3588,43 @@ fun RtkCollectorApp(
                             }.start()
                         }
                     },
-                    onShareNmeaSelected = {
-                        val selected = selectNmeaShareEntries(sessionBrowserState.selectedEntries) {
-                            runtimeDiagnostics.report(it, DiagnosticLevel.VERBOSE)
-                        }
+                    onShareNmeaSelected = shareNmea@{
+                        if (zipProgressText != null) return@shareNmea
+                        val selected = selectNmeaShareEntries(sessionBrowserState.selectedEntries, reportVerbose)
                         if (selected.isEmpty()) {
                             Toast.makeText(context, "Select at least one completed recording.", Toast.LENGTH_LONG).show()
-                        } else {
-                            val filesystemSources = selected
-                                .filterNot { it.isSafLocation }
-                                .flatMap { entry ->
-                                    runCatching {
-                                        SessionNmeaShareSelection.availableSources(Paths.get(entry.location))
-                                    }.getOrDefault(emptyList())
-                                }
-                            val safSources = selected
-                                .filter { it.isSafLocation }
-                                .flatMap { entry ->
-                                    SessionNmeaSource.entries.filter { source ->
-                                        SafSessionActions.hasNonEmptyChild(
-                                            resolver = context.contentResolver,
-                                            sessionUri = Uri.parse(entry.location),
-                                            fileName = source.artifactFileName,
-                                        )
+                            return@shareNmea
+                        }
+                        zipProgressText = "Checking NMEA files..."
+                        diagnosticsScope.launch {
+                            val discovery = try {
+                                withContext(Dispatchers.IO) {
+                                    discoverNmeaShareSources(selected, reportVerbose) { entry ->
+                                        if (!entry.isSafLocation) {
+                                            SessionNmeaShareSelection.availableSources(Paths.get(entry.location))
+                                        } else {
+                                            val uri = Uri.parse(entry.location)
+                                            SessionNmeaSource.entries.filter { source ->
+                                                SafSessionActions.hasNonEmptyChild(
+                                                    context.contentResolver, uri, source.artifactFileName,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
-                            val sources = (filesystemSources + safSources).distinct()
+                            } finally {
+                                zipProgressText = null
+                                sessionProgressFraction = null
+                            }
+                            if (screen != AppScreen.SESSIONS) return@launch
+                            val sources = discovery.sources
+                            if (discovery.hasUnreadableEntries) {
+                                val message = if (sources.isEmpty()) "Could not check NMEA files in the selected recordings."
+                                    else "Some selected recordings could not be checked and will not be shared."
+                                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                            }
                             when {
+                                sources.isEmpty() && discovery.hasUnreadableEntries -> Unit
                                 sources.isEmpty() -> {
                                     reportWarning(DiagnosticCode.SESSION_NMEA_SOURCE_UNAVAILABLE, DiagnosticCause.ABSENT)
                                     Toast.makeText(context, "No recorded NMEA file is available for the selected session(s).",
@@ -3621,7 +3632,7 @@ fun RtkCollectorApp(
                                 }
                                 sources.size == 1 -> shareNmeaFromEntries(
                                     context = context,
-                                    entries = selected,
+                                    entries = discovery.entries,
                                     requestedSources = sources.toSet(),
                                     report = reportVerbose,
                                     refreshSessions = { SessionOperationProgress.revision++ },
@@ -3631,7 +3642,7 @@ fun RtkCollectorApp(
                                     },
                                 )
                                 else -> {
-                                    pendingNmeaEntries = selected
+                                    pendingNmeaEntries = discovery.entries
                                     pendingNmeaSources = sources
                                 }
                             }

@@ -2418,10 +2418,22 @@ class RecordingAlarmServiceTest {
     @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class, StartupUsbRequestShadow::class])
     fun `failed IN cancel retains late raw bytes while OUT still owns the handle`() =
-        verifyDetachCancelledRead(delayedCompletion = true, rejectCancel = true)
+        verifyDetachCancelledRead(delayedCompletion = true, rejectCancel = true, outGate = OutGate.BEFORE_COMPLETION)
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class, StartupUsbRequestShadow::class])
+    fun `accepted cancel retains late IN until the native handle can retire`() =
+        verifyDetachCancelledRead(delayedCompletion = true, outGate = OutGate.BEFORE_COMPLETION)
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class, StartupUsbRequestShadow::class])
+    fun `visible OUT completion does not relinquish an outstanding native submission`() =
+        verifyDetachCancelledRead(delayedCompletion = true, rejectCancel = true, outGate = OutGate.AFTER_COMPLETION)
+
+    private enum class OutGate { NONE, BEFORE_COMPLETION, AFTER_COMPLETION }
 
     private fun verifyDetachCancelledRead(delayedCompletion: Boolean, holdCancel: Boolean = false,
-        rejectCancel: Boolean = false) {
+        rejectCancel: Boolean = false, outGate: OutGate = OutGate.NONE) {
         val io = StartupIo("cancel-only-input")
         startupIo = io
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
@@ -2446,12 +2458,14 @@ class RecordingAlarmServiceTest {
             val reader = requireNotNull(field("captureThread").get(service))
             io.cancelOnlyInput.set(delayed)
             assertTrue(delayed.queued.await(5, TimeUnit.SECONDS))
-            if (rejectCancel) {
+            if (outGate != OutGate.NONE) {
                 val usb = field("transport").get(service) as org.rtkcollector.core.transport.SerialTransport
-                io.beforeOutQueue = {
+                val hold: () -> Unit = {
                     outEntered.countDown()
                     check(releaseOut.await(8, TimeUnit.SECONDS))
                 }
+                if (outGate == OutGate.BEFORE_COMPLETION) io.beforeOutQueue = hold
+                else io.afterOutQueue = hold
                 out = Thread { runCatching { usb.write(byteArrayOf(0x55)) } }.apply { start() }
                 assertTrue(outEntered.await(5, TimeUnit.SECONDS))
             }
@@ -2462,8 +2476,9 @@ class RecordingAlarmServiceTest {
             assertTrue("watchdog did not cancel the old IN request", delayed.cancelled.await(5, TimeUnit.SECONDS))
             if (delayedCompletion) {
                 assertTrue("failed wait did not enter the retirement drain", delayed.firstDrain.await(2, TimeUnit.SECONDS))
-                Thread.sleep(if (holdCancel || rejectCancel) 1_300L else 400L)
+                Thread.sleep(if (holdCancel || outGate != OutGate.NONE) 1_300L else 400L)
                 assertEquals(1, io.successfulOpens.get())
+                if (outGate != OutGate.NONE) assertEquals("Native handle closed before OUT submission exited", 0, io.closes.get())
                 delayed.releaseCompletion()
                 awaitUsbCondition("retired partial read did not reach raw capture") {
                     state().receiverRxBytes == (first.size + delayed.bytes.size).toLong()
@@ -2895,6 +2910,7 @@ class RecordingAlarmServiceTest {
         @Volatile var disconnected = false
         @Volatile var beforeRead: (() -> Unit)? = null
         @Volatile var beforeOutQueue: (() -> Unit)? = null
+        @Volatile var afterOutQueue: (() -> Unit)? = null
         @Volatile var streamReady: (() -> Boolean)? = null
         val pendingStreamProof = java.util.concurrent.atomic.AtomicReference<ByteArray?>()
         @Volatile var onStreamProof: ((ByteArray) -> Unit)? = null
@@ -2986,6 +3002,7 @@ class RecordingAlarmServiceTest {
             if (endpoint.direction == UsbConstants.USB_DIR_IN) buffer.put(bytes, 0, count)
             else buffer.position(buffer.position() + count)
             org.robolectric.shadow.api.Shadow.extract<StartupUsbConnectionShadow>(owner).completed.add(request)
+            if (endpoint.direction == UsbConstants.USB_DIR_OUT) startupIo?.afterOutQueue?.invoke()
             return true
         }
         @Implementation fun cancel(): Boolean {

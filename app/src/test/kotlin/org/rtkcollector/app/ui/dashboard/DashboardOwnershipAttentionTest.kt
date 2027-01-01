@@ -3,8 +3,19 @@ package org.rtkcollector.app.ui.dashboard
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.rtkcollector.app.diagnostics.DiagnosticCode
 
 class DashboardOwnershipAttentionTest {
+    @Test
+    fun `setup diagnostic types do not treat inactive rover transports as failures`() {
+        val ready = DashboardStatus(settingsSet = "Plain", workflow = "Plain rover",
+            initProfile = "Receiver", uploadAvailable = false, upload = "n/a", storage = "Files")
+        assertTrue(ready.setupDiagnosticCodes().isEmpty())
+        assertEquals(setOf(DiagnosticCode.SETUP_UNRESOLVED), ready.copy(mountpointRequired = true).setupDiagnosticCodes())
+        assertEquals(setOf(DiagnosticCode.PROFILE_OUTSIDE_DEVICE_FILTER, DiagnosticCode.SETUP_MIGRATION_REVIEW),
+            ready.copy(initProfileOutsideDeviceFilter = true, migrationReviewRequired = true).setupDiagnosticCodes())
+    }
+
     @Test
     fun `graph policy and migration problems expand the setup without transport warnings`() {
         val status = DashboardStatus(configurationProblems = listOf("RTKLIB profile must be selected."))

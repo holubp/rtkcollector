@@ -1,6 +1,7 @@
 package org.rtkcollector.app.ui.dashboard
 
 import org.rtkcollector.app.alarms.TransferIncident
+import org.rtkcollector.app.diagnostics.DiagnosticCode
 
 import org.rtkcollector.app.profile.NtripCasterUploadProfile
 import org.rtkcollector.app.profile.ActiveSetupOptionKey
@@ -153,6 +154,8 @@ data class DashboardState(
             errorSeverity: String = "NONE",
             correctionTransport: NtripTransportMode? = null,
             uploadTransport: NtripTransportMode? = null,
+            migrationReviewRequired: Boolean = false,
+            unresolvedGraphConfiguration: Boolean = configurationProblems.isNotEmpty() && !migrationReviewRequired,
         ): DashboardState =
             DashboardState(
                 isRecording = false,
@@ -176,6 +179,8 @@ data class DashboardState(
                     storageProfileResolved = storageProfileResolved,
                     storageConfigurationResolved = storageConfigurationResolved,
                     configurationProblems = configurationProblems,
+                    migrationReviewRequired = migrationReviewRequired,
+                    unresolvedGraphConfiguration = unresolvedGraphConfiguration,
                     settingsSetOutsideDeviceFilter = settingsSetOutsideDeviceFilter,
                     initProfileOutsideDeviceFilter = initProfileOutsideDeviceFilter,
                     storage = storage,
@@ -299,6 +304,8 @@ data class DashboardStatus(
     val settingsSetOutsideDeviceFilter: Boolean = false,
     val initProfileOutsideDeviceFilter: Boolean = false,
     val storage: String = "n/a",
+    val migrationReviewRequired: Boolean = false,
+    val unresolvedGraphConfiguration: Boolean = configurationProblems.isNotEmpty() && !migrationReviewRequired,
 )
 
 internal const val CompactDashboardTwoColumnMinWidthDp = 340
@@ -381,6 +388,22 @@ internal fun effectiveDashboardSetupExpanded(
 
 internal fun DashboardStatus.requiresSetupAttention(): Boolean =
     defaultDashboardSetupItems.any { setupWarningReason(it) != null }
+
+internal fun DashboardStatus.setupDiagnosticCodes(): Set<DiagnosticCode> = buildSet {
+    if (migrationReviewRequired) add(DiagnosticCode.SETUP_MIGRATION_REVIEW)
+    if (settingsSetOutsideDeviceFilter || workflowOutsideDeviceFilter || initProfileOutsideDeviceFilter) {
+        add(DiagnosticCode.PROFILE_OUTSIDE_DEVICE_FILTER)
+    }
+    if (!settingsSetResolved || settingsSet.isMissingDashboardValue() ||
+        !workflowResolved || workflow.isMissingDashboardValue() ||
+        !initProfileResolved || initProfile.isMissingDashboardValue() ||
+        !storageProfileResolved || !storageConfigurationResolved || storage.isMissingDashboardValue() ||
+        mountpointRequired && (!mountpointConfigurationResolved || mountpoint.isMissingMountpointValue()) ||
+        uploadEnabled && (!uploadAvailable || !uploadConfigurationResolved) ||
+        unresolvedGraphConfiguration) {
+        add(DiagnosticCode.SETUP_UNRESOLVED)
+    }
+}
 
 internal fun DashboardStatus.isSetupItemEnabled(item: DashboardSetupItem): Boolean =
     item !in fixedSetupItems &&

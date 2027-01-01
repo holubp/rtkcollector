@@ -97,6 +97,7 @@ import org.rtkcollector.app.diagnostics.DiagnosticsZipExporter
 import org.rtkcollector.app.diagnostics.RuntimeDiagnosticRecord
 import org.rtkcollector.app.diagnostics.RuntimeDiagnostics
 import org.rtkcollector.app.diagnostics.OperatorDiagnostic
+import org.rtkcollector.app.diagnostics.OperatorDiagnosticOwner
 import org.rtkcollector.app.diagnostics.DiagnosticCause
 import org.rtkcollector.app.diagnostics.DiagnosticCode
 import org.rtkcollector.app.diagnostics.DiagnosticSeverity
@@ -268,6 +269,7 @@ import org.rtkcollector.app.ui.dashboard.isNtripCasterUploadProfileSelected
 import org.rtkcollector.app.ui.dashboard.isMissingDashboardValue
 import org.rtkcollector.app.ui.dashboard.receiverFrequencyForFamily
 import org.rtkcollector.app.ui.dashboard.serviceCoordinateAveragingState
+import org.rtkcollector.app.ui.dashboard.setupDiagnosticCodes
 import org.rtkcollector.app.ui.console.DeviceConsoleScreen
 import org.rtkcollector.app.ui.common.ProfileSingleLineTextField
 import org.rtkcollector.app.ui.diagnostics.AppDiagnosticsScreen
@@ -726,6 +728,25 @@ fun RtkCollectorApp(
             baseCoordinateStore.coordinates()))
     }
     var state by remember { mutableStateOf(plannedState) }
+    val plannedStatus = plannedState.status
+    val setupDiagnosticCodes = remember(plannedStatus) { plannedStatus.setupDiagnosticCodes() }
+    val setupDiagnosticOwner = remember { OperatorDiagnosticOwner() }
+    val reportedSetupCodes = remember { mutableSetOf<DiagnosticCode>() }
+    LaunchedEffect(setupDiagnosticCodes, diagnosticLevel) {
+        reportedSetupCodes.retainAll(setupDiagnosticCodes)
+        if (diagnosticLevel.includes(DiagnosticLevel.VERBOSE)) {
+            for (code in setupDiagnosticCodes - reportedSetupCodes) {
+                val cause = when (code) {
+                    DiagnosticCode.PROFILE_OUTSIDE_DEVICE_FILTER -> DiagnosticCause.INCOMPATIBLE
+                    DiagnosticCode.SETUP_MIGRATION_REVIEW -> DiagnosticCause.STALE
+                    else -> DiagnosticCause.UNAVAILABLE
+                }
+                if (reportVerbose(setupDiagnosticOwner.event(code.ordinal.toLong(), code, DiagnosticSeverity.WARNING, cause))) {
+                    reportedSetupCodes.add(code)
+                }
+            }
+        }
+    }
     val receiverSetup = remember(currentProfileRevision, selectedSettingsSetId, selectedWorkflowId) {
         settingsSets.firstOrNull { it.id == selectedSettingsSetId }
             ?.let { profileStore.resolvedActiveSetup(it, selectedWorkflowId).resolvedProfiles }
@@ -7975,9 +7996,10 @@ private fun ProfileStores.plannedDashboardState(
     val mockEnabled = recordingPolicyProfile?.enableMockLocation ?: false
     val mockRateHz = recordingPolicyProfile?.mockLocationRateHz
         ?: RecordingPolicyProfile.DEFAULT_MOCK_LOCATION_RATE_HZ
-    val configProblems = setup?.messages.orEmpty().map { it.message } + selectedOriginal?.let {
-        migrationReviewIssues(it).map { "Settings migration requires review: ${it.option.name}." }
-    }.orEmpty()
+    val migrationIssues = selectedOriginal?.let { migrationReviewIssues(it) }.orEmpty()
+    val graphProblems = setup?.messages.orEmpty()
+    val configProblems = graphProblems.map { it.message } +
+        migrationIssues.map { "Settings migration requires review: ${it.option.name}." }
     val settingsLabel = selectedOriginal?.let { set ->
         set.name.withSettingsModificationMarker(set.hasLocalOverrides || setup?.isModified == true)
     } ?: "n/a"
@@ -8010,6 +8032,8 @@ private fun ProfileStores.plannedDashboardState(
         storageProfileResolved = storageProfile != null,
         storageConfigurationResolved = storageConfigurationResolved,
         configurationProblems = configProblems,
+        migrationReviewRequired = migrationIssues.isNotEmpty(),
+        unresolvedGraphConfiguration = graphProblems.isNotEmpty(),
         settingsSetOutsideDeviceFilter = selectedOriginal != null && !deviceFilter.matchesSettingsSet(selectedOriginal),
         initProfileOutsideDeviceFilter = selectedCommandProfile != null && !deviceFilter.matchesCommandProfile(selectedCommandProfile),
         storage = storageProfile?.name ?: "n/a",

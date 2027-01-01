@@ -5570,6 +5570,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         captureThread?.let(captureDashboard::offer)
     }
 
+    private val dashboardDiagnosticOwner = OperatorDiagnosticOwner()
+
     private fun publishDashboardSafely(
         transition: RecordingServiceState? = null,
         epoch: Long = dashboardPublicationEpoch.get(),
@@ -5579,8 +5581,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             if (transition != null) sendDashboard(transition, epoch) else publishDashboard(epoch)
         } catch (failure: Exception) {
             runCatching {
-                recordRuntimeDiagnostic(DiagnosticCategory.SERVICE, "ERROR",
-                    { "Dashboard delivery failed: ${failure.javaClass.simpleName}" })
+                runtimeDiagnostics.report(dashboardDiagnosticOwner.event(epoch, DiagnosticCode.DASHBOARD_PUBLICATION_FAILED,
+                    DiagnosticSeverity.WARNING, operatorFailureCause(failure)), DiagnosticLevel.VERBOSE)
             }
         }
     }
@@ -5677,10 +5679,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             replacementSolverPossible = replaceable)
         val failedFiles = assessment.failedFiles.map { it.fileName }
         if (state.failedSolutionFiles == failedFiles && state.solutionSavingFailed == assessment.recordingFailed) return
-        val (generation, newlyShownFailure) = synchronized(runtimeLock) {
+        val (generation, newlyShownFailure, newlyUnavailableArtifact) = synchronized(runtimeLock) {
             if (health !== solutionRecordingHealth || !running.get() ||
                 state.lifecycle != RecordingLifecycleState.RECORDING) return
             val newlyShownFailure = assessment.recordingFailed && !state.solutionSavingFailed
+            val newlyUnavailableArtifact = failedFiles.any { it !in state.failedSolutionFiles }
             state = state.copy(
                 solutionSavingFailed = assessment.recordingFailed,
                 solutionSavingGeneration = alarmGeneration.takeIf { assessment.recordingFailed } ?: -1,
@@ -5688,12 +5691,16 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             )
             if (newlyShownFailure) sessionDiagnostics?.record("solution-saving-failed", NO_POSITIONS_SAVING_MESSAGE,
                 critical = true, fields = mapOf("artifacts" to failedFiles.joinToString()))
-            alarmGeneration to newlyShownFailure
+            Triple(alarmGeneration, newlyShownFailure, newlyUnavailableArtifact)
         }
         if (newlyShownFailure) {
+            serviceDiagnostic(DiagnosticCode.SOLUTION_SAVING_LOST, DiagnosticSeverity.ERROR, DiagnosticCause.UNAVAILABLE)
             alarmController?.post(AlarmCommand.CauseRaised(generation, RecordingAlarmEvidence.SOLUTION_SAVING,
                 NO_POSITIONS_SAVING_MESSAGE, SystemClock.elapsedRealtime()))
             if (health === solutionRecordingHealth) updateForegroundNotification(force = true)
+        } else if (newlyUnavailableArtifact) {
+            serviceDiagnostic(DiagnosticCode.SOLUTION_ARTIFACT_UNAVAILABLE, DiagnosticSeverity.WARNING,
+                DiagnosticCause.UNAVAILABLE, DiagnosticLevel.VERBOSE)
         }
     }
 

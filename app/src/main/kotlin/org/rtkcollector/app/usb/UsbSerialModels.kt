@@ -121,7 +121,7 @@ internal class UsbCompletionQueue<T : Any>(
         }
     }
 
-    private fun cancelAndDrain(ticket: Ticket) {
+    private fun cancelAndDrain(request: T, ticket: Ticket) {
         cancelAll()
         // Keep the transfer's read lock, ticket and buffer until the final
         // retirement probe, even if Android cancel() has already returned.
@@ -133,9 +133,16 @@ internal class UsbCompletionQueue<T : Any>(
                 reaper.withLock { drainReady() }
                 if (ticket.done) return
                 val remaining = deadline - System.nanoTime()
-                if (remaining <= 0) break
+                if (remaining <= 0 && synchronized(pending) { request !in cancelling }) {
+                    // Observe the settled cancel before checking its completion queue.
+                    // A close timeout can be retried; it cannot retire a live ticket.
+                    reaper.withLock { drainReady() }
+                    return
+                }
                 interrupted = Thread.interrupted() || interrupted
-                java.util.concurrent.locks.LockSupport.parkNanos(minOf(remaining, 10_000_000L))
+                java.util.concurrent.locks.LockSupport.parkNanos(
+                    if (remaining > 0) minOf(remaining, 10_000_000L) else 10_000_000L,
+                )
             } while (true)
         } finally {
             if (interrupted) Thread.currentThread().interrupt()
@@ -175,7 +182,7 @@ internal class UsbCompletionQueue<T : Any>(
         } catch (failure: Throwable) {
             // Never reuse a buffer if the corresponding request was not returned.
             if (!ticket.submitted) throw failure
-            cancelAndDrain(ticket)
+            cancelAndDrain(request, ticket)
             if (!ticket.done) throw failure
         } finally {
             synchronized(pending) { pending.remove(request) }

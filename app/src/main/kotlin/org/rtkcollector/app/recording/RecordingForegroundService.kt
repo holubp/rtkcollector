@@ -4453,7 +4453,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         sessionCancellation.cancel()
         receiverWatch?.cancel(false)
         receiverWatch = null
+        var gracefulRuntime: CaptureRuntime? = null
         usbReadFence.detached {
+            if (sendShutdown && receiverRead != null && !usbRecoveryNeeded.get()) gracefulRuntime = runtime
             retireProvisionalRead()
             invalidateReceiverRead()
             startupContinuation = null
@@ -4527,7 +4529,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
         routineStateBroadcastRateLimiter.reset()
         state = state.copy(lifecycle = RecordingLifecycleState.STOPPING, running = false)
-        stopDispatcher.request(fence = {}, cleanup = { finishRecordingStop(sendShutdown) }, failed = { error ->
+        stopDispatcher.request(fence = {}, cleanup = { finishRecordingStop(gracefulRuntime) }, failed = { error ->
             stopping.set(true)
             val cleanupState = if (stopDispatcher.isBusy) "cleanup failed and will retry" else
                 "cleanup worker could not start; restart the app after preserving existing files"
@@ -4540,38 +4542,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         })
     }
 
-    private fun finishRecordingStop(sendShutdown: Boolean) {
-        if (startupOwner.isBusy) {
-            // Cancel USB, not files; startup must release ownership before producer teardown.
-            runCatching { transport?.close() }
-            runCatching { reconnectTransport?.close() }
-            var rawRetired = !rawReaderOwnsStorage.get() || tryStopCapture(CAPTURE_SHUTDOWN_WAIT_MILLIS)
-            var reportedDelay = false
-            while (!startupOwner.awaitStopped(1_000)) {
-                if (!reportedDelay) {
-                    reportedDelay = true
-                    serviceDiagnostic(DiagnosticCode.STOP_FINALIZATION_DEFERRED, DiagnosticSeverity.WARNING,
-                        DiagnosticCause.TIMEOUT)
-                }
-                if (!rawRetired) rawRetired = tryStopCapture(CAPTURE_SHUTDOWN_RETRY_MILLIS)
-                startupOwner.currentLease?.let { lease -> startupOwner.retainForCleanup(lease) {
-                    state = if (state.errorSeverity == RecordingErrorSeverity.FATAL)
-                        state.copy(lifecycle = RecordingLifecycleState.STOPPING, running = false)
-                    else state.copy(lifecycle = RecordingLifecycleState.STOPPING, running = false,
-                        lastError = "Stopping: waiting for receiver initialization to release session writers.",
-                        errorCategory = RecordingErrorCategory.SERVICE_LIFECYCLE,
-                        errorSeverity = RecordingErrorSeverity.DEGRADED)
-                } }
-                runCatching { broadcastState() }
-            }
-        }
+    private fun finishRecordingStop(gracefulRuntime: CaptureRuntime?) {
         recordSessionEvent("shutdown-started", "Stopping recording producers.")
         runCatching { broadcastState() }
         var shutdownTx: ShutdownCommandProducer? = null
         var shutdownStopped = true
-        if (sendShutdown && shutdownCommands.isNotEmpty() && shutdownSent.compareAndSet(false, true)) {
+        if (gracefulRuntime != null && shutdownCommands.isNotEmpty() && shutdownSent.compareAndSet(false, true)) {
             runCatching {
-                runtime?.let { captureRuntime ->
+                gracefulRuntime.let { captureRuntime ->
                     val producer = ShutdownCommandProducer { allowed ->
                         check(receiverTx.forConnection(captureRuntime).tryShutdown(100) {
                             sendCommandLines(captureRuntime, shutdownCommands, CompilePhase.STOP) {
@@ -4599,6 +4577,31 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
         }
         if (shutdownStopped) recordSessionEvent("shutdown-commands-finished", "Receiver shutdown command phase finished.")
+        if (startupOwner.isBusy) {
+            // Cancel USB only after the qualified handle had its shutdown
+            // opportunity. Provisional handles never enter the shutdown writer.
+            runCatching { transport?.close() }
+            runCatching { reconnectTransport?.close() }
+            var rawRetired = !rawReaderOwnsStorage.get() || tryStopCapture(CAPTURE_SHUTDOWN_WAIT_MILLIS)
+            var reportedDelay = false
+            while (!startupOwner.awaitStopped(1_000)) {
+                if (!reportedDelay) {
+                    reportedDelay = true
+                    serviceDiagnostic(DiagnosticCode.STOP_FINALIZATION_DEFERRED, DiagnosticSeverity.WARNING,
+                        DiagnosticCause.TIMEOUT)
+                }
+                if (!rawRetired) rawRetired = tryStopCapture(CAPTURE_SHUTDOWN_RETRY_MILLIS)
+                startupOwner.currentLease?.let { lease -> startupOwner.retainForCleanup(lease) {
+                    state = if (state.errorSeverity == RecordingErrorSeverity.FATAL)
+                        state.copy(lifecycle = RecordingLifecycleState.STOPPING, running = false)
+                    else state.copy(lifecycle = RecordingLifecycleState.STOPPING, running = false,
+                        lastError = "Stopping: waiting for receiver initialization to release session writers.",
+                        errorCategory = RecordingErrorCategory.SERVICE_LIFECYCLE,
+                        errorSeverity = RecordingErrorSeverity.DEGRADED)
+                } }
+                runCatching { broadcastState() }
+            }
+        }
         val captureStopped = tryStopCapture(CAPTURE_SHUTDOWN_WAIT_MILLIS)
         val usbReconnectStopped = tryStopUsbReconnect(CAPTURE_SHUTDOWN_WAIT_MILLIS)
         // Drain pre-Stop NTRIP admission only after giving the primary RX stream its own close barrier.
@@ -4967,6 +4970,15 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     }
                 }
             }.onFailure { failure ->
+                stopContext.request(RecordingStopReason.WRITER_CLOSE_FAILURE)
+                state = state.copy(
+                    lastError = "Recording stopped, but session metadata could not be finalized. Recorded files were kept.",
+                    errorCategory = RecordingErrorCategory.STORAGE,
+                    errorSeverity = RecordingErrorSeverity.DEGRADED,
+                    errorTransferDirection = null,
+                    errorTransferIncident = null,
+                    correctionStallError = false,
+                ).preservingFatalError(state)
                 recordRuntimeDiagnostic(DiagnosticCategory.STORAGE, "ERROR", { "Session stop metadata could not be persisted." },
                     { failureDiagnosticAttributes(failure, artifact = "session.json", operation = "write") +
                         ProcessDiagnosticIdentity.attributes(android.os.Process.myPid()) +

@@ -1072,6 +1072,8 @@ class RecordingAlarmServiceTest {
         try {
             field("runtimeDiagnostics\$delegate").set(service, lazyOf(diagnostics))
             seedMetadata(service, "metadata-test")
+            val raw = byteArrayOf(21, 22, 23)
+            delegate.appendReceiverRx(raw)
             field("writers").set(service, object : RecordingSessionWriters by delegate {
                 override fun writeSessionJson(json: String) { invoked.set(true); throw java.io.IOException() }
             })
@@ -1086,6 +1088,16 @@ class RecordingAlarmServiceTest {
             assertEquals("java.io.IOException", entry.getString("exceptionClass"))
             assertEquals("session.json", entry.getString("artifact")); assertEquals("write", entry.getString("operation"))
             assertEquals("metadata-test", entry.getString("sessionId")); assertTrue(entry.has("processInstanceId"))
+            val state = field("state").get(service) as RecordingServiceState
+            assertEquals(RecordingLifecycleState.STOPPED, state.lifecycle)
+            assertEquals(RecordingErrorCategory.STORAGE, state.errorCategory)
+            assertEquals(RecordingErrorSeverity.DEGRADED, state.errorSeverity)
+            assertTrue(state.lastError.orEmpty().contains("Recorded files were kept"))
+            assertArrayEquals(raw, directory.resolve("session/receiver-rx.raw").toFile().readBytes())
+            val stop = field("stopContext").get(service) as RecordingStopContext
+            assertEquals(RecordingStopReason.USER, stop.initiator)
+            assertTrue(RecordingStopReason.WRITER_CLOSE_FAILURE in stop.contributors)
+            assertFalse((field("alarmController").get(service) as RecordingAlarmController).snapshot().terminalAlertPending)
         } finally { controller.destroy(); awaitStop(service); delegate.closeAll() }
     }
 
@@ -1736,8 +1748,6 @@ class RecordingAlarmServiceTest {
             field("shutdownWaitMillis").setLong(service, 200L)
             armStreamProof(service, io)
             startWithUsb(service, snapshot)
-            // RECORDING is published before startup releases USB ownership. An earlier
-            // Stop can cancel startup and close USB before the shutdown write.
             val startup = field("startupOwner").get(service) as RecordingStartupOwner
             assertTrue("Receiver startup did not finish", startup.awaitStopped(10_000))
             assertEquals(RecordingLifecycleState.RECORDING, state().lifecycle)
@@ -1754,6 +1764,56 @@ class RecordingAlarmServiceTest {
         } finally {
             io.release.countDown(); controller.destroy(); awaitStop(service)
             RecordingSetupBridge.stop(snapshot.sessionId); startupIo = null
+        }
+    }
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `confirmed Stop after receiver publication sends shutdown before retiring USB`() {
+        val io = StartupIo("hold-continuation")
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+        val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            config = base.config.copy(profileBaud = 230400, serialBaud = 230400,
+                baudSwitchCommands = emptyList(), initCommands = emptyList(),
+                modeCommands = emptyList(), shutdownCommands = listOf("UNLOG COM1")))
+        val launches = java.util.concurrent.atomic.AtomicInteger()
+        val continuationHeld = CountDownLatch(1)
+        val releaseContinuation = CountDownLatch(1)
+        val startup = RecordingStartupOwner { runnable ->
+            val continuation = launches.incrementAndGet() == 2
+            Thread({
+                if (continuation) {
+                    continuationHeld.countDown()
+                    releaseContinuation.await(10, TimeUnit.SECONDS)
+                }
+                runnable.run()
+            }, "rtkcollector-startup").apply { isDaemon = true; start() }
+        }
+        fun state() = field("state").get(service) as RecordingServiceState
+        try {
+            field("startupOwner").set(service, startup)
+            val proof = armStreamProof(service, io)
+            startWithUsb(service, snapshot)
+            awaitUsbCondition("recording not published") { state().lifecycle == RecordingLifecycleState.RECORDING }
+            assertTrue(continuationHeld.await(5, TimeUnit.SECONDS))
+            assertTrue(startup.isBusy)
+            val path = requireNotNull(state().sessionPath)
+            service.onStartCommand(confirmedStopForTest(service), 0, 3)
+            val shutdown = "UNLOG COM1\r\n".encodeToByteArray()
+            awaitUsbCondition("shutdown not sent while startup retained its barrier") { io.serialTx.size() == shutdown.size }
+            releaseContinuation.countDown()
+            awaitStop(service)
+            assertArrayEquals(shutdown, io.serialTx.toByteArray())
+            assertArrayEquals(proof, java.io.File(path, "receiver-rx.raw").readBytes())
+        } finally {
+            releaseContinuation.countDown()
+            controller.destroy()
+            awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId)
+            startupIo = null
         }
     }
 

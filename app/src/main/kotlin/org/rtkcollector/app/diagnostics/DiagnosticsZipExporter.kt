@@ -1,7 +1,16 @@
 package org.rtkcollector.app.diagnostics
 
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
+import com.google.gson.stream.JsonWriter
 import org.json.JSONObject
+import java.io.CharArrayReader
 import java.io.File
+import java.io.Writer
+import java.nio.ByteBuffer
+import java.nio.CharBuffer
+import java.nio.charset.CodingErrorAction
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import java.util.UUID
@@ -81,31 +90,127 @@ class DiagnosticsZipExporter(private val cacheDir: File) {
 // BufferedReader.readLine is unbounded; old retained records may predate current limits.
 private fun ZipOutputStream.putSanitizedRecords(file: File): Int {
     var omitted = 0
+    val input = CharArray(MAX_DIAGNOSTIC_LINE)
+    val readBuffer = CharArray(4096)
+    val sanitized = BoundedDiagnosticJson()
     file.bufferedReader(Charsets.UTF_8).use { reader ->
-        val line = StringBuilder()
+        var length = 0
         var oversized = false
         fun emit() {
-            if (line.isEmpty() && !oversized) return
-            val safe = if (oversized) null else runCatching {
-                redactDiagnosticObject(line.toString()).toByteArray(Charsets.UTF_8)
-            }.getOrNull()?.takeIf { it.size <= 16_384 }
-            val bytes = safe ?: RuntimeDiagnosticRecord(System.currentTimeMillis(), DiagnosticCategory.APP,
-                "NOTICE", "Malformed or oversized retained diagnostic record omitted.", code = "diagnostic-export-omission")
-                .toJsonLine().toByteArray(Charsets.UTF_8).also { omitted++ }
-            write(bytes)
+            if (length == 0 && !oversized) return
+            if (!oversized && sanitized.parse(input, length)) sanitized.writeTo(this)
+            else {
+                write(RuntimeDiagnosticRecord(System.currentTimeMillis(), DiagnosticCategory.APP,
+                    "NOTICE", "Malformed or oversized retained diagnostic record omitted.", code = "diagnostic-export-omission")
+                    .toJsonLine().toByteArray(Charsets.UTF_8))
+                omitted++
+            }
             write('\n'.code)
-            line.setLength(0)
+            length = 0
             oversized = false
         }
         while (true) {
-            val character = reader.read()
-            if (character < 0) break
-            if (character == '\n'.code) emit()
-            else if (line.length < 16_384) line.append(character.toChar()) else oversized = true
+            val count = reader.read(readBuffer)
+            if (count < 0) break
+            for (index in 0 until count) {
+                val character = readBuffer[index]
+                if (character == '\n') emit()
+                else if (length < input.size) input[length++] = character
+                else oversized = true
+            }
         }
         emit()
     }
     return omitted
+}
+
+private const val MAX_DIAGNOSTIC_LINE = 16_384
+
+// Stage one valid record before touching the archive: malformed or oversized
+// input must never leave a partial JSON object in an exported line.
+private class BoundedDiagnosticJson : Writer() {
+    private val chars = CharArray(MAX_DIAGNOSTIC_LINE)
+    private val charBuffer = CharBuffer.wrap(chars)
+    private val utf8 = ByteBuffer.allocate(MAX_DIAGNOSTIC_LINE)
+    private val encoder = Charsets.UTF_8.newEncoder().onMalformedInput(CodingErrorAction.REPLACE)
+    private var size = 0
+
+    fun parse(input: CharArray, length: Int): Boolean = runCatching {
+        size = 0
+        JsonReader(CharArrayReader(input, 0, length)).use { source ->
+            source.strictness = Strictness.STRICT
+            check(source.peek() == JsonToken.BEGIN_OBJECT)
+            JsonWriter(this).use { destination ->
+                destination.strictness = Strictness.STRICT
+                writeSanitizedValue(source, destination, depth = 0)
+                check(source.peek() == JsonToken.END_DOCUMENT)
+            }
+        }
+        charBuffer.clear()
+        charBuffer.limit(size)
+        utf8.clear()
+        encoder.reset()
+        encoder.encode(charBuffer, utf8, true).isUnderflow && encoder.flush(utf8).isUnderflow
+    }.getOrDefault(false)
+
+    fun writeTo(destination: ZipOutputStream) = destination.write(utf8.array(), 0, utf8.position())
+
+    override fun write(value: Int) { requireCapacity(1); chars[size++] = value.toChar() }
+    override fun write(value: CharArray, offset: Int, count: Int) {
+        requireCapacity(count)
+        value.copyInto(chars, size, offset, offset + count)
+        size += count
+    }
+    override fun write(value: String, offset: Int, count: Int) {
+        requireCapacity(count)
+        value.toCharArray(chars, size, offset, offset + count)
+        size += count
+    }
+    override fun flush() = Unit
+    override fun close() = Unit
+
+    private fun requireCapacity(count: Int) {
+        if (count > chars.size - size) throw IOException("Sanitized diagnostic record exceeds the output limit.")
+    }
+}
+
+private fun writeSanitizedValue(source: JsonReader, destination: JsonWriter, depth: Int) {
+    if (depth > DIAGNOSTIC_REDACTION_DEPTH) {
+        source.skipValue()
+        destination.value("<omitted>")
+        return
+    }
+    when (source.peek()) {
+        JsonToken.BEGIN_OBJECT -> {
+            source.beginObject()
+            destination.beginObject()
+            val keys = hashSetOf<String>()
+            while (source.hasNext()) {
+                val key = source.nextName()
+                check(keys.add(key))
+                destination.name(key)
+                if (isDiagnosticSecretKey(key)) {
+                    source.skipValue()
+                    destination.value("<redacted>")
+                } else writeSanitizedValue(source, destination, depth + 1)
+            }
+            source.endObject()
+            destination.endObject()
+        }
+        JsonToken.BEGIN_ARRAY -> {
+            source.beginArray()
+            destination.beginArray()
+            while (source.hasNext()) writeSanitizedValue(source, destination, depth + 1)
+            source.endArray()
+            destination.endArray()
+        }
+        JsonToken.STRING -> destination.value(normalizeDiagnosticJsonValue(source.nextString(), depth + 1))
+        // The strict reader has already validated this token as a JSON number.
+        JsonToken.NUMBER -> destination.jsonValue(source.nextString())
+        JsonToken.BOOLEAN -> destination.value(source.nextBoolean())
+        JsonToken.NULL -> { source.nextNull(); destination.nullValue() }
+        else -> error("Invalid diagnostic JSON value.")
+    }
 }
 
 private fun DiagnosticsStatus.toSummaryJson(kind: String): String =

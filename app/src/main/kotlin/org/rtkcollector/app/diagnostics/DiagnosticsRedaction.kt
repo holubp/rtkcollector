@@ -17,15 +17,18 @@ private val SECRET_KEY_PARTS = listOf("password", "passwd", "token", "secret", "
 private val EXACT_SECRET_KEYS = setOf("pwd", "pass", "username", "user", "apikey", "api_key", "privatekey", "private_key")
 
 internal fun redactDiagnosticText(text: String): String {
-    return normalizeJson(text, 0)
+    return normalizeDiagnosticJsonValue(text, 0)
 }
 
-// Export has a stricter framing contract than an individual diagnostic message.
-internal fun redactDiagnosticObject(line: String): String =
-    sanitizeJson(JSONObject(line), 0).toString()
+internal fun isDiagnosticSecretKey(key: String): Boolean {
+    val normalized = key.lowercase(Locale.ROOT)
+    return SECRET_KEY_PARTS.any { it in normalized } || normalized in EXACT_SECRET_KEYS
+}
 
-private fun normalizeJson(text: String, depth: Int): String {
-    if (depth > 8) return "<omitted>"
+internal const val DIAGNOSTIC_REDACTION_DEPTH = 8
+
+internal fun normalizeDiagnosticJsonValue(text: String, depth: Int): String {
+    if (depth > DIAGNOSTIC_REDACTION_DEPTH) return "<omitted>"
     val normalized = runCatching {
         when (text.firstOrNull { !it.isWhitespace() }) {
             '{' -> sanitizeJson(JSONObject(text), depth).toString()
@@ -57,14 +60,12 @@ private fun redactPlainText(text: String): String {
 }
 
 private fun sanitizeJson(value: Any, depth: Int): Any {
-    if (depth > 8) return "<omitted>"
+    if (depth > DIAGNOSTIC_REDACTION_DEPTH) return "<omitted>"
     return when (value) {
         is JSONObject -> value.also {
             value.keys().forEach { key ->
-                val normalized = key.lowercase(Locale.ROOT)
-                val secret = SECRET_KEY_PARTS.any { it in normalized } || normalized in EXACT_SECRET_KEYS
                 val original = value.get(key)
-                val safe = if (secret) "<redacted>" else sanitizeJson(original, depth + 1)
+                val safe = if (isDiagnosticSecretKey(key)) "<redacted>" else sanitizeJson(original, depth + 1)
                 if (safe !== original) value.put(key, safe)
             }
         }
@@ -75,7 +76,7 @@ private fun sanitizeJson(value: Any, depth: Int): Any {
                 if (safe !== original) value.put(index, safe)
             }
         }
-        is String -> normalizeJson(value, depth + 1)
+        is String -> normalizeDiagnosticJsonValue(value, depth + 1)
         else -> value
     }
 }

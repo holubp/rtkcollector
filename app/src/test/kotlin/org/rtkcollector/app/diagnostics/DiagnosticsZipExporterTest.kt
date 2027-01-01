@@ -98,7 +98,11 @@ class DiagnosticsZipExporterTest {
             JSONObject().put("password", "legacy-secret-marker").toString())
             .put("nested", nested).toString() + "\n{malformed-marker\n" +
             JSONObject().put("message", "large-record-marker" + "x".repeat(17_000)).toString() + "\n" +
-            JSONObject().put("message", "last intact record").toString())
+            JSONObject().put("message", "\u6e2c".repeat(6_000)).toString() + "\n" +
+            "{\"message\":\"first\",\"message\":\"duplicate-marker\"}\n" +
+            "{\"message\":\"valid\"} trailing-marker\n" +
+            JSONObject().put("message", "last intact record \u00e9")
+                .put("array", org.json.JSONArray().put(true).put(JSONObject.NULL).put(1.25)).toString())
         val store = DiagnosticsStore(root)
         val zip = DiagnosticsZipExporter(tempDir.resolve("cache").toFile()).exportRuntimeLogs(store, store.status(true, false))
         ZipFile(zip).use { opened ->
@@ -107,13 +111,17 @@ class DiagnosticsZipExporterTest {
             val sanitized = records.first()
             assertEquals("<redacted>", JSONObject(sanitized.getString("message")).getString("password"))
             assertEquals("<redacted>", sanitized.getJSONArray("nested").getJSONObject(0).getString("USER"))
-            assertEquals(listOf("diagnostic-export-omission", "diagnostic-export-omission"),
-                records.subList(1, 3).map { it.getString("type") })
-            assertEquals("last intact record", records.last().getString("message"))
-            assertEquals(4, records.size)
+            assertEquals(List(5) { "diagnostic-export-omission" },
+                records.subList(1, 6).map { it.getString("type") })
+            assertEquals("last intact record \u00e9", records.last().getString("message"))
+            val array = records.last().getJSONArray("array")
+            assertTrue(array.getBoolean(0))
+            assertTrue(array.isNull(1))
+            assertEquals(1.25, array.getDouble(2))
+            assertEquals(7, records.size)
             val summary = opened.getInputStream(opened.getEntry("diagnostic-summary.json")).bufferedReader()
                 .use { JSONObject(it.readText()) }
-            assertEquals(2, summary.getInt("exportOmittedRecords"))
+            assertEquals(5, summary.getInt("exportOmittedRecords"))
         }
         assertTrue(legacy.readText().contains("legacy-secret-marker"))
     }

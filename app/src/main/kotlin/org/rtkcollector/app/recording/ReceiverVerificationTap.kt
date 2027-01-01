@@ -1,6 +1,8 @@
 package org.rtkcollector.app.recording
 
 import org.rtkcollector.app.receiver.FirmwareProtocol
+import org.rtkcollector.core.capture.RecordingHealthMonitor.Companion.DEFAULT_RECEIVER_PROTOCOL_STALL_MILLIS
+import org.rtkcollector.core.capture.RecordingHealthMonitor.Companion.DEFAULT_RECEIVER_STALL_MILLIS
 import org.rtkcollector.core.capture.RxAdmission
 import org.rtkcollector.core.capture.RxRecoveryBoundary
 import org.rtkcollector.core.solution.SolutionCandidate
@@ -22,13 +24,26 @@ internal class ReceiverVerificationTap(
         val validMs: Long, val gap: Long, val invalidStart: Long, val invalidSinceMs: Long?,
         val recoveryPositions: List<Position>, val firstRecoveryStream: RecoveryStream?)
     data class RecoveryStream(val afterOffset: Long, val receivedMs: Long)
+    data class StreamReceipt(val frameStart: Long, val receivedMs: Long)
     data class Proof(
         val receivedMs: Long,
+        val firstFrameStart: Long,
         val latestReceivedMs: Long,
         val latestFrameStart: Long,
         val checkedThrough: Long,
         val positions: List<Position>,
-    )
+        val checkedFaultAfter: Long,
+        val firstAfterFault: StreamReceipt?,
+    ) {
+        fun recoveryReceivedMs(afterFaultOffset: Long): Long {
+            val boundary = maxOf(afterFaultOffset, checkedFaultAfter)
+            return when {
+                firstFrameStart >= boundary -> receivedMs
+                firstAfterFault != null && firstAfterFault.frameStart >= boundary -> firstAfterFault.receivedMs
+                else -> latestReceivedMs
+            }
+        }
+    }
     data class Position(
         val source: String, val afterOffset: Long, val frameStart: Long,
         val receivedMs: Long?, val candidate: SolutionCandidate?, val completedReadEnd: Long,
@@ -57,6 +72,8 @@ internal class ReceiverVerificationTap(
         val positions = mutableMapOf<String, Position>()
         var invalidStart = firstOffset
         var invalidSinceMs: Long? = null
+        var checkedFaultAfter = -1L
+        var firstAfterFault: StreamReceipt? = null
     }
 
     private data class Chunk(val owner: Attempt, val admission: RxAdmission, val receivedMs: Long, val bytes: ByteArray)
@@ -165,7 +182,7 @@ internal class ReceiverVerificationTap(
                 owner.nextOffset = chunk.admission.rxEnd
                 val match = runCatching {
                     if (owner.streamPolicy?.opaque == true) {
-                        val window = org.rtkcollector.core.capture.RecordingHealthMonitor.DEFAULT_RECEIVER_STALL_MILLIS
+                        val window = DEFAULT_RECEIVER_STALL_MILLIS
                         if (owner.firstOpaqueReceipt == null || chunk.receivedMs - owner.lastReceipt >= window) {
                             owner.firstOpaqueReceipt = chunk.receivedMs
                         }
@@ -230,17 +247,7 @@ internal class ReceiverVerificationTap(
                     owner.validEnd = owner.nextOffset
                     owner.validMs = chunk.receivedMs
                 }
-                if (!continuous && !owner.overflow.get() && current.get() === owner) {
-                    val previous = owner.proof.get()
-                    if (match != null) {
-                        owner.proof.set(Proof(previous?.receivedMs ?: chunk.receivedMs,
-                            chunk.receivedMs, chunk.admission.rxStart + match, owner.nextOffset,
-                            owner.positions.values.toList()))
-                    } else if (previous != null) {
-                        owner.proof.set(previous.copy(checkedThrough = owner.nextOffset))
-                    }
-                }
-                if (continuous && !owner.overflow.get()) {
+                if (owner.streamPolicy?.opaque == false && !owner.overflow.get()) {
                     if (match != null) {
                         owner.invalidSinceMs = null
                         owner.invalidStart = owner.nextOffset
@@ -249,6 +256,31 @@ internal class ReceiverVerificationTap(
                         owner.invalidSinceMs = chunk.receivedMs
                         owner.invalidStart = chunk.admission.rxStart
                     }
+                    // This proof can reach the initializer before the periodic
+                    // watchdog. Apply the same checked-byte deadline here too.
+                    if (!continuous && owner.invalidSinceMs?.let {
+                            chunk.receivedMs - it >= DEFAULT_RECEIVER_PROTOCOL_STALL_MILLIS
+                        } == true) {
+                        owner.checkedFaultAfter = owner.nextOffset
+                        owner.firstAfterFault = null
+                    }
+                }
+                if (!continuous && !owner.overflow.get() && current.get() === owner) {
+                    val previous = owner.proof.get()
+                    if (match != null) {
+                        val frameStart = chunk.admission.rxStart + match
+                        if (owner.checkedFaultAfter >= 0 && frameStart >= owner.checkedFaultAfter && owner.firstAfterFault == null) {
+                            owner.firstAfterFault = StreamReceipt(frameStart, chunk.receivedMs)
+                        }
+                        owner.proof.set(Proof(previous?.receivedMs ?: chunk.receivedMs, previous?.firstFrameStart ?: frameStart,
+                            chunk.receivedMs, frameStart, owner.nextOffset, owner.positions.values.toList(),
+                            owner.checkedFaultAfter, owner.firstAfterFault))
+                    } else if (previous != null) {
+                        owner.proof.set(previous.copy(checkedThrough = owner.nextOffset,
+                            checkedFaultAfter = owner.checkedFaultAfter, firstAfterFault = owner.firstAfterFault))
+                    }
+                }
+                if (continuous && !owner.overflow.get()) {
                     val positions = if (owner.recovery != null && owner.positions.isNotEmpty())
                         owner.positions.values.toList() else emptyList()
                     owner.progress.set(Progress(owner.nextOffset, chunk.receivedMs, owner.validStart, owner.validEnd,
@@ -272,7 +304,5 @@ internal class ReceiverVerificationTap(
     private companion object {
         const val MAX_CHUNK_BYTES = 16 * 1024
         const val MAX_POSITION_RECEIPTS = 128
-        const val DEFAULT_RECEIVER_STALL_MILLIS =
-            org.rtkcollector.core.capture.RecordingHealthMonitor.DEFAULT_RECEIVER_STALL_MILLIS
     }
 }

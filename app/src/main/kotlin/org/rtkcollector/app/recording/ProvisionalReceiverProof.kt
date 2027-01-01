@@ -65,7 +65,7 @@ internal class ProvisionalReceiverProof(
     }
 
     private fun ReceiverVerificationTap.Proof.eligible(through: Long, maxAgeMs: Long, afterFaultOffset: Long): Boolean =
-        checkedThrough >= through && latestFrameStart >= afterFaultOffset &&
+        checkedThrough >= through && latestFrameStart >= maxOf(afterFaultOffset, checkedFaultAfter) &&
             elapsedMs() - latestReceivedMs in 0 until maxAgeMs
 
     fun attemptFailed(attempt: Long): Boolean = tap.attemptFailed(attempt)

@@ -2551,8 +2551,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
         var continuation: (() -> Unit)? = null
         fun install(witness: ReceiverVerificationTap.Proof) {
-            val firstVerifiedAt = witness.receivedMs
-            val recoveryVerifiedAt = if (read.provisionalFaultAfterOffset >= 0) witness.latestReceivedMs else firstVerifiedAt
+            val faultBoundary = maxOf(read.provisionalFaultAfterOffset, witness.checkedFaultAfter)
+            read.provisionalFaultAfterOffset = faultBoundary
+            val firstVerifiedAt = witness.recoveryReceivedMs(faultBoundary)
             activeSerialBaud = activeTargetBaud
             transport = usb
             runtime = captureRuntime
@@ -2564,7 +2565,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             read.verification.firstRx?.let { markRecovery(RecoveryStage.FIRST_RX, it.receivedMs, recoveryAttempt) }
             markRecovery(RecoveryStage.FIRST_VALID_STREAM, firstVerifiedAt, recoveryAttempt)
             setReceiverStreamVerified(read, witness.latestReceivedMs,
-                witness.positions.filter { it.frameStart >= read.provisionalFaultAfterOffset }, recoveryVerifiedAt)
+                witness.positions.filter { it.frameStart >= faultBoundary }, firstVerifiedAt)
             usbRecoveryNeeded.set(false)
             startupPublication = null
             // Claim once under the read fence; dispatch startup work outside it.

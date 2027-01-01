@@ -186,6 +186,41 @@ class ProvisionalReceiverProofTest {
         }
     }
 
+    @Test fun decodedCorruptionFencesPromotionEvenIfTheWatchdogHasNotPublishedItYet() {
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 30"), SessionMode.ROVER)
+        val frame = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L, hasFix = false)
+        val noise = ByteArray(20) { 0x55 }
+        for (resumeStream in listOf(false, true)) {
+            var now = 0L
+            val cursor = RoverAdmission()
+            val tasks = ArrayDeque<Runnable>()
+            ProvisionalReceiverProof("um980", 7L, cursor, { tasks.addLast(it) }, { now },
+                { now += it; true }).use { proof ->
+                val attempt = proof.arm(policy)
+                fun observe(bytes: ByteArray, at: Long) {
+                    now = at
+                    proof.offer(attempt, cursor.admit(bytes.size, 7L), at, bytes)
+                    tasks.removeFirst().run()
+                }
+                observe(frame, 0)
+                val prepared = requireNotNull(proof.preparePromotion(attempt, 60_000) { true })
+                for (second in 1L..16L) observe(noise, second * 1_000)
+                val fault = cursor.observedEnd()
+                assertNull(proof.preparePromotion(attempt, 60_000) { true })
+                if (!resumeStream) {
+                    assertNull(proof.claim(attempt, 60_000, prepared))
+                } else {
+                    observe(frame, 17_000)
+                    observe(frame, 21_000)
+                    val witness = requireNotNull(proof.claim(attempt, 60_000))
+                    assertEquals(17_000L, witness.recoveryReceivedMs(-1))
+                    assertEquals(17_000L, witness.recoveryReceivedMs(fault))
+                    assertEquals(21_000L, witness.latestReceivedMs)
+                }
+            }
+        }
+    }
+
     @Test fun positionHandoffExpiresWithoutBlockingReaderOrRevivingStalePosition() {
         val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05"), SessionMode.ROVER)
         val frame = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)

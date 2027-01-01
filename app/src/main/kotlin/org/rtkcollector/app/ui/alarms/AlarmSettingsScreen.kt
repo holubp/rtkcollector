@@ -23,32 +23,66 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.rtkcollector.app.alarms.*
+import org.rtkcollector.app.diagnostics.DiagnosticCause
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.DiagnosticSeverity
+import org.rtkcollector.app.diagnostics.OperatorDiagnostic
+import org.rtkcollector.app.diagnostics.operatorFailureCause
+import org.rtkcollector.app.diagnostics.reportOperatorDecision
 
 // Do not share enumeration with live synthesis or retain a screen in a blocked query.
 private val alarmVoiceInventory = AlarmOfflineVoiceInventory()
 
+private data class NotificationRestriction(val message: String, val code: DiagnosticCode, val cause: DiagnosticCause)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AlarmSettingsScreen(onBack: () -> Unit, onPreview: ((AlarmPreview) -> Unit)? = null) {
+internal fun AlarmSettingsScreen(
+    onBack: () -> Unit, onPreview: ((AlarmPreview) -> Unit)? = null, report: (OperatorDiagnostic) -> Boolean = { false },
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var refresh by remember { mutableIntStateOf(0) }
     val settingsRead by rememberAlarmSettings(context, refresh)
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var visualRestrictions by remember { mutableStateOf<String?>(null) }
+    var visualRestrictions by remember { mutableStateOf<NotificationRestriction?>(null) }
     var pickerCategory by remember { mutableStateOf(AlarmCategory.POSITION_LOST) }
     val voices by alarmVoiceInventory.voices.collectAsState()
+    LaunchedEffect(settingsRead) {
+        settingsRead?.exceptionOrNull()?.let {
+            reportOperatorDecision(report, DiagnosticCode.ALARM_SETTINGS_READ_FAILED, DiagnosticSeverity.ERROR, operatorFailureCause(it))
+        }
+    }
+    val restrictionCode = visualRestrictions?.code
+    LaunchedEffect(restrictionCode) {
+        visualRestrictions?.let { reportOperatorDecision(report, it.code, DiagnosticSeverity.WARNING, it.cause) }
+    }
+    val requestedVoice = settingsRead?.getOrNull()?.voiceId
+    val voiceUnavailable = voices?.let { available ->
+        available.isEmpty() || (requestedVoice != null && available.none { it.id == requestedVoice })
+    } == true
+    LaunchedEffect(voiceUnavailable) {
+        if (voiceUnavailable) reportOperatorDecision(report, DiagnosticCode.ALARM_VOICE_UNAVAILABLE,
+            DiagnosticSeverity.WARNING, DiagnosticCause.UNAVAILABLE)
+    }
     LaunchedEffect(context) {
         while (true) {
             visualRestrictions = withContext(alarmSettingsUiQueries) {
                 runCatching {
                     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                    if (!manager.areNotificationsEnabled()) "Visual alarms are blocked by Android."
+                    if (!manager.areNotificationsEnabled()) NotificationRestriction("Visual alarms are blocked by Android.",
+                        DiagnosticCode.ALARM_NOTIFICATIONS_BLOCKED, DiagnosticCause.PERMISSION)
                     else AlarmCategory.entries.filter {
                         manager.getNotificationChannel(AlarmNotificationPublisher.channelId(it))?.importance == NotificationManager.IMPORTANCE_NONE
-                    }.takeIf { it.isNotEmpty() }?.joinToString(prefix = "Blocked in Android: ") { it.title }
-                }.getOrElse { "Android notification availability could not be checked." }
+                    }.takeIf { it.isNotEmpty() }?.let { blocked ->
+                        NotificationRestriction(blocked.joinToString(prefix = "Blocked in Android: ") { it.title },
+                            DiagnosticCode.ALARM_NOTIFICATIONS_BLOCKED, DiagnosticCause.PERMISSION)
+                    }
+                }.getOrElse {
+                    NotificationRestriction("Android notification availability could not be checked.",
+                        DiagnosticCode.ALARM_NOTIFICATION_STATE_UNKNOWN, operatorFailureCause(it))
+                }
             }
             delay(1_000)
         }
@@ -61,7 +95,12 @@ fun AlarmSettingsScreen(onBack: () -> Unit, onPreview: ((AlarmPreview) -> Unit)?
         saving = true
         scope.launch {
             try {
-                val result = withContext(alarmSettingsUiQueries) { runCatching { AlarmSettingsStore(context).update(edit) } }
+                val result = withContext(alarmSettingsUiQueries) {
+                    runCatching { AlarmSettingsStore(context).update(edit) }.onFailure {
+                        reportOperatorDecision(report, DiagnosticCode.ALARM_SETTINGS_SAVE_FAILED, DiagnosticSeverity.ERROR,
+                            operatorFailureCause(it))
+                    }
+                }
                 error = if (result.isFailure) "Alarm settings could not be saved." else null
             } finally { saving = false }
         }
@@ -72,7 +111,10 @@ fun AlarmSettingsScreen(onBack: () -> Unit, onPreview: ((AlarmPreview) -> Unit)?
             if (uri != null && isAlarmSoundUri(uri.toString())) {
                 val category = pickerCategory
                 save { AlarmSettingsUiModel(it).sound(category, AlarmSoundChoice.SystemNotification(uri.toString())) }
-            } else if (uri != null) error = "Unsupported sound. Previous selection retained."
+            } else if (uri != null) {
+                reportOperatorDecision(report, DiagnosticCode.ALARM_SOUND_UNSUPPORTED, DiagnosticSeverity.WARNING, DiagnosticCause.UNSUPPORTED)
+                error = "Unsupported sound. Previous selection retained."
+            }
         }
     }
     Scaffold(topBar = { TopAppBar(title = { Text("Alarms") }, navigationIcon = {
@@ -80,12 +122,16 @@ fun AlarmSettingsScreen(onBack: () -> Unit, onPreview: ((AlarmPreview) -> Unit)?
     }) }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp)) }
-            visualRestrictions?.let { message ->
-                Text(message, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 12.dp))
+            visualRestrictions?.let { restriction ->
+                Text(restriction.message, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 12.dp))
                 TextButton(onClick = {
                     runCatching { context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                         .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)) }
-                        .onFailure { error = "Open Android settings to adjust notifications." }
+                        .onFailure {
+                            reportOperatorDecision(report, DiagnosticCode.ALARM_SYSTEM_SETTINGS_OPEN_FAILED, DiagnosticSeverity.ERROR,
+                                operatorFailureCause(it))
+                            error = "Open Android settings to adjust notifications."
+                        }
                 }) { Text("Android notification settings") }
             }
             val result = settingsRead
@@ -105,7 +151,11 @@ fun AlarmSettingsScreen(onBack: () -> Unit, onPreview: ((AlarmPreview) -> Unit)?
                                 .putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
                                 .putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
                                 .putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, uri))
-                        }.onFailure { error = "Android sound picker unavailable." }
+                        }.onFailure {
+                            reportOperatorDecision(report, DiagnosticCode.ALARM_SOUND_PICKER_FAILED, DiagnosticSeverity.ERROR,
+                                operatorFailureCause(it))
+                            error = "Android sound picker unavailable."
+                        }
                     })
             }
         }

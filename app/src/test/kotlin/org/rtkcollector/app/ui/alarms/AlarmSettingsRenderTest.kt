@@ -1,6 +1,7 @@
 package org.rtkcollector.app.ui.alarms
 
 import android.graphics.Bitmap
+import android.app.NotificationManager
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
@@ -14,6 +15,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.rtkcollector.app.alarms.*
+import org.rtkcollector.app.diagnostics.DiagnosticCause
+import org.rtkcollector.app.diagnostics.DiagnosticCode
+import org.rtkcollector.app.diagnostics.OperatorDiagnostic
 import org.rtkcollector.app.ui.ComposeRenderFixture
 
 @RunWith(RobolectricTestRunner::class)
@@ -24,6 +28,24 @@ class AlarmSettingsRenderTest {
 
     @Test fun narrowLargeFont() = render(320, 1.5f)
     @Test fun wideStandardFont() = render(840, 1f)
+
+    @Test fun blockedNotificationSettingReportsOneTypedWarning() {
+        val manager = requireNotNull(compose.activity.getSystemService(NotificationManager::class.java))
+        val platform = org.robolectric.Shadows.shadowOf(manager)
+        platform.setNotificationsEnabled(false)
+        val events = java.util.concurrent.CopyOnWriteArrayList<OperatorDiagnostic>()
+        try {
+            compose.setContent {
+                AlarmSettingsScreen(onBack = {}, report = { events.add(it) })
+            }
+            compose.waitUntil(5_000) { events.any { it.code == DiagnosticCode.ALARM_NOTIFICATIONS_BLOCKED } }
+            compose.onNodeWithText("Visual alarms are blocked by Android.").assertExists()
+            val warning = events.single { it.code == DiagnosticCode.ALARM_NOTIFICATIONS_BLOCKED }
+            assertEquals(DiagnosticCause.PERMISSION, warning.cause)
+        } finally {
+            platform.setNotificationsEnabled(true)
+        }
+    }
 
     private fun render(width: Int, scale: Float) {
         val settings = mutableStateOf(AlarmSettingsSnapshot.defaults())

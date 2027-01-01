@@ -3762,7 +3762,7 @@ fun RtkCollectorApp(
                             is AlarmPreview.Phrase -> previews.submit(AlarmCategory.POSITION_LOST,
                                 AlarmCueMaterial.Phrase(request.text, request.voiceId, request.rate))
                         }
-                    })
+                    }, report = reportVerbose)
                 }
                 AppScreen.APP_DIAGNOSTICS -> {
                     @Suppress("UNUSED_VARIABLE")

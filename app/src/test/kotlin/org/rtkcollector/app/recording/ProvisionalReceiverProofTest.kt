@@ -278,6 +278,38 @@ class ProvisionalReceiverProofTest {
         }
     }
 
+    @Test fun initializationRearmsAfterAGenuineVerificationGap() {
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05"), SessionMode.ROVER)
+        val frame = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)
+        val cursor = RoverAdmission()
+        val tasks = ArrayDeque<Runnable>()
+        var now = 100L
+        var onDelay: (() -> Unit)? = null
+        ProvisionalReceiverProof("um980", 7L, cursor, { tasks.addLast(it) }, { now },
+            { now += it; onDelay?.invoke(); true }).use { proof ->
+            val attempt = proof.arm(policy)
+            // Hold the worker while capture keeps admitting bytes, overrunning this advisory lane.
+            repeat(17) { proof.offer(attempt, cursor.admit(1, 7L), now, byteArrayOf(0x55)) }
+            assertEquals(true, proof.attemptFailed(attempt))
+            var resets = 0
+            var receivedAt: Long? = null
+            val promotion = requireNotNull(proof.awaitPromotion(attempt, policy, { -1L }, { now < 2_000L }) {
+                resets++
+                tasks.removeFirst().run()
+                onDelay = {
+                    onDelay = null
+                    receivedAt = now
+                    proof.offer(proof.readToken(), cursor.admit(frame.size, 7L), now, frame)
+                    tasks.removeFirst().run()
+                }
+            })
+            assertEquals(1, resets)
+            assertEquals(attempt + 1L, promotion.first)
+            val claimed = requireNotNull(proof.claim(promotion.first, policy.silenceMs, promotion.second))
+            assertEquals(receivedAt, claimed.receivedMs)
+        }
+    }
+
     @Test fun positionHandoffExpiresWithoutBlockingReaderOrRevivingStalePosition() {
         val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05"), SessionMode.ROVER)
         val frame = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)

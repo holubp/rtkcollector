@@ -658,7 +658,7 @@ does not resolve the following source findings:
   at `6d4e8c62` verified both distributions. The separate same-handle
   fixture at `e56abd4c` acknowledges the loss before testing the cue, as
   recovery speech is intentionally suppressed for an unheard, unacknowledged alarm.
-- [ ] Bind RTKLIB alarm fixes to rover-input generation and receipt, without
+- [x] Bind RTKLIB alarm fixes to rover-input generation and receipt, without
   changing mock delivery. Hold an old feed across detach and no-fix replacement
   promotion; reject that result for alarms. Exercise accepted and rejected
   correction handover with position output.
@@ -666,21 +666,28 @@ does not resolve the following source findings:
   at `60bd5db4`, followed by [focused GREEN](https://github.com/holubp/rtkcollector/actions/runs/53166436483)
   after `7d043e6c` in both distributions on API 33/35. The fixture verifies
   the old result is rejected and a fresh observation opens the position path
-  with Mock GPS off. A correction-owner handover position test remains.
+  with Mock GPS off. The [hosted XML at `1a2feef9`](https://github.com/holubp/rtkcollector/actions/runs/53185410099)
+  also passes `tentativeCorrectionSolverFixNeedsCommittedHandover` on API
+  33/35 in both distributions: rejected ownership must not supply a fix;
+  committed ownership can accept it with the matching rover receipt either
+  before or after the native result. The unrelated battery failure still
+  prevented an aggregate pass.
 - [ ] Preserve the confirmed invalid-byte receipt interval through delayed
   watchdog consumption. Assert the 15-second deadline under continuous
   invalid traffic and retain the sparse/partial no-false-alarm test.
   [Behavioral RED](https://github.com/holubp/rtkcollector/actions/runs/53163309886)
   at `60bd5db4`, and [focused GREEN](https://github.com/holubp/rtkcollector/actions/runs/53166436483)
   after `bfbd6260` in both distributions on API 33/35.
-- [ ] If consent was requested and granted then revoked on the same attachment,
+- [x] If consent was requested and granted then revoked on the same attachment,
   retain the one-dialog limit and show reconnect guidance when no request is pending.
-- [ ] Include audio-focus request construction in the typed focus failure
+- [x] Include audio-focus request construction in the typed focus failure
   boundary. Exercise the platform-facing failure, not only the injected
   acquisition callback.
   [53166436483](https://github.com/holubp/rtkcollector/actions/runs/53166436483)
   reproduced both focus and consent failures. `17a7bb6a` implements both
-  repairs; hosted validation is pending.
+  repairs. The [hosted XML at `1a2feef9`](https://github.com/holubp/rtkcollector/actions/runs/53185410099)
+  passes revoked-access coverage on API 33/35 and Android focus construction
+  coverage on API 26/27/33 in both distributions.
 
 **Files:** `docs/{android-background-operation,user-workflows,session-format,diagnostic-coverage}.md`, `docs/superpowers/plan-status.md`, S:`{verification-matrix.md,capability-map.json,evidence-receipts.json,semantic-review.json}`, `app/build.gradle.kts`, `.github/workflows/release-debug-apk.yml`, `tools/{test_sign_sideload_apk,test_check_android_test_compilation}.py`.
 

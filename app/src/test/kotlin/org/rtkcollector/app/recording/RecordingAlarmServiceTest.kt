@@ -2313,7 +2313,12 @@ class RecordingAlarmServiceTest {
     fun `retired IN completion reaches raw capture while replacement waits for USB access`() =
         verifyDetachCancelledRead(delayedCompletion = true)
 
-    private fun verifyDetachCancelledRead(delayedCompletion: Boolean) {
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class, StartupUsbRequestShadow::class])
+    fun `late IN completion remains owned while native cancel exceeds retirement budget`() =
+        verifyDetachCancelledRead(delayedCompletion = true, holdCancel = true)
+
+    private fun verifyDetachCancelledRead(delayedCompletion: Boolean, holdCancel: Boolean = false) {
         val io = StartupIo("cancel-only-input")
         startupIo = io
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
@@ -2325,7 +2330,7 @@ class RecordingAlarmServiceTest {
                 baudSwitchCommands = emptyList(), initCommands = emptyList(),
                 modeCommands = emptyList(), shutdownCommands = emptyList()))
         fun state() = field("state").get(service) as RecordingServiceState
-        val delayed = CancelOnlyInput(noFixStreamProof.copyOf(18), delayedCompletion)
+        val delayed = CancelOnlyInput(noFixStreamProof.copyOf(18), delayedCompletion, holdCancel)
         try {
             val first = armStreamProof(service, io)
             startWithUsb(service, snapshot)
@@ -2342,7 +2347,7 @@ class RecordingAlarmServiceTest {
             assertTrue("watchdog did not cancel the old IN request", delayed.cancelled.await(5, TimeUnit.SECONDS))
             if (delayedCompletion) {
                 assertTrue("failed wait did not enter the retirement drain", delayed.firstDrain.await(2, TimeUnit.SECONDS))
-                Thread.sleep(400)
+                Thread.sleep(if (holdCancel) 1_300L else 400L)
                 assertEquals(1, io.successfulOpens.get())
                 delayed.releaseCompletion()
                 awaitUsbCondition("retired partial read did not reach raw capture") {
@@ -2422,7 +2427,7 @@ class RecordingAlarmServiceTest {
 
     @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
-    fun `a checked but no longer fresh frame breaks corruption without clearing an alarm`() =
+    fun `a checked but no longer fresh frame breaks corruption continuity`() =
         verifyDelayedCorruptionWatchdog(insertFrame = true)
 
     private fun verifyDelayedCorruptionWatchdog(insertFrame: Boolean) {
@@ -2655,13 +2660,21 @@ class RecordingAlarmServiceTest {
         return device
     }
 
-    class CancelOnlyInput(val bytes: ByteArray, val delayedCompletion: Boolean = false) {
+    class CancelOnlyInput(
+        val bytes: ByteArray,
+        val delayedCompletion: Boolean = false,
+        val holdCancel: Boolean = false,
+    ) {
         val queued = CountDownLatch(1)
         val cancelled = CountDownLatch(1)
         val firstDrain = CountDownLatch(1)
         val failedWait = java.util.concurrent.atomic.AtomicBoolean()
         val pendingCompletion = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>()
-        fun releaseCompletion() { pendingCompletion.getAndSet(null)?.invoke() }
+        val cancelCanReturn = CountDownLatch(1)
+        fun releaseCompletion() {
+            pendingCompletion.getAndSet(null)?.invoke()
+            cancelCanReturn.countDown()
+        }
     }
 
     class StartupIo(val phase: String) {
@@ -2753,6 +2766,7 @@ class RecordingAlarmServiceTest {
                     cancelCompletion = {
                         if (delayed.delayedCompletion) delayed.pendingCompletion.set(complete) else complete()
                         delayed.cancelled.countDown()
+                        if (delayed.holdCancel) check(delayed.cancelCanReturn.await(8, TimeUnit.SECONDS))
                     }
                     connection.cancelOnlyWaiting = delayed
                     delayed.queued.countDown()

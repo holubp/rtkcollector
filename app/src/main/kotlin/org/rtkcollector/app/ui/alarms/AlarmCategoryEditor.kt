@@ -99,6 +99,14 @@ internal fun AlarmCategoryEditor(
             AlarmPhraseEditor("Recovery", settings.recoveryText, defaults.recoveryText, voiceId, rate, enabled, onPreview) {
                 onChange(settings.copy(recoveryText = it))
             }
+            if (category == AlarmCategory.CONNECTION_LOST) {
+                AlarmPhraseEditor("Communication failure", settings.communicationFailureText, defaults.communicationFailureText, voiceId, rate, enabled, onPreview) {
+                    onChange(settings.copy(communicationFailureText = it))
+                }
+                AlarmPhraseEditor("Waiting for position", settings.waitingForPositionText, defaults.waitingForPositionText, voiceId, rate, enabled, onPreview) {
+                    onChange(settings.copy(waitingForPositionText = it))
+                }
+            }
         }
         HorizontalDivider()
     }

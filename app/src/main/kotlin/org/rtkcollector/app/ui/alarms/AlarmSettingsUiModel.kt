@@ -10,11 +10,14 @@ class AlarmSettingsUiModel(private val snapshot: AlarmSettingsSnapshot) {
     fun update(category: AlarmCategory, value: AlarmCategorySettings): AlarmSettingsSnapshot {
         val factory = AlarmDefaults.category(category)
         require(value.warningText.length <= 180 && value.recoveryText.length <= 180)
+        require(value.communicationFailureText.length <= 180 && value.waitingForPositionText.length <= 180)
         require(value.delaySeconds?.let { it in 1..120 } ?: true)
         return change(category) {
             value.copy(
                 warningText = value.warningText.trim().ifEmpty { factory.warningText },
                 recoveryText = value.recoveryText.trim().ifEmpty { factory.recoveryText },
+                communicationFailureText = value.communicationFailureText.trim().ifEmpty { factory.communicationFailureText },
+                waitingForPositionText = value.waitingForPositionText.trim().ifEmpty { factory.waitingForPositionText },
                 delaySeconds = if (factory.delaySeconds == null) null else value.delaySeconds ?: factory.delaySeconds,
             )
         }

@@ -36,6 +36,8 @@ class AlarmSettingsStore(context: Context) {
                 speakOnRecovery = item.boolean("speakOnRecovery", default.speakOnRecovery),
                 warningText = item.phrase("warningText", default.warningText),
                 recoveryText = item.phrase("recoveryText", default.recoveryText),
+                communicationFailureText = if (category == AlarmCategory.CONNECTION_LOST) item.phrase("communicationFailureText", default.communicationFailureText) else default.communicationFailureText,
+                waitingForPositionText = if (category == AlarmCategory.CONNECTION_LOST) item.phrase("waitingForPositionText", default.waitingForPositionText) else default.waitingForPositionText,
                 delaySeconds = default.delaySeconds?.let { item.integer("delaySeconds", 1..120) ?: it })
         }
         val rate = (root.opt("voiceRate") as? Number)?.toFloat()?.takeIf(::isValidAlarmVoiceRate) ?: 1f
@@ -76,6 +78,11 @@ class AlarmSettingsStore(context: Context) {
                 .put("repeat", value.repeat).put("speech", value.speech).put("speakOnRecovery", value.speakOnRecovery)
                 .put("warningText", value.warningText).put("recoveryText", value.recoveryText)
             require(value.warningText.length <= 180 && value.recoveryText.length <= 180)
+            if (category == AlarmCategory.CONNECTION_LOST) {
+                require(value.communicationFailureText.length <= 180 && value.waitingForPositionText.length <= 180)
+                item.put("communicationFailureText", value.communicationFailureText)
+                    .put("waitingForPositionText", value.waitingForPositionText)
+            }
             val expectsDelay = AlarmDefaults.category(category).delaySeconds != null
             require(if (expectsDelay) value.delaySeconds?.let { it in 1..120 } == true else value.delaySeconds == null)
             value.delaySeconds?.let { item.put("delaySeconds", it) }

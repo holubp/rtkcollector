@@ -1,6 +1,8 @@
 package org.rtkcollector.app.alarms
 
 object AlarmDefaults {
+    const val COMMUNICATION_FAILURE_TEXT = "GPS receiver communication failed. Attempting recovery."
+    const val WAITING_FOR_POSITION_TEXT = "GPS receiver reconnected. Waiting for position."
     fun category(category: AlarmCategory): AlarmCategorySettings {
         val (sound, warning, recovery) = when (category) {
             AlarmCategory.RECORDING_INTERRUPTED -> Triple(BuiltInAlarmSound.TRIPLE_HIGH, "Recording interrupted. Check the recorder.", "Recording has resumed.")
@@ -19,6 +21,8 @@ object AlarmDefaults {
         }
         return AlarmCategorySettings(true, true, AlarmSoundChoice.BuiltIn(sound),
             repeat = category in setOf(AlarmCategory.RECORDING_INTERRUPTED, AlarmCategory.CONNECTION_LOST, AlarmCategory.POSITION_LOST),
-            speech = true, speakOnRecovery = true, warningText = warning, recoveryText = recovery, delaySeconds = delay)
+            speech = true, speakOnRecovery = true, warningText = warning, recoveryText = recovery, delaySeconds = delay,
+            communicationFailureText = if (category == AlarmCategory.CONNECTION_LOST) COMMUNICATION_FAILURE_TEXT else "",
+            waitingForPositionText = if (category == AlarmCategory.CONNECTION_LOST) WAITING_FOR_POSITION_TEXT else "")
     }
 }

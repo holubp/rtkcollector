@@ -6,6 +6,24 @@ import org.rtkcollector.app.ui.alarms.AlarmSettingsUiModel
 import org.rtkcollector.core.session.SessionMode
 
 class AlarmSettingsUiModelTest {
+    @Test fun receiverPhrasesNormalizeIndependentlyAndEnforceLimit() {
+        val defaults = AlarmSettingsSnapshot.defaults()
+        val category = AlarmCategory.CONNECTION_LOST
+        val original = defaults.categories.getValue(category)
+        val changed = AlarmSettingsUiModel(defaults).update(category, original.copy(
+            warningText = "Keep warning", communicationFailureText = "  ", waitingForPositionText = " Private wait "))
+        val row = changed.categories.getValue(category)
+        assertEquals("Keep warning", row.warningText)
+        assertEquals(original.communicationFailureText, row.communicationFailureText)
+        assertEquals("Private wait", row.waitingForPositionText)
+        assertEquals(defaults.categories - category, changed.categories - category)
+        assertThrows(IllegalArgumentException::class.java) {
+            AlarmSettingsUiModel(defaults).update(category, original.copy(communicationFailureText = "x".repeat(181)))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            AlarmSettingsUiModel(defaults).update(category, original.copy(waitingForPositionText = "x".repeat(181)))
+        }
+    }
     @Test fun rateDelayBoundsAndPhraseReset() {
         val defaults = AlarmSettingsSnapshot.defaults()
         val category = AlarmCategory.UPLOAD_INTERRUPTED

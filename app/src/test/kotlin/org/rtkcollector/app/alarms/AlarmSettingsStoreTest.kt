@@ -10,6 +10,33 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26, 27, 33])
 class AlarmSettingsStoreTest {
+    @Test fun receiverPhrasesMigrateRoundTripAndInvalidValuesAreIsolated() {
+        val context = RuntimeEnvironment.getApplication()
+        val prefs = context.getSharedPreferences("rtkcollector-alarms", 0)
+        val store = AlarmSettingsStore(context)
+        for (version in listOf("", "\"version\":1,")) {
+            prefs.edit().clear().putString("snapshot", """{$version
+                "CONNECTION_LOST":{"warningText":"Private warning","recoveryText":"Private recovery","speech":false}}
+            """.trimIndent()).commit()
+            val old = store.read()
+            val connection = old.categories.getValue(AlarmCategory.CONNECTION_LOST)
+            assertEquals(AlarmDefaults.COMMUNICATION_FAILURE_TEXT, connection.communicationFailureText)
+            assertEquals(AlarmDefaults.WAITING_FOR_POSITION_TEXT, connection.waitingForPositionText)
+            assertEquals("Private warning", connection.warningText)
+            assertEquals("Private recovery", connection.recoveryText)
+            assertFalse(connection.speech)
+            val updated = connection.copy(communicationFailureText = "Private failure", waitingForPositionText = "w".repeat(180))
+            val saved = old.copy(categories = old.categories + (AlarmCategory.CONNECTION_LOST to updated))
+            store.write(saved)
+            assertEquals(saved, AlarmSettingsStore(context).read())
+            val root = org.json.JSONObject(prefs.getString("snapshot", "{}")!!)
+            assertFalse(root.getJSONObject("POSITION_LOST").has("communicationFailureText"))
+            root.getJSONObject("CONNECTION_LOST").put("communicationFailureText", " ").put("waitingForPositionText", "x".repeat(181))
+            prefs.edit().putString("snapshot", root.toString()).commit()
+            val restored = store.read().categories.getValue(AlarmCategory.CONNECTION_LOST)
+            assertEquals(connection, restored)
+        }
+    }
     @Test fun legacyMuteWhileStoreLoads() {
         val context = RuntimeEnvironment.getApplication()
         context.getSharedPreferences("rtkcollector-alarms", 0).edit().clear().putString("snapshot",

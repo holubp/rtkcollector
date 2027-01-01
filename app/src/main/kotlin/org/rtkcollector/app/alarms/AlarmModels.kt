@@ -22,7 +22,8 @@ sealed interface AlarmSoundChoice {
 }
 data class AlarmCategorySettings(val visual: Boolean, val acoustic: Boolean, val sound: AlarmSoundChoice,
     val repeat: Boolean = false, val speech: Boolean = false, val speakOnRecovery: Boolean = false,
-    val warningText: String = "", val recoveryText: String = "", val delaySeconds: Int? = null)
+    val warningText: String = "", val recoveryText: String = "", val delaySeconds: Int? = null,
+    val communicationFailureText: String = "", val waitingForPositionText: String = "")
 data class AlarmSettingsSnapshot(val categories: Map<AlarmCategory, AlarmCategorySettings>, val positionLossDelayMillis: Long = 5_000,
     val preferBluetoothAudio: Boolean = false, val voiceRate: Float = 1f,
     val ntripRecoverySeconds: Int = 10, val disableTtsInBaseMode: Boolean = true,

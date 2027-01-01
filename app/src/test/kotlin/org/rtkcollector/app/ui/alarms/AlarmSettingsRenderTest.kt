@@ -147,7 +147,11 @@ class AlarmSettingsRenderTest {
         compose.runOnIdle { settings.value = AlarmSettingsStore(compose.activity).read() }
         compose.onNodeWithText("Custom failure").assertExists()
         compose.onNodeWithText("Custom waiting").assertExists()
-        assertEquals(initial.categories, settings.value.categories)
+        val saved = settings.value.categories.getValue(AlarmCategory.CONNECTION_LOST)
+        assertEquals(initial.categories.getValue(AlarmCategory.CONNECTION_LOST),
+            saved.copy(communicationFailureText = initial.categories.getValue(AlarmCategory.CONNECTION_LOST).communicationFailureText,
+                waitingForPositionText = initial.categories.getValue(AlarmCategory.CONNECTION_LOST).waitingForPositionText))
+        assertEquals(initial.categories - AlarmCategory.CONNECTION_LOST, settings.value.categories - AlarmCategory.CONNECTION_LOST)
         assertEquals(initial.voiceId, settings.value.voiceId)
         assertEquals(initial.voiceRate, settings.value.voiceRate, 0.001f)
         compose.onAllNodesWithText("Reset")[2].performScrollTo().performClick()

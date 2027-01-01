@@ -40,12 +40,9 @@ class SavedPasswordRevealTest {
         compose.onNodeWithText("Show typed password").assertDoesNotExist()
         assertEquals(0, reads.get())
 
-        compose.onNodeWithText("Show saved password").performClick()
-        compose.waitUntil(5_000) { compose.onAllNodesWithText(demo).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText(demo).assertIsDisplayed()
-        assertEquals(1, reads.get())
-        compose.onNodeWithText("Hide").performClick()
-        compose.onNodeWithText(demo).assertDoesNotExist()
+        revealAndHide(demo) {
+            assertEquals(1, reads.get())
+        }
         compose.onNodeWithText("Save").performClick()
         compose.runOnIdle { assertEquals("", saved["password"]) }
         assertEquals(0, diagnostics.get())
@@ -64,12 +61,34 @@ class SavedPasswordRevealTest {
             }
         }
         assertEquals(0, diagnostics.get())
-        compose.onNodeWithText("Show saved password").performClick()
-        compose.waitUntil(5_000) { compose.onAllNodesWithText(unavailable).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText(unavailable).assertIsDisplayed()
+        revealAndHide(unavailable) {
+            assertEquals(1, diagnostics.get())
+            compose.onNodeWithText("private store failure canary").assertDoesNotExist()
+        }
         assertEquals(1, diagnostics.get())
-        compose.onNodeWithText("private store failure canary").assertDoesNotExist()
-        compose.onNodeWithText("Hide").performClick()
-        assertEquals(1, diagnostics.get())
+    }
+
+    private fun revealAndHide(expected: String, inspect: () -> Unit) {
+        // The real IO read is not driven by Compose virtual time. Advance only
+        // render frames while it completes; don't auto-advance the 30 s expiry.
+        val previous = compose.mainClock.autoAdvance
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.onNodeWithText("Show saved password").performClick()
+            compose.waitUntil(5_000) {
+                compose.mainClock.advanceTimeByFrame()
+                compose.onAllNodesWithText(expected).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText(expected).assertIsDisplayed()
+            inspect()
+            compose.onNodeWithText("Hide").performClick()
+            compose.waitUntil(5_000) {
+                compose.mainClock.advanceTimeByFrame()
+                compose.onAllNodesWithText("Hide").fetchSemanticsNodes().isEmpty()
+            }
+            compose.onNodeWithText(expected).assertDoesNotExist()
+        } finally {
+            compose.mainClock.autoAdvance = previous
+        }
     }
 }

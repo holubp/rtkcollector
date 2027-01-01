@@ -225,6 +225,10 @@ restriction, verifies the platform and settings inputs, and exercises the
 existing five-second probe cadence rather than assuming one submission is
 accepted. It still requires a single new persisted typed event. No production
 changes in that commit; rerun both complete hosted suites.
+[Hosted XML at `5b4452a8`](https://github.com/holubp/rtkcollector/actions/runs/53199716960)
+passes the background battery warning on API 33 and 35 in both distributions.
+The aggregate is still red: the run predates the sparse-frame fixture update
+and additionally hit one Sideload saved-password reveal timeout.
 
 Notification diagnostics at `8aefcfea` retry a refused report when the
 same background failure is observed again, using the original incident and

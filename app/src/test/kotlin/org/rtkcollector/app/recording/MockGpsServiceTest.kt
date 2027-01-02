@@ -768,12 +768,14 @@ class MockGpsServiceTest {
             try {
                 f.start()
                 val alarms = ReflectionHelpers.getField<RecordingAlarmController>(service, "alarmController")
-                val fence = ReflectionHelpers.getField<ReceiverReadRecoveryFence>(service, "usbReadFence")
+                val policy = ReflectionHelpers.getField<org.rtkcollector.app.alarms.RecordingAlarmPolicy>(alarms, "policy")
+                val cues = ReflectionHelpers.getField<Any>(policy, "cuePolicy")
                 ShadowSystemClock.advanceBy(Duration.ofMillis(1))
+                val initialReceipt = android.os.SystemClock.elapsedRealtime()
                 f.enqueue(fix(19, "07.238"))
-                f.awaitWorker("initial checked fix was not admitted") { f.hasCandidate("07.238") }
-                // The candidate and its alarm post are published under this same fence.
-                fence.beforeRead()
+                f.awaitWorker("policy did not arm from the initial checked fix") {
+                    ReflectionHelpers.getField<Long?>(policy, "lastValid")?.let { it >= initialReceipt } == true
+                }
                 ShadowSystemClock.advanceBy(Duration.ofMillis(1))
                 val opens = f.io.successfulOpens.get()
                 f.detachReceiver()
@@ -805,6 +807,11 @@ class MockGpsServiceTest {
                 val ticket = AlarmCueAttempt(waiting.id, waiting.dueAt, 101L)
                 assertTrue(service.beginAlarmCue(ticket))
                 service.alarmCueStarted(ticket, android.os.SystemClock.elapsedRealtime())
+                f.awaitWorker("policy did not reduce the claimed waiting cue's playback start") {
+                    ReflectionHelpers.getField<Any?>(cues, "receiverWait")?.let {
+                        ReflectionHelpers.getField<AlarmCueAttempt?>(it, "started") == ticket
+                    } == true
+                }
 
                 ShadowSystemClock.advanceBy(Duration.ofMillis(5_001))
                 f.awaitWorker("position loss did not reach the grace boundary") {

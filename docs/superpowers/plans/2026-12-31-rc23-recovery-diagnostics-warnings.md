@@ -1401,6 +1401,15 @@ Next: integrate the four scoped repair paths, close the five P2 findings,
 then verify the entire repair delta on GitHub Actions and obtain independent
 re-review. Real device evidence remains unrun.
 
+The [first executable repair run](https://github.com/holubp/rtkcollector/actions/runs/53274255369)
+observed two API 29 failures in the waiting-cue fixture, one per distribution.
+The test advanced the clock after posting playback start without awaiting its
+policy reduction. The next fixture awaits both initial position arming and
+the exact started ticket; the sound and no-duplicate-speech assertions stay.
+The [combined source review context](https://github.com/holubp/rtkcollector/actions/runs/53275448523/artifacts/18456152779)
+at `e6980d2c` supplied 155 new implementation digests for existing not-run
+receipts. Their states and the Play blocker did not change.
+
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
 and the source file matches the run SHA. APK SHA-256:

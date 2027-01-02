@@ -104,7 +104,8 @@ internal class ProvisionalReceiverProof(
         val witness = tap.retryProgress(attempt, afterFaultOffset.takeIf { receivedBefore != null })?.proof
             ?.takeIf { it.eligible(through, maxAgeMs, afterFaultOffset, receivedBefore) } ?: return null
         if (!token.compareAndSet(attempt, -attempt)) return null
-        val positionsReady = witness.checkedThrough >= positionThrough
+        val positionsReady = witness.checkedThrough >= positionThrough &&
+            (receivedBefore == null || witness.pendingFrameStart?.let { it < positionThrough } != true)
         if (keepPositionHandoff) {
             val applied = if (positionsReady) witness.checkedThrough else -1L
             handoff.set(Handoff(applied, elapsedMs() + POSITION_HANDOFF_MS))
@@ -158,8 +159,12 @@ internal class ProvisionalReceiverProof(
         }
         // Continue only to finish a candidate already started on the provisional
         // side. Newly started live frames belong to the normal advisory parser.
-        if (!expired && proof.pendingFrameStart?.let { it < through } == true &&
-            proof.checkedThrough - through < MAX_POSITION_TAIL_BYTES) return emptyList()
+        if (proof.pendingFrameStart?.let { it < through } == true) {
+            // A pre-seal partial frame may invalidate a deferred fix. Exhausting
+            // the handoff budget ends this advisory, not the live receiver stream.
+            if (expired || proof.checkedThrough - through >= MAX_POSITION_TAIL_BYTES) close()
+            return emptyList()
+        }
         if (!handoff.compareAndSet(current, null)) return emptyList()
         close()
         return proof.positions.filter { it.completedReadEnd > current.appliedThrough && it.frameStart < through }

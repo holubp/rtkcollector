@@ -1020,6 +1020,21 @@ faults and lost decoder continuity still invalidate proof. A failed
 claim cannot consume a verifier with its bounded grace still open.
 Combined hosted tests and independent review remain pending.
 
+The [hosted RED at `675b5f2f`](https://github.com/holubp/rtkcollector/actions/runs/53220707457)
+reproduced both the expired-tail promotion and the saturated Stop defect
+in both build variants (USB service API 33 and 35). Astra xhigh cleared the
+three combined proof cases at `db8b6b12`; the next two findings were a
+failed claim racing with timely proof and an older position behind queued
+input. The shared receipt-based decision passed source follow-up at
+`82c2dcf8`. A separate final position boundary was found: expiry with a
+queued frame tail. The
+[new regression at `41e10516`](https://github.com/holubp/rtkcollector/actions/runs/53222574140)
+checks both an unchecked prefix and a decoded-but-retained prefix.
+At claim, a retained pre-boundary prefix is insufficient position evidence;
+at expiry or the byte cap, discard the unresolved advisory instead of
+publishing it. Live stream promotion and capture are not gated on this work.
+Hosted results and same-source review remain pending.
+
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
 and the source file matches the run SHA. APK SHA-256:

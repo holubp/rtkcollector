@@ -60,6 +60,73 @@ class RecordingAlarmServiceTest {
 
     @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun ubloxHandoffExportsOnlyTheTopLevelPositionAfterASplitOuterFrame() {
+        val io = StartupIo("ublox-envelope-handoff")
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+        val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            config = base.config.copy(receiverProfileId = "ublox-m8t", commandReceiverFamily = "ublox",
+                profileBaud = 230400, serialBaud = 230400, recording = base.config.recording.copy(exportNmea = true),
+                baudSwitchCommands = emptyList(), initCommands = emptyList(),
+                modeCommands = listOf("!UBX CFG-MSG 1 7 0 0 0 1 0 0"), shutdownCommands = emptyList()))
+        val embedded = MockGpsServiceTest.navPvt(20, "07.038")
+        val actual = MockGpsServiceTest.navPvt(21, "07.048")
+        val noFixPayload = MockGpsServiceTest.navPvt(19, "07.038").copyOfRange(6, 98).apply {
+            this[20] = 0
+            this[21] = 0
+        }
+        val noFix = org.rtkcollector.receiver.ublox.UbloxFrame.build(1, 7, noFixPayload)
+        val carrierPayload = ByteArray(16 + 32 * 5).apply {
+            this[11] = 5
+            embedded.copyInto(this, 16)
+        }
+        val carrier = org.rtkcollector.receiver.ublox.UbloxFrame.build(2, 21, carrierPayload)
+        val initial = noFix + carrier.copyOf(6)
+        val live = carrier.copyOfRange(6, carrier.size)
+        fun state() = field("state").get(service) as RecordingServiceState
+        try {
+            armStreamProof(service, io, initial)
+            startWithUsb(service, snapshot, nativeUblox = true, inputPacketSize = 512)
+            awaitUsbCondition("top-level no-fix did not verify the u-blox stream") { state().rawRecordingActive }
+            val path = requireNotNull(state().sessionPath)
+            val timeline = field("recoveryEvidence").get(service) as org.rtkcollector.app.diagnostics.RecoveryEvidenceOwner
+            val attempt = requireNotNull(timeline.current())
+            val fix = org.rtkcollector.app.diagnostics.RecoveryStage.FIRST_SELECTED_FIX
+            assertFalse(attempt.has(fix))
+
+            io.incoming.add(live)
+            val read = requireNotNull(field("receiverRead").get(service))
+            val verification = ReflectionHelpers.getField<ReceiverHandleVerification>(read, "verification")
+            awaitUsbCondition("verifier did not see the complete outer frame") {
+                verification.progress()?.end == (initial.size + live.size).toLong()
+            }
+            (field("receiverVerifier").get(service) as java.util.concurrent.ExecutorService).submit {}.get(2, TimeUnit.SECONDS)
+            val delivered = CountDownLatch(1)
+            val fanout = field("advisoryFanout").get(service) as org.rtkcollector.core.capture.AsyncAdvisoryFanout
+            fanout.postDecoded(1, 1) { delivered.countDown() }
+            assertTrue(delivered.await(2, TimeUnit.SECONDS))
+            assertFalse("a nested NAV-PVT is not a selected position", attempt.has(fix))
+
+            io.incoming.add(actual)
+            awaitUsbCondition("genuine NAV-PVT did not publish without another read") { attempt.has(fix) }
+            service.onStartCommand(confirmedStopForTest(service), 0, 3)
+            awaitStop(service)
+            assertArrayEquals(initial + live + actual, java.io.File(path, "receiver-rx.raw").readBytes())
+            val nmea = java.io.File(path, "receiver-solution.nmea").readLines()
+            assertTrue(nmea.none { ",123520" in it })
+            assertEquals(1, nmea.count { ",123521" in it })
+        } finally {
+            controller.destroy()
+            awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId)
+            startupIo = null
+        }
+    }
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
     fun livePositionParserInheritsTheSamePhysicalHandleExclusionAfterPromotion() =
         verifyPositionExclusionHandoff(28, holdVerifier = false)
 

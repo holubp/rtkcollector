@@ -22,6 +22,7 @@ internal class ProvisionalReceiverProof(
     private val elapsedMs: () -> Long,
     private val delay: (Long) -> Boolean,
     framingFence: ReceiverFramingFence = ReceiverFramingFence(),
+    private val authorityHasGap: () -> Boolean = { false },
 ) : AutoCloseable {
     private val tap = ReceiverVerificationTap(family, executor, framingFence = framingFence)
     private val token = AtomicLong(0)
@@ -196,7 +197,9 @@ internal class ProvisionalReceiverProof(
                 return if (current() && token.get() == attempt) RateProof.VERIFIED else RateProof.INCONCLUSIVE
             }
             val remaining = timeoutMs - (elapsedMs() - started)
-            if (remaining <= 0) return if (tap.hasVerificationGap(attempt)) RateProof.INCONCLUSIVE else RateProof.ABSENT
+            if (remaining <= 0) {
+                return if (tap.hasVerificationGap(attempt) || authorityHasGap()) RateProof.INCONCLUSIVE else RateProof.ABSENT
+            }
             if (!delay(minOf(POLL_MS, remaining))) break
         }
         return RateProof.INCONCLUSIVE

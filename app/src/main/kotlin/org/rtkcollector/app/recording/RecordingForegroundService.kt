@@ -7618,7 +7618,8 @@ internal class ReceiverHandleVerification(
     private data class RecoveryRx(val boundary: RxRecoveryBoundary, val first: Receipt)
 
     val framingFence = ReceiverFramingFence()
-    val proof = ProvisionalReceiverProof(family, generation, admission, executor, elapsedMs, delay, framingFence)
+    val proof = ProvisionalReceiverProof(family, generation, admission, executor, elapsedMs, delay,
+        framingFence, authorityHasGap = ::authorityHasGap)
     private val observer = if (policy.opaque) null else ReceiverVerificationTap(
         family, executor, continuous = true, framingFence = framingFence, onFramedRead = { read ->
             proof.offerChecked(read)
@@ -7633,6 +7634,8 @@ internal class ReceiverHandleVerification(
         private set
     @Volatile var firstRx: Receipt? = null
         private set
+
+    private fun authorityHasGap(): Boolean = observer?.hasVerificationGap(OBSERVE) == true
 
     fun readToken(): Long = if (closed) 0 else proof.readToken().takeIf { it > 0 } ?: OBSERVE
     fun retryEvidence(afterFaultOffset: Long, receivedBefore: Long? = null): ProvisionalRetryEvidence =

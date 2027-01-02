@@ -10,6 +10,19 @@ import org.rtkcollector.core.capture.RoverAdmission
 import org.rtkcollector.core.session.SessionMode
 
 class ProvisionalReceiverProofTest {
+    @Test
+    fun authoritativeInputBacklogCannotBeReportedAsAnAbsentBaudReply() {
+        var now = 0L
+        var gap = true
+        ProvisionalReceiverProof("um980", 7L, RoverAdmission(), {}, { now },
+            { now += it; true }, authorityHasGap = { gap }).use { proof ->
+            val attempt = proof.arm()
+            assertEquals(RateProof.INCONCLUSIVE, proof.await(attempt, 40) { true })
+            gap = false
+            assertEquals(RateProof.ABSENT, proof.await(attempt, 40) { true })
+        }
+    }
+
     @Test fun expiredRetryHandoffCannotPublishAnOlderFixBehindAnUncheckedSplitTail() {
         verifyExpiredRetryHandoff(decodePrefixBeforeClaim = false)
     }

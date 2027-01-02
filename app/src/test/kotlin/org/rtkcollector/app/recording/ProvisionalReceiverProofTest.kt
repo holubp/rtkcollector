@@ -10,6 +10,47 @@ import org.rtkcollector.core.capture.RoverAdmission
 import org.rtkcollector.core.session.SessionMode
 
 class ProvisionalReceiverProofTest {
+    @Test fun expiredRetryHandoffCannotPublishAnOlderFixBehindAnUncheckedSplitTail() {
+        verifyExpiredRetryHandoff(decodePrefixBeforeClaim = false)
+    }
+
+    @Test fun aRetainedPartialFrameIsNotCheckedPositionEvidenceAtRetryClaim() {
+        verifyExpiredRetryHandoff(decodePrefixBeforeClaim = true)
+    }
+
+    private fun verifyExpiredRetryHandoff(decodePrefixBeforeClaim: Boolean) {
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05"), SessionMode.ROVER)
+        val fix = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)
+        val noFix = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_100L, hasFix = false)
+        val cursor = RoverAdmission()
+        val tasks = ArrayDeque<Runnable>()
+        var now = 100L
+        ProvisionalReceiverProof("um980", 7L, cursor, { tasks.addLast(it) }, { now },
+            { now += it; true }).use { proof ->
+            val attempt = proof.arm(policy)
+            fun offer(bytes: ByteArray) {
+                proof.offer(attempt, cursor.admit(bytes.size, 7L), ++now, bytes)
+            }
+            offer(fix)
+            tasks.removeFirst().run()
+            val head = noFix.copyOf(noFix.size - 1)
+            offer(head)
+            if (decodePrefixBeforeClaim) tasks.removeFirst().run()
+            val through = requireNotNull(proof.preparePromotion(attempt, policy.silenceMs, 0,
+                retryWindow = true) { true })
+            val claim = requireNotNull(proof.claim(attempt, policy.silenceMs, through,
+                afterFaultOffset = 0, keepPositionHandoff = true, receivedBefore = 500))
+            assertTrue(claim.positions.isEmpty(), "A pre-seal partial frame may invalidate the previous fix")
+            proof.sealPositionHandoff()
+            if (!decodePrefixBeforeClaim) tasks.removeFirst().run()
+            offer(noFix.copyOfRange(head.size, noFix.size))
+            assertTrue(proof.takePositionHandoff().isEmpty())
+            now += 2_000
+            assertTrue(proof.takePositionHandoff().isEmpty(), "Expiry must not expose the superseded fix")
+            assertEquals(0L, proof.readToken())
+        }
+    }
+
     @Test fun timelyStreamProofDoesNotPublishAPositionAheadOfItsFixedAdmissionCursor() {
         val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05"), SessionMode.ROVER)
         val fix = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)

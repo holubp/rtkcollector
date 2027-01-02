@@ -127,6 +127,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
         val preview: Preview?, var speech: SpeechResult.Ready?, var readyBy: Long?) {
         @Volatile var live = true
         val playbackStarted = AtomicBoolean(false)
+        val firstPcmAdmission = AlarmFirstPcmAdmission { ticket == null || session?.mayWriteFirstPcm(ticket) == true }
         var nativeAttempt: Long? = null
         var fallback = false
         var interrupted = false
@@ -290,7 +291,9 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
         }
 
         cueFlight?.let { flight ->
-            if (flight.completion != null) {
+            if (flight.firstPcmAdmission.rejected.get() && !flight.firstPcmAdmission.submitted.get()) {
+                finishManaged(flight, null, repeatOnFailure = false)
+            } else if (flight.completion != null) {
                 if (ownsFlightIdentity(flight)) settleManaged(flight, flight.completion, flight.repeatOnFailure)
                 else if (!stillListed(flight)) settleManaged(flight, null, false)
             } else if (!ownsFlight(flight)) {
@@ -497,7 +500,7 @@ class AlarmAudioPlayer private constructor(private val context: Context) : Manag
             clips.install({
                 val audioDevices = if (preference.enabled)
                     devices ?: AlarmAudioDevices(manager, handler).also { devices = it } else null
-                Media3AlarmClip(context, handler, clip, audioDevices, routes, ::current) { startedAt ->
+                Media3AlarmClip(context, handler, clip, audioDevices, routes, ::current, flight.firstPcmAdmission) { startedAt ->
                     val ticket = flight.ticket
                     if (ticket != null && current() && flight.playbackStarted.compareAndSet(false, true)) {
                         flight.session?.started(ticket, startedAt)

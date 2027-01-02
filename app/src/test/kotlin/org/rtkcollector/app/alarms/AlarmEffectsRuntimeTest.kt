@@ -79,6 +79,7 @@ class AlarmEffectsRuntimeTest {
 
     @Test fun `a newer validated read lets an old ticket settle but never start playback`() {
         val accepted = java.util.concurrent.atomic.AtomicLong(1)
+        val firstPcmFresh = java.util.concurrent.atomic.AtomicBoolean(true)
         val delivered = java.util.concurrent.LinkedBlockingQueue<ManagedAlarmSession>()
         val cue = desired(1).audio!!.let { AlarmCue(AlarmCueId(it.episodeId, CuePhase.FIRST_SOUND), 0,
             material = AlarmCueMaterial.Pattern(it.sound)) }
@@ -94,6 +95,7 @@ class AlarmEffectsRuntimeTest {
             override fun ownsAlarmCue(cue: AlarmCue) = accepted.get() > 0
             override fun beginAlarmCue(ticket: AlarmCueAttempt) = accepted.get() > 0
             override fun ownsAlarmAttempt(ticket: AlarmCueAttempt) = accepted.get() > 0
+            override fun mayWriteFirstPcm(ticket: AlarmCueAttempt) = firstPcmFresh.get()
             override fun alarmCueStarted(ticket: AlarmCueAttempt, startedElapsedMillis: Long) {
                 starts.add(ticket to startedElapsedMillis)
             }
@@ -115,6 +117,11 @@ class AlarmEffectsRuntimeTest {
             val session = requireNotNull(delivered.poll(5, TimeUnit.SECONDS))
             assertTrue(session.begin(ticket))
             assertTrue(session.canPlay(ticket))
+            assertTrue(session.mayWriteFirstPcm(ticket))
+            firstPcmFresh.set(false)
+            assertTrue(session.canPlay(ticket))
+            assertFalse(session.mayWriteFirstPcm(ticket))
+            firstPcmFresh.set(true)
             session.progress(ticket, AlarmEffectStatus.ACTIVE)
             assertTrue(starts.isEmpty())
             session.started(ticket, 100)
@@ -122,6 +129,7 @@ class AlarmEffectsRuntimeTest {
             session.playbackIssue(ticket, AlarmPlaybackIssue.SOUND_FALLBACK)
             accepted.set(0)
             assertFalse(session.canPlay(ticket))
+            assertFalse(session.mayWriteFirstPcm(ticket))
             accepted.set(2)
             assertTrue(session.owns(ticket))
             assertFalse(session.owns(cue))

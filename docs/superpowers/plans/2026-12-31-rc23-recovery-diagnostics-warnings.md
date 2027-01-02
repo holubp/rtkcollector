@@ -1367,9 +1367,11 @@ or skips. These tests do not close the separate findings below.
    admitted cursor and retained frame boundary, including ordinary startup
    or reconnect. Do not delay stream publication for a position. Test a
    newer split no-fix behind an earlier checked fix.
-2. **P1 In repair (Terra):** Re-evaluate the ordinary receiver recovery words
-   against position expiry at dispatch and retain the correct waiting
-   variant and existing callback ownership.
+2. **P1 In repair (Terra, integrated):** Recheck ordinary receiver recovery
+   wording at claim and immediately before the first PCM write. An accepted
+   write keeps its playback/completion ownership across expiry. Freshness
+   refreshes the current snapshot without republishing effects or the
+   dashboard; test the queued and started cases at 20 Hz-equivalent updates.
 3. **P1 In repair:** Start the VERSIONA budget before wire send; require
    attempt-bound complete reply receipt before its deadline, independently
    of when the initializer polls.

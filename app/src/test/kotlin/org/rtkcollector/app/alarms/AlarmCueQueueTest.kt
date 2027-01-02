@@ -40,10 +40,79 @@ class AlarmCueQueueTest {
 
     private fun phrase(cue: AlarmCue?) = (cue?.material as? AlarmCueMaterial.Phrase)?.text
 
+    @Test fun expiredOrdinaryReceiverRecoveryIsRejectedAtAdmissionAndRestoresWaiting() {
+        val run = ReceiverRecovery()
+        val waiting = run.returned.cues.single()
+        val ordinaryState = run.fix(10_010)
+        val ordinary = ordinaryState.cues.single()
+        assertEquals("GPS receiver reconnected.", phrase(ordinary))
+        assertEquals(waiting.id.episode, ordinary.id.episode)
+        assertTrue(ordinaryState.admitsReceiverCue(ordinary.id, ordinary.dueAt, 15_009))
+        assertFalse(ordinaryState.admitsReceiverCue(ordinary.id, ordinary.dueAt, 15_010))
+        val expired = run.transition(AlarmCommand.ReceiverCueExpired(
+            ordinary.id.episode.generation, ordinary.id, ordinary.dueAt, 15_010))
+        val renewedWaiting = expired.cues.single { it.id.receiverWaiting }
+        assertEquals(waiting.id.episode, renewedWaiting.id.episode)
+        assertEquals("GPS receiver reconnected. Waiting for position.", phrase(renewedWaiting))
+        val fresh = run.fix(15_011, sequence = 3)
+        assertEquals(listOf("GPS receiver reconnected."), fresh.cues.filter {
+            it.id.episode == waiting.id.episode
+        }.map(::phrase))
+        val freshCue = fresh.cues.single { it.id.episode == waiting.id.episode }
+        assertTrue(fresh.admitsReceiverCue(freshCue.id, freshCue.dueAt, 20_010))
+        assertFalse(fresh.admitsReceiverCue(freshCue.id, freshCue.dueAt, 20_011))
+    }
+
+    @Test fun delayedExpiryCannotReplaceARecoveryWithNewerFreshPosition() {
+        val run = ReceiverRecovery()
+        val ordinary = run.fix(10_010).cues.single()
+        val fresh = run.fix(15_009, sequence = 3)
+        assertEquals(ordinary, fresh.cues.single())
+        assertEquals(ordinary, run.queue.nextManagedReady(15_009, ordinary, preparingSpeech = false) { true })
+        val after = run.transition(AlarmCommand.ReceiverCueExpired(
+            ordinary.id.episode.generation, ordinary.id, ordinary.dueAt, 15_010))
+        assertEquals(fresh.cues, after.cues)
+        assertEquals("GPS receiver reconnected.", phrase(after.cues.single()))
+    }
+
+    @Test fun freshnessProjectionRetainsCueIdentitySettingsAndMaterial() {
+        val run = ReceiverRecovery()
+        val state = run.fix(10_010)
+        val validity = requireNotNull(state.receiverCueValidity)
+        assertTrue(state.sameEffectsStateAs(state.copy(receiverCueValidity = validity.copy(expiresAt = validity.expiresAt + 1))))
+        assertFalse(state.sameEffectsStateAs(state.copy(receiverCueValidity = null)))
+        assertFalse(state.sameEffectsStateAs(state.copy(receiverCueValidity = validity.copy(dueAt = validity.dueAt + 1))))
+        assertFalse(state.sameEffectsStateAs(state.copy(generation = state.generation + 1)))
+        assertFalse(state.sameEffectsStateAs(state.copy(settingsRevision = state.settingsRevision + 1)))
+        assertFalse(state.sameEffectsStateAs(state.copy(cues = emptyList())))
+        val cue = state.cues.single()
+        val phrase = cue.material as AlarmCueMaterial.Phrase
+        assertFalse(state.sameEffectsStateAs(state.copy(cues = listOf(cue.copy(material = phrase.copy(text = "different"))))))
+    }
+
+    @Test fun receiverRecoveryWithPositionAtStreamProofAlsoExpiresAtAdmission() {
+        val policy = RecordingAlarmPolicy()
+        policy.accept(AlarmCommand.Begin(1, AlarmSettingsSnapshot.defaults(), 0, managedPlayback = true))
+        val key = RecordingAlarmEvidence.CONNECTION
+        val loss = policy.accept(AlarmCommand.CauseRaised(1, key, "Detached", 100,
+            receiverFault = ReceiverFault.DISCONNECTED))
+        val episode = loss.activeEpisodes.single().id
+        policy.accept(AlarmCommand.Acknowledge(1, setOf(episode), 101))
+        val returned = policy.accept(AlarmCommand.CauseRecovered(1, key, 10_000, positionExpected = true,
+            streamProofPosition = AlarmPositionEvidence("receiver", 1, 10_000, true)))
+        val ordinary = returned.cues.single()
+        assertEquals("GPS receiver reconnected.", phrase(ordinary))
+        assertFalse(returned.admitsReceiverCue(ordinary.id, ordinary.dueAt, 15_000))
+        val expired = policy.accept(AlarmCommand.ReceiverCueExpired(1, ordinary.id, ordinary.dueAt, 15_000))
+        assertEquals(episode, expired.cues.single { it.id.receiverWaiting }.id.episode)
+    }
+
     @Test fun noPositionExpectedUsesOrdinaryReceiverRecovery() {
         val run = ReceiverRecovery(previousFix = false, positionExpected = false)
         assertTrue(run.returned.activeEpisodes.isEmpty())
         assertEquals(listOf("GPS receiver reconnected."), run.returned.cues.map(::phrase))
+        val cue = run.returned.cues.single()
+        assertTrue(run.returned.admitsReceiverCue(cue.id, cue.dueAt, Long.MAX_VALUE))
     }
 
     @Test fun fixDuringSynthesisReplacesWaitingBeforeDispatch() {

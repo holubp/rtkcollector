@@ -53,16 +53,18 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
             }
             reduce(if (stopped.get() == batch.generation)
                 AlarmCommand.UserStop(batch.generation, cutoff) else AlarmCommand.Tick(batch.generation, cutoff))
-            if (result != latest) {
-                beforeDesiredPublication?.invoke(result)
+            val previous = latest
+            if (result != previous) {
+                val effectsChanged = !result.sameEffectsStateAs(previous)
+                if (effectsChanged) beforeDesiredPublication?.invoke(result)
                 latest = result
                 // Close prevents the next batch; this completed reduction can
                 // still hand off metadata without reviving the live callback.
-                if (stopped.get() == result.generation) {
+                if (effectsChanged && stopped.get() == result.generation) {
                     val proofs = result.transferIncidentsEndedByStop()
                     if (proofs.isNotEmpty()) runCatching { onStoppedTransferRetirements(result.generation, proofs) }
                 }
-                if (!closed.get()) runCatching { onChange(result) }
+                if (effectsChanged && !closed.get()) runCatching { onChange(result) }
             }
             if (!batch.terminalReduced && commands.any { it is AlarmCommand.TerminalStop }) mailbox.updateAndGet {
                 if (it.generation == batch.generation) it.copy(terminalReduced = true) else it
@@ -96,7 +98,8 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
                     else -> command.javaClass.simpleName
                 }
                 val control = command is AlarmCommand.SettingsChanged || command is AlarmCommand.Acknowledge ||
-                    command is AlarmCommand.TerminalStop || command is AlarmCommand.CueFinished || command is AlarmCommand.CueStarted
+                    command is AlarmCommand.TerminalStop || command is AlarmCommand.CueFinished || command is AlarmCommand.CueStarted ||
+                    command is AlarmCommand.ReceiverCueExpired
                 if (old.commands.size >= 128 && key !in old.commands && !control ||
                     (command is AlarmCommand.CueFinished || command is AlarmCommand.CueStarted) && key !in old.commands &&
                     old.commands.keys.count { it.startsWith("cue:") } >= 128) old else {
@@ -188,7 +191,7 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
             it.terminalPendingUntil?.let { deadline -> now < deadline } == true
     }
     fun isCurrent(state: AlarmDesiredState): Boolean = !closed.get() &&
-        mailbox.get().generation == state.generation && stopped.get() != state.generation && latest == state
+        mailbox.get().generation == state.generation && stopped.get() != state.generation && latest.sameEffectsStateAs(state)
     override fun close() { closed.set(true); worker.interrupt() }
 
     private fun elapsed(command: AlarmCommand): Long = when (command) {
@@ -198,6 +201,7 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
         is AlarmCommand.CauseRaised -> command.nowElapsedMillis
         is AlarmCommand.CauseRecovered -> command.nowElapsedMillis
         is AlarmCommand.Tick -> command.nowElapsedMillis
+        is AlarmCommand.ReceiverCueExpired -> command.nowElapsedMillis
         is AlarmCommand.Acknowledge -> command.nowElapsedMillis
         is AlarmCommand.SettingsChanged -> command.nowElapsedMillis
         is AlarmCommand.UserStop -> command.nowElapsedMillis

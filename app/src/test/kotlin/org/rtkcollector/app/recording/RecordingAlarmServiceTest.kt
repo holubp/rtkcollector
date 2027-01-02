@@ -4914,6 +4914,166 @@ class RecordingAlarmServiceTest {
         }
     }
 
+    @Test fun expiredReceiverRecoveryCannotBeClaimedBeforePolicyTick() {
+        val service = Robolectric.buildService(RecordingForegroundService::class.java).get()
+        val states = java.util.concurrent.LinkedBlockingQueue<AlarmDesiredState>()
+        val effects = java.util.concurrent.LinkedBlockingQueue<Pair<Long, () -> Boolean>>()
+        val visualStates = java.util.concurrent.LinkedBlockingQueue<Long>()
+        val visualCalls = java.util.concurrent.atomic.AtomicInteger()
+        val dispatcher = AlarmEffectDispatcher(AlarmEffect { state, _ ->
+            visualCalls.incrementAndGet(); visualStates.offer(state.revision)
+        }, AlarmEffect { state, current ->
+            effects.offer(state.revision to current)
+        })
+        val publications = java.util.concurrent.atomic.AtomicInteger()
+        val initial = android.os.SystemClock.elapsedRealtime()
+        val controller = RecordingAlarmController({ initial }, {
+            publications.incrementAndGet(); states.offer(it); dispatcher.offer(it)
+        })
+        val generation = 91L
+        field("alarmGeneration").setLong(service, generation)
+        field("alarmController").set(service, controller)
+        (field("alarmSettingsFence").get(service) as AlarmSettingsFence).expect(generation, 1)
+        fun next(label: String, predicate: (AlarmDesiredState) -> Boolean): AlarmDesiredState {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (true) {
+                val remaining = deadline - System.nanoTime()
+                assertTrue(label, remaining > 0)
+                val state = states.poll(remaining, TimeUnit.NANOSECONDS) ?: throw AssertionError(label)
+                if (predicate(state)) return state
+            }
+        }
+        fun effectFor(revision: Long): () -> Boolean {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (true) {
+                val remaining = deadline - System.nanoTime()
+                assertTrue("effect publication timed out", remaining > 0)
+                val effect = effects.poll(remaining, TimeUnit.NANOSECONDS) ?: throw AssertionError("effect publication timed out")
+                if (effect.first == revision) return effect.second
+            }
+        }
+        fun awaitVisual(revision: Long) {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (true) {
+                val remaining = deadline - System.nanoTime()
+                assertTrue("visual publication timed out", remaining > 0)
+                val seen = visualStates.poll(remaining, TimeUnit.NANOSECONDS) ?: throw AssertionError("visual publication timed out")
+                if (seen == revision) return
+            }
+        }
+        try {
+            assertTrue(controller.post(AlarmCommand.Begin(generation, AlarmSettingsSnapshot.defaults(), initial,
+                settingsRevision = 1, managedPlayback = true)))
+            assertTrue(controller.post(AlarmCommand.CauseRaised(generation, RecordingAlarmEvidence.CONNECTION,
+                "Receiver detached", initial, receiverFault = ReceiverFault.DISCONNECTED)))
+            val lost = next("receiver loss") { it.activeEpisodes.any { episode ->
+                episode.id.cause == RecordingAlarmEvidence.CONNECTION
+            } }
+            val episode = lost.activeEpisodes.single().id
+            assertTrue(controller.post(AlarmCommand.Acknowledge(generation, setOf(episode), initial)))
+            next("receiver acknowledgement") { it.activeEpisodes.any { row -> row.id == episode && row.acknowledged } }
+            assertTrue(controller.post(AlarmCommand.CauseRecovered(generation, RecordingAlarmEvidence.CONNECTION,
+                initial, positionExpected = true)))
+            next("waiting recovery") { it.cues.any { cue -> cue.id.episode == episode && cue.id.receiverWaiting } }
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1))
+            val fixAt = android.os.SystemClock.elapsedRealtime()
+            assertTrue(controller.post(AlarmCommand.Position(generation,
+                AlarmPositionEvidence("checked-receiver", 1, fixAt, true))))
+            val ordinary = next("ordinary receiver recovery") { it.cues.any { cue ->
+                cue.id.episode == episode && !cue.id.receiverWaiting && cue.id.phase == CuePhase.RECOVERY
+            } }
+            val cue = ordinary.cues.single { it.id.episode == episode }
+            val queuedEffect = effectFor(ordinary.revision)
+            awaitVisual(ordinary.revision)
+            assertEquals(fixAt + 5_000L, ordinary.receiverCueValidity?.expiresAt)
+            service.handleAlarmDesired(ordinary, fixAt)
+            field("alarmPlaybackForeground").setBoolean(service, true)
+            assertTrue(service.ownsAlarmCue(cue))
+            val queuedPublications = publications.get()
+            val queuedVisualCalls = visualCalls.get()
+            repeat(10) { index ->
+                org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(50))
+                val receipt = android.os.SystemClock.elapsedRealtime()
+                assertTrue(controller.post(AlarmCommand.Position(generation,
+                    AlarmPositionEvidence("checked-receiver", index + 2L, receipt, true))))
+                awaitAlarmFence("queued freshness not updated") {
+                    controller.snapshot().receiverCueValidity?.expiresAt == receipt + 5_000L
+                }
+                assertEquals(ordinary.revision, controller.snapshot().revision)
+                assertTrue(controller.isCurrent(ordinary))
+                assertTrue(service.ownsAlarmState(ordinary))
+                assertTrue(service.ownsAlarmCue(cue))
+                assertTrue(queuedEffect())
+            }
+            assertEquals(queuedPublications, publications.get())
+            assertEquals(queuedVisualCalls, visualCalls.get())
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(5_000))
+            assertTrue(controller.isCurrent(ordinary))
+            assertFalse(service.beginAlarmCue(AlarmCueAttempt(cue.id, cue.dueAt, 1)))
+            val waiting = next("expired recovery was not replaced") { it.cues.any { candidate ->
+                candidate.id.episode == episode && candidate.id.receiverWaiting
+            } }
+            assertEquals(episode, waiting.cues.single { it.id.receiverWaiting }.id.episode)
+            assertFalse(waiting.cues.any { it.id == cue.id })
+            service.handleAlarmDesired(waiting, android.os.SystemClock.elapsedRealtime())
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1))
+            val newFixAt = android.os.SystemClock.elapsedRealtime()
+            assertTrue(controller.post(AlarmCommand.Position(generation,
+                AlarmPositionEvidence("checked-receiver", 12, newFixAt, true))))
+            val refreshed = next("fresh position did not restore ordinary recovery") { state ->
+                state.cues.any { it.id == cue.id } && state.receiverCueValidity?.expiresAt == newFixAt + 5_000L
+            }
+            service.handleAlarmDesired(refreshed, newFixAt)
+            val active = AlarmCueAttempt(cue.id, cue.dueAt, 2)
+            assertTrue(service.beginAlarmCue(active))
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(5_000))
+            assertTrue(service.ownsAlarmAttempt(active))
+            assertFalse(service.mayWriteFirstPcm(active))
+            val rewait = next("pre-PCM expiry did not restore waiting") { state ->
+                state.cues.any { it.id.episode == episode && it.id.receiverWaiting }
+            }
+            service.endAlarmCue(active, played = null, repeatOnFailure = false)
+            service.handleAlarmDesired(rewait, android.os.SystemClock.elapsedRealtime())
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1))
+            val finalFixAt = android.os.SystemClock.elapsedRealtime()
+            assertTrue(controller.post(AlarmCommand.Position(generation,
+                AlarmPositionEvidence("checked-receiver", 13, finalFixAt, true))))
+            val finalOrdinary = next("fresh position did not restore recovery after pre-PCM rejection") { state ->
+                state.cues.any { it.id == cue.id } && state.receiverCueValidity?.expiresAt == finalFixAt + 5_000L
+            }
+            val playingEffect = effectFor(finalOrdinary.revision)
+            awaitVisual(finalOrdinary.revision)
+            service.handleAlarmDesired(finalOrdinary, finalFixAt)
+            val started = AlarmCueAttempt(cue.id, cue.dueAt, 3)
+            assertTrue(service.beginAlarmCue(started))
+            assertTrue(service.mayWriteFirstPcm(started))
+            service.alarmCueStarted(started, finalFixAt)
+            val playingPublications = publications.get()
+            val playingVisualCalls = visualCalls.get()
+            repeat(10) { index ->
+                org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(50))
+                val receipt = android.os.SystemClock.elapsedRealtime()
+                assertTrue(controller.post(AlarmCommand.Position(generation,
+                    AlarmPositionEvidence("checked-receiver", index + 14L, receipt, true))))
+                awaitAlarmFence("playing freshness not updated") {
+                    controller.snapshot().receiverCueValidity?.expiresAt == receipt + 5_000L
+                }
+                assertEquals(finalOrdinary.revision, controller.snapshot().revision)
+                assertTrue(controller.isCurrent(finalOrdinary))
+                assertTrue(service.ownsAlarmState(finalOrdinary))
+                assertTrue(service.ownsAlarmAttempt(started))
+                assertTrue(playingEffect())
+            }
+            assertEquals(playingPublications, publications.get())
+            assertEquals(playingVisualCalls, visualCalls.get())
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(5_000))
+            assertTrue(service.ownsAlarmAttempt(started))
+            service.endAlarmCue(started, played = true, repeatOnFailure = false)
+            val finished = next("admitted recovery did not complete") { state -> state.cues.none { it.id == cue.id } }
+            assertFalse(finished.cues.any { it.id.episode == episode && it.id.receiverWaiting })
+        } finally { controller.close(); dispatcher.close() }
+    }
+
     @Test fun `managed terminal speech releases the shell and leaves terminal evidence`() {
         val service = Robolectric.buildService(RecordingForegroundService::class.java).get()
         val terminalStates = java.util.concurrent.LinkedBlockingQueue<AlarmDesiredState>()

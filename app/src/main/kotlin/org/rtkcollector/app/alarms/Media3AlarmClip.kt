@@ -61,6 +61,22 @@ internal fun validatedAlarmSpeechFile(directory: File, file: File): File? = runC
 
 private val alarmMediaUri: Uri get() = Uri.parse("file:///alarm-clip")
 
+internal class AlarmFirstPcmAdmission(private val mayWrite: () -> Boolean) {
+    val rejected = AtomicBoolean(false)
+    val submitted = AtomicBoolean(false)
+
+    fun allow(clipSubmitted: Boolean): Boolean {
+        if (clipSubmitted || submitted.get()) return true
+        if (rejected.get()) return false
+        if (runCatching(mayWrite).getOrDefault(false)) return submitted.get() || !rejected.get()
+        if (submitted.get()) return true
+        rejected.set(true)
+        return submitted.get()
+    }
+
+    fun markSubmitted() { submitted.set(true) }
+}
+
 /** Leave provider paths and raw errors out of Media3's own exception logging as well. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private class LocalAlarmSource(private val delegate: DataSource, private val localUri: () -> Uri) : DataSource {
@@ -81,7 +97,8 @@ private class LocalAlarmSource(private val delegate: DataSource, private val loc
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class Media3AlarmClip(context: Context, handler: Handler, private val request: ClipRequest,
     private val devices: AlarmAudioDevices?, private val routes: AlarmRoutingPolicy,
-    private val current: () -> Boolean, private val onPlaybackStarted: (Long) -> Unit = {}) : AlarmClipPlayback {
+    private val current: () -> Boolean, private val firstPcmAdmission: AlarmFirstPcmAdmission = AlarmFirstPcmAdmission { true },
+    private val onPlaybackStarted: (Long) -> Unit = {}) : AlarmClipPlayback {
     constructor(context: Context, handler: Handler, uri: Uri, builtIn: Boolean, devices: AlarmAudioDevices,
         current: () -> Boolean) : this(context, handler, ClipRequest(uri, true, builtIn, 0), devices,
         AlarmRoutingPolicy(), current)
@@ -159,6 +176,7 @@ internal class Media3AlarmClip(context: Context, handler: Handler, private val r
                             if (!writable()) return false
                             null
                         }
+                        if (!writable() || !firstPcmAdmission.allow(firstPcmAt.get() >= 0) || !writable()) return false
                         val before = buffer.position()
                         var fault: WriteFailure? = null
                         try {
@@ -174,6 +192,7 @@ internal class Media3AlarmClip(context: Context, handler: Handler, private val r
                             return false
                         } finally {
                             if (buffer.position() > before) {
+                                firstPcmAdmission.markSubmitted()
                                 lastWrittenRoute = route
                                 if (firstPcmAt.get() < 0) {
                                     val startedAt = SystemClock.elapsedRealtime()

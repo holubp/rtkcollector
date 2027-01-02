@@ -1206,6 +1206,19 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val now = SystemClock.elapsedRealtime()
         if (!alarmPlaybackForeground || !currentAlarmCue(ticket.cue, ticket.dueAt) ||
             !managedAlarmDeadline.begin(ticket, now)) return false
+        val desired = alarmController?.snapshot()
+        val cue = desired?.cues?.firstOrNull {
+            it.id == ticket.cue && it.dueAt == ticket.dueAt && it.ready
+        }
+        val admissionTime = SystemClock.elapsedRealtime()
+        val fresh = desired?.admitsReceiverCue(ticket.cue, ticket.dueAt, admissionTime) == true
+        if (cue == null || desired == null || !ownsAlarmState(desired) || !fresh) {
+            managedAlarmDeadline.release(ticket)
+            if (cue != null && !fresh) {
+                alarmController?.post(AlarmCommand.ReceiverCueExpired(ticket.generation, ticket.cue, ticket.dueAt, admissionTime))
+            }
+            return false
+        }
         if (ticket.cue.episode.cause == RecordingAlarmEvidence.CONNECTION) {
             recoveryEvidence.at(ticket.generation, ticket.dueAt)?.let { attempt ->
                 val witness = RecoveryPlayback(ticket, attempt)
@@ -1234,6 +1247,18 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     override fun ownsAlarmAttempt(ticket: AlarmCueAttempt): Boolean = currentAlarmCue(ticket.cue, ticket.dueAt) &&
         managedAlarmDeadline.owns(ticket, SystemClock.elapsedRealtime())
+
+    override fun mayWriteFirstPcm(ticket: AlarmCueAttempt): Boolean {
+        if (!ownsAlarmAttempt(ticket)) return false
+        val desired = alarmController?.snapshot() ?: return false
+        if (!ownsAlarmState(desired) || desired.cues.none { it.id == ticket.cue && it.dueAt == ticket.dueAt && it.ready }) {
+            return false
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (desired.admitsReceiverCue(ticket.cue, ticket.dueAt, now)) return true
+        alarmController?.post(AlarmCommand.ReceiverCueExpired(ticket.generation, ticket.cue, ticket.dueAt, now))
+        return false
+    }
 
     override fun alarmCueProgress(ticket: AlarmCueAttempt, status: AlarmEffectStatus) {
         if (ownsAlarmAttempt(ticket)) managedAlarmDeadline.progress(ticket, status, SystemClock.elapsedRealtime())

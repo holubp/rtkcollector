@@ -6,9 +6,11 @@ internal class AlarmCuePolicy {
         var warningWasSpoken: Boolean = false, var repeatAt: Long? = null)
     private data class PositionReturn(val episode: AlarmEpisodeId?, val ordinaryRecovery: Boolean, val at: Long,
         var recoveryAllowed: Boolean)
-    private data class ReceiverWait(val episode: AlarmEpisodeId, val at: Long, val armed: Boolean,
-        var started: AlarmCueAttempt? = null, var played: Boolean = false, var fix: PositionReturn? = null) {
+    private data class ReceiverWait(val episode: AlarmEpisodeId, val at: Long, var armed: Boolean,
+        var ordinary: Boolean = false, var started: AlarmCueAttempt? = null,
+        var played: Boolean = false, var fix: PositionReturn? = null) {
         val cue get() = AlarmCueId(episode, CuePhase.RECOVERY, receiverWaiting = true)
+        val ordinaryCue get() = AlarmCueId(episode, CuePhase.RECOVERY)
     }
 
     private val active = mutableMapOf<AlarmEpisodeId, Active>()
@@ -48,10 +50,10 @@ internal class AlarmCuePolicy {
     }
 
     fun remove(episode: AlarmEpisodeId, settings: AlarmCategorySettings, at: Long, acked: Boolean, announce: Boolean,
-        waitForPosition: Boolean = false, positionArmed: Boolean = false) {
+        waitForPosition: Boolean = false, positionArmed: Boolean = false, positionExpected: Boolean = false) {
         val previous = active.remove(episode)
         if (announce && settings.allowsRecovery() && (acked || previous?.warningWasSpoken == true)) {
-            if (waitForPosition) receiverWait = ReceiverWait(episode, at, positionArmed)
+            if (positionExpected) receiverWait = ReceiverWait(episode, at, positionArmed, ordinary = !waitForPosition)
             else recover(episode, at)
         }
     }
@@ -70,8 +72,8 @@ internal class AlarmCuePolicy {
     fun positionReturned(episode: AlarmEpisodeId?, acked: Boolean, at: Long, settings: AlarmCategorySettings): Boolean {
         val wait = receiverWait ?: return false
         if (wait.started == null) {
-            receiverWait = null
-            recover(wait.episode, wait.at)
+            wait.ordinary = true
+            wait.armed = true
             return false
         }
         if (!wait.armed) return false
@@ -128,6 +130,7 @@ internal class AlarmCuePolicy {
 
     fun finished(cue: AlarmCueId, played: Boolean, at: Long, settings: AlarmCategorySettings, repeatOnFailure: Boolean) {
         if (cue.phase == CuePhase.RECOVERY) {
+            receiverWait?.takeIf { it.ordinaryCue == cue && it.ordinary }?.let { receiverWait = null }
             recoveries.remove(cue.episode)
             return
         }
@@ -144,6 +147,14 @@ internal class AlarmCuePolicy {
             CuePhase.RECOVERY -> Unit
         }
     }
+
+    fun expireReceiverCue(cue: AlarmCueId, dueAt: Long) {
+        receiverWait?.takeIf { it.ordinary && it.started == null && it.ordinaryCue == cue && it.at == dueAt }
+            ?.ordinary = false
+    }
+
+    fun receiverOrdinaryCue(): Pair<AlarmCueId, Long>? = receiverWait?.takeIf { it.ordinary && !it.played }
+        ?.let { it.ordinaryCue to it.at }
 
     fun cues(episodes: List<AlarmEpisode>, settings: AlarmSettingsSnapshot, paused: Set<AlarmCauseKey>,
         repeatHeld: Set<AlarmCauseKey>, terminal: Boolean): List<AlarmCue> = buildList {
@@ -178,9 +189,12 @@ internal class AlarmCuePolicy {
         }
         if (!terminal) receiverWait?.takeUnless { it.played }?.let {
             val row = settings.categories.getValue(AlarmCategory.CONNECTION_LOST)
-            if (row.allowsRecovery()) add(AlarmCue(it.cue, it.at,
-                material = AlarmCueMaterial.Phrase(row.waitingForPositionText.ifBlank { AlarmDefaults.WAITING_FOR_POSITION_TEXT },
-                    settings.voiceId, settings.voiceRate)))
+            if (row.allowsRecovery()) {
+                val text = if (it.ordinary) row.recoveryText else
+                    row.waitingForPositionText.ifBlank { AlarmDefaults.WAITING_FOR_POSITION_TEXT }
+                add(AlarmCue(if (it.ordinary) it.ordinaryCue else it.cue, it.at,
+                    material = AlarmCueMaterial.Phrase(text, settings.voiceId, settings.voiceRate)))
+            }
         }
         bestRepeat?.let(::add)
     }

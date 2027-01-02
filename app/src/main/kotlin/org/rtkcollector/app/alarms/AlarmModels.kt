@@ -78,16 +78,28 @@ data class AlarmRow(val token: String, val category: AlarmCategory, val detail: 
 }
 data class AlarmEpisodeEvidence(val firstElapsedMillis: Long, val lastElapsedMillis: Long, val detail: String)
 data class AlarmAudioSelection(val episodeId: AlarmEpisodeId, val sound: AlarmSoundChoice)
+data class ReceiverCueValidity(val cue: AlarmCueId, val dueAt: Long, val expiresAt: Long)
 data class AlarmDesiredState(val generation: Long, val revision: Long, val visibleEpisodes: List<AlarmEpisode>,
     val audio: AlarmAudioSelection?, val terminalAlertPending: Boolean,
     val activeEpisodes: List<AlarmEpisode> = visibleEpisodes, val settingsRevision: Long = 0,
     val cues: List<AlarmCue> = emptyList(), val audibleEnabled: Boolean = false, val managedPlayback: Boolean = false,
-    val retiredTransferIncidents: List<TransferIncident> = emptyList()) {
+    val retiredTransferIncidents: List<TransferIncident> = emptyList(),
+    val receiverCueValidity: ReceiverCueValidity? = null) {
     internal val isCancelOnly: Boolean
         get() = visibleEpisodes.isEmpty() && activeEpisodes.isEmpty() && audio == null && cues.isEmpty() && !terminalAlertPending
 
     internal fun transferIncidentsEndedByStop(): List<TransferIncident> =
         retiredTransferIncidents + activeEpisodes.mapNotNull { it.failureIncident }
+
+    internal fun admitsReceiverCue(cue: AlarmCueId, dueAt: Long, now: Long): Boolean =
+        receiverCueValidity?.takeIf { it.cue == cue && it.dueAt == dueAt }?.let { now < it.expiresAt } ?: true
+
+    internal fun sameEffectsStateAs(other: AlarmDesiredState): Boolean {
+        if (this == other) return true
+        val here = receiverCueValidity ?: return false
+        val there = other.receiverCueValidity ?: return false
+        return here.cue == there.cue && here.dueAt == there.dueAt && copy(receiverCueValidity = there) == other
+    }
 
     companion object { val EMPTY = AlarmDesiredState(-1, 0, emptyList(), null, false) }
 }
@@ -110,6 +122,8 @@ sealed interface AlarmCommand {
         val streamProofPosition: AlarmPositionEvidence? = null, val streamVerifiedAt: Long? = null,
         val streamProofAfterLossBoundary: Boolean = false) : AlarmCommand
     data class Tick(override val generation: Long, val nowElapsedMillis: Long) : AlarmCommand
+    data class ReceiverCueExpired(override val generation: Long, val cue: AlarmCueId, val dueAt: Long,
+        val nowElapsedMillis: Long) : AlarmCommand
     data class Acknowledge(override val generation: Long, val episodes: Set<AlarmEpisodeId>, val nowElapsedMillis: Long) : AlarmCommand
     data class SettingsChanged(override val generation: Long, val settings: AlarmSettingsSnapshot, val nowElapsedMillis: Long,
         val settingsRevision: Long = 0) : AlarmCommand

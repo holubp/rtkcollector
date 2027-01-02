@@ -5,6 +5,45 @@ import org.junit.jupiter.api.Test
 import java.io.File
 
 class AlarmNativeBoundaryTest {
+    @Test fun expiredAfterClaimBeforeFirstPcmNeverCallsNativeWrite() {
+        var now = 4_999L
+        val expiresAt = 5_000L
+        val claim = now < expiresAt
+        assertTrue(claim)
+        val gate = AlarmFirstPcmAdmission { now < expiresAt }
+        now = expiresAt
+        var writes = 0
+        if (gate.allow(clipSubmitted = false)) writes++
+        assertEquals(0, writes)
+        assertTrue(gate.rejected.get())
+    }
+
+    @Test fun expiredFirstPcmAdmissionIsStickyAndDoesNotSubmit() {
+        var fresh = true
+        var checks = 0
+        val gate = AlarmFirstPcmAdmission { checks++; fresh }
+        assertTrue(gate.allow(clipSubmitted = false))
+        fresh = false
+        assertFalse(gate.allow(clipSubmitted = false))
+        fresh = true
+        assertFalse(gate.allow(clipSubmitted = false))
+        assertEquals(2, checks)
+        assertTrue(gate.rejected.get())
+    }
+
+    @Test fun submittedFirstPcmDoesNotRecheckExpiredPosition() {
+        var fresh = true
+        var checks = 0
+        val gate = AlarmFirstPcmAdmission { checks++; fresh }
+        assertTrue(gate.allow(clipSubmitted = false))
+        gate.markSubmitted()
+        fresh = false
+        assertTrue(gate.allow(clipSubmitted = false))
+        assertTrue(gate.allow(clipSubmitted = true))
+        assertEquals(1, checks)
+        assertFalse(gate.rejected.get())
+    }
+
     @Test fun disconnectBeforeFirstFrame() {
         val gate = AlarmFrameGate<Any>(preferBluetooth = true)
         val track = Any()

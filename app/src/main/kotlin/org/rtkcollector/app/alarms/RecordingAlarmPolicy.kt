@@ -105,7 +105,8 @@ class RecordingAlarmPolicy {
                 val wait = command.key == RecordingAlarmEvidence.CONNECTION && command.positionExpected &&
                     !freshPositionAfterReceiverFault()
                 remove(command.key, announceRecovery = command.announceRecovery, waitForPosition = wait,
-                    positionArmed = lastValid != null)
+                    positionArmed = lastValid != null,
+                    positionExpected = command.key == RecordingAlarmEvidence.CONNECTION && command.positionExpected)
                 if (receiverWasLost && !receiverLost() && lastValid != null) {
                     positionGraceAfterRx = command.streamVerifiedAt ?: command.nowElapsedMillis
                 }
@@ -123,6 +124,10 @@ class RecordingAlarmPolicy {
                 if (!terminal) transfers.forEach { (direction, tracker) ->
                     transferChanges(direction, tracker.tick(command.nowElapsedMillis, settings))
                 }
+            }
+            is AlarmCommand.ReceiverCueExpired -> if (!terminal) {
+                now = maxOf(now, command.nowElapsedMillis)
+                if (!freshPositionAfterReceiverFault()) cuePolicy.expireReceiverCue(command.cue, command.dueAt)
             }
             is AlarmCommand.Acknowledge -> acknowledged.addAll(command.episodes.intersect(causes.values.map { it.id }.toSet()))
             is AlarmCommand.SettingsChanged -> if (command.settingsRevision >= settingsRevision) {
@@ -224,7 +229,7 @@ class RecordingAlarmPolicy {
     }
 
     private fun remove(key: AlarmCauseKey, announceRecovery: Boolean = false, waitForPosition: Boolean = false,
-        positionArmed: Boolean = false) {
+        positionArmed: Boolean = false, positionExpected: Boolean = false) {
         causes.remove(key)?.let {
             // Record removal here: a batch may create and remove an episode
             // without publishing an intermediate desired state.
@@ -234,7 +239,7 @@ class RecordingAlarmPolicy {
             val wasAcknowledged = acknowledged.remove(it.id)
             evidence.remove(it.id)
             cuePolicy.remove(it.id, settings.categories.getValue(key.category), now, wasAcknowledged, announceRecovery,
-                waitForPosition, positionArmed)
+                waitForPosition, positionArmed, positionExpected)
         }
     }
     private fun acceptPosition(e: AlarmPositionEvidence, orderedAfterFault: Boolean = false) {
@@ -261,6 +266,12 @@ class RecordingAlarmPolicy {
 
     private fun receiverLost(): Boolean = causes.keys.any { it.category == AlarmCategory.CONNECTION_LOST }
     private fun render(): AlarmDesiredState {
+        val receiverValidity = cuePolicy.receiverOrdinaryCue()?.let { (cue, dueAt) ->
+            lastValid?.let { valid ->
+                val delay = settings.positionLossDelayMillis
+                ReceiverCueValidity(cue, dueAt, if (valid > Long.MAX_VALUE - delay) Long.MAX_VALUE else valid + delay)
+            }
+        }
         val operational = causes.values.filterNot { it.terminal && it.id in acknowledged }
             .map { it.copy(acknowledged = it.id in acknowledged) }
             .sortedByDescending { it.id.cause.category.priority }
@@ -278,8 +289,11 @@ class RecordingAlarmPolicy {
             settingsRevision = settingsRevision,
             cues = cuePolicy.cues(eligible, settings, transferPaused, transferRepeatHeld, terminal),
             audibleEnabled = !stopped && settings.categories.values.any { it.acoustic || it.speech },
-            managedPlayback = managedPlayback, retiredTransferIncidents = retiredTransferIncidents)
-        if (next != desired) desired = next.copy(revision = desired.revision + 1)
+            managedPlayback = managedPlayback, retiredTransferIncidents = retiredTransferIncidents,
+            receiverCueValidity = receiverValidity)
+        if (next != desired) {
+            desired = next.copy(revision = if (next.sameEffectsStateAs(desired)) desired.revision else desired.revision + 1)
+        }
         return desired
     }
 }

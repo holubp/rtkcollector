@@ -22,6 +22,7 @@ interface AlarmForegroundHost {
     fun beginAlarmCue(ticket: AlarmCueAttempt): Boolean = false
     fun alarmSpeechProgress(id: AlarmCueId, dueAt: Long, preparation: Long, stage: AlarmSpeechStage, at: Long) {}
     fun ownsAlarmAttempt(ticket: AlarmCueAttempt): Boolean = false
+    fun mayWriteFirstPcm(ticket: AlarmCueAttempt): Boolean = ownsAlarmAttempt(ticket)
     fun ownsAlarmSettings(generation: Long, revision: Long): Boolean = ownsAlarmGeneration(generation)
     fun alarmCueProgress(ticket: AlarmCueAttempt, status: AlarmEffectStatus) {}
     /** Called on the audio output thread after the owned player accepts its first PCM. */
@@ -39,6 +40,7 @@ interface ManagedAlarmSession {
     fun owns(ticket: AlarmCueAttempt): Boolean
     /** A superseded request may settle its ticket but may not start native playback. */
     fun canPlay(ticket: AlarmCueAttempt): Boolean = owns(ticket)
+    fun mayWriteFirstPcm(ticket: AlarmCueAttempt): Boolean = canPlay(ticket)
     fun progress(ticket: AlarmCueAttempt, status: AlarmEffectStatus)
     fun started(ticket: AlarmCueAttempt, startedElapsedMillis: Long) {}
     fun speechProgress(id: AlarmCueId, dueAt: Long, preparation: Long, stage: AlarmSpeechStage, at: Long) {}
@@ -116,6 +118,7 @@ class AlarmEffectsRuntime internal constructor(notificationFactory: () -> AlarmE
                     }
                     override fun owns(ticket: AlarmCueAttempt) = owner()?.ownsAlarmAttempt(ticket) == true
                     override fun canPlay(ticket: AlarmCueAttempt) = settingsOwner()?.ownsAlarmAttempt(ticket) == true
+                    override fun mayWriteFirstPcm(ticket: AlarmCueAttempt) = settingsOwner()?.mayWriteFirstPcm(ticket) == true
                     override fun progress(ticket: AlarmCueAttempt, status: AlarmEffectStatus) {
                         settingsOwner()?.alarmCueProgress(ticket, status)
                     }

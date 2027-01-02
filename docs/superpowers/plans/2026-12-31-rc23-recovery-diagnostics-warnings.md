@@ -1381,10 +1381,14 @@ or skips. These tests do not close the separate findings below.
 6. **P2 In repair:** Reconnect failures use the original USB incident owner
    and retire on verified recovery. Extend the hosted dialog/USB service
    fixture to assert exported first/repeat records and exact raw continuation.
-7. **P2 In repair (Terra):** Retire pending diagnostic repeat work at an
-   ordered log-delete boundary without acquiring file locks on producers.
+7. **P2 In repair (Terra, integrated):** The shared log-delete generation
+   fences deferred runtime, repeat, timer, performance and session-fallback
+   writes without acquiring file locks on producers. Session journal
+   records and their own repeat summaries remain intact. Deferred tests
+   cover pre-delete work, new work after Delete, and shared store instances.
 8. **P2 In repair (Luna, integrated):** Preserve typed baud-switch, host-baud
-   and RX-drain stages in the redacted ZIP and allowlist writer failure classes.
+   and RX-drain stages in the redacted ZIP. Startup cleanup and finalization
+   share a writer issue allowlist before journal admission.
 9. **P2 In repair (Luna):** Match the footer bell in both visual states and cover all
    required icon families in the real Compose gallery and comparison.
 

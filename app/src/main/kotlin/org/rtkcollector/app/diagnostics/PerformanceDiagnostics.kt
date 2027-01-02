@@ -7,6 +7,7 @@ class PerformanceDiagnostics(
     private val store: DiagnosticsStore,
     private val sampleIntervalMillis: Long = 5_000L,
     private val directWrites: Boolean = false,
+    private val submit: ((Runnable) -> Unit)? = null,
     private val enabled: () -> Boolean,
 ) {
     private var lastSampleAtMillis: Long = Long.MIN_VALUE
@@ -22,14 +23,15 @@ class PerformanceDiagnostics(
             return
         }
 
+        val generation = store.generation()
         lastSampleAtMillis = nowMillis
         val capturedSample = sample()
         if (directWrites) {
-            runCatching { store.appendPerformance(enabled = true, sample = capturedSample) }
+            runCatching { store.appendPerformance(true, capturedSample, generation) }
             return
         }
         enqueue {
-            store.appendPerformance(enabled = true, sample = capturedSample)
+            store.appendPerformance(true, capturedSample, generation)
         }
     }
 
@@ -38,12 +40,18 @@ class PerformanceDiagnostics(
             pendingWrites.decrementAndGet()
             return
         }
-        executor.execute {
+        val task = Runnable {
             try {
                 runCatching(write)
             } finally {
                 pendingWrites.decrementAndGet()
             }
+        }
+        try {
+            if (submit != null) submit.invoke(task) else executor.execute(task)
+        } catch (failure: Exception) {
+            pendingWrites.decrementAndGet()
+            throw failure
         }
     }
 

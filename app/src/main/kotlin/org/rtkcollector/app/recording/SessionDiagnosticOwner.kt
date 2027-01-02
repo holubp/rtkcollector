@@ -13,7 +13,8 @@ internal fun createSessionDiagnostics(sessionId: String, writers: RecordingSessi
         try { writers.closeEventStream().issues.isEmpty() } finally { lease.close() }
     }
     val appDiagnostics = RuntimeDiagnostics(store) { false }
-    return SessionDiagnostics(sessionId, fallback = { store.appendEssentialJson(it) },
+    return SessionDiagnostics(sessionId, fallbackGeneration = store::generation,
+        generationFallback = { json, generation -> store.appendEssentialJson(json, generation) },
         closeEventStream = closeOwnedStream, startWorker = startWorker,
         requestAppRepeatFlush = appDiagnostics::requestRepeatFlush,
         scheduleFailedWorkerCleanup = { cleanup ->

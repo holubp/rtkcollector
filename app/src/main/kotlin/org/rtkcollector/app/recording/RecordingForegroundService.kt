@@ -24,6 +24,7 @@ import org.rtkcollector.app.BuildConfig
 import org.rtkcollector.app.base.BasePositionJsonCodec
 import org.rtkcollector.app.diagnostics.DiagnosticCategory
 import org.rtkcollector.app.diagnostics.failureDiagnosticAttributes
+import org.rtkcollector.app.diagnostics.writerIssueDiagnosticAttributes
 import org.rtkcollector.app.diagnostics.failureCleanupIssues
 import org.rtkcollector.app.diagnostics.ProcessDiagnosticIdentity
 import org.rtkcollector.app.diagnostics.DiagnosticsSettings
@@ -1984,9 +1985,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }) {
                 sessionWriters.closeAll().issues.forEach { issue ->
                     recordRuntimeDiagnostic(DiagnosticCategory.STORAGE, issue.severity.name,
-                        { "Could not close a startup session artifact." }, { mapOf("artifact" to issue.artifact,
-                            "operation" to (issue.operation ?: "close"),
-                            "exceptionClass" to (issue.exceptionClass ?: "unknown")) })
+                        { "Could not close a startup session artifact." }, { writerIssueDiagnosticAttributes(issue) },
+                        code = DiagnosticCode.SESSION_ARTIFACT_FAILED)
                 }
                 return
             }
@@ -5312,15 +5312,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             if (closeReport.issues.isNotEmpty()) {
                 closeReport.issues.forEach { issue ->
                     recordRuntimeDiagnostic(DiagnosticCategory.STORAGE, issue.severity.name,
-                        { "Session artifact close failed." }, { buildMap {
-                            put("artifact", issue.artifact)
-                            issue.operation?.let { put("operation", it) }
-                            issue.exceptionClass?.let { exceptionClass ->
-                                put("exceptionClass", if (org.rtkcollector.app.diagnostics.isSafeExportFailureField(
-                                        "exceptionClass", exceptionClass)) exceptionClass else "OtherFailure")
-                            }
-                            if (issue.causeClasses.isNotEmpty()) put("causeClasses", issue.causeClasses.joinToString(" -> ").take(256))
-                        } + ProcessDiagnosticIdentity.attributes(android.os.Process.myPid()) },
+                        { "Session artifact close failed." }, { writerIssueDiagnosticAttributes(issue) +
+                            ProcessDiagnosticIdentity.attributes(android.os.Process.myPid()) },
                         code = DiagnosticCode.SESSION_ARTIFACT_FAILED)
                 }
                 stopContext.request(RecordingStopReason.WRITER_CLOSE_FAILURE)

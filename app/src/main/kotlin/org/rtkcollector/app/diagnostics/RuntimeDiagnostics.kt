@@ -74,8 +74,9 @@ class RuntimeDiagnostics(
         val selected = level?.invoke() ?: if (enabled()) DiagnosticLevel.VERBOSE else DiagnosticLevel.MINIMAL
         if (!selected.includes(minimumLevel)) return
         val essential = minimumLevel == DiagnosticLevel.MINIMAL
+        val generation = store.generation()
         val write = {
-            if (essential) store.appendEssential(record) else store.appendRuntime(enabled = true, record = record)
+            if (essential) store.appendEssential(record, generation) else store.appendRuntime(true, record, generation)
         }
         if (directWrites) {
             runCatching(write).onFailure { store.noteWriteFailure() }
@@ -131,9 +132,23 @@ internal class RuntimeDiagnosticWork(private val essential: Boolean = true) {
     private var timer: ScheduledFuture<*>? = null
     private var timerDue: Long? = null
     private var timerRevision = 0L
+    private var generation = -1L
+
+    // Called only under the admission lock; a reserved pump may serve the new generation.
+    private fun retireOldState(store: DiagnosticsStore) {
+        val current = store.generation()
+        if (generation != current) {
+            repeats.discard()
+            cancelTimer()
+            generation = current
+        }
+    }
 
     fun offer(event: OperatorDiagnostic, store: DiagnosticsStore, submit: (Boolean, Runnable) -> Unit): Boolean {
+        val admittedGeneration = store.generation()
         val launch = synchronized(lock) {
+            retireOldState(store)
+            if (admittedGeneration != generation) return false
             if (!repeats.offer(event, monotonicMs())) {
                 store.noteDropped()
                 return false
@@ -149,16 +164,18 @@ internal class RuntimeDiagnosticWork(private val essential: Boolean = true) {
 
     fun requestFlush(store: DiagnosticsStore, submit: (Boolean, Runnable) -> Unit) {
         synchronized(lock) {
+            retireOldState(store)
             if (flushSignalPending || (!repeats.hasReady() && repeats.nextDueMs() == null)) return
             flushSignalPending = true
         }
         runCatching {
             submit(essential, Runnable {
-                val batches = synchronized(lock) {
+                val (batches, capturedGeneration) = synchronized(lock) {
+                    retireOldState(store)
                     flushSignalPending = false
-                    repeats.drain(monotonicMs(), force = true)
+                    repeats.drain(monotonicMs(), force = true) to generation
                 }
-                write(batches, store)
+                write(batches, store, capturedGeneration)
             })
         }.onFailure {
             synchronized(lock) { flushSignalPending = false }
@@ -168,8 +185,11 @@ internal class RuntimeDiagnosticWork(private val essential: Boolean = true) {
 
     // Called on the essential lane. I/O is never under the admission lock.
     fun flushNow(store: DiagnosticsStore) {
-        val batches = synchronized(lock) { repeats.drain(monotonicMs(), force = true) }
-        write(batches, store)
+        val (batches, capturedGeneration) = synchronized(lock) {
+            retireOldState(store)
+            repeats.drain(monotonicMs(), force = true) to generation
+        }
+        write(batches, store, capturedGeneration)
     }
 
     private fun reservePump(needed: Boolean): Boolean {
@@ -188,11 +208,13 @@ internal class RuntimeDiagnosticWork(private val essential: Boolean = true) {
         }.isSuccess
 
     private fun pump(store: DiagnosticsStore, submit: (Boolean, Runnable) -> Unit) {
-        val batches = synchronized(lock) {
-            repeats.drain(monotonicMs(), force = false)
+        val (batches, capturedGeneration) = synchronized(lock) {
+            retireOldState(store)
+            repeats.drain(monotonicMs(), force = false) to generation
         }
-        write(batches, store)
+        write(batches, store, capturedGeneration)
         val launch = synchronized(lock) {
+            retireOldState(store)
             pumpPending = false
             reservePump(repeats.hasReady()).also { reserved ->
                 if (!reserved) armTimer(store, submit)
@@ -201,9 +223,9 @@ internal class RuntimeDiagnosticWork(private val essential: Boolean = true) {
         if (launch) submitPump(store, submit)
     }
 
-    private fun write(batches: List<DiagnosticBatch>, store: DiagnosticsStore) {
+    private fun write(batches: List<DiagnosticBatch>, store: DiagnosticsStore, generation: Long) {
         batches.forEach { batch ->
-            val stored = runCatching { store.appendDiagnosticBatch(batch, essential) }
+            val stored = runCatching { store.appendDiagnosticBatch(batch, essential, generation) }
                 .onFailure { store.noteWriteFailures(maxOf(1L, batch.additional)) }
                 .getOrDefault(false)
             store.observeJournal?.written(batch, stored)
@@ -220,6 +242,7 @@ internal class RuntimeDiagnosticWork(private val essential: Boolean = true) {
         val revision = timerRevision
         timer = deadlines.schedule(Runnable {
             val launch = synchronized(lock) {
+                retireOldState(store)
                 if (revision != timerRevision) return@Runnable
                 timer = null
                 timerDue = null

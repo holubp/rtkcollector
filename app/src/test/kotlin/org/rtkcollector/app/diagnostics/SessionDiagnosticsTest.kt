@@ -6,8 +6,64 @@ import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
 
 class SessionDiagnosticsTest {
+    @Test fun oldFailedSessionWritesAloneCannotRecreateAppLog(@TempDir root: Path) {
+        val store = DiagnosticsStore(root.toFile())
+        lateinit var worker: Runnable
+        val log = SessionDiagnostics("failed", startWorker = { worker = it },
+            fallbackGeneration = store::generation,
+            generationFallback = { line, generation -> store.appendEssentialJson(line, generation) },
+            write = { throw java.io.IOException("session failure") })
+        assertTrue(log.record("old-event", "old pending"))
+        DiagnosticsStore(root.toFile()).deleteDiagnostics()
+        log.seal()
+        worker.run()
+        assertTrue(log.awaitClosed(0))
+        assertEquals(0L, store.status(true, false).essentialBytes)
+        assertFalse(root.resolve("diagnostics/essential").toFile().exists())
+    }
+
+    @Test fun deferredSessionFallbackHonorsDeletionWithoutLosingHealthySessionEvents(@TempDir root: Path) {
+        val store = DiagnosticsStore(root.toFile())
+        lateinit var worker: Runnable
+        val log = SessionDiagnostics("failed", startWorker = { worker = it },
+            fallbackGeneration = store::generation,
+            generationFallback = { line, generation -> store.appendEssentialJson(line, generation) },
+            write = { throw java.io.IOException("session failure") })
+        assertTrue(log.record("old-event", "old pending"))
+        assertTrue(log.record("usb-rx-stalled", "stall", "WARNING", correlationId = "1"))
+        assertTrue(log.record("usb-rx-stalled", "stall", "WARNING", correlationId = "1"))
+        DiagnosticsStore(root.toFile()).deleteDiagnostics()
+        assertTrue(log.record("usb-rx-stalled", "stall", "WARNING", correlationId = "1"))
+        assertTrue(log.record("new-event", "new fallback"))
+        log.seal()
+        worker.run()
+        assertTrue(log.awaitClosed(0))
+        val lines = root.resolve("diagnostics/essential/essential.jsonl").toFile().readLines()
+        assertEquals(2, lines.size)
+        assertFalse(lines.any { it.contains("old pending") })
+        assertTrue(lines.any { it.contains("new fallback") })
+        val summary = JSONObject(lines.single { it.contains("diagnostic-repeat-summary") })
+        assertEquals(1L, summary.getLong("additional"))
+
+        lateinit var healthyWorker: Runnable
+        val sessionLines = mutableListOf<String>()
+        val healthy = SessionDiagnostics("healthy", startWorker = { healthyWorker = it },
+            fallbackGeneration = store::generation,
+            generationFallback = { line, generation -> store.appendEssentialJson(line, generation) },
+            write = { sessionLines.add(it) })
+        assertTrue(healthy.record("healthy-old", "retained in session"))
+        DiagnosticsStore(root.toFile()).deleteDiagnostics()
+        healthy.seal()
+        healthyWorker.run()
+        assertTrue(healthy.awaitClosed(0))
+        assertTrue(sessionLines.single().contains("retained in session"))
+        assertEquals(0L, store.status(true, false).essentialBytes)
+    }
+
     @Test fun saturatedRecoveryClosesTheMatchingStallAndAccountsForItsRepeats() {
         lateinit var worker: Runnable
         val fillerWritten = CountDownLatch(1)

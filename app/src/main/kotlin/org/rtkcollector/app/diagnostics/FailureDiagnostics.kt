@@ -27,6 +27,16 @@ internal fun failureDiagnosticAttributes(error: Throwable, artifact: String? = n
     if (safeCleanup.isNotEmpty()) put("cleanupFailures", safeCleanup.joinToString("; ").take(256))
 }
 
+internal fun writerIssueDiagnosticAttributes(issue: org.rtkcollector.core.session.SessionWriterIssue):
+    Map<String, String> = buildMap {
+    issue.artifact.takeIf(safeFailureArtifacts::contains)?.let { put("artifact", it) }
+    issue.operation?.takeIf(safeFailureOperations::contains)?.let { put("operation", it) }
+    fun safeClass(name: String) = name.takeIf(safeFailureClassNames::contains) ?: "OtherFailure"
+    issue.exceptionClass?.let { put("exceptionClass", safeClass(it)) }
+    issue.causeClasses.take(4).joinToString(" -> ", transform = ::safeClass)
+        .takeIf { it.isNotEmpty() && it.length <= 256 }?.let { put("causeClasses", it) }
+}
+
 private val safeFailureArtifacts = org.rtkcollector.core.session.SessionArtifactFile.entries.mapTo(mutableSetOf()) { it.fileName } +
     setOf("usb-connection", "session-directory")
 private val safeFailureOperations = setOf("open", "open-usb", "create", "write", "append", "flush", "close", "sync")

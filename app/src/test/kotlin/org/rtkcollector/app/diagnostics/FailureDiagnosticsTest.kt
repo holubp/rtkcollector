@@ -2,10 +2,25 @@ package org.rtkcollector.app.diagnostics
 
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
+import org.rtkcollector.core.session.SessionWriterIssue
+import org.rtkcollector.core.session.SessionWriterIssueCategory
+import org.rtkcollector.core.session.SessionWriterIssueSeverity
 import java.io.IOException
 import java.nio.channels.ClosedChannelException
 
 class FailureDiagnosticsTest {
+    @Test fun writerIssueFiltersStoredFieldsBeforeJournalAdmission() {
+        val issue = SessionWriterIssue("receiver-rx.raw", SessionWriterIssueCategory.RAW_RX,
+            SessionWriterIssueSeverity.FATAL, "sensitive-writer-message", "close", "private.WriterClass",
+            listOf("private.CauseClass", "java.io.IOException"))
+        assertEquals(mapOf("artifact" to "receiver-rx.raw", "operation" to "close",
+            "exceptionClass" to "OtherFailure", "causeClasses" to "OtherFailure -> java.io.IOException"),
+            writerIssueDiagnosticAttributes(issue))
+        val unknown = writerIssueDiagnosticAttributes(issue.copy(artifact = "private-path", operation = "private-command"))
+        assertFalse(unknown.containsKey("artifact"))
+        assertFalse(unknown.containsKey("operation"))
+    }
+
     @Test fun untrustedInputNeverBecomesDetail() {
         val error = IOException()
         val nested = IllegalStateException("private-canary")

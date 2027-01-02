@@ -20,28 +20,36 @@ class DiagnosticsStore(
     private val shared = stores.computeIfAbsent(diagnosticsDir.absolutePath) { SharedState() }
     internal val diagnosticWork get() = shared.work
     internal val optionalDiagnosticWork get() = shared.optionalWork
+    internal fun generation(): Long = shared.generation.get()
     internal var observeJournal: DiagnosticJournalObserver? = null
     private var retention = DiagnosticsRetention(maxRuntimeBytes)
 
-    fun appendRuntime(enabled: Boolean, record: RuntimeDiagnosticRecord): Unit = synchronized(shared) {
-        if (enabled) {
+    fun appendRuntime(enabled: Boolean, record: RuntimeDiagnosticRecord) = appendRuntime(enabled, record, generation())
+    internal fun appendRuntime(enabled: Boolean, record: RuntimeDiagnosticRecord, generation: Long): Unit = synchronized(shared) {
+        if (enabled && generation == shared.generation.get()) {
             retention = retentionProvider?.invoke() ?: retention
             appendBounded(runtimeDir, runtimeFile, record.toJsonLine(::noteTruncated),
                 retention.maxOptionalBytes, retention.maxOptionalAgeDays)
         }
     }
 
-    fun appendPerformance(enabled: Boolean, sample: PerformanceDiagnosticSample): Unit = synchronized(shared) {
-        if (enabled) appendBounded(performanceDir, performanceFile, sample.toJsonLine(), maxPerformanceBytes)
+    fun appendPerformance(enabled: Boolean, sample: PerformanceDiagnosticSample) = appendPerformance(enabled, sample, generation())
+    internal fun appendPerformance(enabled: Boolean, sample: PerformanceDiagnosticSample, generation: Long): Unit = synchronized(shared) {
+        if (enabled && generation == shared.generation.get()) appendBounded(performanceDir, performanceFile, sample.toJsonLine(), maxPerformanceBytes)
     }
 
-    fun appendEssential(record: RuntimeDiagnosticRecord) = appendEssentialJson(record.toJsonLine(::noteTruncated))
-
-    fun appendEssentialJson(json: String): Unit = synchronized(shared) {
-        appendBounded(essentialDir, essentialDir.resolve("essential.jsonl"), json, 1_000_000L)
+    fun appendEssential(record: RuntimeDiagnosticRecord) = appendEssential(record, generation())
+    internal fun appendEssential(record: RuntimeDiagnosticRecord, generation: Long): Unit = synchronized(shared) {
+        if (generation == shared.generation.get()) appendBounded(essentialDir, essentialDir.resolve("essential.jsonl"), record.toJsonLine(::noteTruncated), 1_000_000L)
     }
 
-    internal fun appendDiagnosticBatch(batch: DiagnosticBatch, essential: Boolean): Boolean = synchronized(shared) {
+    fun appendEssentialJson(json: String) = appendEssentialJson(json, generation())
+    internal fun appendEssentialJson(json: String, generation: Long): Unit = synchronized(shared) {
+        if (generation == shared.generation.get()) appendBounded(essentialDir, essentialDir.resolve("essential.jsonl"), json, 1_000_000L)
+    }
+
+    internal fun appendDiagnosticBatch(batch: DiagnosticBatch, essential: Boolean, generation: Long = generation()): Boolean = synchronized(shared) {
+        if (generation != shared.generation.get()) return@synchronized false
         val json = if (batch.additional == 0L) batch.first.toRecord().toJsonLine(::noteTruncated)
             else batch.toSummaryJson()
         val weight = batch.additional.coerceAtLeast(1L)
@@ -91,6 +99,7 @@ class DiagnosticsStore(
     fun performanceFiles(): List<File> = synchronized(shared) { files(performanceDir) }
 
     fun deleteDiagnostics() = synchronized(shared) {
+        shared.generation.incrementAndGet()
         listOf(runtimeDir, essentialDir, performanceDir).forEach {
             shared.bounds.remove(it)
             if (it.exists()) check(it.deleteRecursively()) { "Unable to delete diagnostic logs." }
@@ -188,6 +197,7 @@ class DiagnosticsStore(
         file.nameWithoutExtension.substringAfterLast('-', "").toIntOrNull() ?: 0
     private data class Bounds(val totalBytes: Long, val maxBytes: Long, val days: Int, val checkedAt: Long)
     private class SharedState {
+        val generation = AtomicLong()
         val dropped = AtomicLong()
         val failures = AtomicLong()
         val repeats = AtomicLong()

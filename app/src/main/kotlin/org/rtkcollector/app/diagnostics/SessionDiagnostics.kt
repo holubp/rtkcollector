@@ -11,6 +11,8 @@ internal class SessionDiagnostics(
     private val sessionId: String,
     private val capacity: Int = 64,
     private val fallback: (String) -> Unit = {},
+    private val fallbackGeneration: () -> Long = { 0L },
+    private val generationFallback: ((String, Long) -> Unit)? = null,
     private val closeEventStream: () -> Boolean = { true },
     private val scheduleFailedWorkerCleanup: (Runnable) -> Unit = { it.run() },
     private val startWorker: ((Runnable) -> Unit)? = null,
@@ -19,9 +21,11 @@ internal class SessionDiagnostics(
 ) {
     private data class Event(val code: String, val message: String, val severity: String,
         val correlation: String?, val wall: Long, val elapsed: Long, val critical: Boolean,
-        val fields: Map<String, Any?>, val admissionTruncated: Boolean)
+        val fields: Map<String, Any?>, val admissionTruncated: Boolean, val generation: Long)
     private data class RepeatKey(val code: String, val correlation: String)
-    private data class Summary(val first: Event, val additional: Long, val firstMs: Long, val lastMs: Long)
+    private data class Summary(val first: Event, val additional: Long, val firstMs: Long, val lastMs: Long,
+        val fallbackGeneration: Long, val fallbackCount: Long, val fallbackFirstMs: Long,
+        val fallbackLastMs: Long, val fallbackWall: Long)
     private data class Pending(val event: Event?, val before: List<Summary> = emptyList())
 
     private class RepeatRun(val first: Event) {
@@ -30,14 +34,32 @@ internal class SessionDiagnostics(
         var firstMs = 0L
         var lastMs = first.elapsed
         var count = 0L
+        var fallbackGeneration = first.generation
+        var fallbackCount = 0L
+        var fallbackFirstMs = 0L
+        var fallbackLastMs = 0L
+        var fallbackWall = first.wall
 
-        fun add(now: Long) {
+        fun add(now: Long, wall: Long, generation: Long) {
             if (count++ == 0L) firstMs = now
             lastMs = now
+            if (fallbackGeneration != generation) {
+                fallbackGeneration = generation
+                fallbackCount = 0L
+            }
+            if (fallbackCount++ == 0L) {
+                fallbackFirstMs = now
+                fallbackWall = wall
+            }
+            fallbackLastMs = now
         }
 
         fun summarize(): Summary? =
-            if (count == 0L) null else Summary(first, count, firstMs, lastMs).also { count = 0 }
+            if (count == 0L) null else Summary(first, count, firstMs, lastMs, fallbackGeneration,
+                fallbackCount, fallbackFirstMs, fallbackLastMs, fallbackWall).also {
+                count = 0
+                fallbackCount = 0
+            }
     }
 
     private val lock = Object()
@@ -94,6 +116,7 @@ internal class SessionDiagnostics(
             }
             return false
         }
+        val generation = fallbackGeneration()
         val now = elapsedMs
         // Legacy messages without an explicit incident are independent, as are
         // lifecycle records and records carrying diagnostic context we cannot normalize.
@@ -103,7 +126,7 @@ internal class SessionDiagnostics(
         ) RepeatKey(code, correlationId) else null
         val active = key?.let(repeats::get)
         if (active != null && active.first.message == message) {
-            active.add(now)
+            active.add(now, wallMs, generation)
             return true
         }
         val ordinaryLimit = capacity - minOf(8, capacity / 2)
@@ -151,7 +174,7 @@ internal class SessionDiagnostics(
         }
         if (clipped) truncated.incrementAndGet()
         val event = Event(code.take(80), boundedMessage, severity.take(16), correlationId?.takeIf { it.length <= 128 },
-            wallMs, now, critical, safeFields, clipped)
+            wallMs, now, critical, safeFields, clipped, generation)
         val before = when {
             code in APP_FLUSH_BOUNDARIES -> closeRepeats { true }
             code in RECOVERY_CODES -> retireRecoveryRepeats(code, correlationId)
@@ -290,7 +313,22 @@ internal class SessionDiagnostics(
                 if (summary != null) summarized.addAndGet(summary.additional)
             } catch (_: Exception) {
                 failures.incrementAndGet()
-                runCatching { fallback(line) }
+                runCatching {
+                    if (generationFallback == null) fallback(line)
+                    else if (summary == null) generationFallback.invoke(line, event.generation)
+                    else {
+                        // The session summary remains unchanged; only the fallback is scoped
+                        // to repeats admitted since the last deletion.
+                        json.put("timestamp", Instant.ofEpochMilli(summary.fallbackWall).toString())
+                            .put("timestampMillis", summary.fallbackWall)
+                            .put("elapsedRealtimeMillis", summary.fallbackFirstMs)
+                            .put("additional", summary.fallbackCount)
+                            .put("firstRepeatMs", summary.fallbackFirstMs)
+                            .put("lastRepeatMs", summary.fallbackLastMs)
+                            .put("summarizedRepeats", summarizedRepeats + summary.fallbackCount)
+                        generationFallback.invoke(json.toString(), summary.fallbackGeneration)
+                    }
+                }
             }
         }.onFailure { failures.incrementAndGet() }
     }

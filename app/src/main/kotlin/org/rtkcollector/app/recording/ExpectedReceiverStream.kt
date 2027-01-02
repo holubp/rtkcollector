@@ -1,5 +1,6 @@
 package org.rtkcollector.app.recording
 
+import org.rtkcollector.app.receiver.isUm980SaveConfigRecord
 import org.rtkcollector.core.correction.Rtcm3Extractor
 import org.rtkcollector.core.correction.Rtcm3MsmParser
 import org.rtkcollector.core.solution.SolutionCandidate
@@ -46,7 +47,9 @@ internal class ExpectedReceiverStream(private val family: String, private val po
     private fun frame(kind: String, bytes: ByteArray, text: String?, offset: Int): ReceiverFramedRecord? =
         when (kind) {
             "ubx", "rtcm3", "unicore_binary" -> ReceiverFramedRecord(kind, bytes, text, offset)
-            "nmea" -> if (ReceiverProtocolHealth.isValidNmea(bytes)) ReceiverFramedRecord(kind, bytes, text, offset) else null
+            "nmea" -> if (ReceiverProtocolHealth.isValidNmea(bytes) || ublox == null && isUm980SaveConfigRecord(text)) {
+                ReceiverFramedRecord(kind, bytes, text, offset)
+            } else null
             "unicore_ascii" -> if (ReceiverProtocolHealth.isValidUnicoreAscii(bytes)) {
                 ReceiverFramedRecord(kind, bytes, text, offset)
             } else null
@@ -56,13 +59,11 @@ internal class ExpectedReceiverStream(private val family: String, private val po
     fun lastMatchStart(bytes: ByteArray, positionStartsAt: Int = Int.MIN_VALUE,
         receiptAt: (Int) -> Long? = { null },
         onQuarantineEnd: ((Int) -> Unit)? = null,
-        onNavigationRange: ((String, Int, Int) -> Unit)? = null,
         positionReport: ((String, Int, Long?, SolutionCandidate?) -> Unit)? = null): Int? =
-        lastMatchStart(frameRead(bytes, onQuarantineEnd), positionStartsAt, receiptAt, onNavigationRange, positionReport)
+        lastMatchStart(frameRead(bytes, onQuarantineEnd), positionStartsAt, receiptAt, positionReport)
 
     fun lastMatchStart(records: List<ReceiverFramedRecord>, positionStartsAt: Int = Int.MIN_VALUE,
         receiptAt: (Int) -> Long? = { null },
-        onNavigationRange: ((String, Int, Int) -> Unit)? = null,
         positionReport: ((String, Int, Long?, SolutionCandidate?) -> Unit)? = null): Int? {
         matchEnd = null
         var streamStart: Int? = null
@@ -70,18 +71,12 @@ internal class ExpectedReceiverStream(private val family: String, private val po
             val record = records[index]
             val recordKind = classify(record) ?: continue
             val offset = record.startInInput
-            if (onNavigationRange != null) {
-                positionSource(record)?.let { onNavigationRange(it, offset, record.endInInput) }
-            }
             if (!policy.accepts(recordKind)) continue
             if (streamStart == null) {
                 streamStart = offset
                 matchEnd = record.endInInput
             }
-            if (positionReport == null) {
-                if (onNavigationRange == null) return streamStart
-                continue
-            }
+            if (positionReport == null) return streamStart
             if (offset < positionStartsAt) continue
             val source = positionSource(record) ?: continue
             val receivedMs = receiptAt(offset)

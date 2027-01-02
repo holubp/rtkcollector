@@ -72,9 +72,7 @@ import org.rtkcollector.app.profile.validateWorkflowModeCommandsForStart
 import org.rtkcollector.app.receiver.isPlausibleUm980MaintenanceResponse
 import org.rtkcollector.app.receiver.Um980SaveReplyFraming
 import org.rtkcollector.app.receiver.isUm980SaveConfigOkResponse
-import org.rtkcollector.app.receiver.um980ReplyStreamParser
 import org.rtkcollector.app.receiver.um980VersionProbeBytes
-import org.rtkcollector.app.receiver.validUm980Telemetry
 import org.rtkcollector.app.sessions.ActiveRecordingSessionRegistry
 import org.rtkcollector.app.sessions.SessionWriterLease
 import org.rtkcollector.core.session.SessionArtifactFile
@@ -199,7 +197,6 @@ import org.rtkcollector.receiver.ublox.UbloxNavSatParser
 import org.rtkcollector.receiver.ublox.UbloxNmeaExporter
 import org.rtkcollector.receiver.ublox.UbloxRawxParser
 import org.rtkcollector.receiver.ublox.UbloxScriptCompiler
-import org.rtkcollector.receiver.ublox.UbloxStreamParser
 import org.rtkcollector.receiver.ublox.UbloxTelemetry
 import org.rtkcollector.core.solution.BestSolutionSelector
 import org.rtkcollector.core.solution.FixClass
@@ -440,6 +437,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     @Volatile private var solutionRecordingHealth: SolutionRecordingHealth? = null
     private var writerLease: SessionWriterLease? = null
     private var advisoryFanout: AsyncAdvisoryFanout? = null
+    @Volatile private var checkedReceiverSink: ((CheckedReceiverRead) -> Unit)? = null
     private var activeSessionMetadata: SessionMetadata? = null
     @Volatile private var activeSetupSessionId: String? = null
     @Volatile private var lastSetupReceipt: SetupBridgeReceipt? = null
@@ -620,7 +618,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private var screenSolutionPolicy: SolutionSourcePolicy = SolutionSourcePolicy.AUTO_BEST
     // Primary receiver timestamps use wall time; mock eligibility uses a separate read clock.
     private var deviceSolutionWallClock: () -> Long = System::currentTimeMillis
-    private var ubloxStreamParser = UbloxStreamParser()
     @Volatile private var ubloxFrequencyDisplay: Pair<Long, String>? = null
     @Volatile private var lastUbloxNavSat: Pair<Long, Int?>? = null
     private val routineStateBroadcastRateLimiter =
@@ -2153,7 +2150,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             solutionCandidates.clear()
             receiverSolutionReceipts.clear()
             lastUbloxNavSat = null
-            ubloxStreamParser = UbloxStreamParser()
             ubloxFrequencyDisplay = null
             sharedNmeaGgaParser = NmeaGgaParser()
             screenSolutionPolicy = intent.solutionSourcePolicyExtra(EXTRA_SOLUTION_SCREEN_POLICY)
@@ -2179,17 +2175,27 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 asyncAdvisoryFanout = AsyncAdvisoryFanout(
                     delegate = { bytes ->
                         val origin = mockRead.context.origin
-                        if (origin != null && origin === receiverRead && !usbRecoveryNeeded.get()) advisoryDelegate.accept(bytes)
+                        if (origin != null && origin === receiverRead && !usbRecoveryNeeded.get()) advisoryDelegate.raw.accept(bytes)
                     },
                     eventSink = eventSink,
                     elapsedMillis = SystemClock::elapsedRealtime,
-                    onGap = { advisoryDelegate.discardPartialFrames() },
-                    onChunk = { read ->
-                        if (read.gapBefore) receiverReply.get()?.framingLost()
-                        mockRead.beginChunk(read)
-                    },
+                    onGap = { advisoryDelegate.raw.discardPartialFrames() },
+                    onChunk = mockRead::beginChunk,
                 )
                 advisoryFanout = asyncAdvisoryFanout
+                checkedReceiverSink = sink@{ checked ->
+                    val owner = checked.lastRead.origin as? ReceiverAdvisoryRead ?: return@sink
+                    if (owner !== receiverRead || !running.get() || usbRecoveryNeeded.get() ||
+                        activeRecorder !== recorder) return@sink
+                    owner.markFirstLiveCheck(checked.admission.rxStart)
+                    if (checked.frames.isNotEmpty()) {
+                        asyncAdvisoryFanout.postDecoded(checked.frames.size, checked.frames.sumOf { it.record.bytes.size }) {
+                            if (owner === receiverRead && running.get() && !usbRecoveryNeeded.get() && activeRecorder === recorder) {
+                                advisoryDelegate.checked(owner, checked)
+                            }
+                        }
+                    }
+                }
             }) return
             val configuredMode = Um980ModeParser.configuredMode(
                 (initCommands + baudSwitchCommands + modeCommands).joinToString("\n"),
@@ -2501,7 +2507,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         return ReceiverAdvisoryRead(mockSession?.newReadStamp(), generation, ReceiverHandleVerification(
             family = activeReceiverFamily, generation = generation, admission = recorder.admission,
             executor = receiverVerifier, policy = policy, elapsedMs = SystemClock::elapsedRealtime,
-            delay = cancellation::awaitDelay),
+            delay = cancellation::awaitDelay, onCheckedRead = { checkedReceiverSink?.invoke(it) }),
             // This indexes solver provenance even when Android mock publication is disabled.
             alarmRoverReceipts = if (activeSessionMetadata?.rtklibEnabled == true)
                 MockRoverEpochs.forAlarm(AlarmSettingsSnapshot.MAX_POSITION_LOSS_DELAY_MILLIS,
@@ -3806,9 +3812,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             reconnect = provisional == null && (usbRecoveryNeeded.get() || read != null && alarmReceiverLost.get())
         }
         if (!observed || !current()) return
-        receiverRead?.livePositionGate?.let { gate ->
-            if (!gate.isSynchronized()) gate.drain(SystemClock.elapsedRealtime())
-        }
         if (verifierGap) recordRuntimeDiagnostic(DiagnosticCategory.USB, "NOTICE",
             { "Receiver stream observer lost continuity; unchecked bytes are not evidence of corruption." })
         if (receiverHealthChanged) {
@@ -5303,6 +5306,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         activeStreamPolicy = null
         writers = null
         advisoryFanout = null
+        checkedReceiverSink = null
         activeSessionMetadata = null
         startedSetupState = null
         latestAcceptedSetupState = null
@@ -6319,7 +6323,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     private fun parseUbloxAdvisory(
-        bytes: ByteArray,
+        record: ReceiverFramedRecord,
         nowMillis: Long,
         solutions: LiveSolutionWriters,
         exportNmea: Boolean,
@@ -6328,94 +6332,85 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         ubloxFrequencyTracker: UbloxMessageFrequencyTracker,
         requireValidPositionForExport: Boolean,
     ) {
-        var observedFrame = false
-        ubloxStreamParser.accept(bytes).forEach { record ->
-            val validProtocolFrame = record.kind == "ubx" ||
-                (record.kind == "nmea" && org.rtkcollector.receiver.unicore.ReceiverProtocolHealth.isValidNmea(record.bytes))
-            if (!validProtocolFrame) return@forEach
-            mockRead.beginFrame(record.startInInput)
-            observedFrame = true
-            if (record.kind == "ubx") {
-                when {
-                    record.bytes.getOrNull(2) == 0x01.toByte() && record.bytes.getOrNull(3) == 0x07.toByte() -> {
-                        ubloxFrequencyTracker.record(UbloxMessageKind.NAV_PVT, nowMillis)
-                        UbloxNavPvtParser.parse(record.bytes, nowMillis)?.let { telemetry ->
-                            val deviceTime = MockDeviceTime.navPvt(record.bytes, telemetry.utcTime)
-                            recordCorrectionRoverClock(mockRead, deviceTime)
-                            val usablePosition = !requireValidPositionForExport || (
-                                telemetry.utcTime != null &&
-                                    RecordingAlarmEvidence.validPosition(telemetry.latDeg, telemetry.lonDeg,
-                                        telemetry.fixClass != null && telemetry.fixClass != FixClass.NONE)
-                                )
-                            if (exportJsonSolution && usablePosition) {
-                                solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_JSONL, telemetry.toJson())
-                            }
-                            if (exportNmea && usablePosition) {
-                                UbloxNmeaExporter.exportGga(telemetry)?.let { sentence ->
-                                    solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_NMEA, sentence)
-                                }
-                            }
-                            applyPrimaryScreenCandidate(
-                                telemetry.toSolutionCandidate(satellitesInView = freshUbloxSatellitesInView(nowMillis)),
-                                nowMillis, "UBX-NAV-PVT", mockRead,
-                                mockTime = { deviceTime },
+        if (record.kind != "ubx" && record.kind != "nmea") return
+        if (record.kind == "ubx") {
+            when {
+                record.bytes.getOrNull(2) == 0x01.toByte() && record.bytes.getOrNull(3) == 0x07.toByte() -> {
+                    ubloxFrequencyTracker.record(UbloxMessageKind.NAV_PVT, nowMillis)
+                    UbloxNavPvtParser.parse(record.bytes, nowMillis)?.let { telemetry ->
+                        val deviceTime = MockDeviceTime.navPvt(record.bytes, telemetry.utcTime)
+                        recordCorrectionRoverClock(mockRead, deviceTime)
+                        val usablePosition = !requireValidPositionForExport || (
+                            telemetry.utcTime != null &&
+                                RecordingAlarmEvidence.validPosition(telemetry.latDeg, telemetry.lonDeg,
+                                    telemetry.fixClass != null && telemetry.fixClass != FixClass.NONE)
                             )
+                        if (exportJsonSolution && usablePosition) {
+                            solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_JSONL, telemetry.toJson())
                         }
-                    }
-                    record.bytes.getOrNull(2) == 0x02.toByte() && record.bytes.getOrNull(3) == 0x15.toByte() -> {
-                        recordAlarmRoverReceipt(mockRead, record.bytes)
-                        mockRead.recordRover(record.bytes, activeReceiverFamily, ::receivingRtklib)
-                        ubloxFrequencyTracker.record(UbloxMessageKind.RAWX, nowMillis)
-                        offerSatelliteMonitorObservations(
-                            engines = receiverObservationMonitorEngines(),
-                            source = SatelliteMonitorSource.ROVER,
-                            receivedAtEpochMillis = nowMillis,
-                            observations = UbloxRawxParser.parse(record.bytes, nowMillis),
+                        if (exportNmea && usablePosition) {
+                            UbloxNmeaExporter.exportGga(telemetry)?.let { sentence ->
+                                solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_NMEA, sentence)
+                            }
+                        }
+                        applyPrimaryScreenCandidate(
+                            telemetry.toSolutionCandidate(satellitesInView = freshUbloxSatellitesInView(nowMillis)),
+                            nowMillis, "UBX-NAV-PVT", mockRead,
+                            mockTime = { deviceTime },
                         )
                     }
-                    record.bytes.getOrNull(2) == 0x02.toByte() && record.bytes.getOrNull(3) == 0x13.toByte() ->
-                        ubloxFrequencyTracker.record(UbloxMessageKind.SFRBX, nowMillis)
-                    record.bytes.getOrNull(2) == 0x0D.toByte() && record.bytes.getOrNull(3) == 0x03.toByte() ->
-                        ubloxFrequencyTracker.record(UbloxMessageKind.TM2, nowMillis)
-                    record.bytes.getOrNull(2) == 0x01.toByte() && record.bytes.getOrNull(3) == 0x35.toByte() -> {
-                        ubloxFrequencyTracker.record(UbloxMessageKind.NAV_SAT, nowMillis)
-                        UbloxNavSatParser.parse(record.bytes, nowMillis)?.let { telemetry ->
-                            markSatelliteTelemetryObserved()
-                            offerSatelliteMonitorObservations(
-                                engines = listOf(SatelliteMonitorEngine.IN_DEVICE_RTK),
-                                source = SatelliteMonitorSource.SOLUTION,
-                                receivedAtEpochMillis = nowMillis,
-                                observations = telemetry.satelliteSignalObservations,
-                            )
-                            lastUbloxNavSat = nowMillis to telemetry.satellitesInView
-                        }
-                    }
-                    record.bytes.getOrNull(2) == 0x01.toByte() && record.bytes.getOrNull(3) == 0x04.toByte() -> {
-                        ubloxFrequencyTracker.record(UbloxMessageKind.NAV_DOP, nowMillis)
-                        UbloxNavDopParser.parse(record.bytes, nowMillis)?.let { telemetry ->
-                            state = state.copy(
-                                pdop = "%.1f".format(java.util.Locale.US, telemetry.pdop),
-                                vdop = telemetry.vdop,
-                                hdopVdop = dopPairDisplay(telemetry.hdop, telemetry.vdop),
-                            )
-                        }
+                }
+                record.bytes.getOrNull(2) == 0x02.toByte() && record.bytes.getOrNull(3) == 0x15.toByte() -> {
+                    recordAlarmRoverReceipt(mockRead, record.bytes)
+                    mockRead.recordRover(record.bytes, activeReceiverFamily, ::receivingRtklib)
+                    ubloxFrequencyTracker.record(UbloxMessageKind.RAWX, nowMillis)
+                    offerSatelliteMonitorObservations(
+                        engines = receiverObservationMonitorEngines(),
+                        source = SatelliteMonitorSource.ROVER,
+                        receivedAtEpochMillis = nowMillis,
+                        observations = UbloxRawxParser.parse(record.bytes, nowMillis),
+                    )
+                }
+                record.bytes.getOrNull(2) == 0x02.toByte() && record.bytes.getOrNull(3) == 0x13.toByte() ->
+                    ubloxFrequencyTracker.record(UbloxMessageKind.SFRBX, nowMillis)
+                record.bytes.getOrNull(2) == 0x0D.toByte() && record.bytes.getOrNull(3) == 0x03.toByte() ->
+                    ubloxFrequencyTracker.record(UbloxMessageKind.TM2, nowMillis)
+                record.bytes.getOrNull(2) == 0x01.toByte() && record.bytes.getOrNull(3) == 0x35.toByte() -> {
+                    ubloxFrequencyTracker.record(UbloxMessageKind.NAV_SAT, nowMillis)
+                    UbloxNavSatParser.parse(record.bytes, nowMillis)?.let { telemetry ->
+                        markSatelliteTelemetryObserved()
+                        offerSatelliteMonitorObservations(
+                            engines = listOf(SatelliteMonitorEngine.IN_DEVICE_RTK),
+                            source = SatelliteMonitorSource.SOLUTION,
+                            receivedAtEpochMillis = nowMillis,
+                            observations = telemetry.satelliteSignalObservations,
+                        )
+                        lastUbloxNavSat = nowMillis to telemetry.satellitesInView
                     }
                 }
-            }
-            if (record.kind == "nmea") {
-                val fixes = runCatching { sharedNmeaGgaParser.accept(record.bytes) }
-                    .getOrDefault(emptyList())
-                fixes.forEach { fix ->
-                    ubloxFrequencyTracker.record(UbloxMessageKind.GGA, nowMillis)
-                    if (ReceiverNavigationLayout.completeNmea(record.bytes, record.text)) {
-                        applyPrimaryScreenCandidate(fix.toCandidate("ublox", nowMillis), nowMillis, "NMEA-GGA", mockRead)
+                record.bytes.getOrNull(2) == 0x01.toByte() && record.bytes.getOrNull(3) == 0x04.toByte() -> {
+                    ubloxFrequencyTracker.record(UbloxMessageKind.NAV_DOP, nowMillis)
+                    UbloxNavDopParser.parse(record.bytes, nowMillis)?.let { telemetry ->
+                        state = state.copy(
+                            pdop = "%.1f".format(java.util.Locale.US, telemetry.pdop),
+                            vdop = telemetry.vdop,
+                            hdopVdop = dopPairDisplay(telemetry.hdop, telemetry.vdop),
+                        )
                     }
                 }
             }
         }
-        if (observedFrame) {
-            ubloxFrequencyDisplay = nowMillis to ubloxFrequencyTracker.display(nowMillis)
+        if (record.kind == "nmea") {
+            val fixes = runCatching { sharedNmeaGgaParser.accept(record.bytes) }
+                .getOrDefault(emptyList())
+            fixes.forEach { fix ->
+                ubloxFrequencyTracker.record(UbloxMessageKind.GGA, nowMillis)
+                if (ReceiverNavigationLayout.completeNmea(record.bytes, record.text)) {
+                    applyPrimaryScreenCandidate(fix.toCandidate("ublox", nowMillis), nowMillis, "NMEA-GGA", mockRead)
+                }
+            }
         }
+        ubloxFrequencyDisplay = nowMillis to ubloxFrequencyTracker.display(nowMillis)
     }
 
     private fun currentUbloxFrequency(nowMillis: Long = System.currentTimeMillis()): String =
@@ -6444,44 +6439,22 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         sourceId: String,
         mockRead: MockAdvisoryRead,
         mockTime: () -> MockDeviceTime? = { null },
-        mixedRange: LongRange? = null,
         onAdmitted: () -> Unit = {},
     ) {
         // Only decoded device navigation (GGA, BESTNAV or NAV-PVT) reaches here.
         // VERSION replies, NTRIP and RTKLIB output cannot clear the loss episode.
         val read = mockRead.context
         val receipt = mockRead.receiverFrameReceivedMillis
-        val mockPublication = candidate?.let { mockRead.freezePublication(it, mockTime) }
-        val gate = if (mixedRange != null) (read.origin as? ReceiverAdvisoryRead)?.livePositionGate ?: return else null
-        if (gate != null && !gate.isSynchronized() && mixedRange != null) {
-            gate.offer(sourceId, mixedRange.first, mixedRange.last + 1,
-                SystemClock.elapsedRealtime(), receipt ?: return) {
-                publishPrimaryDevicePosition(candidate, nowMillis, sourceId, read, receipt, mockPublication, onAdmitted)
-            }
-        } else {
-            publishPrimaryDevicePosition(candidate, nowMillis, sourceId, read, receipt, mockPublication, onAdmitted)
-        }
-    }
-
-    private fun publishPrimaryDevicePosition(
-        candidate: SolutionCandidate?,
-        nowMillis: Long,
-        sourceId: String,
-        read: AdvisoryReadContext,
-        receipt: Long?,
-        mockPublication: (() -> Unit)?,
-        onAdmitted: () -> Unit,
-    ) {
         val age = receipt?.let { SystemClock.elapsedRealtime() - it }
         if (!publishReceiverHealth(read.origin) {
-            if (receipt == null || age == null || age !in 0L..5_000L) return@publishReceiverHealth
-            onAdmitted()
             val owner = receiverRead
             val admitted = read.admission
             if (owner != null && admitted != null && admitted.usbGeneration == owner.physicalGeneration &&
                 owner.verification.proof.hasPositionHandoff()) {
-                owner.livePositionOrder.observe(sourceId, admitted.rxEnd)
+                owner.livePositionOrder.observe(sourceId, mockRead.checkedFrameEnd ?: admitted.rxEnd)
             }
+            if (receipt == null || age == null || age !in 0L..5_000L) return@publishReceiverHealth
+            onAdmitted()
             if (candidate == null) {
                 solutionCandidates.remove(sourceId)
                 receiverSolutionReceipts.remove(sourceId)
@@ -6503,7 +6476,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
             reportAverageRejection(result)
         }
-        mockPublication?.invoke()
+        if (candidate != null) mockRead.offer(candidate, mockTime)
         applyTickStateDelta(BestSolutionTickLogic.compute(currentSolutionEvidence(nowMillis), nowMillis, screenSolutionPolicy), nowMillis)
     }
 
@@ -6605,6 +6578,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
     }
 
+    private data class ReceiverAdvisories(
+        val raw: AdvisoryFanout,
+        val checked: (ReceiverAdvisoryRead, CheckedReceiverRead) -> Unit,
+    )
+
     private fun buildAdvisoryFanout(
         recorder: SessionRawRecorder,
         solutions: LiveSolutionWriters,
@@ -6615,372 +6593,334 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         exportJsonSolution: Boolean,
         mockRead: MockAdvisoryRead,
         savesObservations: Boolean,
-    ): AdvisoryFanout {
-        var ggaParser = NmeaGgaParser()
-        var gsaParser = NmeaGsaParser()
-        var gstParser = NmeaGstParser()
-        var gsvParser = NmeaGsvParser()
-        var nmeaExporter = NmeaSentenceExtractor()
-        var solutionParser = Um980AsciiSolutionParser()
-        var obsvmaParser = Um980ObsvmaParser()
-        var streamParser = um980ReplyStreamParser()
-        var streamGap = false
-        var lastMixedOrigin: Any? = null
-        var lastMixedEnd: Long? = null
+    ): ReceiverAdvisories {
+        val ggaParser = NmeaGgaParser()
+        val gsaParser = NmeaGsaParser()
+        val gstParser = NmeaGstParser()
+        val gsvParser = NmeaGsvParser()
+        val nmeaExporter = NmeaSentenceExtractor()
+        val solutionParser = Um980AsciiSolutionParser()
+        val obsvmaParser = Um980ObsvmaParser()
+        val framedMockRead = mockRead.forCheckedFrames()
+        var framedOwner: ReceiverAdvisoryRead? = null
+        var framedGap = 0L
         val replyFraming = Um980SaveReplyFraming()
         val frequencyTracker = Um980MessageFrequencyTracker()
         val ubloxFrequencyTracker = UbloxMessageFrequencyTracker()
         var rtcmExtractor = Rtcm3Extractor(validateCrc = true)
         val uploadRawRange = if (savesObservations && casterUploadController != null) ReceiverRawFrameRange() else null
-        return AdvisoryFanout(
-            eventSink = eventSink,
-            discardPartialFrames = {
-                streamGap = true
-                replyFraming.loseContinuity()
-                ubloxStreamParser = UbloxStreamParser()
-                sharedNmeaGgaParser = NmeaGgaParser()
-                ggaParser = NmeaGgaParser()
-                gsaParser = NmeaGsaParser()
-                gstParser = NmeaGstParser()
-                gsvParser = NmeaGsvParser()
-                nmeaExporter = NmeaSentenceExtractor()
-                solutionParser = Um980AsciiSolutionParser()
-                obsvmaParser = Um980ObsvmaParser()
+        val rtklibConsumer = AdvisoryConsumer("rtklib-rover-input") { bytes ->
+        if (!running.get() || activeRecorder !== recorder) return@AdvisoryConsumer
+        if (mockRead.context.origin !is ReceiverAdvisoryRead) return@AdvisoryConsumer
+        val admission = mockRead.context.admission
+        val ingress = recorder.correctionIngress
+        if (ingress != null) {
+            if (admission?.correctionGeneration != null && correctionSolverStart != null) {
+                val sample = RtklibInputChunk(RtklibInputStreamKind.ROVER, bytes, System.currentTimeMillis(),
+                    admission.rxEnd, mockRead.generation, mockRead.context.gapBefore)
+                ingress.offerRover(admission, sample) { owner, pending -> dispatchCorrectionRover(recorder, owner, pending) }
+            }
+            return@AdvisoryConsumer
+        }
+        receivingRtklib()?.offerRoverBytes(
+            bytes = bytes,
+            timestampMillis = System.currentTimeMillis(),
+            sessionOffsetBytes = admission?.rxEnd,
+            mockGeneration = mockRead.generation,
+            mockGapBefore = mockRead.context.gapBefore,
+        )
+        }
+        val acceptUnicore: (CheckedReceiverFrame, RxAdmission) -> Unit = unicore@{ checked, read ->
+        val record = checked.record
+        val mockRead = framedMockRead
+        val telemetry = record.kind == "unicore_ascii" || record.kind == "unicore_binary" ||
+            record.kind == "nmea" && record.text?.startsWith("\$command,", ignoreCase = true) != true
+        if (replyFraming.accept(org.rtkcollector.receiver.unicore.Um980StreamRecord(
+                record.kind, record.bytes, record.text, record.startInInput,
+            ), telemetry)) {
+            receiverReply.get()?.observeFrame(read.usbGeneration, checked.start, record.bytes)
+        }
+        if (!telemetry) return@unicore
+        when (record.kind) {
+            "nmea" -> {
+                if (exportNmea) {
+                    nmeaExporter.accept(record.bytes).forEach { sentence ->
+                        solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_NMEA, sentence)
+                    }
+                }
+                ggaParser.accept(record.bytes).forEach { fix ->
+                    frequencyTracker.record(Um980MessageKind.GGA, System.currentTimeMillis())
+                    if (exportJsonSolution) {
+                        solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_JSONL, fix.toJson())
+                    }
+                    state = state.copy(
+                        ggaFixQuality = fix.fixQuality,
+                        hdopVdop = dopPairDisplay(fix.hdop, state.vdop),
+                        differentialAge = fix.differentialAgeS?.let { "%.1f s".format(java.util.Locale.US, it) }
+                            ?: state.differentialAge,
+                    )
+                    val now = System.currentTimeMillis()
+                    if (ReceiverNavigationLayout.completeNmea(record.bytes, record.text)) {
+                        applyPrimaryScreenCandidate(fix.toCandidate("um980", now), now, "NMEA-GGA", mockRead)
+                    }
+                }
+                gsaParser.accept(record.bytes).forEach { dop ->
+                    markSatelliteTelemetryObserved()
+                    val now = System.currentTimeMillis()
+                    offerSatelliteMonitorObservations(
+                        engines = listOf(SatelliteMonitorEngine.IN_DEVICE_RTK),
+                        source = SatelliteMonitorSource.SOLUTION,
+                        receivedAtEpochMillis = now,
+                        observations = NmeaSatelliteMonitorMapper.solutionUsageObservations(
+                            dop = dop,
+                            observedAtEpochMillis = now,
+                        ),
+                    )
+                    state = state.copy(
+                        pdop = dop.pdop?.let { "%.1f".format(java.util.Locale.US, it) } ?: state.pdop,
+                        vdop = dop.vdop ?: state.vdop,
+                        hdopVdop = dopPairDisplay(dop.hdop, dop.vdop ?: state.vdop),
+                    )
+                }
+                gstParser.accept(record.bytes).forEach { error ->
+                    state = state.copy(
+                        latError = error.latErrorM?.let(::metersDisplay) ?: state.latError,
+                        lonError = error.lonErrorM?.let(::metersDisplay) ?: state.lonError,
+                    )
+                }
+                gsvParser.accept(record.bytes).forEach { view ->
+                    markSatelliteTelemetryObserved()
+                    val now = System.currentTimeMillis()
+                    offerSatelliteMonitorObservations(
+                        engines = receiverObservationMonitorEngines(),
+                        source = SatelliteMonitorSource.ROVER,
+                        receivedAtEpochMillis = now,
+                        observations = NmeaSatelliteMonitorMapper.visibleObservations(
+                            view = view,
+                            observedAtEpochMillis = now,
+                        ),
+                    )
+                }
+            }
+            "unicore_ascii" -> {
+                obsvmaParser.accept(record.bytes).forEach { epoch ->
+                    markSatelliteTelemetryObserved()
+                    offerSatelliteMonitorObservations(
+                        engines = receiverObservationMonitorEngines(),
+                        source = SatelliteMonitorSource.ROVER,
+                        receivedAtEpochMillis = System.currentTimeMillis(),
+                        observations = epoch.observations,
+                    )
+                }
+                solutionParser.accept(record.bytes).forEach { solution ->
+                    when (solution.logName) {
+                        "PPPNAVA" -> {
+                            frequencyTracker.record(Um980MessageKind.PPPNAV, System.currentTimeMillis())
+                            if (exportJsonSolution) {
+                                solutions.offer(SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL, solution.toJson())
+                            }
+                            state = state.copy(
+                                pppStatus = um980PppStatusLabel(
+                                    solutionStatus = solution.solutionStatus,
+                                    positionType = solution.positionType,
+                                ) ?: state.pppStatus,
+                            )
+                        }
+                        "ADRNAVA" -> {
+                            frequencyTracker.record(Um980MessageKind.ADRNAV, System.currentTimeMillis())
+                            if (exportJsonSolution) {
+                                solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_JSONL, solution.toJson())
+                            }
+                            state = state.withReceiverRtkAsciiSolution(solution)
+                        }
+                        "BESTNAVA" -> {
+                            frequencyTracker.record(Um980MessageKind.BESTNAV, System.currentTimeMillis())
+                            if (exportJsonSolution) {
+                                solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_JSONL, solution.toJson())
+                            }
+                            if (ReceiverNavigationLayout.completeBestnavAscii(record.bytes, record.text)) {
+                                val now = System.currentTimeMillis()
+                                applyPrimaryScreenCandidate(
+                                    solution.toBestnavCandidate(now), now, "UM980-BESTNAV", mockRead,
+                                ) {
+                                    state = state.copy(bestnavPositionType = solution.positionType)
+                                        .withReceiverRtkAsciiSolution(solution)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            "unicore_binary" -> {
+                when (Um980BinaryParser.messageId(record.bytes)) {
+                    12, 138 -> {
+                        recordCorrectionRoverClock(mockRead, MockDeviceTime.unicoreBinary(record.bytes))
+                        recordAlarmRoverReceipt(mockRead, record.bytes)
+                        mockRead.recordRover(record.bytes, activeReceiverFamily, ::receivingRtklib)
+                    }
+                }
+                recordBinaryFrequency(record.bytes, frequencyTracker)
+                val now = System.currentTimeMillis()
+                offerSatelliteMonitorObservations(
+                    engines = receiverObservationMonitorEngines(),
+                    source = SatelliteMonitorSource.ROVER,
+                    receivedAtEpochMillis = now,
+                    observations = Um980BinaryParser.parseObsvmbObservations(record.bytes) +
+                        Um980BinaryParser.parseObsvmcmpbObservations(record.bytes),
+                )
+                offerSatelliteMonitorObservations(
+                    engines = listOf(SatelliteMonitorEngine.IN_DEVICE_RTK),
+                    source = SatelliteMonitorSource.SOLUTION,
+                    receivedAtEpochMillis = now,
+                    observations = Um980BinaryParser.parseBestsatbObservations(record.bytes),
+                )
+                Um980BinaryParser.parseBestnavb(record.bytes)?.let { telemetry ->
+                    val deviceTime = MockDeviceTime.unicoreBinary(record.bytes)
+                    recordCorrectionRoverClock(mockRead, deviceTime)
+                    markSatelliteTelemetryObserved()
+                    if (exportJsonSolution) {
+                        solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_JSONL, telemetry.toJson())
+                    }
+                    if (exportNmea) {
+                        Um980NmeaExporter.export(telemetry, nmeaExportOptions).forEach { sentence ->
+                            solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_NMEA, sentence)
+                        }
+                    }
+                    if (ReceiverNavigationLayout.completeBestnavBinary(record.bytes)) {
+                        val now = deviceSolutionWallClock()
+                        applyPrimaryScreenCandidate(
+                            telemetry.toBestnavCandidate(now), now, "UM980-BESTNAV", mockRead,
+                            mockTime = { deviceTime },
+                        ) { state = state.withUm980Telemetry(telemetry).withReceiverRtkTelemetry(telemetry) }
+                    }
+                }
+                Um980BinaryParser.parseAdrnavb(record.bytes)?.let { telemetry ->
+                    markSatelliteTelemetryObserved()
+                    if (exportJsonSolution) {
+                        solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_JSONL, telemetry.toJson())
+                    }
+                    state = state.withUm980Telemetry(telemetry)
+                        .withReceiverRtkTelemetry(telemetry)
+                }
+                Um980BinaryParser.parsePppnavb(record.bytes)?.let { telemetry ->
+                    markSatelliteTelemetryObserved()
+                    if (exportJsonSolution) {
+                        solutions.offer(SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL, telemetry.toJson())
+                    }
+                    state = state.copy(
+                        pppStatus = telemetry.pppStatusLabel() ?: state.pppStatus,
+                    )
+                    val now = System.currentTimeMillis()
+                    val receipt = mockRead.receiverFrameReceivedMillis
+                    val age = receipt?.let { SystemClock.elapsedRealtime() - it }
+                    if (receipt != null && age != null && age in 0L..5_000L) {
+                        telemetry.toPppCandidate(now)?.let {
+                            if (publishReceiverHealth(mockRead.context.origin) {
+                                solutionCandidates[it.sourceId] = it
+                                receiverSolutionReceipts[it.sourceId] = it to receipt
+                            }) mockRead.offer(it) { MockDeviceTime.unicoreBinary(record.bytes) }
+                        }
+                    }
+                }
+                Um980BinaryParser.parseRtkstatusb(record.bytes)?.let { telemetry ->
+                    markSatelliteTelemetryObserved()
+                    if (exportJsonSolution) {
+                        solutions.offer(SessionArtifactFile.QUALITY_LIVE_JSONL, telemetry.toJson())
+                    }
+                    state = state.withReceiverRtkTelemetry(telemetry)
+                }
+                Um980BinaryParser.parseRtcmstatusb(record.bytes)?.let { telemetry ->
+                    markSatelliteTelemetryObserved()
+                    if (exportJsonSolution) {
+                        solutions.offer(SessionArtifactFile.QUALITY_LIVE_JSONL, telemetry.toJson())
+                    }
+                    state = state.withRtcmDecodedTelemetry(telemetry)
+                }
+                Um980BinaryParser.parseStadopb(record.bytes)?.let { telemetry ->
+                    markSatelliteTelemetryObserved()
+                    if (exportJsonSolution) {
+                        solutions.offer(SessionArtifactFile.QUALITY_LIVE_JSONL, telemetry.toJson())
+                    }
+                    state = state.withUm980Telemetry(telemetry)
+                }
+            }
+        }
+        val displayNow = System.currentTimeMillis()
+        val receiverNow = Um980BinaryParser.receiverTimestampMillis(record.bytes)
+        state = state.copy(
+            um980Frequency = frequencyTracker.display(displayNow, receiverNow),
+        )
+        }
+        val rtcmConsumer = AdvisoryConsumer("rtcm3-extractor") { bytes ->
+        val origin = mockRead.context.origin
+        val uploader = casterUploadController
+        fun ownsUpload() = uploader != null && uploader === casterUploadController && running.get() &&
+            origin != null && origin === receiverRead && !usbRecoveryNeeded.get() &&
+            startupUploadAdmitted && state.lifecycle == RecordingLifecycleState.RECORDING
+        val frames = rtcmExtractor.accept(bytes)
+        uploadRawRange?.observe(mockRead.context)
+        frames.forEach { frame ->
+            val baseUploadQueued = routeBaseCasterUploadFrame(
+                frame = frame,
+                uploaderActive = ownsUpload() && mockRead.frameStartedOnPromotedReceiver(frame.startInInput),
+                appendDroppedEvent = { invalid ->
+                    diagnostics.record("base-caster-upload-frame-dropped", "Invalid RTCM frame withheld.",
+                        critical = true,
+                        fields = mapOf("reason" to "invalid-rtcm-crc", "messageType" to invalid.messageType,
+                            "frameBytes" to invalid.bytes.size,
+                            "rxOffsetBytes" to uploadRawRange?.offset(invalid.startInInput, invalid.bytes.size)))
+                },
+                enqueueAuditedUpload = { frameBytes, messageType ->
+                    solutions.offerBytes(SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3, frameBytes) { audited ->
+                        val receiptTime = SystemClock.elapsedRealtimeNanos()
+                        if (ownsUpload() && uploader?.offer(audited, messageType, receiptTime) == true) {
+                            boundUploadAlarm?.takeIf { it.controller === uploader }?.let {
+                                postUploadAlarm(it) { it.evidence.frameAdmitted(receiptTime) }
+                            }
+                        }
+                    }.also { queued ->
+                        if (!queued) diagnostics.record("base-caster-upload-audit-overflow",
+                            "RTCM frame withheld because its upload audit could not accept it.", "DEGRADED")
+                    }
+                },
+            )
+            if (frame.crcValid != true) return@forEach
+            if (savesObservations) solutions.offerBytes(SessionArtifactFile.RTCM_EXTRACTED_RTCM3, frame.bytes)
+            solutions.offer(SessionArtifactFile.QUALITY_LIVE_JSONL,
+                """{"type":"rtcm3-frame","payloadLength":${frame.payloadLength},"messageType":${frame.messageType ?: "null"},"crcValid":${frame.crcValid ?: "null"},"baseCasterUploadAuditQueued":${baseUploadQueued ?: "null"}}""",
+            )
+            recordSatelliteMonitorRtcmMsm(frame)
+            val referenceStation = Rtcm3ReferenceStationParser.parse(frame)
+            recorder.countRtcmFrames(1)
+            if (referenceStation != null) state = state.withRtcmReferenceStation(referenceStation)
+        }
+        }
+        return ReceiverAdvisories(
+            raw = AdvisoryFanout(eventSink, listOf(rtklibConsumer, rtcmConsumer)) {
                 rtcmExtractor = Rtcm3Extractor(validateCrc = true)
             },
-            consumers = listOf(
-                AdvisoryConsumer("rtklib-rover-input") { bytes ->
-                    if (!running.get() || activeRecorder !== recorder) return@AdvisoryConsumer
-                    if (mockRead.context.origin !is ReceiverAdvisoryRead) return@AdvisoryConsumer
-                    val admission = mockRead.context.admission
-                    val ingress = recorder.correctionIngress
-                    if (ingress != null) {
-                        if (admission?.correctionGeneration != null && correctionSolverStart != null) {
-                            val sample = RtklibInputChunk(RtklibInputStreamKind.ROVER, bytes, System.currentTimeMillis(),
-                                admission.rxEnd, mockRead.generation, mockRead.context.gapBefore)
-                            ingress.offerRover(admission, sample) { owner, pending -> dispatchCorrectionRover(recorder, owner, pending) }
-                        }
-                        return@AdvisoryConsumer
+            checked = { owner, read ->
+                if (framedOwner !== owner || framedGap != read.gap) {
+                    if (read.gap != 0L) {
+                        replyFraming.loseContinuity()
+                        receiverReply.get()?.framingLost()
                     }
-                    receivingRtklib()?.offerRoverBytes(
-                        bytes = bytes,
-                        timestampMillis = System.currentTimeMillis(),
-                        sessionOffsetBytes = admission?.rxEnd,
-                        mockGeneration = mockRead.generation,
-                        mockGapBefore = mockRead.context.gapBefore,
-                    )
-                },
-                AdvisoryConsumer("um980-mixed-stream") { bytes ->
+                    framedOwner = owner
+                    framedGap = read.gap
+                    sharedNmeaGgaParser = NmeaGgaParser()
+                }
+                for (frame in read.frames) {
+                    if (owner !== receiverRead || !running.get() || usbRecoveryNeeded.get() || activeRecorder !== recorder) break
+                    if (!owner.ownsLiveFrame(frame)) continue
+                    framedMockRead.beginCheckedFrame(read, frame, owner)
                     if (activeReceiverFamily.startsWith("ublox", ignoreCase = true)) {
-                        return@AdvisoryConsumer
+                        parseUbloxAdvisory(frame.record, deviceSolutionWallClock(), solutions, exportNmea,
+                            exportJsonSolution, framedMockRead, ubloxFrequencyTracker, requireValidPositionForExport = !savesObservations)
+                    } else {
+                        acceptUnicore(frame, read.admission)
                     }
-                    val read = mockRead.context.admission
-                    val origin = mockRead.context.origin as? ReceiverAdvisoryRead
-                    val framingFence = origin?.verification?.framingFence
-                    if (streamGap || origin !== lastMixedOrigin) {
-                        val priorEnd = lastMixedEnd
-                        val knownPrefix = if (read != null && framingFence != null) {
-                            framingFence.excludedPrefix(read.usbGeneration, read.rxStart)
-                        } else 0
-                        if (origin != null && origin === lastMixedOrigin && priorEnd != null &&
-                            read != null && read.rxStart >= priorEnd) {
-                            streamParser.discardPartialAfterGap(read.rxStart - priorEnd, knownPrefix)
-                        } else {
-                            streamParser = um980ReplyStreamParser()
-                            streamParser.discardPartialAfterGap(0, knownPrefix)
-                        }
-                        origin?.livePositionGate?.reset()
-                        streamGap = false
-                    }
-                    lastMixedEnd = read?.rxEnd
-                    lastMixedOrigin = origin
-                    streamParser.accept(bytes) { end ->
-                        if (read != null && origin?.livePositionGate?.isSynchronized() == true) {
-                            framingFence?.excludeThrough(read.usbGeneration, read.rxStart + end)
-                        }
-                    }.forEach { record ->
-                        val validProtocolFrame = validUm980Telemetry(record)
-                        if (replyFraming.accept(record, validProtocolFrame) && read != null) {
-                            receiverReply.get()?.observeFrame(read.usbGeneration,
-                                read.rxStart + record.startInInput, record.bytes)
-                        }
-                        if (!validProtocolFrame) return@forEach
-                        mockRead.beginFrame(record.startInInput)
-                        val frameRange = read?.let { (it.rxStart + record.startInInput).let { start ->
-                            start until (start + record.bytes.size)
-                        } }
-                        when (record.kind) {
-                            "nmea" -> {
-                                if (exportNmea) {
-                                    nmeaExporter.accept(record.bytes).forEach { sentence ->
-                                        solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_NMEA, sentence)
-                                    }
-                                }
-                                ggaParser.accept(record.bytes).forEach { fix ->
-                                    frequencyTracker.record(Um980MessageKind.GGA, System.currentTimeMillis())
-                                    if (exportJsonSolution) {
-                                        solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_JSONL, fix.toJson())
-                                    }
-                                    state = state.copy(
-                                        ggaFixQuality = fix.fixQuality,
-                                        hdopVdop = dopPairDisplay(fix.hdop, state.vdop),
-                                        differentialAge = fix.differentialAgeS?.let { "%.1f s".format(java.util.Locale.US, it) }
-                                            ?: state.differentialAge,
-                                    )
-                                    val now = System.currentTimeMillis()
-                                    if (frameRange != null && ReceiverNavigationLayout.completeNmea(record.bytes, record.text)) {
-                                        applyPrimaryScreenCandidate(fix.toCandidate("um980", now), now, "NMEA-GGA", mockRead,
-                                            mixedRange = frameRange)
-                                    }
-                                }
-                                gsaParser.accept(record.bytes).forEach { dop ->
-                                    markSatelliteTelemetryObserved()
-                                    val now = System.currentTimeMillis()
-                                    offerSatelliteMonitorObservations(
-                                        engines = listOf(SatelliteMonitorEngine.IN_DEVICE_RTK),
-                                        source = SatelliteMonitorSource.SOLUTION,
-                                        receivedAtEpochMillis = now,
-                                        observations = NmeaSatelliteMonitorMapper.solutionUsageObservations(
-                                            dop = dop,
-                                            observedAtEpochMillis = now,
-                                        ),
-                                    )
-                                    state = state.copy(
-                                        pdop = dop.pdop?.let { "%.1f".format(java.util.Locale.US, it) } ?: state.pdop,
-                                        vdop = dop.vdop ?: state.vdop,
-                                        hdopVdop = dopPairDisplay(dop.hdop, dop.vdop ?: state.vdop),
-                                    )
-                                }
-                                gstParser.accept(record.bytes).forEach { error ->
-                                    state = state.copy(
-                                        latError = error.latErrorM?.let(::metersDisplay) ?: state.latError,
-                                        lonError = error.lonErrorM?.let(::metersDisplay) ?: state.lonError,
-                                    )
-                                }
-                                gsvParser.accept(record.bytes).forEach { view ->
-                                    markSatelliteTelemetryObserved()
-                                    val now = System.currentTimeMillis()
-                                    offerSatelliteMonitorObservations(
-                                        engines = receiverObservationMonitorEngines(),
-                                        source = SatelliteMonitorSource.ROVER,
-                                        receivedAtEpochMillis = now,
-                                        observations = NmeaSatelliteMonitorMapper.visibleObservations(
-                                            view = view,
-                                            observedAtEpochMillis = now,
-                                        ),
-                                    )
-                                }
-                            }
-                            "unicore_ascii" -> {
-                                obsvmaParser.accept(record.bytes).forEach { epoch ->
-                                    markSatelliteTelemetryObserved()
-                                    offerSatelliteMonitorObservations(
-                                        engines = receiverObservationMonitorEngines(),
-                                        source = SatelliteMonitorSource.ROVER,
-                                        receivedAtEpochMillis = System.currentTimeMillis(),
-                                        observations = epoch.observations,
-                                    )
-                                }
-                                solutionParser.accept(record.bytes).forEach { solution ->
-                                    when (solution.logName) {
-                                        "PPPNAVA" -> {
-                                            frequencyTracker.record(Um980MessageKind.PPPNAV, System.currentTimeMillis())
-                                            if (exportJsonSolution) {
-                                                solutions.offer(SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL, solution.toJson())
-                                            }
-                                            state = state.copy(
-                                                pppStatus = um980PppStatusLabel(
-                                                    solutionStatus = solution.solutionStatus,
-                                                    positionType = solution.positionType,
-                                                ) ?: state.pppStatus,
-                                            )
-                                        }
-                                        "ADRNAVA" -> {
-                                            frequencyTracker.record(Um980MessageKind.ADRNAV, System.currentTimeMillis())
-                                            if (exportJsonSolution) {
-                                                solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_JSONL, solution.toJson())
-                                            }
-                                            state = state.withReceiverRtkAsciiSolution(solution)
-                                        }
-                                        "BESTNAVA" -> {
-                                            frequencyTracker.record(Um980MessageKind.BESTNAV, System.currentTimeMillis())
-                                            if (exportJsonSolution) {
-                                                solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_JSONL, solution.toJson())
-                                            }
-                                            if (frameRange != null && ReceiverNavigationLayout.completeBestnavAscii(record.bytes, record.text)) {
-                                                val now = System.currentTimeMillis()
-                                                applyPrimaryScreenCandidate(
-                                                    solution.toBestnavCandidate(now), now, "UM980-BESTNAV", mockRead,
-                                                    mixedRange = frameRange,
-                                                ) {
-                                                    state = state.copy(bestnavPositionType = solution.positionType)
-                                                        .withReceiverRtkAsciiSolution(solution)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            "unicore_binary" -> {
-                                when (Um980BinaryParser.messageId(record.bytes)) {
-                                    12, 138 -> {
-                                        recordCorrectionRoverClock(mockRead, MockDeviceTime.unicoreBinary(record.bytes))
-                                        recordAlarmRoverReceipt(mockRead, record.bytes)
-                                        mockRead.recordRover(record.bytes, activeReceiverFamily, ::receivingRtklib)
-                                    }
-                                }
-                                recordBinaryFrequency(record.bytes, frequencyTracker)
-                                val now = System.currentTimeMillis()
-                                offerSatelliteMonitorObservations(
-                                    engines = receiverObservationMonitorEngines(),
-                                    source = SatelliteMonitorSource.ROVER,
-                                    receivedAtEpochMillis = now,
-                                    observations = Um980BinaryParser.parseObsvmbObservations(record.bytes) +
-                                        Um980BinaryParser.parseObsvmcmpbObservations(record.bytes),
-                                )
-                                offerSatelliteMonitorObservations(
-                                    engines = listOf(SatelliteMonitorEngine.IN_DEVICE_RTK),
-                                    source = SatelliteMonitorSource.SOLUTION,
-                                    receivedAtEpochMillis = now,
-                                    observations = Um980BinaryParser.parseBestsatbObservations(record.bytes),
-                                )
-                                Um980BinaryParser.parseBestnavb(record.bytes)?.let { telemetry ->
-                                    val deviceTime = MockDeviceTime.unicoreBinary(record.bytes)
-                                    recordCorrectionRoverClock(mockRead, deviceTime)
-                                    markSatelliteTelemetryObserved()
-                                    if (exportJsonSolution) {
-                                        solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_JSONL, telemetry.toJson())
-                                    }
-                                    if (exportNmea) {
-                                        Um980NmeaExporter.export(telemetry, nmeaExportOptions).forEach { sentence ->
-                                            solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_NMEA, sentence)
-                                        }
-                                    }
-                                    if (frameRange != null && ReceiverNavigationLayout.completeBestnavBinary(record.bytes)) {
-                                        val now = deviceSolutionWallClock()
-                                        applyPrimaryScreenCandidate(
-                                            telemetry.toBestnavCandidate(now), now, "UM980-BESTNAV", mockRead,
-                                            mockTime = { deviceTime }, mixedRange = frameRange,
-                                        ) { state = state.withUm980Telemetry(telemetry).withReceiverRtkTelemetry(telemetry) }
-                                    }
-                                }
-                                Um980BinaryParser.parseAdrnavb(record.bytes)?.let { telemetry ->
-                                    markSatelliteTelemetryObserved()
-                                    if (exportJsonSolution) {
-                                        solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_JSONL, telemetry.toJson())
-                                    }
-                                    state = state.withUm980Telemetry(telemetry)
-                                        .withReceiverRtkTelemetry(telemetry)
-                                }
-                                Um980BinaryParser.parsePppnavb(record.bytes)?.let { telemetry ->
-                                    markSatelliteTelemetryObserved()
-                                    if (exportJsonSolution) {
-                                        solutions.offer(SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL, telemetry.toJson())
-                                    }
-                                    state = state.copy(
-                                        pppStatus = telemetry.pppStatusLabel() ?: state.pppStatus,
-                                    )
-                                    val now = System.currentTimeMillis()
-                                    val receipt = mockRead.receiverFrameReceivedMillis
-                                    val age = receipt?.let { SystemClock.elapsedRealtime() - it }
-                                    if (receipt != null && age != null && age in 0L..5_000L) {
-                                        telemetry.toPppCandidate(now)?.let {
-                                            if (publishReceiverHealth(mockRead.context.origin) {
-                                                solutionCandidates[it.sourceId] = it
-                                                receiverSolutionReceipts[it.sourceId] = it to receipt
-                                            }) mockRead.offer(it) { MockDeviceTime.unicoreBinary(record.bytes) }
-                                        }
-                                    }
-                                }
-                                Um980BinaryParser.parseRtkstatusb(record.bytes)?.let { telemetry ->
-                                    markSatelliteTelemetryObserved()
-                                    if (exportJsonSolution) {
-                                        solutions.offer(SessionArtifactFile.QUALITY_LIVE_JSONL, telemetry.toJson())
-                                    }
-                                    state = state.withReceiverRtkTelemetry(telemetry)
-                                }
-                                Um980BinaryParser.parseRtcmstatusb(record.bytes)?.let { telemetry ->
-                                    markSatelliteTelemetryObserved()
-                                    if (exportJsonSolution) {
-                                        solutions.offer(SessionArtifactFile.QUALITY_LIVE_JSONL, telemetry.toJson())
-                                    }
-                                    state = state.withRtcmDecodedTelemetry(telemetry)
-                                }
-                                Um980BinaryParser.parseStadopb(record.bytes)?.let { telemetry ->
-                                    markSatelliteTelemetryObserved()
-                                    if (exportJsonSolution) {
-                                        solutions.offer(SessionArtifactFile.QUALITY_LIVE_JSONL, telemetry.toJson())
-                                    }
-                                    state = state.withUm980Telemetry(telemetry)
-                                }
-                            }
-                        }
-                        val displayNow = System.currentTimeMillis()
-                        val receiverNow = Um980BinaryParser.receiverTimestampMillis(record.bytes)
-                        state = state.copy(
-                            um980Frequency = frequencyTracker.display(displayNow, receiverNow),
-                        )
-                    }
-                },
-                AdvisoryConsumer("ublox-mixed-stream") { bytes ->
-                    if (activeReceiverFamily.startsWith("ublox", ignoreCase = true)) {
-                        parseUbloxAdvisory(
-                            bytes = bytes,
-                            nowMillis = deviceSolutionWallClock(),
-                            solutions = solutions,
-                            exportNmea = exportNmea,
-                            exportJsonSolution = exportJsonSolution,
-                            mockRead = mockRead,
-                            ubloxFrequencyTracker = ubloxFrequencyTracker,
-                            requireValidPositionForExport = !savesObservations,
-                        )
-                    }
-                },
-                AdvisoryConsumer("rtcm3-extractor") { bytes ->
-                    val origin = mockRead.context.origin
-                    val uploader = casterUploadController
-                    fun ownsUpload() = uploader != null && uploader === casterUploadController && running.get() &&
-                        origin != null && origin === receiverRead && !usbRecoveryNeeded.get() &&
-                        startupUploadAdmitted && state.lifecycle == RecordingLifecycleState.RECORDING
-                    val frames = rtcmExtractor.accept(bytes)
-                    uploadRawRange?.observe(mockRead.context)
-                    frames.forEach { frame ->
-                        val baseUploadQueued = routeBaseCasterUploadFrame(
-                            frame = frame,
-                            uploaderActive = ownsUpload() && mockRead.frameStartedOnPromotedReceiver(frame.startInInput),
-                            appendDroppedEvent = { invalid ->
-                                diagnostics.record("base-caster-upload-frame-dropped", "Invalid RTCM frame withheld.",
-                                    critical = true,
-                                    fields = mapOf("reason" to "invalid-rtcm-crc", "messageType" to invalid.messageType,
-                                        "frameBytes" to invalid.bytes.size,
-                                        "rxOffsetBytes" to uploadRawRange?.offset(invalid.startInInput, invalid.bytes.size)))
-                            },
-                            enqueueAuditedUpload = { frameBytes, messageType ->
-                                solutions.offerBytes(SessionArtifactFile.BASE_CASTER_UPLOAD_RTCM3, frameBytes) { audited ->
-                                    val receiptTime = SystemClock.elapsedRealtimeNanos()
-                                    if (ownsUpload() && uploader?.offer(audited, messageType, receiptTime) == true) {
-                                        boundUploadAlarm?.takeIf { it.controller === uploader }?.let {
-                                            postUploadAlarm(it) { it.evidence.frameAdmitted(receiptTime) }
-                                        }
-                                    }
-                                }.also { queued ->
-                                    if (!queued) diagnostics.record("base-caster-upload-audit-overflow",
-                                        "RTCM frame withheld because its upload audit could not accept it.", "DEGRADED")
-                                }
-                            },
-                        )
-                        if (frame.crcValid != true) return@forEach
-                        if (savesObservations) solutions.offerBytes(SessionArtifactFile.RTCM_EXTRACTED_RTCM3, frame.bytes)
-                        solutions.offer(SessionArtifactFile.QUALITY_LIVE_JSONL,
-                            """{"type":"rtcm3-frame","payloadLength":${frame.payloadLength},"messageType":${frame.messageType ?: "null"},"crcValid":${frame.crcValid ?: "null"},"baseCasterUploadAuditQueued":${baseUploadQueued ?: "null"}}""",
-                        )
-                        recordSatelliteMonitorRtcmMsm(frame)
-                        val referenceStation = Rtcm3ReferenceStationParser.parse(frame)
-                        recorder.countRtcmFrames(1)
-                        if (referenceStation != null) state = state.withRtcmReferenceStation(referenceStation)
-                    }
-                },
-            ),
+                }
+            },
         )
     }
 
@@ -7642,7 +7582,14 @@ private class ReceiverAdvisoryRead(
     @Volatile var provisionalFaultAfterOffset = -1L
     @Volatile var retryAfterFaultAt: Long? = null
     val livePositionOrder = LiveReceiverPositionOrder()
-    val livePositionGate = ReceiverLivePositionGate(verification.framingFence, physicalGeneration)
+    @Volatile private var firstLiveCheck = Long.MAX_VALUE
+
+    fun markFirstLiveCheck(start: Long) {
+        firstLiveCheck = minOf(firstLiveCheck, start)
+    }
+
+    fun ownsLiveFrame(frame: CheckedReceiverFrame): Boolean =
+        frame.start >= firstLiveCheck && (frame.firstRead == null || frame.firstRead.origin === this)
 
     fun origin(): Any = if (promoted) this else transitionOrigin
     fun readTag(): Long = mockStamp?.readTag() ?: 0L
@@ -7660,6 +7607,7 @@ internal class ReceiverHandleVerification(
     private val policy: ReceiverStreamPolicy,
     elapsedMs: () -> Long,
     delay: (Long) -> Boolean,
+    onCheckedRead: (CheckedReceiverRead) -> Unit = {},
 ) : AutoCloseable {
     data class Receipt(val end: Long, val receivedMs: Long)
     private data class RecoveryRx(val boundary: RxRecoveryBoundary, val first: Receipt)
@@ -7667,7 +7615,10 @@ internal class ReceiverHandleVerification(
     val framingFence = ReceiverFramingFence()
     val proof = ProvisionalReceiverProof(family, generation, admission, executor, elapsedMs, delay, framingFence)
     private val observer = if (policy.opaque) null else ReceiverVerificationTap(
-        family, executor, continuous = true, framingFence = framingFence, onFramedRead = proof::offerChecked,
+        family, executor, continuous = true, framingFence = framingFence, onFramedRead = { read ->
+            proof.offerChecked(read)
+            onCheckedRead(read)
+        },
     )
         .apply { arm(generation, OBSERVE, admission.observedEnd(), policy) }
     @Volatile private var closed = false
@@ -7831,13 +7782,12 @@ internal class RecordingMockSession(
 
 /** Advisory-worker-only context; set by AsyncAdvisoryFanout before processing a chunk. */
 private class MockAdvisoryRead(private val session: RecordingMockSession?) {
-    private data class Receipt(val start: Long, val receivedMs: Long, val readTag: Long = 0)
-    private val receipts = ArrayDeque<Receipt>()
-    private val receiverClockReceipts = ArrayDeque<Receipt>()
     private var inputStart = 0L
     private val uploadBoundary = ReceiverUploadBoundary()
     private var frameReceivedMs: Long? = null
     var receiverFrameReceivedMillis: Long? = null
+        private set
+    var checkedFrameEnd: Long? = null
         private set
     private var receiverFrameReadTag = 0L
     lateinit var context: AdvisoryReadContext
@@ -7847,36 +7797,26 @@ private class MockAdvisoryRead(private val session: RecordingMockSession?) {
     fun beginChunk(read: AdvisoryReadContext) {
         if (::context.isInitialized) {
             inputStart += context.byteCount
-            if (read.generation != context.generation || read.gapBefore) receipts.clear()
             if (read.admission?.usbGeneration != context.admission?.usbGeneration || read.gapBefore) {
-                receiverClockReceipts.clear()
                 uploadBoundary.reset()
             }
         }
         context = read
+        checkedFrameEnd = null
         uploadBoundary.observe(inputStart, read.admission != null && read.origin is ReceiverAdvisoryRead)
-        if (read.admission != null) {
-            if (receiverClockReceipts.size == 128) receiverClockReceipts.removeFirst()
-            receiverClockReceipts.addLast(Receipt(inputStart, read.receivedMillis, read.generation))
-        }
-        if (generation == 0L || session?.accepted?.enabled != true) {
-            receipts.clear()
-        } else {
-            // Extremely fragmented frames without a retained first-read receipt fail closed.
-            if (receipts.size == 128) receipts.removeFirst()
-            receipts.addLast(Receipt(inputStart, read.receivedMillis))
-        }
     }
 
-    fun beginFrame(startInInput: Int) {
-        val start = inputStart + startInInput
-        frameReceivedMs = if (startInInput >= 0) receipts.lastOrNull()?.receivedMs
-        else receipts.lastOrNull { it.start <= start }?.receivedMs
-        val receipt = if (startInInput >= 0)
-            receiverClockReceipts.lastOrNull()?.takeIf { it.start == inputStart }
-        else receiverClockReceipts.lastOrNull { it.start <= start }
-        receiverFrameReceivedMillis = receipt?.receivedMs
-        receiverFrameReadTag = receipt?.readTag ?: 0L
+    fun forCheckedFrames(): MockAdvisoryRead = MockAdvisoryRead(session)
+
+    fun beginCheckedFrame(read: CheckedReceiverRead, frame: CheckedReceiverFrame, owner: Any) {
+        val first = frame.firstRead
+        val originalTag = first?.generationTag ?: 0L
+        context = AdvisoryReadContext(owner, originalTag, read.lastRead.elapsedMs, frame.record.bytes.size,
+            gapBefore = false, admission = read.admission)
+        checkedFrameEnd = frame.end
+        receiverFrameReceivedMillis = first?.elapsedMs
+        receiverFrameReadTag = originalTag
+        frameReceivedMs = first?.elapsedMs?.takeIf { originalTag > 0 && session?.accepted?.enabled == true }
     }
 
     fun frameStartedOnPromotedReceiver(startInInput: Int): Boolean =
@@ -7891,21 +7831,6 @@ private class MockAdvisoryRead(private val session: RecordingMockSession?) {
         // While Off, remember only the source epoch so replay cannot acquire a fresh receipt.
         val receipt = if (request.enabled) frameReceivedMs else null
         active.feed.observeDevice(candidate, generation, receipt, time)
-    }
-
-    fun freezePublication(candidate: SolutionCandidate, sourceTime: () -> MockDeviceTime?): (() -> Unit)? {
-        val active = session ?: return null
-        val readGeneration = generation
-        val observedMs = frameReceivedMs
-        return {
-            val request = active.accepted
-            if (request != null && active.policy != SolutionSourcePolicy.OFF) {
-                val time = sourceTime()
-                if (time != null) {
-                    active.feed.observeDevice(candidate, readGeneration, observedMs.takeIf { request.enabled }, time)
-                }
-            }
-        }
     }
 
     fun recordAlarmRoverReceipt(frame: ByteArray): MockRoverEpochs.Receipt? {

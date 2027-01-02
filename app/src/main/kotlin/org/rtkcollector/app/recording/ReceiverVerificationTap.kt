@@ -28,9 +28,7 @@ internal data class CheckedReceiverRead(val admission: RxAdmission, val lastRead
 /** Only advisory workers update the exclusion; a fresh decoder inherits it on this handle. */
 internal class ReceiverFramingFence {
     private data class Boundary(val generation: Long, val end: Long)
-    private data class Navigation(val generation: Long, val source: String, val start: Long, val end: Long)
     private val latest = AtomicReference<Boundary?>()
-    private val navigation = ArrayDeque<Navigation>()
 
     fun excludeThrough(generation: Long, end: Long) {
         latest.updateAndGet { previous ->
@@ -43,60 +41,6 @@ internal class ReceiverFramingFence {
     fun excludedPrefix(generation: Long, start: Long): Long =
         latest.get()?.takeIf { it.generation == generation }?.let { (it.end - start).coerceAtLeast(0) } ?: 0
 
-    fun navigationVerified(generation: Long, source: String, start: Long, end: Long) = synchronized(navigation) {
-        if (navigation.size == NAVIGATION_HISTORY) navigation.removeFirst()
-        navigation.addLast(Navigation(generation, source, start, end))
-    }
-
-    fun confirms(generation: Long, source: String, start: Long, end: Long): Boolean =
-        synchronized(navigation) {
-            navigation.any { it.generation == generation && it.start == start && it.end == end && it.source == source }
-        }
-
-    private companion object {
-        const val NAVIGATION_HISTORY = 128
-    }
-}
-
-/** Only used until a fresh live framer and the continuous verifier agree on a navigation boundary. */
-internal class ReceiverLivePositionGate(private val fence: ReceiverFramingFence, private val generation: Long) {
-    private data class Candidate(
-        val source: String, val start: Long, val end: Long, val receiptMs: Long, val publish: () -> Unit,
-    )
-    private val pending = ArrayDeque<Candidate>()
-    @Volatile private var synchronized = false
-
-    fun isSynchronized(): Boolean = synchronized
-
-    @Synchronized fun reset() {
-        synchronized = false
-        pending.clear()
-    }
-
-    @Synchronized fun offer(source: String, start: Long, end: Long, now: Long, receipt: Long, publish: () -> Unit) {
-        if (synchronized) {
-            publish()
-            return
-        }
-        if (pending.size == CAPACITY) pending.removeFirst()
-        pending.addLast(Candidate(source, start, end, receipt, publish))
-        drain(now)
-    }
-
-    @Synchronized fun drain(now: Long) {
-        if (synchronized || pending.isEmpty()) return
-        pending.removeAll { now - it.receiptMs !in 0L..MAX_PENDING_AGE_MS }
-        val confirmed = pending.filter { fence.confirms(generation, it.source, it.start, it.end) }
-        if (confirmed.isEmpty()) return
-        pending.clear()
-        synchronized = true
-        confirmed.forEach { it.publish() }
-    }
-
-    private companion object {
-        const val CAPACITY = 16
-        const val MAX_PENDING_AGE_MS = 2_000L
-    }
 }
 
 /** Single RX producer, with decoding confined to a serial, non-inline executor. */
@@ -362,9 +306,6 @@ internal class ReceiverVerificationTap(
                 framed = if (authority == null) stream.frameRead(chunk.bytes, quarantine)
                     else authority.frames.asSequence().filter { candidateReads.containsKey(it.record.startInInput) }
                         .map { it.record }.toList()
-                val navigation: ((String, Int, Int) -> Unit)? = if (continuous) { source, start, end ->
-                    framingFence.navigationVerified(owner.generation, source, inputStart + start, inputStart + end)
-                } else null
                 val recovery = chunk.admission.recovery?.takeIf { chunk.receivedMs >= it.armedAtMillis }
                 val boundary = if (continuous) recovery?.afterOffset else owner.firstOffset
                 if (boundary != owner.positionBoundary || continuous && owner.recovery !== recovery) {
@@ -375,7 +316,7 @@ internal class ReceiverVerificationTap(
                     owner.inputReceipts.clear()
                 }
                 if (boundary == null || chunk.admission.rxEnd <= boundary) {
-                    stream.lastMatchStart(framed, onNavigationRange = navigation)
+                    stream.lastMatchStart(framed)
                 }
                 else {
                     if (owner.inputReceipts.size == MAX_POSITION_RECEIPTS) owner.inputReceipts.removeFirst()
@@ -386,7 +327,7 @@ internal class ReceiverVerificationTap(
                         if (authority != null) candidateReads[offset]?.firstRead?.elapsedMs
                         else if (offset >= 0) chunk.receivedMs
                         else owner.inputReceipts.lastOrNull { it.start <= inputStart + offset }?.receivedMs
-                    }, onNavigationRange = navigation) { source, offset, receivedMs, candidate ->
+                    }) { source, offset, receivedMs, candidate ->
                         val frameStart = inputStart + offset
                         if (frameStart > (owner.positions[source]?.frameStart ?: Long.MIN_VALUE)) {
                             owner.positions[source] = Position(source, boundary, frameStart, receivedMs,

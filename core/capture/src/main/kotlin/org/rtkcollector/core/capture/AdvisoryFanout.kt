@@ -68,7 +68,13 @@ class AsyncAdvisoryFanout(
         val bytes: ByteArray, val receivedMillis: Long, val dropsBefore: Long, val generation: Long,
         val origin: Any?, val continuityOrigin: Any?, val admission: RxAdmission?,
     )
+    private class DecodedWork(val frames: Int, val bytes: Int, val run: () -> Unit)
     private val queue = ArrayBlockingQueue<Chunk>(queueCapacity)
+    private val decoded = ArrayDeque<DecodedWork>()
+    private var decodedFrames = 0
+    private var decodedBytes = 0
+    private var decodedOverflow = false
+    @Volatile private var decodedPending = false
     private val droppedChunks = AtomicLong(0)
     // Measure protocol silence on the input timeline, not time spent queued for parsing.
     @Volatile var processedThroughMillis = 0L
@@ -88,11 +94,12 @@ class AsyncAdvisoryFanout(
             var processedChunk = false
             var previousOrigin: Any? = null
             while (true) {
+                if (decodedPending) drainDecoded()
                 val chunk = queue.poll()
                 if (chunk == null) {
                     if (!accepting) break
                     synchronized(workerWakeLock) {
-                        if (queue.isEmpty() && accepting) {
+                        if (queue.isEmpty() && accepting && !decodedPending) {
                             try {
                                 workerWakeLock.wait(WORKER_IDLE_WAIT_MILLIS)
                             } catch (_: InterruptedException) {
@@ -146,6 +153,51 @@ class AsyncAdvisoryFanout(
 
     override fun accept(bytes: ByteArray) = accept(bytes, generation())
 
+    /** Checked receiver work shares the advisory owner, but not the raw-byte input queue. */
+    fun postDecoded(frames: Int, bytes: Int, run: () -> Unit) {
+        synchronized(decoded) {
+            if (!accepting) return
+            if (frames !in 1..(MAX_DECODED_FRAMES - decodedFrames) || bytes !in 1..(MAX_DECODED_BYTES - decodedBytes)) {
+                decodedOverflow = true
+            } else {
+                decodedFrames += frames
+                decodedBytes += bytes
+                decoded.addLast(DecodedWork(frames, bytes, run))
+            }
+            decodedPending = true
+        }
+        synchronized(workerWakeLock) { workerWakeLock.notifyAll() }
+    }
+
+    private fun drainDecoded() {
+        var lost = false
+        val work = synchronized(decoded) {
+            lost = decodedOverflow
+            decodedOverflow = false
+            val next = decoded.removeFirstOrNull()
+            next?.let {
+                decodedFrames -= it.frames
+                decodedBytes -= it.bytes
+            }
+            decodedPending = decoded.isNotEmpty()
+            next
+        }
+        if (lost) eventSink.recordBestEffort(CaptureEvent(
+            timestamp = Instant.now().toString(),
+            type = "advisory-decoded-overflow",
+            message = "Decoded receiver advisory queue exceeded its configured bound.",
+        ))
+        if (accepting && work != null) {
+            runCatching(work.run).onFailure {
+                eventSink.recordBestEffort(CaptureEvent(
+                    timestamp = Instant.now().toString(),
+                    type = "advisory-decoded-error",
+                    message = "Checked receiver advisory processing failed.",
+                ))
+            }
+        }
+    }
+
     /** The caller can bind the stamp to the particular runtime that performed the read. */
     fun accept(
         bytes: ByteArray, generation: Long, origin: Any? = null,
@@ -180,6 +232,13 @@ class AsyncAdvisoryFanout(
         synchronized(shutdownLock) {
             accepting = false
             queue.clear()
+            synchronized(decoded) {
+                decoded.clear()
+                decodedOverflow = false
+                decodedPending = false
+                decodedFrames = 0
+                decodedBytes = 0
+            }
             synchronized(workerWakeLock) {
                 workerWakeLock.notifyAll()
             }
@@ -233,6 +292,8 @@ class AsyncAdvisoryFanout(
     private companion object {
         const val WORKER_IDLE_WAIT_MILLIS = 100L
         const val DEFAULT_SHUTDOWN_TIMEOUT_MILLIS = 1_000L
+        const val MAX_DECODED_FRAMES = 256
+        const val MAX_DECODED_BYTES = 2 * 1024 * 1024
     }
 }
 

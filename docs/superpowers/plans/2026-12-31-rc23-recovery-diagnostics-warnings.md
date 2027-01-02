@@ -1188,6 +1188,18 @@ worker without a second input mailbox or raw-byte copy. The stand-alone rate
 and proof fixtures still exercise their own bounded decoder. The live
 derived consumers have not yet moved; the candidate remains unqualified.
 
+[Run 53235621220](https://github.com/holubp/rtkcollector/actions/runs/53235621220)
+reproduced the false live export and missing genuine successor in both Android
+distributions; native and visual comparison passed. The second integration
+removes the speculative live framers and position matching gate. Live outputs
+consume the continuous framer's wire-ordered records with first-byte receipt
+and ownership. A separate decoded mailbox shares the existing serialized
+advisory worker and writer shutdown barrier so receiver telemetry state has
+no second writer. Its overflow is distinct from raw input or verifier loss.
+Raw-byte RTKLIB and RTCM caster admission retain their existing code paths.
+Exact hosted and independent results, full-load dispatcher coverage, and the
+remaining hardware cases are pending.
+
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
 and the source file matches the run SHA. APK SHA-256:

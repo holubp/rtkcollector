@@ -44,31 +44,6 @@ class ReceiverVerificationTapTest {
     }
 
     @Test
-    fun liveHandoffRequiresExactRangeAndDrainsWithoutASecondLiveReport() {
-        val fence = ReceiverFramingFence()
-        val gate = ReceiverLivePositionGate(fence, GENERATION)
-        val published = mutableListOf<String>()
-        gate.offer("UM980-BESTNAV", 10, 20, 100, 100) { published += "interior" }
-        gate.offer("UM980-BESTNAV", 30, 40, 101, 101) { published += "actual first fix" }
-        fence.navigationVerified(GENERATION + 1, "UM980-BESTNAV", 10, 20)
-        fence.navigationVerified(GENERATION, "NMEA-GGA", 10, 20)
-        fence.navigationVerified(GENERATION, "UM980-BESTNAV", 10, 21)
-        gate.drain(102)
-        assertTrue(published.isEmpty())
-        fence.navigationVerified(GENERATION, "UM980-BESTNAV", 30, 40)
-        gate.drain(103)
-        gate.drain(104)
-        assertEquals(listOf("actual first fix"), published)
-        assertTrue(gate.isSynchronized())
-        gate.reset()
-        gate.offer("UM980-BESTNAV", 50, 60, 200, 200) { published += "expired" }
-        fence.navigationVerified(GENERATION, "UM980-BESTNAV", 50, 60)
-        gate.drain(2_201)
-        assertEquals(listOf("actual first fix"), published)
-        assertFalse(gate.isSynchronized())
-    }
-
-    @Test
     fun provisionalOverflowAndRearmDoNotExposeTheInteriorOnTheSameHandle() {
         val navigation = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)
         val header = contradictoryObservationHeader(navigation)

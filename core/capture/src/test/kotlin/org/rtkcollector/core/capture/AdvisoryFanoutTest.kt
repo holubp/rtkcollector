@@ -15,6 +15,35 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 class AdvisoryFanoutTest {
+    @Test fun `decoded receiver delivery is ordered and needs no further receiver read`() {
+        val first = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val complete = CountDownLatch(2)
+        val seen = mutableListOf<Int>()
+        val events = java.util.concurrent.ConcurrentLinkedQueue<CaptureEvent>()
+        val fanout = AsyncAdvisoryFanout(
+            delegate = ReceiverBytesConsumer {},
+            eventSink = object : CaptureEventSink { override fun recordEvent(event: CaptureEvent) { events.add(event) } },
+        )
+        try {
+            fanout.postDecoded(1, 150) {
+                first.countDown()
+                check(release.await(3, TimeUnit.SECONDS))
+                seen += 1
+                complete.countDown()
+            }
+            assertTrue(first.await(2, TimeUnit.SECONDS))
+            fanout.postDecoded(257, 150) { error("overflow must not run") }
+            fanout.postDecoded(1, 2 * 1024 * 1024 + 1) { error("oversize output must not run") }
+            fanout.postDecoded(1, 150) { seen += 2; complete.countDown() }
+            release.countDown()
+            assertTrue(complete.await(2, TimeUnit.SECONDS))
+            assertEquals(listOf(1, 2), seen)
+            assertEquals(listOf("advisory-decoded-overflow"), events.map { it.type })
+            assertEquals(0L, fanout.processedThroughMillis, "decoded output is not raw input evidence")
+        } finally { release.countDown(); fanout.close() }
+    }
+
     @Test fun `promotion during transport read cannot restamp that read`() {
         val started = CountDownLatch(1)
         val release = CountDownLatch(1)

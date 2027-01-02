@@ -28,6 +28,8 @@ internal class ExpectedReceiverStream(private val family: String, private val po
     val retainedByteCount: Int get() = ublox?.retainedByteCount ?: mixed?.retainedByteCount ?: 0
     var matchEnd: Int? = null
         private set
+    var lastExpectedEnd: Int? = null
+        private set
 
     fun discardPartialAfterGap(skippedBytes: Long, knownQuarantineBytes: Long = 0): Long? =
         if (mixed != null) mixed.discardPartialAfterGap(skippedBytes, knownQuarantineBytes)
@@ -65,12 +67,14 @@ internal class ExpectedReceiverStream(private val family: String, private val po
         hasStreamReceipt: (ReceiverFramedRecord) -> Boolean = { true },
         positionReport: ((String, Int, Long?, SolutionCandidate?) -> Unit)? = null): Int? {
         matchEnd = null
+        lastExpectedEnd = null
         var streamStart: Int? = null
         for (index in records.lastIndex downTo 0) {
             val record = records[index]
             val recordKind = classify(record) ?: continue
             val offset = record.startInInput
             if (!policy.accepts(recordKind)) continue
+            if (lastExpectedEnd == null) lastExpectedEnd = record.endInInput
             if (streamStart == null && hasStreamReceipt(record)) {
                 streamStart = offset
                 matchEnd = record.endInInput

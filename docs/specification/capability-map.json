@@ -1465,6 +1465,12 @@
           ]
         },
         {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/ReceiverVerificationTap.kt",
+          "requirement_ids": [
+            "ANDROID-RECORDING-001"
+          ]
+        },
+        {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/RecordingSessionFinalization.kt",
           "requirement_ids": [
             "ARCH-WRITER-004",
@@ -2189,6 +2195,13 @@
             "ANDROID-USB-002",
             "ANDROID-USB-004",
             "ARCH-RAW-002"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/SolutionRecordingHealth.kt",
+          "requirement_ids": [
+            "ANDROID-ALARM-001",
+            "ANDROID-USB-002"
           ]
         },
         {
@@ -5263,11 +5276,11 @@
     }
   ],
   "approval": {
-    "inventory_digest": "sha256:f44158d94ecb7ef0d6c2e831224c0c10c9d8f6ce15381afa22484764266c38f2",
+    "inventory_digest": "sha256:a622ce11d01c5dd47696d84bb3baba888cc7e2a18485722f37279519a4f95339",
     "state": "approved",
     "approved_by": "human:holubp",
-    "approved_at": "2027-01-01T21:47:58Z",
-    "decision_ref": "2027-01-01-rc23-capability-map"
+    "approved_at": "2027-01-02T06:47:46Z",
+    "decision_ref": "2027-01-02-rc23-27-receiver-recovery-mappings"
   },
   "rc22_draft_approval": {
     "inventory_digest": "sha256:2e40403139f4953f38e321127f8149d4cda184ad3b137c3687819f05795b63c6",

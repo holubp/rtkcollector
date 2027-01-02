@@ -50,6 +50,23 @@ class RecordingHealthMonitorTest {
         assertTrue(monitor.recordValidReceiverProtocolFrame(30_002L, "um980-n4").isEmpty())
     }
 
+    @Test fun `an observer gap discards old corruption timing even after reopening`() {
+        val monitor = RecordingHealthMonitor().apply { reset(0) }
+        fun invalid(at: Long) = monitor.observeConfirmedReceiverProtocolBytes(128, at,
+            caughtUp = true, receiverFamily = "um980")
+        for (now in 0L..6_000L step 1_000L) assertTrue(invalid(now).isEmpty())
+        monitor.receiverReopened(6_001)
+        for (now in 7_000L..12_000L step 1_000L) assertTrue(invalid(now).isEmpty())
+        monitor.breakConfirmedInvalidContinuity()
+        for (now in 13_000L..27_000L step 1_000L) assertTrue(invalid(now).isEmpty())
+        val stalled = invalid(28_000).single() as RecordingHealthEvent.ReceiverProtocolStalled
+        assertEquals(15_000L, stalled.staleForMillis)
+        assertEquals(16 * 128L, stalled.bytesSinceLastValidFrame)
+        monitor.breakConfirmedInvalidContinuity()
+        assertEquals(listOf(RecordingHealthEvent.ReceiverProtocolRecovered("um980")),
+            monitor.recordValidReceiverProtocolFrame(28_001, "um980"))
+    }
+
     @Test fun `reopen restarts the RX silence window but does not claim recovery or reset corrections`() {
         val monitor = RecordingHealthMonitor(receiverStallMillis = 1_000,
             receiverProtocolStallMillis = 1_000, correctionStallMillis = 1_000)

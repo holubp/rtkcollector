@@ -1254,9 +1254,16 @@ corruption interval; neither verified the new tests. `422cac56` fixes the
 typing and adds the no-raw M8T service trace: stop the solver, overflow the
 active verifier, reopen on the same session, and save a new receiver fix.
 [Actions run 53261162605](https://github.com/holubp/rtkcollector/actions/runs/53261162605)
-and Astra's scoped re-review are pending. A draft map adds
-24 direct path-to-requirement links; the existing approval remains bound to
-the previous map.
+passed native and reference visuals. Full Kotlin results are pending.
+Astra's scoped re-review asked for three follow-ups: break a corruption
+interval on a valid but untimed frame without granting freshness, discard
+old corruption duration across observer gaps without clearing alarms, and
+serialize solution-only USB retirement with RTKLIB replacement admission.
+The map adds the 24 framing links plus three solution-health links from
+that review. The owner approved those 27 described additions in conversation;
+the recorder binds that scope to the resulting exact digest
+`sha256:a622ce11d01c5dd47696d84bb3baba888cc7e2a18485722f37279519a4f95339`.
+This is not approval of any test result, release evidence, or unrelated mapping.
 
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`

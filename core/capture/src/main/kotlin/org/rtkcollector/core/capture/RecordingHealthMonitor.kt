@@ -87,9 +87,7 @@ class RecordingHealthMonitor(
     fun breakProtocolContinuity(nowMillis: Long) {
         // No recovery event: only a valid frame can clear an existing alarm.
         lastReceiverProtocolFrameAtMillis = nowMillis
-        receiverBytesSinceLastProtocolFrame = 0L
-        if (!receiverProtocolStalled && protocolBytesBeforeReopen == 0L) unresolvedProtocolSinceMillis = null
-        if (unresolvedProtocolSinceMillis == null) lastConfirmedInvalidAtMillis = null
+        breakConfirmedInvalidContinuity()
     }
 
     @Synchronized
@@ -162,6 +160,11 @@ class RecordingHealthMonitor(
         // A frame can disprove continuous corruption without being recent
         // enough to clear an already raised receiver alarm.
         lastReceiverProtocolFrameAtMillis = nowMillis
+        breakConfirmedInvalidContinuity()
+    }
+
+    @Synchronized
+    fun breakConfirmedInvalidContinuity() {
         receiverBytesSinceLastProtocolFrame = 0L
         protocolBytesBeforeReopen = 0L
         unresolvedProtocolSinceMillis = null

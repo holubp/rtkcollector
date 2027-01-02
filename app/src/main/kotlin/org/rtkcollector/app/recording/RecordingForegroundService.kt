@@ -3686,18 +3686,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun checkReceiverHealth(recorder: SessionRawRecorder) {
         val policy = activeStreamPolicy ?: return
         val revision = usbReadFence.beforeRead()
-        val activeFramingGap = receiverRead?.takeIf { it.verification.cannotEstablishBoundary() }
-        val outputPaths = if (activeFramingGap != null && !recorder.savesObservations) {
-            solutionPaths(liveSolutionWriters?.health().orEmpty(), rtklibProducerCanRecover(
-                rtklibWorker?.snapshot()?.state, waitingForCorrectionOwner = correctionSolverStart != null))
-        } else emptyList()
-        val canRestoreOnlyReceiverOutput = outputPaths.any { it.writerUsable && it.file.isReceiverSolution() } &&
-            outputPaths.none { it.usable && !it.file.isReceiverSolution() }
         var reconnect = false
         var verifierGap = false
         var inconclusiveRetry = false
         var receiverOutputGap = false
-        var receiverOutputRetry = false
+        var receiverOutputGapOwner: ReceiverAdvisoryRead? = null
         var receiverHealthChanged = false
         val events = mutableListOf<RecordingHealthEvent>()
         val current = { running.get() && !sessionCancellation.isCancelled && activeRecorder === recorder &&
@@ -3731,23 +3724,19 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     receiverOutputGap = true
                     receiverHealthChanged = true
                 }
-                if (read === activeFramingGap && canRestoreOnlyReceiverOutput) {
-                    usbReadFence.detached {
-                        invalidateReceiverRead()
-                        usbRecoveryNeeded.set(true)
-                        usbIdentity.current()?.let { usbIdentity.deferRetry(it, now) }
-                    }
-                    receiverOutputRetry = true
-                    reconnect = true
-                    return@publish
-                }
+                if (!recorder.savesObservations) receiverOutputGapOwner = read
             }
-            if (read != null && progress != null && read.checkedEnd < progress.checkedProtocolEnd) {
+            if (read != null && progress != null) {
                 if (progress.gap != read.checkedGap) {
-                    recordingHealthMonitor.breakProtocolContinuity(progress.receivedMs)
+                    recordingHealthMonitor.breakConfirmedInvalidContinuity()
                     read.checkedGap = progress.gap
                     verifierGap = verifierGap || !read.gapReported
                     read.gapReported = false
+                }
+            }
+            if (read != null && progress != null && read.checkedEnd < progress.checkedProtocolEnd) {
+                if (progress.protocolBreakEnd > read.checkedEnd) {
+                    recordingHealthMonitor.breakConfirmedInvalidContinuity()
                 }
                 if (progress.validEnd > read.checkedEnd &&
                     progress.validStart >= read.recoveryAfterOffset &&
@@ -3775,7 +3764,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 val firstInvalidMs = progress.invalidSinceMs
                 val invalidReceivedMs = progress.invalidReceivedMs
                 if (!policy.opaque && firstInvalidMs != null && invalidReceivedMs != null) {
-                    val invalid = progress.checkedProtocolEnd - maxOf(read.checkedEnd, progress.validEnd, progress.invalidStart)
+                    val invalid = progress.checkedProtocolEnd -
+                        maxOf(read.checkedEnd, progress.validEnd, progress.invalidStart, progress.protocolBreakEnd)
                     // Idle ticks and undecoded RX cannot corroborate corruption.
                     events += recordingHealthMonitor.observeConfirmedReceiverProtocolBytes(
                         invalid.coerceIn(0, Int.MAX_VALUE.toLong()).toInt(), invalidReceivedMs,
@@ -3855,6 +3845,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             recordSessionEvent("receiver-solution-framing-gap",
                 "Receiver solution output is unavailable after a local verification gap.")
         }
+        val receiverOutputRetry = receiverOutputGapOwner?.let {
+            retryLastReceiverSolutionOutput(it, revision, current)
+        } == true
         if (receiverOutputRetry) {
             recordSessionEvent("receiver-solution-retry",
                 "Reopening the receiver to recover the only viable position output.")
@@ -3865,9 +3858,31 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             broadcastState()
             updateForegroundNotification(force = true)
         }
-        if (reconnect) tryReconnectUsb(recorder)
+        if (reconnect || receiverOutputRetry) tryReconnectUsb(recorder)
         handleRecordingHealthEvents(recordingHealthMonitor.checkCorrections(SystemClock.elapsedRealtime(),
             shouldExpectCorrectionBytes()))
+    }
+
+    private fun retryLastReceiverSolutionOutput(read: ReceiverAdvisoryRead, revision: Long, current: () -> Boolean): Boolean {
+        val outputs = liveSolutionWriters?.health().orEmpty()
+        if (outputs.none { (file, writer) -> file.isReceiverSolution() && writer.usable }) return false
+        val solverOutputUsable = outputs.any { (file, writer) ->
+            writer.usable && (file == SessionArtifactFile.RTKLIB_SOLUTION_POS || file == SessionArtifactFile.RTKLIB_SOLUTION_NMEA)
+        }
+        // Take correction ownership before the receiver fence. Writer checks
+        // stay outside both fences, and no transport is closed here.
+        return synchronized(correctionCommitLock) {
+            val waitingForCorrection = correctionSolverStart != null
+            val solver = if (waitingForCorrection) correctionSolver?.worker else rtklibWorker
+            if (solverOutputUsable && rtklibProducerCanRecover(solver?.snapshot()?.state, waitingForCorrection)) {
+                return@synchronized false
+            }
+            usbReadFence.invalidate(revision, { current() && receiverRead === read && provisionalRead == null }) {
+                invalidateReceiverRead()
+                usbRecoveryNeeded.set(true)
+                usbIdentity.current()?.let { usbIdentity.deferRetry(it, SystemClock.elapsedRealtime()) }
+            }
+        }
     }
 
     private fun recordCorrectionRoverClock(read: MockAdvisoryRead, time: MockDeviceTime?) {

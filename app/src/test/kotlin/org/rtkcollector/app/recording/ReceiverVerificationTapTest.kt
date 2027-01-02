@@ -138,6 +138,37 @@ class ReceiverVerificationTapTest {
     }
 
     @Test
+    fun validFrameWithoutItsEvictedReceiptBreaksCorruptionButDoesNotProveRecovery() {
+        val fix = MockGpsServiceTest.navPvt(19, "07.038")
+        val outer = org.rtkcollector.receiver.ublox.UbloxFrame.build(2, 21, fix + ByteArray(160))
+        outer[outer.lastIndex] = (outer.last().toInt() xor 1).toByte()
+        val worker = ManualExecutor()
+        val cursor = RoverAdmission()
+        val checked = mutableListOf<CheckedReceiverRead>()
+        val policy = streamPolicy("ublox-m8t", emptyList(), SessionMode.ROVER)
+        ReceiverVerificationTap("ublox", worker, continuous = true, onFramedRead = { checked += it }).use { tap ->
+            tap.arm(GENERATION, ATTEMPT, 0, policy)
+            fun offer(bytes: ByteArray, time: Long) {
+                tap.offer(ATTEMPT, cursor.admit(bytes.size, GENERATION), time, bytes)
+                worker.drain()
+            }
+            for (second in 0..10) offer(byteArrayOf(0), second * 1_000L)
+            val first = outer.copyOf(6 + fix.size)
+            offer(first, 10_000)
+            outer.copyOfRange(first.size, outer.size).forEachIndexed { index, value ->
+                offer(byteArrayOf(value), 10_000 + 6_000L * (index + 1) / (outer.size - first.size))
+            }
+            val progress = requireNotNull(tap.progress())
+            assertEquals(11L + first.size, progress.protocolBreakEnd)
+            assertEquals(progress.protocolBreakEnd, progress.invalidStart)
+            assertTrue(requireNotNull(progress.invalidSinceMs) >= 10_000)
+            assertEquals(Long.MIN_VALUE, progress.validMs)
+            assertEquals(-1L, checked.last().checkedFaultAfter)
+            assertNull(checked.last().frames.single().lastRead)
+        }
+    }
+
+    @Test
     fun verifierDropInsideAnEnvelopeKeepsTheDeclaredEndAndNotTheNestedPosition() {
         val embedded = MockGpsServiceTest.navPvt(1, "07.038")
         val actual = MockGpsServiceTest.navPvt(2, "07.048")

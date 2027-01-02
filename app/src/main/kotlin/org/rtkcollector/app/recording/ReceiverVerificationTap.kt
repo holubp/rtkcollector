@@ -56,7 +56,7 @@ internal class ReceiverVerificationTap(
 ) : AutoCloseable {
     data class Progress(val end: Long, val checkedProtocolEnd: Long, val receivedMs: Long, val validStart: Long, val validEnd: Long,
         val validMs: Long, val gap: Long, val invalidStart: Long, val invalidSinceMs: Long?, val invalidReceivedMs: Long?,
-        val recoveryPositions: List<Position>, val firstRecoveryStream: RecoveryStream?)
+        val recoveryPositions: List<Position>, val firstRecoveryStream: RecoveryStream?, val protocolBreakEnd: Long)
     data class RecoveryStream(val afterOffset: Long, val receivedMs: Long)
     data class StreamReceipt(val frameStart: Long, val receivedMs: Long)
     data class RetryProgress(
@@ -126,6 +126,7 @@ internal class ReceiverVerificationTap(
         var invalidStart = firstOffset
         var invalidSinceMs: Long? = null
         var invalidReceivedMs: Long? = null
+        var protocolBreakEnd = firstOffset
         var checkedFaultAfter = -1L
         var firstAfterFault: StreamReceipt? = null
     }
@@ -445,12 +446,14 @@ internal class ReceiverVerificationTap(
                 owner.firstAfterFault = null
             }
         } else if (owner.streamPolicy?.opaque == false && !owner.overflow.get()) {
-            if (match != null) {
+            val expectedEnd = owner.stream?.lastExpectedEnd?.let { chunk.admission.rxStart + it }
+            if (expectedEnd != null) {
+                owner.protocolBreakEnd = maxOf(owner.protocolBreakEnd, expectedEnd)
                 owner.invalidSinceMs = null
                 owner.invalidReceivedMs = null
-                owner.invalidStart = owner.validEnd
+                owner.invalidStart = expectedEnd
             }
-            val suffixStart = maxOf(owner.unverifiedUntil, if (match == null) priorCheckedEnd else owner.validEnd)
+            val suffixStart = maxOf(owner.unverifiedUntil, expectedEnd ?: priorCheckedEnd)
             val last = receiptAt(owner.checkedProtocolEnd - 1)?.elapsedMs
             if (owner.checkedProtocolEnd > suffixStart && last != null) {
                 var earliest: Long = last
@@ -506,7 +509,7 @@ internal class ReceiverVerificationTap(
             owner.progress.set(Progress(owner.nextOffset, owner.checkedProtocolEnd, chunk.receivedMs,
                 owner.validStart, owner.validEnd, owner.validMs, owner.gap, owner.invalidStart,
                 owner.invalidSinceMs, owner.invalidReceivedMs, positions,
-                owner.firstRecoveryStream))
+                owner.firstRecoveryStream, owner.protocolBreakEnd))
             if (frameStamp != null && current.get() === owner) {
                 val checked = framed.map { frame ->
                     val start = frameStamp.start + frame.startInInput

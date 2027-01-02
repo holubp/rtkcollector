@@ -19,6 +19,63 @@ import java.util.concurrent.Executor
 
 class ReceiverVerificationTapTest {
     @Test
+    fun authoritativeFragmentKeepsAttemptOwnershipWithoutFabricatingAPositionReceipt() {
+        val fix = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)
+        val noFix = MockGpsServiceTest.bestnavAtUtc(1_710_000_001_000L, hasFix = false)
+        val cursor = RoverAdmission()
+        val worker = ManualExecutor()
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 1"), SessionMode.ROVER)
+        var now = 1L
+        ReceiverHandleVerification("um980", GENERATION, cursor, worker, policy, { now }, { true }).use { read ->
+            val attempt = read.proof.arm(policy)
+            fun offer(bytes: ByteArray) {
+                read.offer(read.readToken(), cursor.admit(bytes.size, GENERATION), now++, bytes)
+                worker.drain()
+            }
+            fix.forEach { offer(byteArrayOf(it)) }
+            val initial = requireNotNull(read.proof.witness(attempt))
+            assertEquals(0L, initial.firstFrameStart)
+            assertEquals(fix.size.toLong(), initial.receivedMs)
+            assertNull(initial.positions.single().receivedMs)
+            assertNull(initial.positions.single().candidate)
+            offer(fix)
+            assertTrue(requireNotNull(read.proof.witness(attempt)).positions.single().candidate != null)
+            noFix.forEach { offer(byteArrayOf(it)) }
+            val latest = requireNotNull(read.proof.witness(attempt)).positions.single()
+            assertEquals(fix.size.toLong() * 2, latest.frameStart)
+            assertNull(latest.receivedMs)
+            assertNull(latest.candidate, "a checked no-fix vetoes an older fix despite evicted timing")
+        }
+    }
+
+    @Test
+    fun failedOuterChecksumCannotRefreshTheOlderFrameCompletionReceipt() {
+        val inner = MockGpsServiceTest.navPvt(1, "07.038")
+        val outer = org.rtkcollector.receiver.ublox.UbloxFrame.build(2, 21, inner + ByteArray(32))
+        outer[outer.lastIndex] = (outer.last().toInt() xor 1).toByte()
+        val boundary = 6 + inner.size
+        val first = outer.copyOf(boundary)
+        val tail = outer.copyOfRange(boundary, outer.size)
+        val cursor = RoverAdmission()
+        val worker = ManualExecutor()
+        val policy = streamPolicy("ublox-m8t", emptyList(), SessionMode.ROVER)
+        var now = 100L
+        ReceiverHandleVerification("ublox", GENERATION, cursor, worker, policy, { now }, { false }).use { read ->
+            val attempt = read.proof.arm(policy)
+            read.offer(read.readToken(), cursor.admit(first.size, GENERATION), now, first)
+            worker.drain()
+            assertNull(read.proof.witness(attempt))
+            now = policy.silenceMs + 101
+            read.offer(read.readToken(), cursor.admit(tail.size, GENERATION), now, tail)
+            worker.drain()
+            val evidence = requireNotNull(read.proof.witness(attempt))
+            assertEquals(100L, evidence.latestReceivedMs)
+            assertEquals(100L, requireNotNull(read.progress()).validMs)
+            assertNull(read.proof.preparePromotion(attempt, policy.silenceMs) { true }, "old nested evidence must not become fresh")
+        }
+    }
+
+    @Test
     fun streamArmedInsideUndecidedEnvelopeNeedsTopLevelProofOnThatHandle() {
         val embedded = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)
         val actual = MockGpsServiceTest.bestnavAtUtc(1_710_000_001_000L, hasFix = false)

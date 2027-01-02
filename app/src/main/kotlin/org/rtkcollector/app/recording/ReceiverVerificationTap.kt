@@ -14,11 +14,13 @@ import java.util.concurrent.atomic.AtomicReference
 
 internal enum class RateProof { VERIFIED, ABSENT, INCONCLUSIVE }
 
-internal data class ReceiverFrameReadStamp(val start: Long, val elapsedMs: Long, val generationTag: Long,
-    val origin: Any?, val proofToken: Long)
+internal data class ReceiverFrameReadStamp(val start: Long, val end: Long, val elapsedMs: Long, val generationTag: Long,
+    val origin: Any?, val proofToken: Long) {
+    fun contains(offset: Long): Boolean = offset >= start && offset < end
+}
 
 internal data class CheckedReceiverFrame(val record: ReceiverFramedRecord, val start: Long,
-    val firstRead: ReceiverFrameReadStamp?) {
+    val firstRead: ReceiverFrameReadStamp?, val startProofToken: Long?, val lastRead: ReceiverFrameReadStamp?) {
     val end: Long get() = start + record.bytes.size
 }
 
@@ -116,6 +118,7 @@ internal class ReceiverVerificationTap(
         var firstRecoveryStream: RecoveryStream? = null
         val inputReceipts = ArrayDeque<InputReceipt>()
         val frameReceipts = ArrayDeque<ReceiverFrameReadStamp>()
+        var partialFrameRead: ReceiverFrameReadStamp? = null
         val positions = mutableMapOf<String, Position>()
         var invalidStart = firstOffset
         var invalidSinceMs: Long? = null
@@ -274,17 +277,25 @@ internal class ReceiverVerificationTap(
             owner.positions.clear()
             owner.inputReceipts.clear()
             owner.frameReceipts.clear()
+            owner.partialFrameRead = null
             owner.gap++
             owner.overflow.set(false)
         }
         owner.nextOffset = chunk.admission.rxEnd
-        val frameStamp = if (onFramedRead != null) ReceiverFrameReadStamp(chunk.admission.rxStart,
-            chunk.receivedMs, chunk.readStamp, chunk.origin, chunk.proofToken) else null
+        val frameStamp = if (chunk.checked == null && owner.streamPolicy?.opaque == false) {
+            ReceiverFrameReadStamp(chunk.admission.rxStart, chunk.admission.rxEnd,
+                chunk.receivedMs, chunk.readStamp, chunk.origin, chunk.proofToken)
+        } else null
         if (frameStamp != null) {
             if (owner.frameReceipts.size == MAX_POSITION_RECEIPTS) owner.frameReceipts.removeFirst()
             owner.frameReceipts.addLast(frameStamp)
         }
+        fun receiptAt(offset: Long): ReceiverFrameReadStamp? =
+            owner.frameReceipts.lastOrNull { it.contains(offset) }
+        fun frameStartOwner(offset: Long): Long? =
+            receiptAt(offset)?.proofToken ?: owner.partialFrameRead?.takeIf { it.contains(offset) }?.proofToken
         var framed = emptyList<ReceiverFramedRecord>()
+        var matchReceivedMs: Long? = null
         val match = runCatching {
             if (owner.streamPolicy?.opaque == true) {
                 val window = DEFAULT_RECEIVER_STALL_MILLIS
@@ -301,11 +312,19 @@ internal class ReceiverVerificationTap(
                 val quarantine: (Int) -> Unit = { framingFence.excludeThrough(owner.generation, inputStart + it) }
                 val authority = chunk.checked
                 val candidateReads = if (authority == null) emptyMap() else authority.frames.asSequence()
-                    .filter { it.start >= owner.firstOffset && it.firstRead?.proofToken == owner.id }
+                    .filter { it.start >= owner.firstOffset && it.startProofToken == owner.id }
                     .associateBy { it.record.startInInput }
                 framed = if (authority == null) stream.frameRead(chunk.bytes, quarantine)
                     else authority.frames.asSequence().filter { candidateReads.containsKey(it.record.startInInput) }
                         .map { it.record }.toList()
+                fun completeReceipt(record: ReceiverFramedRecord): ReceiverFrameReadStamp? =
+                    if (authority != null) candidateReads[record.startInInput]?.lastRead
+                    else receiptAt(inputStart + record.endInInput - 1)
+                val timedMatch: (ReceiverFramedRecord) -> Boolean = { record ->
+                    val received = completeReceipt(record)?.elapsedMs
+                    if (matchReceivedMs == null) matchReceivedMs = received
+                    received != null
+                }
                 val recovery = chunk.admission.recovery?.takeIf { chunk.receivedMs >= it.armedAtMillis }
                 val boundary = if (continuous) recovery?.afterOffset else owner.firstOffset
                 if (boundary != owner.positionBoundary || continuous && owner.recovery !== recovery) {
@@ -316,7 +335,7 @@ internal class ReceiverVerificationTap(
                     owner.inputReceipts.clear()
                 }
                 if (boundary == null || chunk.admission.rxEnd <= boundary) {
-                    stream.lastMatchStart(framed)
+                    stream.lastMatchStart(framed, hasStreamReceipt = timedMatch)
                 }
                 else {
                     if (owner.inputReceipts.size == MAX_POSITION_RECEIPTS) owner.inputReceipts.removeFirst()
@@ -327,7 +346,7 @@ internal class ReceiverVerificationTap(
                         if (authority != null) candidateReads[offset]?.firstRead?.elapsedMs
                         else if (offset >= 0) chunk.receivedMs
                         else owner.inputReceipts.lastOrNull { it.start <= inputStart + offset }?.receivedMs
-                    }) { source, offset, receivedMs, candidate ->
+                    }, hasStreamReceipt = timedMatch) { source, offset, receivedMs, candidate ->
                         val frameStart = inputStart + offset
                         if (frameStart > (owner.positions[source]?.frameStart ?: Long.MIN_VALUE)) {
                             owner.positions[source] = Position(source, boundary, frameStart, receivedMs,
@@ -344,9 +363,12 @@ internal class ReceiverVerificationTap(
                 } else {
                     authority.frames.firstOrNull {
                         it.record.kind == "unicore_ascii" && it.start >= owner.firstOffset &&
-                            it.firstRead?.proofToken == owner.id &&
+                            it.startProofToken == owner.id && it.lastRead != null &&
                             decoder?.checkedUnicoreVersion(it.record.text.orEmpty())?.model.equals("UM980", ignoreCase = true)
-                    }?.record?.startInInput
+                    }?.let {
+                        matchReceivedMs = it.lastRead?.elapsedMs
+                        it.record.startInInput
+                    }
                 }
             }
         }.getOrElse {
@@ -361,6 +383,7 @@ internal class ReceiverVerificationTap(
                 owner.positions.clear()
                 owner.inputReceipts.clear()
                 owner.frameReceipts.clear()
+                owner.partialFrameRead = null
                 owner.gap++
                 // Force a new framing interval at the next admitted chunk.
                 owner.nextOffset = -1
@@ -371,15 +394,16 @@ internal class ReceiverVerificationTap(
         val pendingStart = chunk.checked?.pendingStart ?: (if (retained > 0) owner.nextOffset - retained else null)
         val priorCheckedEnd = owner.checkedProtocolEnd
         owner.checkedProtocolEnd = maxOf(owner.firstOffset, chunk.checked?.decidedThrough ?: pendingStart ?: owner.nextOffset)
+        val matchTime = matchReceivedMs ?: chunk.receivedMs
         if (match != null && current.get() === owner) {
             val boundary = owner.positionBoundary
             if (continuous && boundary != null && owner.firstRecoveryStream == null &&
                 chunk.admission.rxStart + match >= boundary) {
-                owner.firstRecoveryStream = RecoveryStream(boundary, chunk.receivedMs)
+                owner.firstRecoveryStream = RecoveryStream(boundary, matchTime)
             }
             owner.validStart = chunk.admission.rxStart + match
             owner.validEnd = owner.stream?.matchEnd?.let { chunk.admission.rxStart + it } ?: owner.checkedProtocolEnd
-            owner.validMs = chunk.receivedMs
+            owner.validMs = matchTime
         }
         if (owner.streamPolicy?.opaque == false && !owner.overflow.get()) {
             if (match != null) {
@@ -408,20 +432,20 @@ internal class ReceiverVerificationTap(
             val frameStart = match?.let { chunk.admission.rxStart + it }
             if (frameStart != null && owner.checkedFaultAfter >= 0 &&
                 frameStart >= owner.checkedFaultAfter && owner.firstAfterFault == null) {
-                owner.firstAfterFault = StreamReceipt(frameStart, chunk.receivedMs)
+                owner.firstAfterFault = StreamReceipt(frameStart, matchTime)
             }
-            val positions = if (frameStart == null) emptyList() else owner.positions.values.toList()
+            val positions = owner.positions.values.toList()
             owner.retry.updateAndGet { previous ->
                 val firstAfterRetry = previous.retryBoundary?.let { offset ->
                     val boundary = maxOf(offset, owner.checkedFaultAfter)
                     previous.proof?.firstReceiptAtOrAfter(boundary) ?:
-                        frameStart?.takeIf { it >= boundary }?.let { StreamReceipt(it, chunk.receivedMs) }
+                        frameStart?.takeIf { it >= boundary }?.let { StreamReceipt(it, matchTime) }
                 }
                 val proof = if (frameStart != null) {
-                    Proof(previous.proof?.receivedMs ?: chunk.receivedMs, previous.proof?.firstFrameStart ?: frameStart,
-                        chunk.receivedMs, frameStart, owner.nextOffset, positions, owner.checkedFaultAfter,
+                    Proof(previous.proof?.receivedMs ?: matchTime, previous.proof?.firstFrameStart ?: frameStart,
+                        matchTime, frameStart, owner.nextOffset, positions, owner.checkedFaultAfter,
                         owner.firstAfterFault, pendingStart, firstAfterRetry)
-                } else previous.proof?.copy(checkedThrough = owner.nextOffset,
+                } else previous.proof?.copy(checkedThrough = owner.nextOffset, positions = positions,
                     checkedFaultAfter = owner.checkedFaultAfter, firstAfterFault = owner.firstAfterFault,
                     pendingFrameStart = pendingStart, firstAfterRetryBoundary = firstAfterRetry)
                 RetryProgress(proof, owner.nextOffset, owner.checkedFaultAfter, pendingStart, previous.retryBoundary)
@@ -437,11 +461,15 @@ internal class ReceiverVerificationTap(
             if (frameStamp != null && current.get() === owner) {
                 val checked = framed.map { frame ->
                     val start = frameStamp.start + frame.startInInput
-                    CheckedReceiverFrame(frame, start, owner.frameReceipts.lastOrNull { it.start <= start })
+                    CheckedReceiverFrame(frame, start, receiptAt(start), frameStartOwner(start),
+                        receiptAt(frameStamp.start + frame.endInInput - 1))
                 }
                 onFramedRead?.invoke(CheckedReceiverRead(chunk.admission, frameStamp, owner.checkedProtocolEnd,
                     pendingStart, owner.gap, checked))
             }
+        }
+        owner.partialFrameRead = pendingStart?.let { offset ->
+            receiptAt(offset) ?: owner.partialFrameRead?.takeIf { it.contains(offset) }
         }
         owner.lastReceipt = chunk.receivedMs
     }

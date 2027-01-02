@@ -60,10 +60,11 @@ internal class ExpectedReceiverStream(private val family: String, private val po
         receiptAt: (Int) -> Long? = { null },
         onQuarantineEnd: ((Int) -> Unit)? = null,
         positionReport: ((String, Int, Long?, SolutionCandidate?) -> Unit)? = null): Int? =
-        lastMatchStart(frameRead(bytes, onQuarantineEnd), positionStartsAt, receiptAt, positionReport)
+        lastMatchStart(frameRead(bytes, onQuarantineEnd), positionStartsAt, receiptAt, positionReport = positionReport)
 
     fun lastMatchStart(records: List<ReceiverFramedRecord>, positionStartsAt: Int = Int.MIN_VALUE,
         receiptAt: (Int) -> Long? = { null },
+        hasStreamReceipt: (ReceiverFramedRecord) -> Boolean = { true },
         positionReport: ((String, Int, Long?, SolutionCandidate?) -> Unit)? = null): Int? {
         matchEnd = null
         var streamStart: Int? = null
@@ -72,11 +73,14 @@ internal class ExpectedReceiverStream(private val family: String, private val po
             val recordKind = classify(record) ?: continue
             val offset = record.startInInput
             if (!policy.accepts(recordKind)) continue
-            if (streamStart == null) {
+            if (streamStart == null && hasStreamReceipt(record)) {
                 streamStart = offset
                 matchEnd = record.endInInput
             }
-            if (positionReport == null) return streamStart
+            if (positionReport == null) {
+                if (streamStart != null) return streamStart
+                continue
+            }
             if (offset < positionStartsAt) continue
             val source = positionSource(record) ?: continue
             val receivedMs = receiptAt(offset)

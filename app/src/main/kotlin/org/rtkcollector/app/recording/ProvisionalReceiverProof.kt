@@ -38,11 +38,14 @@ internal class ProvisionalReceiverProof(
         tap.witness(attempt).takeIf { attempt > 0 && token.get() == attempt }
 
     fun retryEvidence(maxAgeMs: Long, afterFaultOffset: Long): ProvisionalRetryEvidence {
-        val proof = witness(readToken()) ?: return ProvisionalRetryEvidence.NONE
+        val attempt = token.get()
+        if (attempt <= 0) return ProvisionalRetryEvidence.NONE
         val through = admission.observedEnd()
-        if (proof.eligible(through, maxAgeMs, afterFaultOffset)) return ProvisionalRetryEvidence.FRESH
-        val fault = maxOf(afterFaultOffset, proof.checkedFaultAfter)
-        return if (proof.checkedThrough < through || proof.pendingFrameStart?.let { it >= fault } == true)
+        val progress = tap.retryProgress(attempt)?.takeIf { token.get() == attempt }
+            ?: return ProvisionalRetryEvidence.NONE
+        if (progress.proof?.eligible(through, maxAgeMs, afterFaultOffset) == true) return ProvisionalRetryEvidence.FRESH
+        val fault = maxOf(afterFaultOffset, progress.checkedFaultAfter)
+        return if (progress.checkedThrough < through || progress.pendingFrameStart?.let { it >= fault } == true)
             ProvisionalRetryEvidence.PENDING else ProvisionalRetryEvidence.NONE
     }
 

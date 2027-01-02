@@ -961,7 +961,7 @@ internal fun DashboardState.homeRecordingCommand(startInProgress: Boolean): Home
 internal fun resolveHomeRecordingClick(
     displayed: HomeRecordingCommand,
     current: HomeRecordingCommand,
-): HomeRecordingCommand = current
+): HomeRecordingCommand = if (displayed == current) displayed else HomeRecordingCommand.Unavailable
 
 enum class DashboardActionKind {
     START,

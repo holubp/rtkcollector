@@ -2722,6 +2722,94 @@ class RecordingAlarmServiceTest {
 
     @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `first split provisional frame keeps the handle only within its proof grace`() {
+        for (sendTail in listOf(true, false)) verifyFirstProvisionalTail(sendTail)
+    }
+
+    private fun verifyFirstProvisionalTail(sendTail: Boolean) {
+        val io = StartupIo("first-provisional-tail")
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+        val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            config = base.config.copy(profileBaud = 230400, serialBaud = 230400, initCommands = emptyList(),
+                baudSwitchCommands = emptyList(), modeCommands = listOf("GNGGA COM1 1"), shutdownCommands = emptyList()))
+        val main = shadowOf(Looper.getMainLooper())
+        val frame = noFixStreamProof
+        val prefix = frame.copyOf(20)
+        val noise = ByteArray(20) { 0x55 }
+        val expected = java.io.ByteArrayOutputStream()
+        fun state() = field("state").get(service) as RecordingServiceState
+        try {
+            startWithUsb(service, snapshot)
+            awaitUsbCondition("initial reader was not ready for proof") {
+                field("provisionalRead").get(service)?.let {
+                    ReflectionHelpers.getField<Long?>(it, "configuredAt")
+                } != null
+            }
+            val first = requireNotNull(field("provisionalRead").get(service))
+            val verifier = ReflectionHelpers.getField<ReceiverHandleVerification>(first, "verification")
+            val recorder = requireNotNull(field("activeRecorder").get(service))
+            val writers = requireNotNull(field("writers").get(service))
+            (field("receiverWatch").get(service) as java.util.concurrent.Future<*>).cancel(false)
+            (field("receiverWatchdog").get(service) as java.util.concurrent.ScheduledExecutorService)
+                .submit {}.get(2, TimeUnit.SECONDS)
+            val checkHealth = RecordingForegroundService::class.java
+                .getDeclaredMethod("checkReceiverHealth", recorder.javaClass).apply { isAccessible = true }
+            for (second in 0..15) {
+                if (second > 0) main.idleFor(java.time.Duration.ofSeconds(1))
+                val chunk = if (second == 15) noise + prefix else noise
+                expected.write(chunk)
+                io.incoming.add(chunk)
+                awaitUsbCondition("verifier did not check input at second $second", advanceClock = false) {
+                    (verifier.progress()?.end ?: 0L) >= expected.size().toLong()
+                }
+                if (second == 0) checkHealth.invoke(service, recorder)
+            }
+            assertNull(verifier.proof.witness(verifier.proof.readToken()))
+            checkHealth.invoke(service, recorder)
+            assertSame("The first valid frame prefix deserves a bounded wait", first, field("provisionalRead").get(service))
+            if (sendTail) {
+                main.idleFor(java.time.Duration.ofMillis(20))
+                val tail = frame.copyOfRange(prefix.size, frame.size)
+                expected.write(tail)
+                io.incoming.add(tail)
+                awaitUsbCondition("completed tail was not promoted on its original transport") { state().rawRecordingActive }
+                assertEquals(1, io.successfulOpens.get())
+            } else {
+                main.idleFor(java.time.Duration.ofMillis(499))
+                checkHealth.invoke(service, recorder)
+                assertSame(first, field("provisionalRead").get(service))
+                main.idleFor(java.time.Duration.ofMillis(1))
+                checkHealth.invoke(service, recorder)
+                assertNotSame("No tail must retire the old handle at the deadline", first, field("provisionalRead").get(service))
+                checkHealth.invoke(service, recorder)
+                awaitUsbCondition("receiver did not reopen after the first prefix expired") { io.successfulOpens.get() == 2 }
+                expected.write(armStreamProof(service, io))
+                awaitUsbCondition("replacement receiver did not verify") { state().rawRecordingActive }
+            }
+            assertEquals(snapshot.sessionId, RecordingSetupBridge.current()?.sessionId)
+            assertSame(writers, field("writers").get(service))
+            val path = requireNotNull(state().sessionPath)
+            service.onStartCommand(confirmedStopForTest(service), 0, 3)
+            awaitStop(service)
+            assertArrayEquals(expected.toByteArray(), java.io.File(path, "receiver-rx.raw").readBytes())
+            val journal = java.io.File(path, "events.jsonl").readLines().map { org.json.JSONObject(it) }
+            val stalled = journal.single { it.optString("type") == "receiver-protocol-stalled" }
+            val recovered = journal.single { it.optString("type") == "receiver-protocol-recovered" }
+            assertEquals(stalled.getString("correlationId"), recovered.getString("correlationId"))
+            assertTrue(journal.indexOf(stalled) < journal.indexOf(recovered))
+        } finally {
+            controller.destroy()
+            awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId)
+            startupIo = null
+        }
+    }
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
     fun `a checked frame breaks corruption continuity before handle promotion`() =
         verifyDelayedCorruptionWatchdog(insertFrame = true, provisional = true)
 
@@ -2947,6 +3035,7 @@ class RecordingAlarmServiceTest {
                 val recoveredAt = journal.indexOfFirst { it.optString("type") == "receiver-rx-recovered" }
                 assertTrue("Outstanding repeat counts must precede recovery",
                     recoveredAt > journal.indexOf(repeats.last()))
+                assertEquals(warnings.single().getString("correlationId"), journal[recoveredAt].getString("correlationId"))
             }
             val records = journal.filter { it.optString("incidentId") == episode.number.toString() }
             val firstRx = records.single { it.getString("type") == "recovery-first-rx" }

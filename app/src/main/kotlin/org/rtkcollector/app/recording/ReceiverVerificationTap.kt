@@ -25,6 +25,12 @@ internal class ReceiverVerificationTap(
         val recoveryPositions: List<Position>, val firstRecoveryStream: RecoveryStream?)
     data class RecoveryStream(val afterOffset: Long, val receivedMs: Long)
     data class StreamReceipt(val frameStart: Long, val receivedMs: Long)
+    data class RetryProgress(
+        val proof: Proof?,
+        val checkedThrough: Long,
+        val checkedFaultAfter: Long,
+        val pendingFrameStart: Long?,
+    )
     data class Proof(
         val receivedMs: Long,
         val firstFrameStart: Long,
@@ -54,7 +60,7 @@ internal class ReceiverVerificationTap(
     private class Attempt(val generation: Long, val id: Long, val firstOffset: Long,
         val streamPolicy: ReceiverStreamPolicy?) {
         val overflow = AtomicBoolean()
-        val proof = AtomicReference<Proof?>()
+        val retry = AtomicReference(RetryProgress(null, firstOffset, -1, null))
         val progress = AtomicReference<Progress?>()
         // These fields are confined to the drain task.
         var nextOffset = firstOffset
@@ -103,7 +109,7 @@ internal class ReceiverVerificationTap(
         val owner = current.get() ?: return
         if (owner.id != attempt || owner.generation != admission.usbGeneration ||
             admission.rxStart < owner.firstOffset ||
-            (!continuous && (owner.overflow.get() || owner.streamPolicy == null && owner.proof.get() != null))) return
+            (!continuous && (owner.overflow.get() || owner.streamPolicy == null && owner.retry.get().proof != null))) return
         if (bytes.size !in 1..MAX_CHUNK_BYTES || admission.rxEnd - admission.rxStart != bytes.size.toLong()) {
             owner.overflow.set(true)
             return
@@ -126,10 +132,12 @@ internal class ReceiverVerificationTap(
 
     fun proofAt(attempt: Long): Long? = witness(attempt)?.receivedMs
 
-    fun witness(attempt: Long): Proof? {
+    fun witness(attempt: Long): Proof? = retryProgress(attempt)?.proof
+
+    fun retryProgress(attempt: Long): RetryProgress? {
         val owner = current.get() ?: return null
         if (owner.id != attempt || owner.overflow.get()) return null
-        return owner.proof.get()?.takeIf { current.get() === owner && !owner.overflow.get() }
+        return owner.retry.get().takeIf { current.get() === owner && !owner.overflow.get() }
     }
 
     fun hasVerificationGap(attempt: Long): Boolean =
@@ -163,7 +171,7 @@ internal class ReceiverVerificationTap(
                 pending.decrementAndGet()
                 val owner = chunk.owner
                 if (current.get() !== owner ||
-                    (!continuous && (owner.overflow.get() || owner.streamPolicy == null && owner.proof.get() != null))) return@repeat
+                    (!continuous && (owner.overflow.get() || owner.streamPolicy == null && owner.retry.get().proof != null))) return@repeat
                 // A read already in flight at arm time is deliberately excluded.
                 // Start with an empty framer at the first read tagged by this attempt.
                 if (!continuous && owner.lastReceipt == Long.MIN_VALUE) {
@@ -282,20 +290,21 @@ internal class ReceiverVerificationTap(
                     }
                 }
                 if (!continuous && !owner.overflow.get() && current.get() === owner) {
-                    val previous = owner.proof.get()
-                    if (match != null) {
+                    val previous = owner.retry.get().proof
+                    val proof = if (match != null) {
                         val frameStart = chunk.admission.rxStart + match
                         if (owner.checkedFaultAfter >= 0 && frameStart >= owner.checkedFaultAfter && owner.firstAfterFault == null) {
                             owner.firstAfterFault = StreamReceipt(frameStart, chunk.receivedMs)
                         }
-                        owner.proof.set(Proof(previous?.receivedMs ?: chunk.receivedMs, previous?.firstFrameStart ?: frameStart,
+                        Proof(previous?.receivedMs ?: chunk.receivedMs, previous?.firstFrameStart ?: frameStart,
                             chunk.receivedMs, frameStart, owner.nextOffset, owner.positions.values.toList(),
-                            owner.checkedFaultAfter, owner.firstAfterFault, pendingStart))
-                    } else if (previous != null) {
-                        owner.proof.set(previous.copy(checkedThrough = owner.nextOffset,
+                            owner.checkedFaultAfter, owner.firstAfterFault, pendingStart)
+                    } else {
+                        previous?.copy(checkedThrough = owner.nextOffset,
                             checkedFaultAfter = owner.checkedFaultAfter, firstAfterFault = owner.firstAfterFault,
-                            pendingFrameStart = pendingStart))
+                            pendingFrameStart = pendingStart)
                     }
+                    owner.retry.set(RetryProgress(proof, owner.nextOffset, owner.checkedFaultAfter, pendingStart))
                 }
                 if (continuous && !owner.overflow.get()) {
                     val positions = if (owner.recovery != null && owner.positions.isNotEmpty())

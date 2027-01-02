@@ -981,6 +981,20 @@ without changing any evidence state, artifact or timestamp. The updated
 diagnostic inventory distinguishes known verified owners from pending
 hosted and device evidence. Re-run hosted assurance for the new snapshot.
 
+The [hosted Kotlin suite at `9758f504`](https://github.com/holubp/rtkcollector/actions/runs/53217984875)
+passed the compilation gate and both complete app test suites. The follow-up
+Astra review held promotion on narrower cases. The
+[regression batch at `d79dc522`](https://github.com/holubp/rtkcollector/actions/runs/53219180561)
+covers a first split frame with no earlier witness, a stale Home Stop/Start,
+late stall repeats, historical recovery ZIP projection, loss of all matching
+USB devices, and distinct recurring audibility warnings. Follow-up repairs
+publish pending verification progress independently of stream proof, bind
+receiver diagnostics to the incident at the read fence, retain active stall
+runs until a terminal boundary, and keep stale Home actions inactive. A
+service fixture checks timely tail versus deadline, complete raw bytes and
+matching stall/recovery correlation on both paths. These follow-up results
+remain pending; rebind assurance only after the code is verified.
+
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
 and the source file matches the run SHA. APK SHA-256:

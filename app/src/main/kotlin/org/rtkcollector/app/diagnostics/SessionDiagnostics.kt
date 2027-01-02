@@ -213,7 +213,8 @@ internal class SessionDiagnostics(
                 // record or already-admitted terminal evidence on a sealed stream.
                 if (run.firstTaken && (if (accepting) now >= run.due else pending.isEmpty())) {
                     val summary = run.summarize()
-                    if (!accepting || now - run.lastMs >= DIAGNOSTIC_REPEAT_WINDOW_MS) entries.remove()
+                    if (!accepting || run.first.code !in ACTIVE_USB_STALLS &&
+                        now - run.lastMs >= DIAGNOSTIC_REPEAT_WINDOW_MS) entries.remove()
                     else run.due = now + DIAGNOSTIC_REPEAT_WINDOW_MS
                     if (summary != null) return Pending(null, listOf(summary))
                 }
@@ -297,8 +298,8 @@ internal class SessionDiagnostics(
 
     companion object {
         private val APP_FLUSH_BOUNDARIES = setOf("stop-source", "stop-requested", "logging-level-changed")
-        private val REPEATABLE_CODES = setOf("usb-rx-stalled", "receiver-rx-stalled",
-            "receiver-protocol-stalled", "ntrip-corrections-stalled")
+        private val ACTIVE_USB_STALLS = setOf("receiver-rx-stalled", "receiver-protocol-stalled")
+        private val REPEATABLE_CODES = ACTIVE_USB_STALLS + setOf("usb-rx-stalled", "ntrip-corrections-stalled")
         private val RECOVERY_CODES = mapOf("receiver-rx-recovered" to "receiver-rx-stalled",
             "receiver-stream-verified" to "usb-rx-stalled", "receiver-protocol-recovered" to "receiver-protocol-stalled",
             "ntrip-corrections-recovered" to "ntrip-corrections-stalled")

@@ -2585,6 +2585,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 recoveryEvidence.at(alarmGeneration, firstVerifiedAt) ?: recoveryAttempt)
             setReceiverStreamVerified(read, witness.latestReceivedMs,
                 witness.positions.filter { it.frameStart >= faultBoundary }, firstVerifiedAt, startupPublication)
+            sessionDiagnostics?.record("receiver-stream-verified", "Fresh expected receiver stream verified.",
+                correlationId = recoveryEvidence.current()?.number?.toString())
             usbRecoveryNeeded.set(false)
             startupPublication = null
             // Claim once under the read fence; dispatch startup work outside it.
@@ -2608,7 +2610,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
         if (!installed) proof.close()
         if (installed) {
-            recordSessionEvent("receiver-stream-verified", "Fresh expected receiver stream verified.")
             queueReceiverDashboard()
             continuation?.invoke()
         } else if (lostProof && current()) {
@@ -2783,7 +2784,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     // Describe a conflict at the previous path without admitting that device for recovery.
                     val replacement = transport?.deviceName?.let { attached[it] }
                     if (replacement != null && usbPolicy.mismatch(replacement) != null) reportUsbRecoveryMismatch()
-                    else usbRecoveryStatus("absent", "Receiver absent; waiting for USB reconnection.")
+                    else usbRecoveryStatus("absent", "Receiver absent; waiting for USB reconnection.",
+                        DiagnosticCode.USB_RECOVERY_DEVICE_ABSENT, DiagnosticCause.ABSENT)
                 } else usbRecoveryStatus("ambiguous", "Waiting for the original receiver. Disconnect other matching USB receivers.",
                     DiagnosticCode.USB_RECOVERY_DEVICE_AMBIGUOUS, DiagnosticCause.UNAVAILABLE)
                 return@attempt false
@@ -3487,42 +3489,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     private fun handleRecordingHealthEvents(events: List<RecordingHealthEvent>) {
-        var receiverRecoveryReported = false
-        fun reportReceiverRecovery() {
-            if (receiverRecoveryReported) return
-            receiverRecoveryReported = true
-            reportReceiverHealth(DiagnosticCode.RECEIVER_STREAM_VERIFIED, DiagnosticSeverity.INFO, DiagnosticCause.RECOVERED)
-        }
         events.forEach { event ->
             if (!recordingHealthMonitor.isCurrent(event)) return@forEach
             when (event) {
-                is RecordingHealthEvent.ReceiverRxStalled -> {
-                    reportReceiverStall("receiver-rx-stalled", "USB receiver stopped sending bytes.",
-                        DiagnosticCode.USB_RX_STALLED, DiagnosticCause.TIMEOUT)
-                    broadcastState()
-                    updateForegroundNotification(force = true)
-                }
-                RecordingHealthEvent.ReceiverRxRecovered -> {
-                    // Raw recovery is published with the read; alarm recovery is qualified separately.
-                    // This delayed advisory event must not undo a newer detach.
-                    reportReceiverRecovery()
-                    recordSessionEvent("receiver-rx-recovered", "Fresh expected receiver stream resumed.")
-                    broadcastState()
-                    updateForegroundNotification(force = true)
-                }
-                is RecordingHealthEvent.ReceiverProtocolStalled -> {
-                    reportReceiverStall("receiver-protocol-stalled", "USB receiver stream could not be decoded.",
-                        DiagnosticCode.USB_PROTOCOL_STALLED, DiagnosticCause.INVALID)
-                    broadcastState()
-                    updateForegroundNotification(force = true)
-                }
-                is RecordingHealthEvent.ReceiverProtocolRecovered -> {
-                    reportReceiverRecovery()
-                    val message = "Valid ${event.receiverFamily} receiver protocol frames resumed."
-                    recordSessionEvent("receiver-protocol-recovered", message)
-                    captureThread?.let(captureDashboard::offer)
-                    updateForegroundNotification(force = true)
-                }
+                is RecordingHealthEvent.ReceiverRxStalled, RecordingHealthEvent.ReceiverRxRecovered,
+                is RecordingHealthEvent.ReceiverProtocolStalled, is RecordingHealthEvent.ReceiverProtocolRecovered -> Unit
                 is RecordingHealthEvent.CorrectionsStalled -> {
                     val message = "NTRIP corrections produced no bytes for ${event.staleForMillis / 1000}s; reconnecting."
                     state = state.copy(
@@ -3558,7 +3529,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     }
 
     private fun reportReceiverHealth(code: DiagnosticCode, severity: DiagnosticSeverity, cause: DiagnosticCause,
-        incident: Long? = recoveryEvidence.current()?.number) {
+        incident: Long?) {
         val active = incident ?: return
         runCatching { runtimeDiagnostics.report(receiverHealthDiagnosticOwner.event(active, code, severity, cause)) }
     }
@@ -3579,11 +3550,29 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun setReceiverStreamVerified(read: ReceiverAdvisoryRead, receivedAt: Long,
         proofPositions: List<ReceiverVerificationTap.Position> = emptyList(),
         firstVerifiedAt: Long = receivedAt,
-        publishStartup: (RecordingServiceState.() -> RecordingServiceState)? = null): List<RecordingHealthEvent> {
+        publishStartup: (RecordingServiceState.() -> RecordingServiceState)? = null): Boolean {
         read.lastVerifiedMs = receivedAt
         val events = recordingHealthMonitor.recordValidReceiverProtocolFrame(receivedAt, activeReceiverFamily) +
             recordingHealthMonitor.confirmReceiverRead()
         val recovering = alarmReceiverLost.getAndSet(false) || alarmProtocolLost.get()
+        if (recovering || events.isNotEmpty()) {
+            // These are bounded journal admissions, not sink I/O. Order them with the
+            // acknowledged proof so a following detach cannot change the incident.
+            val incident = recoveryEvidence.current()?.number
+            if (incident != null) {
+                for (event in events) when (event) {
+                    RecordingHealthEvent.ReceiverRxRecovered ->
+                        sessionDiagnostics?.record("receiver-rx-recovered", "Fresh expected receiver stream resumed.",
+                            correlationId = incident.toString())
+                    is RecordingHealthEvent.ReceiverProtocolRecovered ->
+                        sessionDiagnostics?.record("receiver-protocol-recovered", "Valid receiver protocol frames resumed.",
+                            correlationId = incident.toString())
+                    else -> Unit
+                }
+                reportReceiverHealth(DiagnosticCode.RECEIVER_STREAM_VERIFIED, DiagnosticSeverity.INFO,
+                    DiagnosticCause.RECOVERED, incident)
+            }
+        }
         if (recovering) {
             alarmPositionAfter = receivedAt
             alarmSolutionEvidence = AlarmSolutionEvidence()
@@ -3609,7 +3598,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val verified = state.copy(rawRecordingActive = activeRecorder?.savesObservations == true).clearRecoverableUsbError()
         // A visible RECORDING lifecycle must not carry the provisional stream-wait status.
         state = publishStartup?.invoke(verified) ?: verified
-        return events
+        return recovering || events.isNotEmpty()
     }
 
     private fun selectCheckedPosition(reports: List<ReceiverVerificationTap.Position>,
@@ -3659,6 +3648,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val revision = usbReadFence.beforeRead()
         var reconnect = false
         var verifierGap = false
+        var receiverHealthChanged = false
         val events = mutableListOf<RecordingHealthEvent>()
         val current = { running.get() && !sessionCancellation.isCancelled && activeRecorder === recorder &&
             state.errorSeverity != RecordingErrorSeverity.FATAL }
@@ -3677,7 +3667,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     raw.receivedMs >= recoveryFirst.receivedMs &&
                     receiverAlarmRecovery.receiverBytes(raw.receivedMs)) {
                     markRecovery(RecoveryStage.FIRST_VALID_STREAM, raw.receivedMs)
-                    events += setReceiverStreamVerified(read, raw.receivedMs)
+                    receiverHealthChanged = setReceiverStreamVerified(read, raw.receivedMs) || receiverHealthChanged
                 }
             }
             val now = SystemClock.elapsedRealtime()
@@ -3708,7 +3698,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                             markRecovery(RecoveryStage.FIRST_RX, it.receivedMs)
                         }
                         markRecovery(RecoveryStage.FIRST_VALID_STREAM, firstVerified)
-                        events += setReceiverStreamVerified(read, progress.validMs, positions, firstVerified)
+                        receiverHealthChanged = setReceiverStreamVerified(read, progress.validMs, positions, firstVerified) ||
+                            receiverHealthChanged
                     } else {
                         // Checked bytes break corruption continuity even before promotion.
                         recordingHealthMonitor.recordCheckedReceiverProtocolBreak(progress.validMs)
@@ -3738,6 +3729,11 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 val newLoss = !alarmReceiverLost.getAndSet(true)
                 if (newLoss) raiseReceiverLossAlarm(detail, fault = if (protocol != null) ReceiverFault.UNDECODABLE
                     else ReceiverFault.DISCONNECTED)
+                if (protocol != null) reportReceiverStall("receiver-protocol-stalled", "USB receiver stream could not be decoded.",
+                    DiagnosticCode.USB_PROTOCOL_STALLED, DiagnosticCause.INVALID)
+                if (silence != null) reportReceiverStall("receiver-rx-stalled", "USB receiver stopped sending bytes.",
+                    DiagnosticCode.USB_RX_STALLED, DiagnosticCause.TIMEOUT)
+                receiverHealthChanged = true
                 state = state.copy(lastError = detail, errorCategory = RecordingErrorCategory.USB,
                     errorSeverity = RecordingErrorSeverity.DEGRADED, rawRecordingActive = false)
                 if (provisional != null) {
@@ -3773,7 +3769,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         if (!observed || !current()) return
         if (verifierGap) recordRuntimeDiagnostic(DiagnosticCategory.USB, "NOTICE",
             { "Receiver stream observer lost continuity; unchecked bytes are not evidence of corruption." })
-        handleRecordingHealthEvents(events)
+        if (receiverHealthChanged) {
+            broadcastState()
+            updateForegroundNotification(force = true)
+        }
         if (reconnect) tryReconnectUsb(recorder)
         handleRecordingHealthEvents(recordingHealthMonitor.checkCorrections(SystemClock.elapsedRealtime(),
             shouldExpectCorrectionBytes()))
@@ -4735,7 +4734,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             val first = stopContext.request(reason)
             sessionDiagnostics?.record(if (first) "stop-requested" else "stop-contributing-cause",
                 reason.name, correlationId = stopContext.correlationId, critical = true)
-            if (first) recordRuntimeDiagnostic(DiagnosticCategory.SERVICE, "NOTICE", { "Recording stop requested: ${reason.name}" })
+            if (first) {
+                reportReceiverHealth(DiagnosticCode.RECORDING_STOPPED, DiagnosticSeverity.INFO, DiagnosticCause.UNKNOWN, 0)
+                recordRuntimeDiagnostic(DiagnosticCategory.SERVICE, "NOTICE", { "Recording stop requested: ${reason.name}" })
+            }
         }
         if (!stopping.compareAndSet(false, true)) {
             runCatching { broadcastState() }

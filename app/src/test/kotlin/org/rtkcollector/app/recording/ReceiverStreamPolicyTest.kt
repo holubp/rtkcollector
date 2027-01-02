@@ -14,6 +14,7 @@ import org.rtkcollector.core.workflow.ReceiverCommandSequence
 import org.rtkcollector.core.workflow.ReceiverCommandSource
 import org.rtkcollector.receiver.unicore.NmeaGgaParser
 import org.rtkcollector.receiver.unicore.ReceiverProtocolHealth
+import org.rtkcollector.receiver.unicore.Um980BinaryParser
 import org.rtkcollector.receiver.unicore.toCandidate
 import org.rtkcollector.receiver.ublox.UbloxFrame
 
@@ -198,8 +199,15 @@ class ReceiverStreamPolicyTest {
         val nav = stream("um980-n4", "BESTNAVA COM1 1")
         assertFalse(nav.accept(unicoreAscii("BESTNAVA", "SOL_COMPUTED")))
         assertFalse(nav.accept(unicoreAscii("BESTNAVA", "SOL_COMPUTED,SINGLE,50,14,300")))
-        val complete = "INSUFFICIENT_OBS,NONE," + List(28) { "0" }.joinToString(",")
-        assertTrue(nav.accept(unicoreAscii("BESTNAVA", complete)))
+        val computed = "SOL_COMPUTED,SINGLE,40.07895888272,116.23651029820,65.8312,-8.4925,WGS84," +
+            "1.2221,1.1053,2.1970,\"0\",0.000,0.000,50,28,28,0,1,12,12,41," +
+            "SOL_COMPUTED,DOPPLER_VELOCITY,0.000,0.000,0.0046,335.592288,0.0045,0.0194,0.0123"
+        assertTrue(nav.accept(unicoreAscii("BESTNAVA", computed)), "N4 manual Table 7-85")
+        val noFix = "INSUFFICIENT_OBS,NONE,0,0,0,0,WGS84,0,0,0,\"0\",0,0,0,0,0,0,0,00,00,00," +
+            "INSUFFICIENT_OBS,NONE,0,0,0,0,0,0,0"
+        assertTrue(nav.accept(unicoreAscii("BESTNAVA", noFix)))
+        val missingVelocity = computed.split(",").take(21) + List(9) { "" }
+        assertFalse(nav.accept(unicoreAscii("BESTNAVA", missingVelocity.joinToString(","))))
     }
 
     @Test fun unicoreProofRequiresFullBestnavAndHandlesDenseObservationEpochs() {
@@ -211,6 +219,18 @@ class ReceiverStreamPolicyTest {
         val observations = ExpectedReceiverStream("um980-n4", streamPolicy("um980-n4", listOf("OBSVMB COM1 1"), SessionMode.ROVER))
         assertFalse(observations.accept(dense.copyOf(2000)))
         assertTrue(observations.accept(dense.copyOfRange(2000, dense.size)))
+    }
+
+    @Test fun contradictoryObservationCountDoesNotHideTheFollowingNavigationFrame() {
+        val nav = unicoreFrame(2118, ByteArray(120))
+        for ((id, payload) in listOf(12 to 65524, 138 to 65524)) {
+            val contradictory = unicoreFrame(id, ByteArray(payload)).copyOf(28)
+            val policy = streamPolicy("um980-n4", listOf("BESTNAVB COM1 1"), SessionMode.ROVER)
+            val verifier = ExpectedReceiverStream("um980-n4", policy)
+            assertFalse(verifier.accept(contradictory.copyOf(26)))
+            assertTrue(verifier.accept(contradictory.copyOfRange(26, 28) + nav), "message $id")
+            assertEquals(1, Um980BinaryParser.extractFrames(contradictory + nav).size)
+        }
     }
 
     @Test fun checkedLegacyBaseMessagesRequireTheirDeclaredBodies() {
@@ -233,6 +253,11 @@ class ReceiverStreamPolicyTest {
         assertFalse(verifier.accept(nmea("GNGNS,120000,,,,,NN,00,99.9,,")))
         assertFalse(verifier.accept(nmea("GNRMC,120000,V,,,,,,,010127")))
         assertFalse(verifier.accept(nmea("GNGLL,,,,,120000,V,N,X,Y")))
+        assertFalse(verifier.accept(nmea("GNGLL,,,,,120000,A,A")))
+        assertFalse(verifier.accept(nmea("GNRMC,120000,A,,,,,,,010127,,,A")))
+        assertFalse(verifier.accept(nmea("GNGGA,120000,,,,,1,08,1.0,12.0,M,1.0,M,,")))
+        assertFalse(verifier.accept(nmea("GNGNS,120000,,,,,AA,08,1.0,12.0,1.0,,")))
+        assertTrue(verifier.accept(nmea("GNGLL,5000.000,N,01400.000,E,120000,A,A")))
         assertTrue(verifier.accept(nmea("GNGGA,120000,,,,,0,00,99.9,,,,,,")))
         assertTrue(verifier.accept(nmea("GNGNS,120000,,,,,NN,00,99.9,,,,,")))
         assertTrue(verifier.accept(nmea("GNRMC,120000,V,,,,,,,010127,,,N")))

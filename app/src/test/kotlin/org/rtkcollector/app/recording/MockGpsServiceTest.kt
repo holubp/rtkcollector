@@ -1475,11 +1475,17 @@ class MockGpsServiceTest {
         val dashboardIntents get() = shadowOf(service.application).broadcastIntents.toTypedArray()
             .filterIsInstance<Intent>().filter { it.action == RecordingForegroundService.ACTION_STATE }
         private val expected = java.io.ByteArrayOutputStream()
+        private val streamProofReceipt = java.util.concurrent.atomic.AtomicReference<String?>()
         private lateinit var raw: java.io.File
 
         init {
             io.onProbeReply = expected::write
-            io.onStreamProof = expected::write
+            io.onStreamProof = { frame ->
+                streamProofReceipt.set(
+                    "elapsedMs=${android.os.SystemClock.elapsedRealtime()}, usbOpens=${io.successfulOpens.get()}"
+                )
+                expected.write(frame)
+            }
             RecordingAlarmServiceTest.setMockAppOp(service, allowed)
             if (playback != null) ReflectionHelpers.setField(service, "rtklibBackendFactory", { playback })
         }
@@ -1547,11 +1553,62 @@ class MockGpsServiceTest {
         }
 
         fun awaitStarted() {
-            await("capture worker ready") {
-                state.lifecycle != RecordingLifecycleState.STARTING
+            try {
+                await("capture worker ready") {
+                    state.lifecycle != RecordingLifecycleState.STARTING
+                }
+                assertEquals(state.lastError, RecordingLifecycleState.RECORDING, state.lifecycle)
+                raw = java.io.File(requireNotNull(state.sessionPath), "receiver-rx.raw")
+            } catch (failure: AssertionError) {
+                val probe = try {
+                    startupFailureSnapshot()
+                } catch (probeFailure: Throwable) {
+                    "snapshotProbeFailed=${probeFailure.javaClass.simpleName}"
+                }
+                failure.addSuppressed(AssertionError("Fixture startup probe: $probe"))
+                throw failure
             }
-            assertEquals(state.lastError, RecordingLifecycleState.RECORDING, state.lifecycle)
-            raw = java.io.File(requireNotNull(state.sessionPath), "receiver-rx.raw")
+        }
+
+        private fun startupFailureSnapshot(): String {
+            fun scalarFields(target: Any?, names: List<String>): String = names.mapNotNull { name ->
+                val value = target?.let { runCatching { ReflectionHelpers.getField<Any?>(it, name) }.getOrNull() }
+                when (value) {
+                    is Number -> "$name=$value"
+                    is Boolean -> "$name=$value"
+                    is Enum<*> -> "$name=${value.name}"
+                    else -> null
+                }
+            }.joinToString(",").ifEmpty { "unavailable" }
+
+            val receiverResult = runCatching {
+                ReflectionHelpers.getField<Any?>(service, "receiverRead")
+            }
+            val receiver = receiverResult.getOrNull()
+            val provisionalResult = runCatching {
+                ReflectionHelpers.getField<Any?>(service, "provisionalRead")
+            }
+            val provisional = provisionalResult.getOrNull()
+            val read = receiver ?: provisional
+            val verification = read?.let {
+                runCatching { ReflectionHelpers.getField<ReceiverHandleVerification>(it, "verification") }.getOrNull()
+            }
+            val progress = runCatching { verification?.progress() }.getOrNull()
+            val progressSummary = scalarFields(progress, listOf(
+                "receivedMs", "validMs", "end", "validEnd", "gap", "checkedProtocolEnd",
+            ))
+            val observedEnd = runCatching { recorder?.admission?.observedEnd() }.getOrNull()
+            val receiverRxBytes = runCatching { recorder?.receiverRxBytes }.getOrNull()
+            return "elapsedMs=${android.os.SystemClock.elapsedRealtime()}, " +
+                "proofReceipt=${streamProofReceipt.get() ?: "none"}, usbOpens=${io.successfulOpens.get()}, " +
+                "lifecycle=${runCatching { state.lifecycle.name }.getOrDefault("unavailable")}, " +
+                "provisionalReadPresent=${provisionalResult.getOrNull()?.let { true } ?: if (provisionalResult.isSuccess) false else "unavailable"}, " +
+                "receiverReadPresent=${receiverResult.getOrNull()?.let { true } ?: if (receiverResult.isSuccess) false else "unavailable"}, " +
+                "physical=${scalarFields(read, listOf("physicalGeneration", "configuredAt"))}, " +
+                "verificationAvailable=${verification != null}, progressAvailable=${progress != null}, verification={$progressSummary}, " +
+                "firstRx=${verification?.firstRx?.receivedMs}, framingInconclusive=${verification?.cannotEstablishBoundary()}, " +
+                "pendingStreamProof=${io.pendingStreamProof.get() != null}, observedEnd=$observedEnd, " +
+                "receiverRxBytes=$receiverRxBytes, mockPhase=${runCatching { status.phase.name }.getOrDefault("unavailable")}"
         }
 
         fun patch(enabled: Boolean, rate: Int): SetupBridgeReceipt {

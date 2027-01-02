@@ -174,6 +174,39 @@ class ReceiverVerificationTapTest {
     }
 
     @Test
+    fun verifierDropRestartsInvalidTimingInsideAnAlreadyRejectedEnvelope() {
+        val embedded = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)
+        val header = contradictoryObservationHeader(embedded)
+        val cursor = RoverAdmission()
+        val worker = ManualExecutor()
+        val checked = mutableListOf<CheckedReceiverRead>()
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 1"), SessionMode.ROVER)
+        ReceiverVerificationTap("um980", worker, continuous = true, onFramedRead = { checked += it }).use { tap ->
+            tap.arm(GENERATION, ATTEMPT, 0, policy)
+            fun offer(bytes: ByteArray, time: Long) {
+                tap.offer(ATTEMPT, cursor.admit(bytes.size, GENERATION), time, bytes)
+            }
+            offer(header, 1)
+            worker.drain()
+            repeat(129) { offer(byteArrayOf(0), 2) }
+            assertTrue(tap.droppedInput())
+            worker.drain()
+            offer(embedded, 1_000)
+            worker.drain()
+            val afterGap = requireNotNull(tap.progress())
+            assertEquals(1L, afterGap.gap)
+            assertEquals(1_000L, afterGap.invalidSinceMs, "Dropped receipts must break invalid continuity")
+            for (second in 2..16) {
+                offer(byteArrayOf(0), second * 1_000L)
+                worker.drain()
+            }
+            assertTrue(checked.all { it.frames.isEmpty() })
+            assertEquals(cursor.observedEnd(), checked.last().checkedFaultAfter)
+            assertEquals(16_000L, requireNotNull(tap.progress()).invalidReceivedMs)
+        }
+    }
+
+    @Test
     fun verifierDropWithNoKnownBoundaryIsInconclusiveNotCorruptOrQualified() {
         val worker = ManualExecutor()
         val cursor = RoverAdmission()

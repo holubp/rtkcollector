@@ -271,16 +271,19 @@ internal class ReceiverVerificationTap(
                 owner.overflow.set(true)
                 return
             }
+            val rejectedPrefix = framingFence.excludedPrefix(owner.generation, chunk.admission.rxStart)
             val retainedBoundary = if (chunk.admission.rxStart < owner.nextOffset) null
                 else owner.stream?.discardPartialAfterGap(
                     chunk.admission.rxStart - owner.nextOffset,
-                    framingFence.excludedPrefix(owner.generation, chunk.admission.rxStart),
+                    rejectedPrefix,
                 )
             if (retainedBoundary == null) {
                 owner.stream = null
                 owner.framingInconclusive = true
             } else {
-                owner.unverifiedUntil = chunk.admission.rxStart + retainedBoundary
+                // A proven rejection survives the gap; the invalid receipt interval does not.
+                owner.unverifiedUntil = chunk.admission.rxStart +
+                    if (rejectedPrefix >= retainedBoundary) 0L else retainedBoundary
             }
             owner.validStart = Long.MIN_VALUE
             owner.validEnd = chunk.admission.rxStart

@@ -267,6 +267,49 @@ class MockGpsServiceTest {
 
     @Test fun offRequestDoesNotRefreshNavPvtOnReplay() = offRequestDoesNotRefreshOnReplay(ublox = true)
 
+    @Test fun delayedDeviceFrameCannotBorrowTheEnabledMockLease() =
+        verifyDeferredMockLease(expireBeforeDelivery = false)
+
+    @Test fun staleDeviceFrameStillRetiresItsMockEpochBeforeReplay() =
+        verifyDeferredMockLease(expireBeforeDelivery = true)
+
+    private fun verifyDeferredMockLease(expireBeforeDelivery: Boolean) = Fixture(
+        enabled = false, policy = SolutionSourcePolicy.DEVICE_INTERNAL_ONLY,
+    ).use { f ->
+        f.start()
+        val blocker = Barrier()
+        val delivered = CountDownLatch(1)
+        val verifier = ReflectionHelpers.getField<java.util.concurrent.ExecutorService>(f.service, "receiverVerifier")
+        f.advisory.postDecoded(1, 1, blocker::block)
+        try {
+            assertTrue(blocker.entered.await(2, TimeUnit.SECONDS))
+            val before = f.gps.publishedTimes.size
+            val offTimeFix = fix(20, "07.038")
+            f.send(offTimeFix)
+            val verification = ReflectionHelpers.getField<ReceiverHandleVerification>(f.readOrigin(), "verification")
+            val target = requireNotNull(f.recorder).admission.observedEnd()
+            f.await("verifier decides the Off-time fix while live delivery is held") { verification.progress()?.end == target }
+            verifier.submit {}.get(2, TimeUnit.SECONDS)
+            f.advisory.postDecoded(1, 1) { delivered.countDown() }
+            assertTrue(f.patch(true, 1).accepted)
+            f.await("provider enabled while checked delivery is held") { f.gps.registered }
+            if (expireBeforeDelivery) f.elapse(5_250)
+            blocker.release.countDown()
+            assertTrue(delivered.await(2, TimeUnit.SECONDS))
+            f.elapse(1_100)
+            assertEquals("a checked Off-time fix must never acquire a newly enabled lease", before, f.gps.publishedTimes.size)
+            f.send(offTimeFix)
+            f.elapse(1_100)
+            assertEquals("replaying the retired Off-time epoch must not publish it", before, f.gps.publishedTimes.size)
+            f.send(fix(21, "07.048"))
+            f.await("a new, eligible fix reaches Mock GPS") { f.gps.publishedTimes.drop(before) == listOf(utc(21)) }
+            f.stop()
+            f.assertRaw()
+        } finally {
+            blocker.release.countDown()
+        }
+    }
+
     private fun offRequestDoesNotRefreshOnReplay(ublox: Boolean) = Fixture(
         ublox = ublox, policy = SolutionSourcePolicy.DEVICE_INTERNAL_ONLY,
     ).use { f ->

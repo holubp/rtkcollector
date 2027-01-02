@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicReference
 internal enum class RateProof { VERIFIED, ABSENT, INCONCLUSIVE }
 
 internal data class ReceiverFrameReadStamp(val start: Long, val end: Long, val elapsedMs: Long, val generationTag: Long,
-    val origin: Any?, val proofToken: Long) {
+    val origin: Any?, val proofToken: Long, val publicationLease: Any?) {
     fun contains(offset: Long): Boolean = offset >= start && offset < end
 }
 
@@ -134,6 +134,7 @@ internal class ReceiverVerificationTap(
         val owner: Attempt, val admission: RxAdmission, val receivedMs: Long, val bytes: ByteArray,
         val readStamp: Long, val origin: Any?, val proofToken: Long,
         val checked: CheckedReceiverRead? = null,
+        val publicationLease: Any? = null,
     )
 
     private val current = AtomicReference<Attempt?>()
@@ -156,7 +157,7 @@ internal class ReceiverVerificationTap(
 
     fun offer(
         attempt: Long, admission: RxAdmission, receivedMs: Long, bytes: ByteArray,
-        readStamp: Long = 0, origin: Any? = null, proofToken: Long = attempt,
+        readStamp: Long = 0, origin: Any? = null, proofToken: Long = attempt, publicationLease: Any? = null,
     ) {
         val owner = current.get() ?: return
         if (owner.id != attempt || owner.generation != admission.usbGeneration ||
@@ -175,7 +176,8 @@ internal class ReceiverVerificationTap(
             pending.decrementAndGet()
             return
         }
-        queue.offer(Chunk(owner, admission, receivedMs, bytes.copyOf(), readStamp, origin, proofToken))
+        queue.offer(Chunk(owner, admission, receivedMs, bytes.copyOf(), readStamp, origin, proofToken,
+            publicationLease = publicationLease))
         dispatch()
     }
 
@@ -295,7 +297,7 @@ internal class ReceiverVerificationTap(
         owner.nextOffset = chunk.admission.rxEnd
         val frameStamp = if (chunk.checked == null && owner.streamPolicy?.opaque == false) {
             ReceiverFrameReadStamp(chunk.admission.rxStart, chunk.admission.rxEnd,
-                chunk.receivedMs, chunk.readStamp, chunk.origin, chunk.proofToken)
+                chunk.receivedMs, chunk.readStamp, chunk.origin, chunk.proofToken, chunk.publicationLease)
         } else null
         if (frameStamp != null) {
             if (owner.frameReceipts.size == MAX_POSITION_RECEIPTS) owner.frameReceipts.removeFirst()

@@ -30,7 +30,7 @@ class CaptureRuntimeTest {
         var offers = 0
         val runtime = CaptureRuntime(FakeSerialTransport(reads = queueOf(input)), recorder, MemoryEvents(),
             rxAdmission = RoverAdmission(), verificationAttemptBeforeRead = { 1L },
-            verificationAfterAppend = { _, _, _, _, _, _ -> offers++ })
+            verificationAfterAppend = { _, _, _, _, _, _, _ -> offers++ })
         runtime.open()
         try {
             val thrown = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException::class.java) {
@@ -52,7 +52,7 @@ class CaptureRuntimeTest {
         var attempted = 0
         val runtime = CaptureRuntime(FakeSerialTransport(reads = queueOf(input, next)), recorder, events,
             rxAdmission = RoverAdmission(), verificationAttemptBeforeRead = { 1L },
-            verificationAfterAppend = { _, _, _, _, _, _ -> attempted++; error("optional verifier failed") })
+            verificationAfterAppend = { _, _, _, _, _, _, _ -> attempted++; error("optional verifier failed") })
         runtime.open()
         try {
             assertEquals(input.size, runtime.readProvisionalOnce(64))
@@ -75,7 +75,9 @@ class CaptureRuntimeTest {
         val verification = mutableListOf<VerificationRead>()
         val ordinary = mutableListOf<String>()
         val liveOrigin = Any()
+        val liveLease = Any()
         val verificationOrigins = mutableListOf<Pair<Long, Any?>>()
+        val verificationLeases = mutableListOf<Any?>()
         val runtime = CaptureRuntime(
             FakeSerialTransport(reads = queueOf(input, live)), recorder, MemoryEvents(),
             rxAdmission = cursor,
@@ -84,12 +86,14 @@ class CaptureRuntimeTest {
             elapsedMillis = { 123L },
             advisoryReadStamp = { 77L },
             advisoryOriginBeforeRead = { liveOrigin },
+            advisoryLeaseBeforeRead = { liveLease },
             admittedAdvisoryFanout = { _, _, _, _, _ -> ordinary += "admitted" },
             advisoryReceiverBytes = { ordinary += "receiver" },
             verificationAttemptBeforeRead = { 8L },
-            verificationAfterAppend = { attempt, admission, receivedMs, bytes, stamp, origin ->
+            verificationAfterAppend = { attempt, admission, receivedMs, bytes, stamp, origin, lease ->
                 verification += VerificationRead(attempt, admission, receivedMs, bytes.copyOf(), recorder.receiverBytes())
                 verificationOrigins += stamp to origin
+                verificationLeases += lease
             },
         )
         runtime.open()
@@ -104,6 +108,7 @@ class CaptureRuntimeTest {
             assertEquals(listOf("admitted", "receiver"), ordinary)
             assertEquals(2, verification.size, "Both reads must reach the proof tap")
             assertEquals(listOf(0L to null, 77L to liveOrigin), verificationOrigins)
+            assertEquals(listOf(null, liveLease), verificationLeases)
             assertVerificationRead(verification[0], 8L, RxAdmission(0, 3, 3, null), input, expectedFirstRaw)
             assertVerificationRead(verification[1], 8L, RxAdmission(3, 4, 3, null), live, expectedAllRaw)
         } finally {
@@ -124,7 +129,7 @@ class CaptureRuntimeTest {
             physicalReadGeneration = 3L,
             elapsedMillis = { 123L },
             verificationAttemptBeforeRead = { armedAttempt },
-            verificationAfterAppend = { attempt, admission, receivedMs, bytes, _, _ ->
+            verificationAfterAppend = { attempt, admission, receivedMs, bytes, _, _, _ ->
                 verification += VerificationRead(attempt, admission, receivedMs, bytes.copyOf(), recorder.receiverBytes())
             },
         )

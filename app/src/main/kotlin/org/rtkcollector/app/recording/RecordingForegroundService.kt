@@ -2522,6 +2522,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             physicalReadGeneration = read.physicalGeneration,
             recordObservations = recorder.savesObservations,
             advisoryOriginBeforeRead = read::origin,
+            advisoryLeaseBeforeRead = { mockSession?.accepted },
             admittedAdvisoryFanout = { bytes, admission, tag, received, origin ->
                 if (read === receiverRead && !usbRecoveryNeeded.get()) {
                     receiverReply.get()?.observe(admission, bytes)
@@ -6446,6 +6447,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val read = mockRead.context
         val receipt = mockRead.receiverFrameReceivedMillis
         val age = receipt?.let { SystemClock.elapsedRealtime() - it }
+        val fresh = age != null && age in 0L..5_000L
         if (!publishReceiverHealth(read.origin) {
             val owner = receiverRead
             val admitted = read.admission
@@ -6465,7 +6467,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 offerAlarmPosition(candidate, receipt)
             }
         }) return
-        if (age == null || age !in 0L..5_000L) return
+        if (candidate != null) mockRead.offer(candidate, mockTime, fresh = fresh)
+        if (!fresh || age == null) return
         val receivedCandidate = candidate?.copy(updatedAtMillis = nowMillis - age)
         if (isPrimaryScreenSource(sourceId, activeReceiverFamily)) {
             val result = synchronized(coordinateAveragingController) {
@@ -6476,7 +6479,6 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
             reportAverageRejection(result)
         }
-        if (candidate != null) mockRead.offer(candidate, mockTime)
         applyTickStateDelta(BestSolutionTickLogic.compute(currentSolutionEvidence(nowMillis), nowMillis, screenSolutionPolicy), nowMillis)
     }
 
@@ -6813,12 +6815,15 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     val now = System.currentTimeMillis()
                     val receipt = mockRead.receiverFrameReceivedMillis
                     val age = receipt?.let { SystemClock.elapsedRealtime() - it }
-                    if (receipt != null && age != null && age in 0L..5_000L) {
-                        telemetry.toPppCandidate(now)?.let {
-                            if (publishReceiverHealth(mockRead.context.origin) {
+                    val fresh = receipt != null && age != null && age in 0L..5_000L
+                    telemetry.toPppCandidate(now)?.let {
+                        if (publishReceiverHealth(mockRead.context.origin) {
+                            if (fresh && receipt != null) {
                                 solutionCandidates[it.sourceId] = it
                                 receiverSolutionReceipts[it.sourceId] = it to receipt
-                            }) mockRead.offer(it) { MockDeviceTime.unicoreBinary(record.bytes) }
+                            }
+                        }) {
+                            mockRead.offer(it, { MockDeviceTime.unicoreBinary(record.bytes) }, fresh = fresh)
                         }
                     }
                 }
@@ -7646,7 +7651,8 @@ internal class ReceiverHandleVerification(
         recoveryBoundary = null
     }
 
-    fun offer(attempt: Long, admitted: RxAdmission, receivedMs: Long, bytes: ByteArray, readStamp: Long = 0, origin: Any? = null) {
+    fun offer(attempt: Long, admitted: RxAdmission, receivedMs: Long, bytes: ByteArray,
+        readStamp: Long = 0, origin: Any? = null, publicationLease: Any? = null) {
         if (closed) return
         val receipt = Receipt(admitted.rxEnd, receivedMs)
         if (firstRx == null) firstRx = receipt
@@ -7656,7 +7662,8 @@ internal class ReceiverHandleVerification(
             }
         }
         latestRx = receipt
-        observer?.offer(OBSERVE, admitted, receivedMs, bytes, readStamp = readStamp, origin = origin, proofToken = attempt)
+        observer?.offer(OBSERVE, admitted, receivedMs, bytes, readStamp = readStamp, origin = origin,
+            proofToken = attempt, publicationLease = publicationLease)
         if (observer == null && attempt != OBSERVE) proof.offer(attempt, admitted, receivedMs, bytes)
     }
 
@@ -7785,6 +7792,7 @@ private class MockAdvisoryRead(private val session: RecordingMockSession?) {
     private var inputStart = 0L
     private val uploadBoundary = ReceiverUploadBoundary()
     private var frameReceivedMs: Long? = null
+    private var frameLease: MockGpsRequest? = null
     var receiverFrameReceivedMillis: Long? = null
         private set
     var checkedFrameEnd: Long? = null
@@ -7816,20 +7824,21 @@ private class MockAdvisoryRead(private val session: RecordingMockSession?) {
         checkedFrameEnd = frame.end
         receiverFrameReceivedMillis = first?.elapsedMs
         receiverFrameReadTag = originalTag
-        frameReceivedMs = first?.elapsedMs?.takeIf { originalTag > 0 && session?.accepted?.enabled == true }
+        frameLease = first?.publicationLease as? MockGpsRequest
+        frameReceivedMs = first?.elapsedMs?.takeIf { originalTag > 0 && frameLease?.enabled == true }
     }
 
     fun frameStartedOnPromotedReceiver(startInInput: Int): Boolean =
         uploadBoundary.ownsFrame(inputStart + startInInput)
 
-    inline fun offer(candidate: SolutionCandidate, sourceTime: () -> MockDeviceTime?) {
+    inline fun offer(candidate: SolutionCandidate, sourceTime: () -> MockDeviceTime?, fresh: Boolean = true) {
         val active = session ?: return
         val request = active.accepted ?: return
         if (active.policy == SolutionSourcePolicy.OFF) return
         // No provable fix UTC/epoch for this frame; leave primary/export data alone.
         val time = sourceTime() ?: return
         // While Off, remember only the source epoch so replay cannot acquire a fresh receipt.
-        val receipt = if (request.enabled) frameReceivedMs else null
+        val receipt = frameReceivedMs.takeIf { fresh && request.enabled && request === frameLease }
         active.feed.observeDevice(candidate, generation, receipt, time)
     }
 
@@ -7845,7 +7854,7 @@ private class MockAdvisoryRead(private val session: RecordingMockSession?) {
     fun recordRover(frame: ByteArray, receiverFamily: String, currentWorker: () -> RtklibWorker?) {
         session?.let {
             if (it.accepted?.enabled != true) return
-            val receipt = frameReceivedMs
+            val receipt = frameReceivedMs.takeIf { _ -> it.accepted === frameLease }
             it.recordRover(frame, if (receipt == null) 0L else generation, receipt ?: context.receivedMillis)
             // The solver can callback before the advisory parser reaches this observation.
             it.refreshNative(receiverFamily, currentWorker)

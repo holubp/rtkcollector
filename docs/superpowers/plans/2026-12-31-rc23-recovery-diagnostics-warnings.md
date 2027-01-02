@@ -1210,6 +1210,18 @@ an individual lag above one second. These are hosted qualification bounds,
 not observed field timings. The existing five-pair resource limits, raw
 stream equality and fault evidence remain mandatory.
 
+The `f14416d6` source review closed the contiguous nested-frame cases but
+identified gap resynchronization, evicted attempt ownership, old completion
+times and read-time Mock GPS lease defects. Preserve a declared UBX/Unicore
+enclosure across a dropped verifier read; if no boundary is known, do not
+relabel undecided bytes as valid or corrupt. Retain the pending frame's
+attempt ownership independently of timestamp retention, veto an older
+position on a checked untimed no-fix, and date stream proofs from the
+original completing receipt. A checked Mock GPS candidate cannot borrow
+a later setting lease, and late processing still retires its device epoch.
+Added the 129th-offer, byte-at-a-time, late bad-CRC, and delayed/admitted-Off
+lease tests. Verify these on the exact candidate before qualification.
+
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
 and the source file matches the run SHA. APK SHA-256:

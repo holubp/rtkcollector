@@ -105,6 +105,10 @@ class Rc20RecordingMatrixTest {
     @Test fun m8tRawAndRtklib() =
         verifyM8tPreset(M8tDefaults.RAW_RTKLIB_ID, raw = true, solver = true, mock = false, format = RtklibFileFormat.POS_ONLY)
 
+    @Test fun establishedNtripDownloadLossIsExportedAndRawCaptureContinues() =
+        verifyM8tPreset(M8tDefaults.RAW_RTKLIB_ID, raw = true, solver = true, mock = false,
+            format = RtklibFileFormat.POS_ONLY, verifyDownloadLoss = true)
+
     @Test fun m8tRawRtklibAndMock() =
         verifyM8tPreset("ublox-m8t-raw-rtklib-mock", raw = true, solver = true, mock = true, format = RtklibFileFormat.BOTH)
 
@@ -160,12 +164,16 @@ class Rc20RecordingMatrixTest {
         blockPosClose: Boolean = false, blockExtractedRtcmOpen: Boolean = false,
         blockCorrectionMirrorOpen: Boolean = false, blockCorrectionIndexOpen: Boolean = false,
         blockAlarmEffects: Boolean = false, recoverLastReceiverOutput: Boolean = false,
-        preserveViableSolver: Boolean = false) {
+        preserveViableSolver: Boolean = false, verifyDownloadLoss: Boolean = false) {
         val correction = msm(System.currentTimeMillis())
+        val downloadPassword = "private-download-password-canary"
+        val rawFixtureCanary = "ntrip-raw-fixture-canary-$downloadPassword".toByteArray(Charsets.US_ASCII)
         val excludedCorrection = msm(System.currentTimeMillis() - 45_000L)
         val nextCorrection = AtomicReference<ByteArray>()
         val dials = AtomicInteger()
         val allowCorrections = CountDownLatch(1)
+        val releaseEstablishedConnection = CountDownLatch(if (verifyDownloadLoss) 1 else 0)
+        val releaseRetryConnection = CountDownLatch(if (verifyDownloadLoss) 1 else 0)
         val allowSwitchProof = CountDownLatch(if (switchWhileMockBlocked) 1 else 0)
         val blocked = MockGpsServiceTest.Barrier().takeIf { switchWhileMockBlocked }
         val sockets = CountedConnector()
@@ -174,7 +182,18 @@ class Rc20RecordingMatrixTest {
             check(allowCorrections.await(12, TimeUnit.SECONDS)) { "test did not release first caster response" }
             if (dial == 1) {
                 check(request.startsWith("GET /BASE ")) { "Unexpected first mountpoint" }
-                send(socket, correction)
+                send(socket, if (verifyDownloadLoss) correction + rawFixtureCanary else correction)
+                if (verifyDownloadLoss) {
+                    check(releaseEstablishedConnection.await(12, TimeUnit.SECONDS)) {
+                        "test did not release the established caster connection"
+                    }
+                    return@LoopbackCaster
+                }
+            } else if (verifyDownloadLoss && dial == 2) {
+                check(request.startsWith("GET /BASE ")) { "Unexpected retry mountpoint" }
+                check(releaseRetryConnection.await(12, TimeUnit.SECONDS)) {
+                    "test did not release the held retry connection"
+                }
             } else {
                 check(dial == 2 && switchWhileMockBlocked && request.startsWith("GET /BASE-B ")) { "Unexpected switch mountpoint" }
                 check(allowSwitchProof.await(12, TimeUnit.SECONDS)) { "test did not release switch proof" }
@@ -198,6 +217,16 @@ class Rc20RecordingMatrixTest {
             val helpers = RecordingAlarmServiceTest()
             val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
             val service = controller.get()
+            val transferDiagnosticsDirectory = if (verifyDownloadLoss)
+                java.nio.file.Files.createTempDirectory("ntrip-download-loss-diagnostics").toFile() else null
+            val transferDiagnosticsStore = transferDiagnosticsDirectory?.let {
+                org.rtkcollector.app.diagnostics.DiagnosticsStore(it)
+            }
+            val transferDiagnostics = transferDiagnosticsStore?.let { store ->
+                org.rtkcollector.app.diagnostics.RuntimeDiagnostics(
+                    store, submit = { _, task -> task.run() },
+                ) { true }
+            }
             val sessionId = UUID.randomUUID().toString()
             val effectsEntered = CountDownLatch(2)
             val effectsReleased = CountDownLatch(1)
@@ -261,6 +290,9 @@ class Rc20RecordingMatrixTest {
                 val snapshot = RunningSetupSnapshot(sessionId, 0, id, config, output,
                     setup.snapshot().profileIds, emptySet(), null)
                 fun state(): RecordingServiceState = ReflectionHelpers.getField(service, "state")
+                if (verifyDownloadLoss) {
+                    ReflectionHelpers.setField(service, "runtimeDiagnostics\$delegate", lazyOf(checkNotNull(transferDiagnostics)))
+                }
                 stores.saveNtripCasterProfiles(listOf(caster))
                 val owner = if (solver) requireNotNull(stores.bindCorrectionDial(config.ntrip)) else null
                 val startupProof = helpers.armStreamProof(service, io, MockRoverEpochsTest.rawx(2300, 0.0))
@@ -294,6 +326,78 @@ class Rc20RecordingMatrixTest {
                 }
                 allowCorrections.countDown()
                 await { state().lifecycle == RecordingLifecycleState.RECORDING && (!solver || sink.correctionSeen.get()) }
+                if (verifyDownloadLoss) {
+                    val receiverBytesBeforeLoss = startupProof
+                    assertEquals(receiverBytesBeforeLoss.size.toLong(), state().receiverRxBytes)
+                    val recorderBeforeLoss = ReflectionHelpers.getField<Any>(service, "activeRecorder")
+                    val receiverBeforeLoss = ReflectionHelpers.getField<Any>(service, "receiverRead")
+                    val payloadEvidence = ReflectionHelpers.getField<Any>(service, "downloadOperatorEvidence")
+                    fun payloadSeen(): Boolean = synchronized(payloadEvidence) {
+                        ReflectionHelpers.getField<Boolean>(payloadEvidence, "payloadSeen")
+                    }
+                    await(explain = { "Valid caster RTCM did not reach the solver and download evidence" }) {
+                        sink.correctionSeen.get() && payloadSeen()
+                    }
+                    assertTrue(sink.correctionBytes.toByteArray().toList().windowed(correction.size)
+                        .any { it == correction.toList() })
+                    releaseEstablishedConnection.countDown()
+
+                    val diagnosticCode = org.rtkcollector.app.diagnostics.DiagnosticCode.DOWNLOAD_INTERRUPTED.wireCode
+                    val essentialFile = checkNotNull(transferDiagnosticsDirectory)
+                        .resolve("diagnostics/essential/essential.jsonl")
+                    fun hasInterruptedRecord(): Boolean = essentialFile.isFile && essentialFile.useLines { lines ->
+                        lines.any { line -> runCatching { JSONObject(line).optString("type") == diagnosticCode }.getOrDefault(false) }
+                    }
+                    await(explain = { "Established caster disconnect was not recorded as DOWNLOAD_INTERRUPTED" }) {
+                        hasInterruptedRecord()
+                    }
+                    assertTrue(checkNotNull(transferDiagnostics).flushForSnapshot())
+                    val diagnosticsStore = checkNotNull(transferDiagnosticsStore)
+                    val archive = org.rtkcollector.app.diagnostics.DiagnosticsZipExporter(
+                        checkNotNull(transferDiagnosticsDirectory).resolve("export-cache").toFile(),
+                    ).exportRuntimeLogs(diagnosticsStore, diagnosticsStore.status(false, false))
+                    java.util.zip.ZipFile(archive).use { zip ->
+                        val jsonl = listOf("essential/essential.jsonl", "runtime/runtime.jsonl").mapNotNull { name ->
+                            zip.getEntry(name)?.let { entry -> zip.getInputStream(entry).bufferedReader().use { it.readText() } }
+                        }
+                        val records = jsonl.flatMap { text ->
+                            text.lineSequence().filter(String::isNotBlank).map { JSONObject(it) }.toList()
+                        }
+                        val interruptions = records.filter { it.optString("type") == diagnosticCode }
+                        assertEquals(1, interruptions.size)
+                        assertEquals("TRANSPORT", interruptions.single().getJSONObject("attributes").getString("causeCode"))
+                        assertTrue(records.none {
+                            it.optString("type") in setOf(
+                                org.rtkcollector.app.diagnostics.DiagnosticCode.DOWNLOAD_START_FAILED.wireCode,
+                                org.rtkcollector.app.diagnostics.DiagnosticCode.UPLOAD_INTERRUPTED.wireCode,
+                            )
+                        })
+                        val exportedJsonl = jsonl.joinToString("\n")
+                        for (privateValue in listOf("127.0.0.1:${casterSocket.port}", "/BASE", downloadPassword,
+                            String(rawFixtureCanary, Charsets.US_ASCII))) {
+                            assertFalse("Export leaked a private diagnostic value", exportedJsonl.contains(privateValue))
+                        }
+                    }
+
+                    assertEquals(RecordingLifecycleState.RECORDING, state().lifecycle)
+                    assertSame(recorderBeforeLoss, ReflectionHelpers.getField<Any>(service, "activeRecorder"))
+                    assertSame(receiverBeforeLoss, ReflectionHelpers.getField<Any>(service, "receiverRead"))
+                    val afterLossReceiver = MockRoverEpochsTest.rawx(2300, 1.0)
+                    io.incoming.add(afterLossReceiver)
+                    await(explain = { "Receiver capture did not continue after NTRIP download loss" }) {
+                        state().receiverRxBytes == receiverBytesBeforeLoss.size.toLong() + afterLossReceiver.size
+                    }
+                    assertSame(recorderBeforeLoss, ReflectionHelpers.getField<Any>(service, "activeRecorder"))
+                    assertSame(receiverBeforeLoss, ReflectionHelpers.getField<Any>(service, "receiverRead"))
+                    val sessionDirectory = java.io.File(requireNotNull(state().sessionPath))
+                    service.onStartCommand(helpers.confirmedStopForTest(service), 0, 3)
+                    helpers.awaitStop(service)
+                    assertEquals(RecordingLifecycleState.STOPPED, state().lifecycle)
+                    assertArrayEquals(receiverBytesBeforeLoss + afterLossReceiver,
+                        sessionDirectory.resolve("receiver-rx.raw").readBytes())
+                    releaseRetryConnection.countDown()
+                    return
+                }
                 if (recoverLastReceiverOutput) {
                     verifyReceiverOutputReopensAfterVerifierGap(service, helpers, io)
                     return
@@ -558,6 +662,8 @@ class Rc20RecordingMatrixTest {
                 effectsReleased.countDown()
                 io.release.countDown()
                 allowCorrections.countDown()
+                releaseEstablishedConnection.countDown()
+                releaseRetryConnection.countDown()
                 allowSwitchProof.countDown()
                 blocked?.release?.countDown()
                 controller.destroy()
@@ -565,6 +671,7 @@ class Rc20RecordingMatrixTest {
                 helpers.awaitStop(service)
                 RecordingSetupBridge.stop(sessionId)
                 RecordingAlarmServiceTest.startupIo = null
+                transferDiagnosticsDirectory?.deleteRecursively()
             }
         }
     }

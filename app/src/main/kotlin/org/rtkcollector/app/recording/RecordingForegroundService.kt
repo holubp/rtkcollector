@@ -2616,9 +2616,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     receivedBefore = deadline)
                 if (witness == null) {
                     // A watchdog fault can intervene between prepare and claim.
-                    // Keep the decoder only while the same grace is still open.
-                    waitForProof = deadline != null && SystemClock.elapsedRealtime() < deadline &&
-                        read.verification.retryEvidence(read.provisionalFaultAfterOffset, deadline) != ProvisionalRetryEvidence.NONE
+                    // Pending work expires, but a timely receipt remains proof.
+                    val now = SystemClock.elapsedRealtime()
+                    waitForProof = deadline != null &&
+                        read.verification.retryEvidence(read.provisionalFaultAfterOffset, deadline).keepsHandle(now, deadline)
                     lostProof = !waitForProof
                     return@publish
                 }
@@ -3777,14 +3778,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
             val retryAt = provisional?.retryAfterFaultAt
             if (provisional != null && retryAt != null) {
-                when (provisional.verification.retryEvidence(provisional.provisionalFaultAfterOffset, retryAt)) {
-                    // Retain the deadline until the initializer claims the qualifying receipt.
-                    ProvisionalRetryEvidence.FRESH -> Unit
-                    ProvisionalRetryEvidence.PENDING -> if (now >= retryAt) {
-                        usbReadFence.detached { fenceProvisionalRetry("Receiver stream proof did not complete; retrying.") }
-                    }
-                    ProvisionalRetryEvidence.NONE ->
-                        usbReadFence.detached { fenceProvisionalRetry("No fresh receiver stream proof; retrying.") }
+                val evidence = provisional.verification.retryEvidence(provisional.provisionalFaultAfterOffset, retryAt)
+                if (!evidence.keepsHandle(now, retryAt)) {
+                    val message = if (evidence == ProvisionalRetryEvidence.PENDING)
+                        "Receiver stream proof did not complete; retrying."
+                    else "No fresh receiver stream proof; retrying."
+                    usbReadFence.detached { fenceProvisionalRetry(message) }
                 }
             }
             if (provisional == null && read != null) deliverPromotedPosition(read)

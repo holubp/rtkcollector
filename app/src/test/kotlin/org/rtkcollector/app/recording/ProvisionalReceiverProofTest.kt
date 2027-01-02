@@ -1,8 +1,10 @@
 package org.rtkcollector.app.recording
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.rtkcollector.core.capture.RoverAdmission
 import org.rtkcollector.core.session.SessionMode
@@ -65,8 +67,9 @@ class ProvisionalReceiverProofTest {
             val start = policy.silenceMs + 1
             val deadline = start + 500
             offer(start + 1, decode = false)
-            assertEquals(ProvisionalRetryEvidence.PENDING,
-                proof.retryEvidence(policy.silenceMs, faultOffset, receivedBefore = deadline))
+            val pending = proof.retryEvidence(policy.silenceMs, faultOffset, receivedBefore = deadline)
+            assertEquals(ProvisionalRetryEvidence.PENDING, pending)
+            assertFalse(pending.keepsHandle(deadline, deadline))
             assertNull(proof.claim(attempt, policy.silenceMs, through = faultOffset,
                 afterFaultOffset = faultOffset, receivedBefore = deadline))
             assertEquals(attempt, proof.readToken(), "A fault after preparation cannot consume the pending decoder")
@@ -74,9 +77,10 @@ class ProvisionalReceiverProofTest {
             val timelyCursor = cursor.observedEnd()
             offer(if (decodeLaterRead) deadline + 20 else deadline - 1, decode = decodeLaterRead)
             now = maxOf(now, deadline)
-            assertEquals(ProvisionalRetryEvidence.FRESH,
-                proof.retryEvidence(policy.silenceMs, faultOffset, receivedBefore = deadline),
+            val fresh = proof.retryEvidence(policy.silenceMs, faultOffset, receivedBefore = deadline)
+            assertEquals(ProvisionalRetryEvidence.FRESH, fresh,
                 "The timely post-silence frame still qualifies against its checked prefix")
+            assertTrue(fresh.keepsHandle(now, deadline), "A failed prior claim and an elapsed deadline do not erase a timely receipt")
             if (!decodeLaterRead) {
                 assertEquals(timelyCursor, proof.preparePromotion(attempt, policy.silenceMs, faultOffset,
                     retryWindow = true) { true })

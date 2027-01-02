@@ -34,11 +34,12 @@ internal class ExpectedReceiverStream(private val family: String, private val po
     fun lastMatchStart(bytes: ByteArray, positionStartsAt: Int = Int.MIN_VALUE,
         receiptAt: (Int) -> Long? = { null },
         onQuarantineEnd: ((Int) -> Unit)? = null,
+        onNavigationRange: ((String, Int, Int) -> Unit)? = null,
         positionReport: ((String, Int, Long?, SolutionCandidate?) -> Unit)? = null): Int? {
         matchEnd = null
         if (policy.opaque) return null
         val ubx = ublox
-        if (ubx != null) return latestExpected(ubx.accept(bytes), positionReport, positionStartsAt, receiptAt, start = { it.startInInput }, size = { it.bytes.size }, kind = { record ->
+        if (ubx != null) return latestExpected(ubx.accept(bytes), positionReport, positionStartsAt, receiptAt, null, start = { it.startInInput }, size = { it.bytes.size }, kind = { record ->
             when (record.kind) {
                 "ubx" -> ubloxKind(record.bytes)
                 "nmea" -> nmeaKind(record.bytes, record.text)
@@ -58,7 +59,7 @@ internal class ExpectedReceiverStream(private val family: String, private val po
                 else -> null
             }
         })
-        return latestExpected(mixed!!.accept(bytes, onQuarantineEnd), positionReport, positionStartsAt, receiptAt, start = { it.startInInput }, size = { it.bytes.size }, kind = { record ->
+        return latestExpected(mixed!!.accept(bytes, onQuarantineEnd), positionReport, positionStartsAt, receiptAt, onNavigationRange, start = { it.startInInput }, size = { it.bytes.size }, kind = { record ->
             when (record.kind) {
                 "unicore_binary" -> when (Um980BinaryParser.messageId(record.bytes)) {
                     2118 -> StreamKind.UM980_BINARY_NAVIGATION.takeIf {
@@ -94,6 +95,7 @@ internal class ExpectedReceiverStream(private val family: String, private val po
         noinline positionReport: ((String, Int, Long?, SolutionCandidate?) -> Unit)?,
         positionStartsAt: Int,
         receiptAt: (Int) -> Long?,
+        noinline onNavigationRange: ((String, Int, Int) -> Unit)?,
         start: (Frame) -> Int,
         size: (Frame) -> Int,
         kind: (Frame) -> StreamKind?,
@@ -104,13 +106,19 @@ internal class ExpectedReceiverStream(private val family: String, private val po
         for (index in records.lastIndex downTo 0) {
             val record = records[index]
             val recordKind = kind(record) ?: continue
-            if (!policy.accepts(recordKind)) continue
             val offset = start(record)
+            if (onNavigationRange != null) {
+                positionSource(record)?.let { onNavigationRange(it, offset, offset + size(record)) }
+            }
+            if (!policy.accepts(recordKind)) continue
             if (streamStart == null) {
                 streamStart = offset
                 matchEnd = offset + size(record)
             }
-            if (positionReport == null) return streamStart
+            if (positionReport == null) {
+                if (onNavigationRange == null) return streamStart
+                continue
+            }
             if (offset < positionStartsAt) continue
             val source = positionSource(record) ?: continue
             val receivedMs = receiptAt(offset)

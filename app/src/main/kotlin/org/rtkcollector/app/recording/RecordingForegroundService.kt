@@ -3806,6 +3806,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             reconnect = provisional == null && (usbRecoveryNeeded.get() || read != null && alarmReceiverLost.get())
         }
         if (!observed || !current()) return
+        receiverRead?.livePositionGate?.let { gate ->
+            if (!gate.isSynchronized()) gate.drain(SystemClock.elapsedRealtime())
+        }
         if (verifierGap) recordRuntimeDiagnostic(DiagnosticCategory.USB, "NOTICE",
             { "Receiver stream observer lost continuity; unchecked bytes are not evidence of corruption." })
         if (receiverHealthChanged) {
@@ -6355,7 +6358,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                             applyPrimaryScreenCandidate(
                                 telemetry.toSolutionCandidate(satellitesInView = freshUbloxSatellitesInView(nowMillis)),
                                 nowMillis, "UBX-NAV-PVT", mockRead,
-                            ) { deviceTime }
+                                mockTime = { deviceTime },
+                            )
                         }
                     }
                     record.bytes.getOrNull(2) == 0x02.toByte() && record.bytes.getOrNull(3) == 0x15.toByte() -> {
@@ -6440,20 +6444,44 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         sourceId: String,
         mockRead: MockAdvisoryRead,
         mockTime: () -> MockDeviceTime? = { null },
+        mixedRange: LongRange? = null,
+        onAdmitted: () -> Unit = {},
     ) {
         // Only decoded device navigation (GGA, BESTNAV or NAV-PVT) reaches here.
         // VERSION replies, NTRIP and RTKLIB output cannot clear the loss episode.
         val read = mockRead.context
         val receipt = mockRead.receiverFrameReceivedMillis
+        val mockPublication = candidate?.let { mockRead.freezePublication(it, mockTime) }
+        val gate = if (mixedRange != null) (read.origin as? ReceiverAdvisoryRead)?.livePositionGate ?: return else null
+        if (gate != null && !gate.isSynchronized() && mixedRange != null) {
+            gate.offer(sourceId, mixedRange.first, mixedRange.last + 1,
+                SystemClock.elapsedRealtime(), receipt ?: return) {
+                publishPrimaryDevicePosition(candidate, nowMillis, sourceId, read, receipt, mockPublication, onAdmitted)
+            }
+        } else {
+            publishPrimaryDevicePosition(candidate, nowMillis, sourceId, read, receipt, mockPublication, onAdmitted)
+        }
+    }
+
+    private fun publishPrimaryDevicePosition(
+        candidate: SolutionCandidate?,
+        nowMillis: Long,
+        sourceId: String,
+        read: AdvisoryReadContext,
+        receipt: Long?,
+        mockPublication: (() -> Unit)?,
+        onAdmitted: () -> Unit,
+    ) {
         val age = receipt?.let { SystemClock.elapsedRealtime() - it }
         if (!publishReceiverHealth(read.origin) {
+            if (receipt == null || age == null || age !in 0L..5_000L) return@publishReceiverHealth
+            onAdmitted()
             val owner = receiverRead
             val admitted = read.admission
             if (owner != null && admitted != null && admitted.usbGeneration == owner.physicalGeneration &&
                 owner.verification.proof.hasPositionHandoff()) {
                 owner.livePositionOrder.observe(sourceId, admitted.rxEnd)
             }
-            if (receipt == null || age == null || age !in 0L..5_000L) return@publishReceiverHealth
             if (candidate == null) {
                 solutionCandidates.remove(sourceId)
                 receiverSolutionReceipts.remove(sourceId)
@@ -6475,7 +6503,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
             reportAverageRejection(result)
         }
-        if (candidate != null) mockRead.offer(candidate, mockTime)
+        mockPublication?.invoke()
         applyTickStateDelta(BestSolutionTickLogic.compute(currentSolutionEvidence(nowMillis), nowMillis, screenSolutionPolicy), nowMillis)
     }
 
@@ -6661,12 +6689,15 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                             streamParser = um980ReplyStreamParser()
                             streamParser.discardPartialAfterGap(0, knownPrefix)
                         }
+                        origin?.livePositionGate?.reset()
                         streamGap = false
                     }
                     lastMixedEnd = read?.rxEnd
                     lastMixedOrigin = origin
                     streamParser.accept(bytes) { end ->
-                        if (read != null) framingFence?.excludeThrough(read.usbGeneration, read.rxStart + end)
+                        if (read != null && origin?.livePositionGate?.isSynchronized() == true) {
+                            framingFence?.excludeThrough(read.usbGeneration, read.rxStart + end)
+                        }
                     }.forEach { record ->
                         val validProtocolFrame = validUm980Telemetry(record)
                         if (replyFraming.accept(record, validProtocolFrame) && read != null) {
@@ -6675,6 +6706,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         }
                         if (!validProtocolFrame) return@forEach
                         mockRead.beginFrame(record.startInInput)
+                        val frameRange = read?.let { (it.rxStart + record.startInInput).let { start ->
+                            start until (start + record.bytes.size)
+                        } }
                         when (record.kind) {
                             "nmea" -> {
                                 if (exportNmea) {
@@ -6694,8 +6728,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                             ?: state.differentialAge,
                                     )
                                     val now = System.currentTimeMillis()
-                                    if (ReceiverNavigationLayout.completeNmea(record.bytes, record.text)) {
-                                        applyPrimaryScreenCandidate(fix.toCandidate("um980", now), now, "NMEA-GGA", mockRead)
+                                    if (frameRange != null && ReceiverNavigationLayout.completeNmea(record.bytes, record.text)) {
+                                        applyPrimaryScreenCandidate(fix.toCandidate("um980", now), now, "NMEA-GGA", mockRead,
+                                            mixedRange = frameRange)
                                     }
                                 }
                                 gsaParser.accept(record.bytes).forEach { dop ->
@@ -6772,14 +6807,15 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                             if (exportJsonSolution) {
                                                 solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_JSONL, solution.toJson())
                                             }
-                                            if (ReceiverNavigationLayout.completeBestnavAscii(record.bytes, record.text)) {
-                                                state = state.copy(
-                                                    bestnavPositionType = solution.positionType,
-                                                ).withReceiverRtkAsciiSolution(solution)
+                                            if (frameRange != null && ReceiverNavigationLayout.completeBestnavAscii(record.bytes, record.text)) {
                                                 val now = System.currentTimeMillis()
                                                 applyPrimaryScreenCandidate(
                                                     solution.toBestnavCandidate(now), now, "UM980-BESTNAV", mockRead,
-                                                )
+                                                    mixedRange = frameRange,
+                                                ) {
+                                                    state = state.copy(bestnavPositionType = solution.positionType)
+                                                        .withReceiverRtkAsciiSolution(solution)
+                                                }
                                             }
                                         }
                                     }
@@ -6820,13 +6856,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                             solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_NMEA, sentence)
                                         }
                                     }
-                                    if (ReceiverNavigationLayout.completeBestnavBinary(record.bytes)) {
-                                        state = state.withUm980Telemetry(telemetry)
-                                            .withReceiverRtkTelemetry(telemetry)
+                                    if (frameRange != null && ReceiverNavigationLayout.completeBestnavBinary(record.bytes)) {
                                         val now = deviceSolutionWallClock()
                                         applyPrimaryScreenCandidate(
                                             telemetry.toBestnavCandidate(now), now, "UM980-BESTNAV", mockRead,
-                                        ) { deviceTime }
+                                            mockTime = { deviceTime }, mixedRange = frameRange,
+                                        ) { state = state.withUm980Telemetry(telemetry).withReceiverRtkTelemetry(telemetry) }
                                     }
                                 }
                                 Um980BinaryParser.parseAdrnavb(record.bytes)?.let { telemetry ->
@@ -7607,6 +7642,7 @@ private class ReceiverAdvisoryRead(
     @Volatile var provisionalFaultAfterOffset = -1L
     @Volatile var retryAfterFaultAt: Long? = null
     val livePositionOrder = LiveReceiverPositionOrder()
+    val livePositionGate = ReceiverLivePositionGate(verification.framingFence, physicalGeneration)
 
     fun origin(): Any = if (promoted) this else transitionOrigin
     fun readTag(): Long = mockStamp?.readTag() ?: 0L
@@ -7855,6 +7891,21 @@ private class MockAdvisoryRead(private val session: RecordingMockSession?) {
         // While Off, remember only the source epoch so replay cannot acquire a fresh receipt.
         val receipt = if (request.enabled) frameReceivedMs else null
         active.feed.observeDevice(candidate, generation, receipt, time)
+    }
+
+    fun freezePublication(candidate: SolutionCandidate, sourceTime: () -> MockDeviceTime?): (() -> Unit)? {
+        val active = session ?: return null
+        val readGeneration = generation
+        val observedMs = frameReceivedMs
+        return {
+            val request = active.accepted
+            if (request != null && active.policy != SolutionSourcePolicy.OFF) {
+                val time = sourceTime()
+                if (time != null) {
+                    active.feed.observeDevice(candidate, readGeneration, observedMs.takeIf { request.enabled }, time)
+                }
+            }
+        }
     }
 
     fun recordAlarmRoverReceipt(frame: ByteArray): MockRoverEpochs.Receipt? {

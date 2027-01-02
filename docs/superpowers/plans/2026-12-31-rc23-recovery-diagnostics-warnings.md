@@ -1137,6 +1137,18 @@ before the predecessor has decided a partial frame; an already-published
 exclusion alone cannot close that race. Do not treat this candidate as
 qualified until that handoff and independent review pass.
 
+The [held-verifier regression at `735ee0f0`](https://github.com/holubp/rtkcollector/actions/runs/53233440694)
+promotes from a complete no-fix followed by 26 bytes of the outer header,
+then drives the live parser ahead of the verifier. On an undecided decoder
+handoff, keep bounded immutable position metadata and require the continuous
+verifier to confirm the same source and exact frame range on the same physical
+handle. Drain on the live path or health tick, including with no next read.
+An exact match establishes a shared boundary for normal live publication;
+expiry, overflow or a dropped input never establishes one. Do not publish
+speculative live framing exclusions, candidate timestamps or mock provenance.
+No waiting, allocation or protocol work is added to raw capture. Await exact
+CI and independent review before qualification.
+
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
 and the source file matches the run SHA. APK SHA-256:

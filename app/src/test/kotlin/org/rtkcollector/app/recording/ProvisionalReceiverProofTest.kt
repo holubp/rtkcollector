@@ -8,6 +8,36 @@ import org.rtkcollector.core.capture.RoverAdmission
 import org.rtkcollector.core.session.SessionMode
 
 class ProvisionalReceiverProofTest {
+    @Test fun timelyStreamProofDoesNotPublishAPositionAheadOfItsFixedAdmissionCursor() {
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05"), SessionMode.ROVER)
+        val fix = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)
+        val noFix = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_100L, hasFix = false)
+        val cursor = RoverAdmission()
+        val tasks = ArrayDeque<Runnable>()
+        var now = 100L
+        ProvisionalReceiverProof("um980", 7L, cursor, { tasks.addLast(it) }, { now },
+            { now += it; true }).use { proof ->
+            val attempt = proof.arm(policy)
+            proof.offer(attempt, cursor.admit(fix.size, 7L), now, fix)
+            tasks.removeFirst().run()
+            assertNotNull(proof.witness(attempt)?.positions?.single()?.candidate)
+            proof.offer(attempt, cursor.admit(noFix.size, 7L), ++now, noFix)
+            val through = requireNotNull(proof.preparePromotion(attempt, policy.silenceMs, 0,
+                retryWindow = true) { true })
+            assertEquals(fix.size.toLong(), through)
+            val claim = requireNotNull(proof.claim(attempt, policy.silenceMs, through,
+                afterFaultOffset = 0, keepPositionHandoff = true, receivedBefore = 500))
+            assertEquals(emptyList<ReceiverVerificationTap.Position>(), claim.positions,
+                "The pending read may supersede this position, but not the checked stream proof")
+            proof.sealPositionHandoff()
+            assertEquals(emptyList<ReceiverVerificationTap.Position>(), proof.takePositionHandoff())
+            tasks.removeFirst().run()
+            val latest = proof.takePositionHandoff().single()
+            assertEquals(fix.size.toLong(), latest.frameStart)
+            assertNull(latest.candidate)
+        }
+    }
+
     @Test fun timelySilenceRecoveryProofIsNotLostToAnUncheckedRead() {
         verifyTimelySilenceRecovery(decodeLaterRead = false)
     }

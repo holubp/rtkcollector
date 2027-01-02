@@ -878,8 +878,17 @@ class RecordingAlarmServiceTest {
                 val engineFailures = records.filter {
                     it.getString("type") == org.rtkcollector.app.diagnostics.DiagnosticCode.RTKLIB_ENGINE_FAILED.wireCode
                 }
-                assertEquals(if (accept) 1 else 0, engineFailures.size)
-                if (accept) {
+                val admissionFailures = records.filter {
+                    it.getString("type") == org.rtkcollector.app.diagnostics.DiagnosticCode.RTKLIB_ADMISSION_FAILED.wireCode
+                }
+                val immediate = timing == SolverFailureTiming.IMMEDIATE
+                assertEquals(if (immediate) 1 else 0, admissionFailures.size)
+                if (immediate) {
+                    assertEquals("UNAVAILABLE",
+                        admissionFailures.single().getJSONObject("attributes").getString("causeCode"))
+                }
+                assertEquals(if (!immediate && accept) 1 else 0, engineFailures.size)
+                if (!immediate && accept) {
                     assertEquals("FAILED", engineFailures.single().getJSONObject("attributes").getString("causeCode"))
                 }
                 assertFalse(jsonl.any { it.contains("startup-error-canary") })
@@ -1730,6 +1739,206 @@ class RecordingAlarmServiceTest {
             assertFalse(rows.any { it.toString().contains("private-command-canary") })
             assertNull(field("persistentWriteThread").get(service))
         } finally { controller.destroy(); awaitStop(service) }
+    }
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun establishedUploadFailureIsExportedWithoutInterruptingRawRecording() {
+        val io = StartupIo("upload-diagnostic")
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val directory = java.nio.file.Files.createTempDirectory("upload-diagnostic")
+        val store = org.rtkcollector.app.diagnostics.DiagnosticsStore(directory.toFile())
+        val diagnostics = org.rtkcollector.app.diagnostics.RuntimeDiagnostics(store, submit = { _, task -> task.run() }) { true }
+        val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        var serviceStopped = false
+        try {
+            val password = "upload-secret-canary"
+            val mountpoint = "UPLOADPRIVATECANARY"
+            val peer = java.util.concurrent.atomic.AtomicReference<java.net.Socket?>()
+            val serverFailure = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+            val received = CountDownLatch(1)
+            val handshake = CountDownLatch(1)
+            val closePeer = CountDownLatch(1)
+            val peerClosed = CountDownLatch(1)
+            val expectedRaw = java.io.ByteArrayOutputStream()
+            val coordinate = org.rtkcollector.app.base.AcceptedBaseCoordinate("upload-base", "Base", 0.0, 0.0,
+                100.0, 100.0, 0.0, "WGS84", null, "survey", null, null, null, null, null, null, "test")
+
+            fun frame(fields: List<Pair<Int, Long>>): ByteArray {
+                val payload = ByteArray((fields.sumOf { it.first } + 7) / 8)
+                var bit = 0
+                fields.forEach { (width, value) ->
+                    for (shift in width - 1 downTo 0) {
+                        if ((value ushr shift) and 1L != 0L) {
+                            payload[bit / 8] = (payload[bit / 8].toInt() or (1 shl (7 - bit % 8))).toByte()
+                        }
+                        bit++
+                    }
+                }
+                val bytes = ByteArray(payload.size + 6)
+                bytes[0] = 0xd3.toByte()
+                bytes[1] = (payload.size ushr 8).toByte()
+                bytes[2] = payload.size.toByte()
+                payload.copyInto(bytes, 3)
+                val crc = org.rtkcollector.core.correction.Rtcm3Extractor.crc24q(bytes, bytes.size - 3)
+                repeat(3) { bytes[bytes.size - 3 + it] = (crc ushr (16 - 8 * it)).toByte() }
+                return bytes
+            }
+            val reference = frame(listOf(12 to 1005L, 12 to 42L, 6 to 0L, 1 to 1L, 1 to 1L, 1 to 1L,
+                1 to 0L, 38 to 63_782_370_000L, 1 to 0L, 1 to 0L, 38 to 0L, 2 to 0L, 38 to 0L))
+            val observation = frame(listOf(12 to 1074L, 12 to 42L, 30 to 123_000L, 19 to 0L,
+                64 to Long.MIN_VALUE, 32 to (1L shl 30), 1 to 1L, 8 to 80L, 10 to 0L, 15 to 5L,
+                22 to 7L, 4 to 0L, 1 to 0L, 6 to 40L))
+            assertTrue(org.rtkcollector.core.correction.Rtcm3MsmParser.hasCompleteBaseLayout(observation))
+            val parsed = requireNotNull(org.rtkcollector.core.correction.Rtcm3ReferenceStationParser.parse(
+                org.rtkcollector.core.correction.Rtcm3Extractor(validateCrc = true).accept(reference).single()))
+            assertEquals(42, parsed.stationId)
+            assertEquals(coordinate.latDeg, parsed.latDeg, 1e-8)
+            assertEquals(coordinate.lonDeg, parsed.lonDeg, 1e-8)
+            assertEquals(coordinate.ellipsoidalHeightM!!, parsed.heightM, 0.001)
+            val upload = org.rtkcollector.app.profile.NtripCasterUploadProfile(
+                id = "upload", name = "Upload", host = "127.0.0.1", port = server.localPort,
+                mountpoint = mountpoint, username = "upload-user-canary", secretId = "upload-test-secret",
+                protocolPolicy = "NTRIP_V1_ONLY",
+                retryMode = org.rtkcollector.app.profile.NtripCasterUploadRetryMode.FIXED, fixedReconnectDelaySeconds = 300,
+                transportMode = org.rtkcollector.core.correction.NtripTransportMode.PLAINTEXT,
+                safetyRulesEnabled = true,
+                safetyMaxBitrateKbps = 35, safetyBitrateWindowSeconds = 60, safetyMaxSessionUploadMb = 500)
+            upload.validateForStart()
+            val command = org.rtkcollector.app.profile.CommandProfile("commands", "Commands", receiverFamily = "um980",
+                runtimeScript = "MODE BASE 0 0 100\nRTCM1005 COM1 10\nRTCM1074 COM1 1")
+            val baud = org.rtkcollector.app.profile.UsbBaudProfile("baud", "Baud")
+            val output = org.rtkcollector.app.profile.RecordingPolicyProfile("record", "Record")
+            val storage = org.rtkcollector.app.profile.StorageProfile("storage", "Storage")
+            fun ref(id: String, name: String) = org.rtkcollector.app.profile.ProfileReference(id, name)
+            val set = org.rtkcollector.app.profile.RecordingSettingsSet.builtInFixedBase().copy(
+                commandProfileRef = ref(command.id, command.name), usbBaudProfileRef = ref(baud.id, baud.name),
+                recordingOutputProfileRef = ref(output.id, output.name), storageProfileRef = ref(storage.id, storage.name),
+                basePositionProfileRef = ref(coordinate.id, coordinate.name),
+                ntripCasterUploadProfileRef = ref(upload.id, upload.name), baseCasterUploadEnabled = true)
+            val graph = org.rtkcollector.app.profile.ActiveSetupProfileGraph(
+                commandProfiles = listOf(command), usbBaudProfiles = listOf(baud), ntripCasterProfiles = emptyList(),
+                ntripMountpointProfiles = emptyList(), ntripCasterUploadProfiles = listOf(upload), rtklibProfiles = emptyList(),
+                solutionPolicyProfiles = emptyList(), recordingOutputProfiles = listOf(output),
+                storageProfiles = listOf(storage), baseCoordinates = listOf(coordinate))
+            val selections = org.rtkcollector.app.profile.ActiveSetupSelections(set.id)
+            val setup = org.rtkcollector.app.profile.ActiveSetupResolver.resolve(set, selections, "fixed-base", profileGraph = graph)
+            assertTrue("fixed-base profile graph did not resolve", setup.canStart)
+            val config = org.rtkcollector.app.profile.ActiveRecordingConfig.resolve(set, selections, graph, "Fixed base",
+                { password }, currentWorkflowId = "fixed-base")
+            val snapshot = RunningSetupSnapshot(java.util.UUID.randomUUID().toString(), 0, set.id, config, output,
+                setup.snapshot().profileIds, emptySet(), null)
+            val caster = Thread({
+                try {
+                    server.accept().use { socket ->
+                        peer.set(socket)
+                        socket.soTimeout = 5_000
+                        val reader = socket.getInputStream().bufferedReader(Charsets.US_ASCII)
+                        check(reader.readLine() == "SOURCE $password /$mountpoint")
+                        while (!reader.readLine().isNullOrEmpty()) Unit
+                        socket.getOutputStream().apply { write("ICY 200 OK\r\n\r\n".toByteArray()); flush() }
+                        handshake.countDown()
+                        check(socket.getInputStream().readNBytes(reference.size).contentEquals(reference))
+                        received.countDown()
+                        check(closePeer.await(10, TimeUnit.SECONDS))
+                        socket.setSoLinger(true, 0)
+                    }
+                    peerClosed.countDown()
+                } catch (error: Throwable) {
+                    if (!server.isClosed) serverFailure.set(error)
+                    peerClosed.countDown()
+                }
+            }, "upload-diagnostic-caster").apply { isDaemon = true; start() }
+            fun state() = field("state").get(service) as RecordingServiceState
+            fun send(bytes: ByteArray) { expectedRaw.write(bytes); io.incoming.add(bytes) }
+            val essential = directory.resolve("diagnostics/essential/essential.jsonl").toFile()
+            try {
+                field("runtimeDiagnostics\$delegate").set(service, lazyOf(diagnostics))
+                snapshot.config.validateForStart()
+                expectedRaw.write(armStreamProof(service, io, reference))
+                val token = RecordingSetupBridge.stageStart(snapshot, basePosition = coordinate)
+                service.onStartCommand(Intent(service, RecordingForegroundService::class.java)
+                    .setAction(RecordingForegroundService.ACTION_START)
+                    .putExtra(RecordingForegroundService.EXTRA_SETUP_TOKEN, token)
+                    .putExtra(RecordingForegroundService.EXTRA_USB_DEVICE, testUsbDevice(service)), 0, 1)
+                awaitUsbCondition("fixed-base receiver was not promoted") { state().rawRecordingActive }
+                val recorder = requireNotNull(field("activeRecorder").get(service))
+                val receiver = requireNotNull(field("receiverRead").get(service))
+                assertTrue("caster handshake did not finish", handshake.await(5, TimeUnit.SECONDS))
+                awaitUsbCondition("upload was not admitted", advanceClock = false) { field("startupUploadAdmitted").getBoolean(service) }
+                send(reference)
+                assertTrue("caster did not receive the promoted reference", received.await(5, TimeUnit.SECONDS))
+                val evidence = field("uploadOperatorEvidence").get(service)
+                awaitUsbCondition("upload payload callback was not committed", advanceClock = false) {
+                    synchronized(evidence) { ReflectionHelpers.getField<Boolean>(evidence, "payloadSeen") }
+                }
+                closePeer.countDown()
+                assertTrue("caster did not close", peerClosed.await(5, TimeUnit.SECONDS))
+                serverFailure.get()?.let { throw AssertionError("caster fixture failed: ${it.javaClass.simpleName}") }
+                repeat(32) { send(observation) }
+                awaitUsbCondition("no established upload interruption was journaled", advanceClock = false) {
+                    runCatching { essential.readText().contains("upload-interrupted") }.getOrDefault(false)
+                }
+                send(noFixStreamProof)
+                awaitUsbCondition("receiver bytes did not continue after upload failure", advanceClock = false) {
+                    state().receiverRxBytes == expectedRaw.size().toLong()
+                }
+                assertEquals(RecordingLifecycleState.RECORDING, state().lifecycle)
+                assertTrue(state().rawRecordingActive)
+                assertSame(recorder, field("activeRecorder").get(service))
+                assertSame(receiver, field("receiverRead").get(service))
+                assertEquals(1, io.successfulOpens.get())
+                assertTrue(diagnostics.flushForSnapshot())
+                val archive = org.rtkcollector.app.diagnostics.DiagnosticsZipExporter(directory.resolve("cache").toFile())
+                    .exportRuntimeLogs(store, store.status(true, false))
+                java.util.zip.ZipFile(archive).use { zip ->
+                    val jsonl = zip.getInputStream(requireNotNull(zip.getEntry("essential/essential.jsonl")))
+                        .bufferedReader().use { it.readText() }
+                    val rows = jsonl.lineSequence().filter(String::isNotBlank).map { org.json.JSONObject(it) }.toList()
+                    val interruption = rows.single { it.getString("type") == "upload-interrupted" }
+                    assertEquals("TRANSPORT", interruption.getJSONObject("attributes").getString("causeCode"))
+                    assertFalse(rows.any { it.getString("type") in setOf("upload-start-failed", "download-start-failed", "download-interrupted") })
+                    listOf(password, mountpoint, "upload-user-canary", "127.0.0.1", "127.0.0.1:${server.localPort}",
+                        java.util.Base64.getEncoder().encodeToString(reference),
+                        java.util.Base64.getEncoder().encodeToString(observation)).forEach {
+                        assertFalse(jsonl.contains(it))
+                    }
+                }
+                val path = requireNotNull(state().sessionPath)
+                service.onStartCommand(confirmedStopForTest(service), 0, 2)
+                awaitStop(service)
+                assertArrayEquals(expectedRaw.toByteArray(), java.io.File(path, "receiver-rx.raw").readBytes())
+            } finally {
+                closePeer.countDown()
+                server.close()
+                runCatching { peer.get()?.close() }
+                caster.join(5_000)
+                val location = state().sessionPath ?: field("activeSessionLocation").get(service) as? String
+                val sessionDirectory = location?.let { java.io.File(it) }
+                controller.destroy()
+                awaitStop(service)
+                serviceStopped = true
+                RecordingSetupBridge.stop(snapshot.sessionId)
+                startupIo = null
+                assertFalse("caster fixture did not stop", caster.isAlive)
+                if (sessionDirectory != null) {
+                    val sessionsRoot = service.getExternalFilesDir("sessions") ?: service.filesDir.resolve("sessions")
+                    check(sessionDirectory.canonicalFile.parentFile == sessionsRoot.canonicalFile &&
+                        sessionDirectory.name.startsWith("session-")) { "Unexpected test session location" }
+                    check(!sessionDirectory.exists() || sessionDirectory.deleteRecursively()) { "Could not remove test session" }
+                }
+            }
+        } finally {
+            runCatching { server.close() }
+            if (!serviceStopped) {
+                controller.destroy()
+                awaitStop(service)
+                startupIo = null
+            }
+            check(directory.toFile().deleteRecursively()) { "Could not remove test diagnostics" }
+        }
     }
 
     @Test fun `invalid download and upload settings are separately logged without credentials`() {

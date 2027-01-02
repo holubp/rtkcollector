@@ -354,7 +354,7 @@ class Rc20RecordingMatrixTest {
                     assertTrue(checkNotNull(transferDiagnostics).flushForSnapshot())
                     val diagnosticsStore = checkNotNull(transferDiagnosticsStore)
                     val archive = org.rtkcollector.app.diagnostics.DiagnosticsZipExporter(
-                        checkNotNull(transferDiagnosticsDirectory).resolve("export-cache").toFile(),
+                        checkNotNull(transferDiagnosticsDirectory).resolve("export-cache"),
                     ).exportRuntimeLogs(diagnosticsStore, diagnosticsStore.status(false, false))
                     java.util.zip.ZipFile(archive).use { zip ->
                         val jsonl = listOf("essential/essential.jsonl", "runtime/runtime.jsonl").mapNotNull { name ->

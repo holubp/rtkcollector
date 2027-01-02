@@ -435,6 +435,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private var writers: RecordingSessionWriters? = null
     @Volatile private var liveSolutionWriters: LiveSolutionWriters? = null
     @Volatile private var solutionRecordingHealth: SolutionRecordingHealth? = null
+    @Volatile private var receiverSolutionFramingUnavailable = false
     private var writerLease: SessionWriterLease? = null
     private var advisoryFanout: AsyncAdvisoryFanout? = null
     @Volatile private var checkedReceiverSink: ((CheckedReceiverRead) -> Unit)? = null
@@ -2589,6 +2590,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             runtime = captureRuntime
             read.promote()
             receiverRead = read
+            receiverSolutionFramingUnavailable = false
             provisionalUsbRx = null
             provisionalRead = null
             read.verification.firstRx?.let { markRecovery(RecoveryStage.FIRST_RX, it.receivedMs, recoveryAttempt) }
@@ -3684,9 +3686,18 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun checkReceiverHealth(recorder: SessionRawRecorder) {
         val policy = activeStreamPolicy ?: return
         val revision = usbReadFence.beforeRead()
+        val activeFramingGap = receiverRead?.takeIf { it.verification.cannotEstablishBoundary() }
+        val outputPaths = if (activeFramingGap != null && !recorder.savesObservations) {
+            solutionPaths(liveSolutionWriters?.health().orEmpty(), rtklibProducerCanRecover(
+                rtklibWorker?.snapshot()?.state, waitingForCorrectionOwner = correctionSolverStart != null))
+        } else emptyList()
+        val canRestoreOnlyReceiverOutput = outputPaths.any { it.writerUsable && it.file.isReceiverSolution() } &&
+            outputPaths.none { it.usable && !it.file.isReceiverSolution() }
         var reconnect = false
         var verifierGap = false
         var inconclusiveRetry = false
+        var receiverOutputGap = false
+        var receiverOutputRetry = false
         var receiverHealthChanged = false
         val events = mutableListOf<RecordingHealthEvent>()
         val current = { running.get() && !sessionCancellation.isCancelled && activeRecorder === recorder &&
@@ -3713,6 +3724,23 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             if (read != null && read.verification.droppedInput() && !read.gapReported) {
                 read.gapReported = true
                 verifierGap = true
+            }
+            if (provisional == null && read != null && read.verification.cannotEstablishBoundary()) {
+                if (!receiverSolutionFramingUnavailable) {
+                    receiverSolutionFramingUnavailable = true
+                    receiverOutputGap = true
+                    receiverHealthChanged = true
+                }
+                if (read === activeFramingGap && canRestoreOnlyReceiverOutput) {
+                    usbReadFence.detached {
+                        invalidateReceiverRead()
+                        usbRecoveryNeeded.set(true)
+                        usbIdentity.current()?.let { usbIdentity.deferRetry(it, now) }
+                    }
+                    receiverOutputRetry = true
+                    reconnect = true
+                    return@publish
+                }
             }
             if (read != null && progress != null && read.checkedEnd < progress.checkedProtocolEnd) {
                 if (progress.gap != read.checkedGap) {
@@ -3822,6 +3850,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         if (!observed || !current()) return
         if (inconclusiveRetry) {
             recordSessionEvent("usb-reconnect-pending", "Provisional receiver framing was inconclusive; retrying.")
+        }
+        if (receiverOutputGap) {
+            recordSessionEvent("receiver-solution-framing-gap",
+                "Receiver solution output is unavailable after a local verification gap.")
+        }
+        if (receiverOutputRetry) {
+            recordSessionEvent("receiver-solution-retry",
+                "Reopening the receiver to recover the only viable position output.")
         }
         if (verifierGap) recordRuntimeDiagnostic(DiagnosticCategory.USB, "NOTICE",
             { "Receiver stream observer lost continuity; unchecked bytes are not evidence of corruption." })
@@ -5301,6 +5337,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         writerLease = null
         liveSolutionWriters = null
         solutionRecordingHealth = null
+        receiverSolutionFramingUnavailable = false
         activeSessionLocation?.let { location ->
             ActiveRecordingSessionRegistry.deactivate(location)
             if (storage != ExportStorage.FULL) CompactSessionExports.schedule(location, storage)
@@ -5987,13 +6024,20 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         sendDashboard(state, epoch)
     }
 
+    private fun SessionArtifactFile.isReceiverSolution(): Boolean =
+        this == SessionArtifactFile.RECEIVER_SOLUTION_NMEA ||
+            this == SessionArtifactFile.RECEIVER_SOLUTION_JSONL ||
+            this == SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL
+
     private fun solutionPaths(outputs: Map<SessionArtifactFile, SolutionWriterHealth>, solverRecoverable: Boolean) =
         outputs.mapNotNull { (file, writer) ->
             when (file) {
                 SessionArtifactFile.RTKLIB_SOLUTION_POS, SessionArtifactFile.RTKLIB_SOLUTION_NMEA ->
                     SolutionPath(file, writer.usable, solverRecoverable)
                 SessionArtifactFile.RECEIVER_SOLUTION_NMEA, SessionArtifactFile.RECEIVER_SOLUTION_JSONL,
-                SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL -> SolutionPath(file, writer.usable, true)
+                SessionArtifactFile.RECEIVER_PPP_SOLUTION_JSONL -> SolutionPath(file, writer.usable,
+                    producerRecoverable = !receiverSolutionFramingUnavailable,
+                    producerTemporarilyUnavailable = receiverSolutionFramingUnavailable)
                 else -> null
             }
         }

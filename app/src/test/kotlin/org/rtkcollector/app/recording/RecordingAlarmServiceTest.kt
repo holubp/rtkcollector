@@ -60,6 +60,64 @@ class RecordingAlarmServiceTest {
 
     @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun activeVerifierOverflowReportsTheOutputGapWithoutReopeningHealthyRawCapture() {
+        val io = StartupIo("framing-gap-active-raw")
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+        val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            config = base.config.copy(profileBaud = 230400, serialBaud = 230400,
+                baudSwitchCommands = emptyList(), initCommands = emptyList(),
+                modeCommands = listOf("GNGGA COM1 1"), shutdownCommands = emptyList(),
+                recording = base.config.recording.copy(exportNmea = true)))
+        val blocked = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val verifier = field("receiverVerifier").get(service) as java.util.concurrent.ExecutorService
+        fun state() = field("state").get(service) as RecordingServiceState
+        try {
+            val first = armStreamProof(service, io)
+            startWithUsb(service, snapshot)
+            awaitUsbCondition("initial proof was not promoted") { state().rawRecordingActive }
+            val owner = requireNotNull(field("receiverRead").get(service))
+            val verification = ReflectionHelpers.getField<ReceiverHandleVerification>(owner, "verification")
+            val recorder = field("activeRecorder").get(service) as RecordingForegroundService.SessionRawRecorder
+            verifier.execute {
+                blocked.countDown()
+                check(release.await(15, TimeUnit.SECONDS))
+            }
+            assertTrue(blocked.await(5, TimeUnit.SECONDS))
+            val overflow = ByteArray(129) { 0x55 }
+            overflow.forEach { io.incoming.add(byteArrayOf(it)) }
+            awaitUsbCondition("verifier queue did not overflow") { verification.droppedInput() }
+            release.countDown()
+            verifier.submit {}.get(2, TimeUnit.SECONDS)
+            io.incoming.add(noFixStreamProof)
+            awaitUsbCondition("the missing receiver output was not reported") {
+                SessionArtifactFile.RECEIVER_SOLUTION_NMEA.fileName in state().failedSolutionFiles
+            }
+            assertTrue(state().rawRecordingActive)
+            assertFalse(state().solutionSavingFailed)
+            assertEquals(1, io.successfulOpens.get())
+            assertSame(owner, field("receiverRead").get(service))
+            val path = requireNotNull(state().sessionPath)
+            service.onStartCommand(confirmedStopForTest(service), 0, 3)
+            awaitStop(service)
+            assertArrayEquals(first + overflow + noFixStreamProof, java.io.File(path, "receiver-rx.raw").readBytes())
+            val events = java.io.File(path, "events.jsonl").readText()
+            assertTrue(events.contains("receiver-solution-framing-gap"))
+            assertFalse(events.contains("receiver-protocol-stalled"))
+        } finally {
+            release.countDown()
+            controller.destroy()
+            awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId)
+            startupIo = null
+        }
+    }
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
     fun startupVerifierOverflowReopensInconclusiveHandleWithoutClosingTheRecording() {
         val io = StartupIo("framing-gap-start")
         startupIo = io

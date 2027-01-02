@@ -9,6 +9,7 @@ internal data class SolutionPath(
     val file: SessionArtifactFile,
     val writerUsable: Boolean,
     val producerRecoverable: Boolean,
+    val producerTemporarilyUnavailable: Boolean = false,
 ) {
     val usable: Boolean get() = writerUsable && producerRecoverable
 }
@@ -47,7 +48,9 @@ internal class SolutionRecordingHealth(private val solutionOnly: Boolean) {
     @Synchronized
     fun observe(paths: List<SolutionPath>, replacementSolverPossible: Boolean = false): SolutionSavingAssessment {
         val state = savingState(paths)
-        val recoverablePath = replacementSolverPossible && paths.any { it.writerUsable }
+        val recoverablePath = paths.any {
+            it.writerUsable && (it.producerTemporarilyUnavailable || replacementSolverPossible)
+        }
         val newFailure = solutionOnly && state == SavingState.FAILED && !recoverablePath && !recordingFailed
         recordingFailed = recordingFailed || newFailure
         return SolutionSavingAssessment(

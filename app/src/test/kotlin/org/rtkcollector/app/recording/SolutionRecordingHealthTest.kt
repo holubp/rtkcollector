@@ -86,6 +86,21 @@ class SolutionRecordingHealthTest {
     }
 
     @Test
+    fun `a receiver framing gap is reported but does not latch a permanent loss while reopen can recover`() {
+        val health = SolutionRecordingHealth(solutionOnly = true)
+        val pending = SolutionPath(NMEA, writerUsable = true, producerRecoverable = false,
+            producerTemporarilyUnavailable = true)
+        val interrupted = health.observe(listOf(pending))
+        assertEquals(setOf(NMEA), interrupted.failedFiles)
+        assertFalse(interrupted.recordingFailed)
+        val recovered = health.observe(listOf(pending.copy(producerRecoverable = true,
+            producerTemporarilyUnavailable = false)))
+        assertTrue(recovered.failedFiles.isEmpty())
+        assertFalse(recovered.recordingFailed)
+        assertTrue(health.observe(listOf(pending.copy(writerUsable = false))).newFailure)
+    }
+
+    @Test
     fun `finalization sees producer failure without a dashboard tick`() {
         val health = SolutionRecordingHealth(solutionOnly = true)
         val path = SolutionPath(POS, writerUsable = true, producerRecoverable = true)

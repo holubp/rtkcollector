@@ -221,15 +221,21 @@ class ReceiverStreamPolicyTest {
         assertTrue(observations.accept(dense.copyOfRange(2000, dense.size)))
     }
 
-    @Test fun contradictoryObservationCountDoesNotHideTheFollowingNavigationFrame() {
+    @Test fun contradictoryLongObservationQuarantinesItsInteriorWithoutRetainingThePayload() {
         val nav = unicoreFrame(2118, ByteArray(120))
         for ((id, payload) in listOf(12 to 65524, 138 to 65524)) {
             val contradictory = unicoreFrame(id, ByteArray(payload)).copyOf(28)
             val policy = streamPolicy("um980-n4", listOf("BESTNAVB COM1 1"), SessionMode.ROVER)
             val verifier = ExpectedReceiverStream("um980-n4", policy)
             assertFalse(verifier.accept(contradictory.copyOf(26)))
-            assertTrue(verifier.accept(contradictory.copyOfRange(26, 28) + nav), "message $id")
-            assertEquals(1, Um980BinaryParser.extractFrames(contradictory + nav).size)
+            assertFalse(verifier.accept(contradictory.copyOfRange(26, 28) + nav), "ambiguous message $id")
+            assertEquals(0, verifier.retainedByteCount)
+            assertTrue(Um980BinaryParser.extractFrames(contradictory + nav).isEmpty())
+            val skipped = 100L
+            assertTrue(verifier.discardPartialAfterGap(skipped))
+            assertFalse(verifier.accept(nav), "a same-stream gap does not retire the envelope")
+            val remaining = payload + 28 - contradictory.size - 2 * nav.size - skipped.toInt()
+            assertTrue(verifier.accept(ByteArray(remaining) + nav), "only a frame beyond the boundary can prove recovery")
         }
     }
 

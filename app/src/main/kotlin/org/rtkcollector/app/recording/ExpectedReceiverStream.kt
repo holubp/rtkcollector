@@ -21,6 +21,12 @@ internal class ExpectedReceiverStream(private val family: String, private val po
     private val mixed = if (ublox == null) Um980StreamParser(validateRtcmFrame = ::validRtcmCrc) else null
     val retainedByteCount: Int get() = ublox?.retainedByteCount ?: mixed?.retainedByteCount ?: 0
 
+    fun discardPartialAfterGap(skippedBytes: Long): Boolean {
+        val parser = mixed ?: return false
+        parser.discardPartialAfterGap(skippedBytes)
+        return true
+    }
+
     fun accept(bytes: ByteArray): Boolean = lastMatchStart(bytes) != null
 
     fun lastMatchStart(bytes: ByteArray, positionStartsAt: Int = Int.MIN_VALUE,

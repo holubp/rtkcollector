@@ -19,6 +19,45 @@ import java.util.concurrent.Executor
 
 class ReceiverVerificationTapTest {
     @Test
+    fun contradictoryEnvelopeAdvancesInvalidReceiptsWithoutPromotingInteriorNavigation() {
+        val navigation = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)
+        val header = navigation.copyOf(28).apply {
+            this[4] = 12
+            this[5] = 0
+            this[6] = 0xf4.toByte()
+            this[7] = 0xff.toByte() // 65,524 bytes, structurally aligned for OBSVMB.
+            fill(0, 24)
+        }
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 1"), SessionMode.ROVER)
+        for (continuous in listOf(false, true)) {
+            val worker = ManualExecutor()
+            ReceiverVerificationTap("um980", worker, continuous = continuous).use { tap ->
+                tap.arm(GENERATION, ATTEMPT, 0, policy)
+                tap.offer(ATTEMPT, span(0, header), 1, header)
+                worker.drain()
+                var cursor = header.size.toLong()
+                for (second in 1..15) {
+                    tap.offer(ATTEMPT, span(cursor, navigation), 1 + second * 1_000L, navigation)
+                    cursor += navigation.size
+                    worker.drain()
+                    assertNull(tap.proofAt(ATTEMPT))
+                }
+                if (continuous) {
+                    val progress = requireNotNull(tap.progress())
+                    assertEquals(cursor, progress.checkedProtocolEnd)
+                    assertEquals(1L, progress.invalidSinceMs)
+                    assertEquals(15_001L, progress.invalidReceivedMs)
+                    assertTrue(progress.recoveryPositions.isEmpty())
+                } else {
+                    val progress = requireNotNull(tap.retryProgress(ATTEMPT))
+                    assertEquals(cursor, progress.checkedFaultAfter)
+                    assertNull(progress.pendingFrameStart)
+                }
+            }
+        }
+    }
+
+    @Test
     fun navigationBeforeObservationsInOneReadStillSuppliesRecoveryPosition() {
         val worker = ManualExecutor()
         val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05", "OBSVMB COM1 0.5"), SessionMode.ROVER)

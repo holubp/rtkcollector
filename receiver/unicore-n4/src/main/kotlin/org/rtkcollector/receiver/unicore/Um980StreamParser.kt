@@ -76,11 +76,22 @@ class Um980StreamParser(private val validateRtcmFrame: ((ByteArray) -> Boolean)?
     private var end = 0
     private var textScan = 0
     private var recoveringBinary = false
+    private var quarantinedBinaryBytes = 0
 
     /** Bytes of an incomplete candidate retained between reads. */
     val retainedByteCount: Int get() = end - start
 
     fun accept(input: ByteArray): List<Um980StreamRecord> = parse(input, eof = false)
+
+    /** A same-stream gap cannot turn payload inside a rejected envelope into frame evidence. */
+    fun discardPartialAfterGap(skippedBytes: Long) {
+        require(skippedBytes >= 0)
+        quarantinedBinaryBytes -= minOf(skippedBytes, quarantinedBinaryBytes.toLong()).toInt()
+        start = 0
+        end = 0
+        textScan = 0
+        recoveringBinary = false
+    }
 
     /** Only for an actual end of input. A partial USB read must never split a valid outer frame. */
     fun finish(): List<Um980StreamRecord> = parse(byteArrayOf(), eof = true)
@@ -109,6 +120,12 @@ class Um980StreamParser(private val validateRtcmFrame: ((ByteArray) -> Boolean)?
 
             var noiseStart = start
             parse@ while (start < end) {
+                if (quarantinedBinaryBytes > 0) {
+                    val skipped = minOf(end - start, quarantinedBinaryBytes)
+                    start += skipped
+                    quarantinedBinaryBytes -= skipped
+                    continue@parse
+                }
                 val prefix = buffer[start]
                 val record = when (prefix) {
                     '$'.code.toByte(), '#'.code.toByte() -> {
@@ -200,11 +217,14 @@ class Um980StreamParser(private val validateRtcmFrame: ((ByteArray) -> Boolean)?
                             ((buffer[start + 5].toInt() and 0xff) shl 8)
                         if (Um980BinaryParser.acceptsBinaryPayload(messageId, payloadLength)) {
                             val length = BINARY_HEADER_LENGTH + payloadLength + CRC_LENGTH
+                            if (Um980BinaryParser.hasContradictoryObservationCount(buffer, start, end, messageId, payloadLength)) {
+                                // Count proves the observation invalid, not a boundary inside its declared payload.
+                                quarantinedBinaryBytes = length
+                                continue@parse
+                            }
                             // Do not interpret embedded sync or text in a plausible frame before its CRC.
                             if (remaining < length) {
-                                if (!eof && !Um980BinaryParser.hasContradictoryObservationCount(
-                                        buffer, start, end, messageId, payloadLength,
-                                    )) break@parse
+                                if (!eof) break@parse
                                 null
                             } else {
                                 val bytes = buffer.copyOfRange(start, start + length)

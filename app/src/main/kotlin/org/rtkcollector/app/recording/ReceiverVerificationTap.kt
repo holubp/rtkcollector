@@ -199,7 +199,10 @@ internal class ReceiverVerificationTap(
                         owner.overflow.set(true)
                         return@repeat
                     }
-                    owner.stream = null
+                    if (chunk.admission.rxStart < owner.nextOffset ||
+                        owner.stream?.discardPartialAfterGap(chunk.admission.rxStart - owner.nextOffset) != true) {
+                        owner.stream = null
+                    }
                     owner.validStart = Long.MIN_VALUE
                     owner.validEnd = chunk.admission.rxStart
                     owner.validMs = Long.MIN_VALUE

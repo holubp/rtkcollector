@@ -83,11 +83,13 @@ object Um980BinaryParser {
                 continue
             }
             val frameLength = BINARY_HEADER_LENGTH + payloadLength + CRC_LENGTH
+            // A contradictory count rejects the whole declared envelope, not just its sync.
+            if (hasContradictoryObservationCount(input, index, input.size, message, payloadLength)) {
+                if (frameLength > input.size - index) break
+                index += frameLength
+                continue
+            }
             if (index + frameLength > input.size) {
-                if (hasContradictoryObservationCount(input, index, input.size, message, payloadLength)) {
-                    index += 1
-                    continue
-                }
                 break
             }
             val frame = input.copyOfRange(index, index + frameLength)
@@ -120,8 +122,8 @@ object Um980BinaryParser {
     internal fun acceptsBinaryPayload(message: Int, bytes: Int): Boolean {
         if (bytes in 0..MAX_BINARY_PAYLOAD_LENGTH) return true
         if (bytes !in 0..65535) return false // The wire payload length is an unsigned short.
-        val width = observationRecordWidth(message) ?: return false
-        return (bytes - SATELLITE_MONITOR_COUNT_LENGTH) % width == 0
+        // Even a count-invalid observation declaration owns its bounded envelope.
+        return observationRecordWidth(message) != null
     }
 
     internal fun hasContradictoryObservationCount(
@@ -129,10 +131,10 @@ object Um980BinaryParser {
     ): Boolean {
         val width = observationRecordWidth(message) ?: return false
         val body = start + BINARY_HEADER_LENGTH
-        if (payloadBytes < SATELLITE_MONITOR_COUNT_LENGTH) return true
-        if (end - body < SATELLITE_MONITOR_COUNT_LENGTH) return false
         val recordsBytes = payloadBytes - SATELLITE_MONITOR_COUNT_LENGTH
-        return recordsBytes % width != 0 || u32(input, body).toLong() != (recordsBytes / width).toLong()
+        if (recordsBytes < 0 || recordsBytes % width != 0) return true
+        if (end - body < SATELLITE_MONITOR_COUNT_LENGTH) return false
+        return u32(input, body).toLong() != (recordsBytes / width).toLong()
     }
 
     private fun observationRecordWidth(message: Int): Int? =

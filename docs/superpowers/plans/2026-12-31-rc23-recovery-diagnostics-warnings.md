@@ -1110,6 +1110,20 @@ embedded bytes as navigation or its invalid observation count as proof.
 The early count check still prevents an incomplete contradictory header from
 withholding later navigation. CI and independent review are pending.
 
+Astra's `ff2452d2` follow-up closed the live publisher finding but reproduced
+interior promotion when the outer CRC straddled USB reads. The
+[split regression at `0f9a9618`](https://github.com/holubp/rtkcollector/actions/runs/53230120370)
+checks every two-part split and byte-at-a-time receipt for both observation
+types. The manual's 16-bit length and 32-bit count give no smaller documented
+limit for both types. The earlier immediate-salvage assertion on a
+65,524-byte declaration was withdrawn by the reviewer: that prefix cannot
+distinguish a real following frame from an unfinished outer envelope.
+Quarantine the declared extent using a bounded counter, including across
+same-handle advisory gaps, and count admitted invalid traffic on its original
+receipt timeline. Fresh proof may arrive beyond the extent or on a new
+handle, never merely at a timeout. No input bytes are removed from raw
+capture. Require CI and independent review on the repaired candidate.
+
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
 and the source file matches the run SHA. APK SHA-256:

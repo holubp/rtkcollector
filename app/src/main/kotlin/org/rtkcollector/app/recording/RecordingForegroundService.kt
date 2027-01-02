@@ -6596,6 +6596,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         var solutionParser = Um980AsciiSolutionParser()
         var obsvmaParser = Um980ObsvmaParser()
         var streamParser = um980ReplyStreamParser()
+        var streamGap = false
+        var lastMixedOrigin: Any? = null
+        var lastMixedEnd: Long? = null
         val replyFraming = Um980SaveReplyFraming()
         val frequencyTracker = Um980MessageFrequencyTracker()
         val ubloxFrequencyTracker = UbloxMessageFrequencyTracker()
@@ -6604,7 +6607,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         return AdvisoryFanout(
             eventSink = eventSink,
             discardPartialFrames = {
-                streamParser = um980ReplyStreamParser()
+                streamGap = true
                 replyFraming.loseContinuity()
                 ubloxStreamParser = UbloxStreamParser()
                 sharedNmeaGgaParser = NmeaGgaParser()
@@ -6643,8 +6646,21 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     if (activeReceiverFamily.startsWith("ublox", ignoreCase = true)) {
                         return@AdvisoryConsumer
                     }
+                    val read = mockRead.context.admission
+                    val origin = mockRead.context.origin
+                    if (streamGap || origin !== lastMixedOrigin) {
+                        val priorEnd = lastMixedEnd
+                        if (origin != null && origin === lastMixedOrigin && priorEnd != null &&
+                            read != null && read.rxStart >= priorEnd) {
+                            streamParser.discardPartialAfterGap(read.rxStart - priorEnd)
+                        } else {
+                            streamParser = um980ReplyStreamParser()
+                        }
+                        streamGap = false
+                    }
+                    lastMixedEnd = read?.rxEnd
+                    lastMixedOrigin = origin
                     streamParser.accept(bytes).forEach { record ->
-                        val read = mockRead.context.admission
                         val validProtocolFrame = validUm980Telemetry(record)
                         if (replyFraming.accept(record, validProtocolFrame) && read != null) {
                             receiverReply.get()?.observeFrame(read.usbGeneration,

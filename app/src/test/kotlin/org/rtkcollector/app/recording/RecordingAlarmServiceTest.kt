@@ -3315,6 +3315,13 @@ class RecordingAlarmServiceTest {
         startupIo = io
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
         val service = controller.get()
+        val diagnosticsDirectory = java.nio.file.Files.createTempDirectory("delayed-corruption-diagnostics").toFile()
+        val diagnosticsStore = org.rtkcollector.app.diagnostics.DiagnosticsStore(diagnosticsDirectory)
+        val diagnostics = org.rtkcollector.app.diagnostics.RuntimeDiagnostics(
+            diagnosticsStore,
+            level = { org.rtkcollector.app.diagnostics.DiagnosticLevel.VERBOSE },
+            submit = { _, task -> task.run() },
+        ) { true }
         val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
         val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
             config = base.config.copy(profileBaud = 230400, serialBaud = 230400,
@@ -3322,6 +3329,7 @@ class RecordingAlarmServiceTest {
                 modeCommands = listOf("GNGGA COM1 1"), shutdownCommands = emptyList()))
         fun state() = field("state").get(service) as RecordingServiceState
         try {
+            field("runtimeDiagnostics\$delegate").set(service, lazyOf(diagnostics))
             val initial = armStreamProof(service, io)
             startWithUsb(service, snapshot)
             awaitUsbCondition("initial expected frame never verified") { state().rawRecordingActive }
@@ -3340,6 +3348,23 @@ class RecordingAlarmServiceTest {
                 .getDeclaredMethod("checkReceiverHealth", recorder.javaClass).apply { isAccessible = true }
             val monitor = requireNotNull(field("recordingHealthMonitor").get(service))
             val noise = ByteArray(20) { 0x55 }
+            val canary = "rc23-bad"
+            canary.toByteArray(Charsets.US_ASCII).copyInto(noise)
+            val exporter = org.rtkcollector.app.diagnostics.DiagnosticsZipExporter(diagnosticsDirectory.resolve("cache"))
+            fun exportedStalls(): List<org.json.JSONObject> {
+                assertTrue(diagnostics.flushForSnapshot())
+                val archive = exporter.exportRuntimeLogs(diagnosticsStore, diagnosticsStore.status(true, false,
+                    org.rtkcollector.app.diagnostics.DiagnosticLevel.VERBOSE))
+                return java.util.zip.ZipFile(archive).use { zip ->
+                    val jsonl = zip.getEntry("essential/essential.jsonl")?.let {
+                        zip.getInputStream(it).bufferedReader().use { reader -> reader.readText() }
+                    }.orEmpty()
+                    assertFalse(jsonl.contains(canary))
+                    jsonl.lineSequence().filter(String::isNotBlank).map { org.json.JSONObject(it) }
+                        .filter { it.getString("type") == org.rtkcollector.app.diagnostics.DiagnosticCode.USB_PROTOCOL_STALLED.wireCode }
+                        .toList()
+                }
+            }
             val main = shadowOf(Looper.getMainLooper())
             var expectedEnd = initial.size.toLong()
             fun submit(bytes: ByteArray, time: Int) {
@@ -3360,17 +3385,22 @@ class RecordingAlarmServiceTest {
             if (insertFrame) {
                 assertFalse("a stale valid frame separated the two corrupt intervals",
                     ReflectionHelpers.getField<Boolean>(monitor, "receiverProtocolStalled"))
+                assertTrue("Continuous corruption must be observed before an export reports it", exportedStalls().isEmpty())
                 for (time in 19..24) submit(noise, time)
                 checkHealth.invoke(service, recorder)
             }
             assertTrue("watchdog missed 15 seconds of verified continuous corruption",
                 ReflectionHelpers.getField<Boolean>(monitor, "receiverProtocolStalled"))
+            val stalled = exportedStalls()
+            assertEquals(1, stalled.size)
+            assertEquals("INVALID", stalled.single().getJSONObject("attributes").getString("causeCode"))
         } finally {
             if (provisional) field("provisionalRead").set(service, null)
             controller.destroy()
             awaitStop(service)
             RecordingSetupBridge.stop(snapshot.sessionId)
             startupIo = null
+            diagnosticsDirectory.deleteRecursively()
         }
     }
 

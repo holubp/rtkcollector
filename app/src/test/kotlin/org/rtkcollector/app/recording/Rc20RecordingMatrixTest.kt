@@ -122,6 +122,11 @@ class Rc20RecordingMatrixTest {
         verifyM8tPreset("ublox-m8t-raw-rtklib-mock", raw = false, solver = true, mock = true,
             format = RtklibFileFormat.POS_ONLY, allowMock = false, recoverLastReceiverOutput = true)
 
+    @Test fun m8tSolutionOnlyRetryFailureAndRecoveryUseANewDiagnosticIncident() =
+        verifyM8tPreset("ublox-m8t-raw-rtklib-mock", raw = false, solver = true, mock = true,
+            format = RtklibFileFormat.POS_ONLY, allowMock = false, recoverLastReceiverOutput = true,
+            verifySolutionRetryIncident = true)
+
     @Test fun m8tViableSolverKeepsUsbThroughActiveVerifierGap() =
         verifyM8tPreset("ublox-m8t-raw-rtklib-mock", raw = false, solver = true, mock = true,
             format = RtklibFileFormat.POS_ONLY, allowMock = false, preserveViableSolver = true)
@@ -164,7 +169,8 @@ class Rc20RecordingMatrixTest {
         blockPosClose: Boolean = false, blockExtractedRtcmOpen: Boolean = false,
         blockCorrectionMirrorOpen: Boolean = false, blockCorrectionIndexOpen: Boolean = false,
         blockAlarmEffects: Boolean = false, recoverLastReceiverOutput: Boolean = false,
-        preserveViableSolver: Boolean = false, verifyDownloadLoss: Boolean = false) {
+        preserveViableSolver: Boolean = false, verifyDownloadLoss: Boolean = false,
+        verifySolutionRetryIncident: Boolean = false) {
         val correction = msm(System.currentTimeMillis())
         val downloadPassword = "private-download-password-canary"
         val rawFixtureCanary = "ntrip-raw-fixture-canary-$downloadPassword".toByteArray(Charsets.US_ASCII)
@@ -399,7 +405,7 @@ class Rc20RecordingMatrixTest {
                     return
                 }
                 if (recoverLastReceiverOutput) {
-                    verifyReceiverOutputReopensAfterVerifierGap(service, helpers, io)
+                    verifyReceiverOutputReopensAfterVerifierGap(service, helpers, io, verifySolutionRetryIncident)
                     return
                 }
                 if (preserveViableSolver) {
@@ -677,7 +683,7 @@ class Rc20RecordingMatrixTest {
     }
 
     private fun verifyReceiverOutputReopensAfterVerifierGap(service: RecordingForegroundService,
-        helpers: RecordingAlarmServiceTest, io: RecordingAlarmServiceTest.StartupIo) {
+        helpers: RecordingAlarmServiceTest, io: RecordingAlarmServiceTest.StartupIo, verifyIncident: Boolean = false) {
         val recorder = ReflectionHelpers.getField<RecordingForegroundService.SessionRawRecorder>(service, "activeRecorder")
         val writers = ReflectionHelpers.getField<LiveSolutionWriters>(service, "liveSolutionWriters")
         val rtklib = ReflectionHelpers.getField<RtklibWorker>(service, "rtklibWorker")
@@ -697,6 +703,15 @@ class Rc20RecordingMatrixTest {
         val executor = ReflectionHelpers.getField<java.util.concurrent.ExecutorService>(service, "receiverVerifier")
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
+        val injected = AtomicBoolean()
+        val timeline = ReflectionHelpers.getField<org.rtkcollector.app.diagnostics.RecoveryEvidenceOwner>(service, "recoveryEvidence")
+        val initialAttempt = timeline.current()
+        if (verifyIncident) {
+            assertTrue(requireNotNull(initialAttempt).has(org.rtkcollector.app.diagnostics.RecoveryStage.FIRST_VALID_STREAM))
+            io.beforeOutQueue = {
+                if (injected.compareAndSet(false, true)) throw java.io.IOException("test solution retry failure")
+            }
+        }
         try {
             executor.execute {
                 entered.countDown()
@@ -710,12 +725,23 @@ class Rc20RecordingMatrixTest {
             io.incoming.add(byteArrayOf(0x55))
             await {
                 service.onStartCommand(Intent(RecordingForegroundService.ACTION_QUERY), 0, 7)
-                nmea.fileName in state().failedSolutionFiles && io.successfulOpens.get() == 2
+                nmea.fileName in state().failedSolutionFiles &&
+                    (if (verifyIncident) io.successfulOpens.get() >= 3 else io.successfulOpens.get() == 2)
             }
             assertFalse(state().solutionSavingFailed)
             assertEquals(initialLines, checkNotNull(writers.health()[nmea]).written)
             assertSame(recorder, ReflectionHelpers.getField<Any>(service, "activeRecorder"))
             assertSame(writers, ReflectionHelpers.getField<Any>(service, "liveSolutionWriters"))
+            val retryAttempt = timeline.current()
+            if (verifyIncident) {
+                val retry = requireNotNull(retryAttempt)
+                val initial = requireNotNull(initialAttempt)
+                assertTrue(injected.get())
+                assertNotEquals(initial.number, retry.number)
+                assertFalse(retry.has(org.rtkcollector.app.diagnostics.RecoveryStage.ALARM_RAISED))
+                val alarms = ReflectionHelpers.getField<RecordingAlarmController>(service, "alarmController")
+                assertTrue(alarms.snapshot().activeEpisodes.none { it.id.cause == RecordingAlarmEvidence.CONNECTION })
+            }
             helpers.armStreamProof(service, io, MockRoverEpochsTest.rawx(2300, 2.0))
             await {
                 ReflectionHelpers.getField<Any?>(service, "receiverRead")?.let { it !== receiverRead } == true
@@ -727,6 +753,37 @@ class Rc20RecordingMatrixTest {
                     (writers.health()[nmea]?.written ?: 0L) > initialLines
             }
             assertFalse(state().solutionSavingFailed)
+            if (verifyIncident) {
+                val retry = requireNotNull(retryAttempt)
+                val initial = requireNotNull(initialAttempt)
+                assertSame(retry, timeline.current())
+                assertFalse(retry.has(org.rtkcollector.app.diagnostics.RecoveryStage.ALARM_RAISED))
+                val diagnostics = ReflectionHelpers.getField<Lazy<RuntimeDiagnostics>>(service, "runtimeDiagnostics\$delegate").value
+                assertTrue(diagnostics.flushForSnapshot())
+                val store = DiagnosticsStore(service.filesDir)
+                val archive = org.rtkcollector.app.diagnostics.DiagnosticsZipExporter(service.cacheDir)
+                    .exportRuntimeLogs(store, store.status(false, false))
+                try {
+                    java.util.zip.ZipFile(archive).use { zip ->
+                        val jsonl = zip.getInputStream(requireNotNull(zip.getEntry("essential/essential.jsonl")))
+                            .bufferedReader().use { it.readText() }
+                        val rows = jsonl.lineSequence().filter(String::isNotBlank).map { JSONObject(it) }.toList()
+                        val failure = rows.single { it.optString("type") == "usb-reconnect-attempt-failed" &&
+                            it.optJSONObject("attributes")?.optString("incidentId") == retry.number.toString() }
+                        val first = rows.single { it.optString("type") == "receiver-stream-verified" &&
+                            it.optJSONObject("attributes")?.optString("incidentId") == initial.number.toString() }
+                        val recovered = rows.single { it.optString("type") == "receiver-stream-verified" &&
+                            it.optJSONObject("attributes")?.optString("incidentId") == retry.number.toString() }
+                        val owner = failure.getJSONObject("attributes").getString("ownerId")
+                        assertEquals(owner, first.getJSONObject("attributes").getString("ownerId"))
+                        assertEquals(owner, recovered.getJSONObject("attributes").getString("ownerId"))
+                        assertTrue(rows.indexOf(first) < rows.indexOf(failure))
+                        assertTrue(rows.indexOf(failure) < rows.indexOf(recovered))
+                        assertFalse(rows.any { it.optString("type") == "alarm-connection-lost" })
+                        assertFalse(jsonl.contains("test solution retry failure"))
+                    }
+                } finally { archive.delete() }
+            }
             val directory = java.io.File(requireNotNull(state().sessionPath))
             service.onStartCommand(helpers.confirmedStopForTest(service), 0, 9)
             helpers.awaitStop(service)
@@ -737,6 +794,7 @@ class Rc20RecordingMatrixTest {
             assertFalse(events.contains("receiver-protocol-stalled"))
         } finally {
             release.countDown()
+            if (verifyIncident) io.beforeOutQueue = null
         }
     }
 

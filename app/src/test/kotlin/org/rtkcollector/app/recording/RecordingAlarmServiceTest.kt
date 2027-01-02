@@ -176,6 +176,103 @@ class RecordingAlarmServiceTest {
 
     @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun coldStartupRetriesCloseTheirDiagnosticIncidentOnVerifiedPromotion() =
+        verifyProvisionalDiagnosticClosure(readFailures = false)
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun repeatedProvisionalReadFailuresAggregateUntilVerifiedPromotion() =
+        verifyProvisionalDiagnosticClosure(readFailures = true)
+
+    private fun verifyProvisionalDiagnosticClosure(readFailures: Boolean) {
+        val io = StartupIo("provisional-diagnostic")
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val directory = java.nio.file.Files.createTempDirectory("provisional-diagnostic")
+        val store = org.rtkcollector.app.diagnostics.DiagnosticsStore(directory.toFile())
+        val diagnostics = org.rtkcollector.app.diagnostics.RuntimeDiagnostics(store, submit = { _, work -> work.run() }) { true }
+        val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+        val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            config = base.config.copy(profileBaud = 230400, serialBaud = 230400, initCommands = emptyList(),
+                baudSwitchCommands = emptyList(), modeCommands = listOf("GNGGA COM1 1"), shutdownCommands = emptyList()))
+        val remaining = java.util.concurrent.atomic.AtomicInteger(2)
+        val failures = java.util.concurrent.atomic.AtomicInteger()
+        val inject: () -> Unit = {
+            if (remaining.getAndUpdate { (it - 1).coerceAtLeast(0) } > 0) {
+                failures.incrementAndGet()
+                throw java.io.IOException("test provisional failure")
+            }
+        }
+        if (readFailures) io.beforeRead = inject else io.beforeOutQueue = inject
+        fun state() = field("state").get(service) as RecordingServiceState
+        try {
+            field("runtimeDiagnostics\$delegate").set(service, lazyOf(diagnostics))
+            startWithUsb(service, snapshot)
+            awaitUsbCondition("two real provisional failures did not lead to another configured handle") {
+                failures.get() == 2 && io.successfulOpens.get() >= 3 &&
+                    field("provisionalRead").get(service)?.let {
+                        ReflectionHelpers.getField<Long?>(it, "configuredAt") != null
+                    } == true
+            }
+            val timeline = field("recoveryEvidence").get(service) as org.rtkcollector.app.diagnostics.RecoveryEvidenceOwner
+            val incident = requireNotNull(timeline.current())
+            if (!readFailures) assertEquals(0L, incident.number)
+            val recorder = requireNotNull(field("activeRecorder").get(service))
+            val writers = requireNotNull(field("writers").get(service))
+            val initial = armStreamProof(service, io)
+            awaitUsbCondition("fresh provisional proof did not promote") { state().rawRecordingActive }
+            assertSame(recorder, field("activeRecorder").get(service))
+            assertSame(writers, field("writers").get(service))
+            assertSame(incident, timeline.current())
+            val alarms = field("alarmController").get(service) as RecordingAlarmController
+            awaitUsbCondition("receiver alarm did not settle") {
+                alarms.snapshot().activeEpisodes.none { it.id.cause == RecordingAlarmEvidence.CONNECTION }
+            }
+            assertTrue(diagnostics.flushForSnapshot())
+            val archive = org.rtkcollector.app.diagnostics.DiagnosticsZipExporter(directory.resolve("cache").toFile())
+                .exportRuntimeLogs(store, store.status(false, false))
+            java.util.zip.ZipFile(archive).use { zip ->
+                val jsonl = zip.getInputStream(requireNotNull(zip.getEntry("essential/essential.jsonl")))
+                    .bufferedReader().use { it.readText() }
+                val records = jsonl.lineSequence().filter(String::isNotBlank).map { org.json.JSONObject(it) }.toList()
+                val code = if (readFailures) "usb-rx-read-failed" else "usb-reconnect-attempt-failed"
+                val first = records.single { it.optString("type") == code }
+                val attributes = first.getJSONObject("attributes")
+                assertEquals(incident.number.toString(), attributes.getString("incidentId"))
+                assertEquals("WARNING", first.getString("severity"))
+                assertEquals("IO", attributes.getString("causeCode"))
+                val recovered = records.single {
+                    it.optString("type") == "receiver-stream-verified" &&
+                        it.getJSONObject("attributes").optString("incidentId") == incident.number.toString()
+                }
+                assertEquals(attributes.getString("ownerId"), recovered.getJSONObject("attributes").getString("ownerId"))
+                val repeats = records.filter {
+                    it.optString("repeatedCode") == code &&
+                        it.optJSONObject("attributes")?.optString("ownerId") == attributes.getString("ownerId") &&
+                        it.optJSONObject("attributes")?.optString("incidentId") == incident.number.toString()
+                }
+                assertEquals(1L, repeats.sumOf { it.getLong("additional") })
+                assertTrue(repeats.all { records.indexOf(it) < records.indexOf(recovered) })
+                if (!readFailures) assertFalse(records.any { it.optString("type") == "alarm-connection-lost" })
+                assertFalse(jsonl.contains("test provisional failure"))
+            }
+            val path = requireNotNull(state().sessionPath)
+            service.onStartCommand(confirmedStopForTest(service), 0, 3)
+            awaitStop(service)
+            assertArrayEquals(initial, java.io.File(path, "receiver-rx.raw").readBytes())
+        } finally {
+            io.beforeRead = null
+            io.beforeOutQueue = null
+            controller.destroy()
+            awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId)
+            startupIo = null
+        }
+    }
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
     fun ubloxHandoffExportsOnlyTheTopLevelPositionAfterASplitOuterFrame() {
         val io = StartupIo("ublox-envelope-handoff")
         startupIo = io

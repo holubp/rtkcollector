@@ -54,6 +54,41 @@ import androidx.compose.ui.geometry.Rect
 class WarningOverlayRenderTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+    @Test fun rejectedCoordinateCopyIsPresentOnceInVerboseExport() {
+        val activity = compose.activity
+        val settings = org.rtkcollector.app.diagnostics.DiagnosticsSettings(activity)
+        val previous = settings.level
+        val store = org.rtkcollector.app.diagnostics.DiagnosticsStore(activity.filesDir)
+        val runtime = org.rtkcollector.app.diagnostics.RuntimeDiagnostics(store) { true }
+        try {
+            settings.level = DiagnosticLevel.VERBOSE
+            val state = DashboardState.planned(workflow = "Rover", mountpoint = "Private mountpoint",
+                initProfile = "Receiver", storage = "Private")
+            compose.setContent {
+                androidx.compose.material3.MaterialTheme {
+                    HomeDashboard(state = state, onPrimaryAction = {}, onMenu = {}, onNtrip = {},
+                        onUsbPermission = {}, onMockGps = {}, onWorkflow = {}, onSettingsSet = {}, onDevice = {},
+                        onInitProfiles = {}, onUpload = {}, onStorage = {}, onSessions = {})
+                }
+            }
+            compose.onNodeWithContentDescription("Position coordinates").performClick()
+            compose.waitForIdle()
+            assertTrue(runtime.flushForSnapshot())
+            val zip = org.rtkcollector.app.diagnostics.DiagnosticsZipExporter(activity.cacheDir)
+                .exportRuntimeLogs(store, store.status(true, false))
+            java.util.zip.ZipFile(zip).use { archive ->
+                val records = archive.entries().asSequence().filter { it.name.startsWith("runtime/") && !it.isDirectory }
+                    .flatMap { archive.getInputStream(it).bufferedReader().use { reader -> reader.readLines().asSequence().map(::JSONObject) } }
+                    .filter { it.optString("type") == "coordinate-copy-unavailable" }.toList()
+                assertEquals(1, records.size)
+                assertEquals("ABSENT", records.single().getJSONObject("attributes").getString("causeCode"))
+                assertTrue(!records.toString().contains("Private mountpoint"))
+            }
+        } finally {
+            settings.level = previous
+        }
+    }
+
     @Test fun admittedStartupOffersStopBeforeTheStreamIsVerified() {
         val owner = "admitted-session"
         val state = dashboardStateFromRecordingIntent(Intent()

@@ -63,7 +63,7 @@ class DiagnosticsZipExporterTest {
         val store = DiagnosticsStore(tempDir.resolve("startup-stages").toFile())
         val stages = listOf("device-baud-switch", "host-baud", "rx-drain")
         stages.forEachIndexed { index, stage ->
-            assertTrue(store.appendRuntime(true, RuntimeDiagnosticRecord(
+            store.appendRuntime(true, RuntimeDiagnosticRecord(
                 timestampMillis = index.toLong() + 1,
                 category = DiagnosticCategory.SERVICE,
                 severity = "NOTICE",
@@ -71,11 +71,11 @@ class DiagnosticsZipExporterTest {
                 attributes = mapOf("stage" to stage, "startupGeneration" to "7",
                     "stageElapsedMillis" to (index * 10).toString()),
                 code = "startup-stage",
-            )))
+            ))
         }
         val failureCode = DiagnosticCode.SESSION_ARTIFACT_FAILED.wireCode
         listOf("java.io.IOException", "OtherFailure", "private.ExceptionCanary").forEachIndexed { index, exceptionClass ->
-            assertTrue(store.appendRuntime(true, RuntimeDiagnosticRecord(
+            store.appendRuntime(true, RuntimeDiagnosticRecord(
                 timestampMillis = 10L + index,
                 category = DiagnosticCategory.STORAGE,
                 severity = "ERROR",
@@ -83,7 +83,7 @@ class DiagnosticsZipExporterTest {
                 attributes = mapOf("artifact" to "receiver-rx.raw", "operation" to "close",
                     "exceptionClass" to exceptionClass),
                 code = failureCode,
-            )))
+            ))
         }
 
         val archive = DiagnosticsZipExporter(tempDir.resolve("startup-stages-cache").toFile())
@@ -95,8 +95,9 @@ class DiagnosticsZipExporterTest {
             assertEquals(stages, startup.map { it.getJSONObject("attributes").getString("stage") })
             assertEquals(listOf("startup-stage"), startup.map { it.getString("message") }.distinct())
             val failures = records.filter { it.getString("type") == failureCode }
+            assertEquals(3, failures.size)
             assertEquals(listOf("java.io.IOException", "OtherFailure"),
-                failures.map { it.getJSONObject("attributes").getString("exceptionClass") })
+                failures.mapNotNull { it.getJSONObject("attributes").optString("exceptionClass").takeIf(String::isNotEmpty) })
             assertFalse(records.toString().contains("private.ExceptionCanary"))
         }
     }

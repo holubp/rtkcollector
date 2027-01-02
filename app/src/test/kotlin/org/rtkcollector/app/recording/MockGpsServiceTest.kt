@@ -958,7 +958,7 @@ class MockGpsServiceTest {
                 }
                 assertEquals(2, incidents.toSet().size)
                 f.assertRaw(directory.resolve("receiver-rx.raw"))
-                assertTrue(producerReads.isEmpty(), "Recording and recovery read logging preferences: $producerReads")
+                assertTrue("Recording and recovery read logging preferences: $producerReads", producerReads.isEmpty())
                 assertTrue(ReflectionHelpers.getField<Lazy<RuntimeDiagnostics>>(service, "runtimeDiagnostics\$delegate")
                     .value.flushForSnapshot())
                 val session = directory.resolve("events.jsonl").readLines().map { org.json.JSONObject(it) }

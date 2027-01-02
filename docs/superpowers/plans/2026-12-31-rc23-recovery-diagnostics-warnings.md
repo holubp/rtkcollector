@@ -1181,6 +1181,13 @@ long nested header, and arm across an undecided envelope.
    Repeat prior regressions and full-load checks in Actions and obtain the
    exact source verdict before touching assurance receipts or promoting.
 
+First integration checkpoint: the post-append hook now passes existing stamp
+and origin, the continuous tap emits wire-ordered top-level framed reads,
+and production provisional attempts consume those decisions on the same
+worker without a second input mailbox or raw-byte copy. The stand-alone rate
+and proof fixtures still exercise their own bounded decoder. The live
+derived consumers have not yet moved; the candidate remains unqualified.
+
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
 and the source file matches the run SHA. APK SHA-256:

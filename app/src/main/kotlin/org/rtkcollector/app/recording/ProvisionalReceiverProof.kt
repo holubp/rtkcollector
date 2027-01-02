@@ -127,12 +127,20 @@ internal class ProvisionalReceiverProof(
     fun hasPositionHandoff(): Boolean = handoff.get() != null
 
     fun offer(attempt: Long, admitted: RxAdmission, receivedMs: Long, bytes: ByteArray) {
-        if (attempt <= 0 || readToken() != attempt) return
+        if (acceptsRead(attempt, admitted, receivedMs)) tap.offer(attempt, admitted, receivedMs, bytes)
+    }
+
+    fun offerChecked(read: CheckedReceiverRead) {
+        val last = read.lastRead
+        if (acceptsRead(last.proofToken, read.admission, last.elapsedMs)) tap.offerChecked(last.proofToken, read)
+    }
+
+    private fun acceptsRead(attempt: Long, admitted: RxAdmission, receivedMs: Long): Boolean {
+        if (attempt <= 0 || readToken() != attempt) return false
         val activeHandoff = handoff.get()
-        if (activeHandoff != null && receivedMs >= activeHandoff.expiresAt) return
+        if (activeHandoff != null && receivedMs >= activeHandoff.expiresAt) return false
         val sealed = activeHandoff?.sealedThrough
-        if (sealed != null && admitted.rxStart - sealed >= MAX_POSITION_TAIL_BYTES) return
-        tap.offer(attempt, admitted, receivedMs, bytes)
+        return sealed == null || admitted.rxStart - sealed < MAX_POSITION_TAIL_BYTES
     }
 
     /** Called by the reader before its first ordinary read. No verifier work or wait here. */

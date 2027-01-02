@@ -40,6 +40,8 @@ internal class FirmwareProtocol private constructor(val unicore: Boolean) {
         return null
     }
 
+    fun checkedUnicoreVersion(line: String): FirmwareVersion? = if (unicore) parseUnicore(line) else null
+
     private fun parseUnicore(line: String): FirmwareVersion? {
         if (!line.startsWith("#VERSIONA,")) return null
         val semicolon = line.indexOf(';')

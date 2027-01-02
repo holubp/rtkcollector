@@ -19,7 +19,7 @@ class CaptureRuntime(
     private val appendTxAudit: ((ByteArray) -> Unit)? = null,
     private val advisoryOriginBeforeRead: () -> Any? = { null },
     private val verificationAttemptBeforeRead: () -> Long = { 0L },
-    private val verificationAfterAppend: ((Long, RxAdmission, Long, ByteArray) -> Unit)? = null,
+    private val verificationAfterAppend: ((Long, RxAdmission, Long, ByteArray, Long, Any?) -> Unit)? = null,
 ) {
     init {
         require(admittedAdvisoryFanout == null || rxAdmission != null)
@@ -70,7 +70,7 @@ class CaptureRuntime(
             received?.getOrNull()?.let { receivedMillis ->
                 // This hook admits to a bounded tap. It must not decode or await proof.
                 runCatching {
-                    verificationAfterAppend?.invoke(attempt, admission, receivedMillis, bytes)
+                    verificationAfterAppend?.invoke(attempt, admission, receivedMillis, bytes, stamp, origin?.getOrNull())
                 }
             }
         }

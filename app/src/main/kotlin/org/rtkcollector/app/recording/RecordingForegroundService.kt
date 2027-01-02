@@ -7667,7 +7667,7 @@ internal class ReceiverHandleVerification(
     val framingFence = ReceiverFramingFence()
     val proof = ProvisionalReceiverProof(family, generation, admission, executor, elapsedMs, delay, framingFence)
     private val observer = if (policy.opaque) null else ReceiverVerificationTap(
-        family, executor, continuous = true, framingFence = framingFence,
+        family, executor, continuous = true, framingFence = framingFence, onFramedRead = proof::offerChecked,
     )
         .apply { arm(generation, OBSERVE, admission.observedEnd(), policy) }
     @Volatile private var closed = false
@@ -7695,7 +7695,7 @@ internal class ReceiverHandleVerification(
         recoveryBoundary = null
     }
 
-    fun offer(attempt: Long, admitted: RxAdmission, receivedMs: Long, bytes: ByteArray) {
+    fun offer(attempt: Long, admitted: RxAdmission, receivedMs: Long, bytes: ByteArray, readStamp: Long = 0, origin: Any? = null) {
         if (closed) return
         val receipt = Receipt(admitted.rxEnd, receivedMs)
         if (firstRx == null) firstRx = receipt
@@ -7705,8 +7705,8 @@ internal class ReceiverHandleVerification(
             }
         }
         latestRx = receipt
-        observer?.offer(OBSERVE, admitted, receivedMs, bytes)
-        if (attempt != OBSERVE) proof.offer(attempt, admitted, receivedMs, bytes)
+        observer?.offer(OBSERVE, admitted, receivedMs, bytes, readStamp = readStamp, origin = origin, proofToken = attempt)
+        if (observer == null && attempt != OBSERVE) proof.offer(attempt, admitted, receivedMs, bytes)
     }
 
     override fun close() {

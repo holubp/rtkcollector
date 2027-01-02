@@ -13,10 +13,15 @@ import org.rtkcollector.receiver.unicore.Um980StreamParser
 import org.rtkcollector.receiver.unicore.toBestnavCandidate
 import org.rtkcollector.receiver.unicore.toCandidate
 
-/** Framing state belongs to one verification attempt on the verifier worker. */
+/** A top-level envelope, with its start relative to the read that completed it. */
+internal data class ReceiverFramedRecord(val kind: String, val bytes: ByteArray, val text: String?, val startInInput: Int) {
+    val endInInput: Int get() = startInInput + bytes.size
+}
+
+/** Framing is confined to the verifier worker, not to the raw reader. */
 internal class ExpectedReceiverStream(private val family: String, private val policy: ReceiverStreamPolicy) {
     private val ublox = if (family.startsWith("ublox", true)) UbloxStreamParser(
-        validateRtcmFrame = if (policy.accepts(StreamKind.BASE_RTCM)) ::validRtcmCrc else null,
+        validateRtcmFrame = ::validRtcmCrc,
     ) else null
     private val mixed = if (ublox == null) Um980StreamParser(validateRtcmFrame = ::validRtcmCrc) else null
     val retainedByteCount: Int get() = ublox?.retainedByteCount ?: mixed?.retainedByteCount ?: 0
@@ -31,89 +36,47 @@ internal class ExpectedReceiverStream(private val family: String, private val po
 
     fun accept(bytes: ByteArray): Boolean = lastMatchStart(bytes) != null
 
+    fun frameRead(bytes: ByteArray, onQuarantineEnd: ((Int) -> Unit)? = null): List<ReceiverFramedRecord> =
+        if (policy.opaque) emptyList() else ublox?.accept(bytes)?.mapNotNull { record ->
+            frame(record.kind, record.bytes, record.text, record.startInInput)
+        } ?: checkNotNull(mixed).accept(bytes, onQuarantineEnd).mapNotNull { record ->
+            frame(record.kind, record.bytes, record.text, record.startInInput)
+        }
+
+    private fun frame(kind: String, bytes: ByteArray, text: String?, offset: Int): ReceiverFramedRecord? =
+        when (kind) {
+            "ubx", "rtcm3", "unicore_binary" -> ReceiverFramedRecord(kind, bytes, text, offset)
+            "nmea" -> if (ReceiverProtocolHealth.isValidNmea(bytes)) ReceiverFramedRecord(kind, bytes, text, offset) else null
+            "unicore_ascii" -> if (ReceiverProtocolHealth.isValidUnicoreAscii(bytes)) {
+                ReceiverFramedRecord(kind, bytes, text, offset)
+            } else null
+            else -> null
+        }
+
     fun lastMatchStart(bytes: ByteArray, positionStartsAt: Int = Int.MIN_VALUE,
         receiptAt: (Int) -> Long? = { null },
         onQuarantineEnd: ((Int) -> Unit)? = null,
         onNavigationRange: ((String, Int, Int) -> Unit)? = null,
+        positionReport: ((String, Int, Long?, SolutionCandidate?) -> Unit)? = null): Int? =
+        lastMatchStart(frameRead(bytes, onQuarantineEnd), positionStartsAt, receiptAt, onNavigationRange, positionReport)
+
+    fun lastMatchStart(records: List<ReceiverFramedRecord>, positionStartsAt: Int = Int.MIN_VALUE,
+        receiptAt: (Int) -> Long? = { null },
+        onNavigationRange: ((String, Int, Int) -> Unit)? = null,
         positionReport: ((String, Int, Long?, SolutionCandidate?) -> Unit)? = null): Int? {
         matchEnd = null
-        if (policy.opaque) return null
-        val ubx = ublox
-        if (ubx != null) return latestExpected(ubx.accept(bytes), positionReport, positionStartsAt, receiptAt, null, start = { it.startInInput }, size = { it.bytes.size }, kind = { record ->
-            when (record.kind) {
-                "ubx" -> ubloxKind(record.bytes)
-                "nmea" -> nmeaKind(record.bytes, record.text)
-                "rtcm3" -> baseKind(record.bytes)
-                else -> null
-            }
-        }, positionSource = { record ->
-            when {
-                record.kind == "ubx" && record.bytes[3].toInt() == 7 -> "UBX-NAV-PVT"
-                record.kind == "nmea" && isGga(record.text) -> "NMEA-GGA"
-                else -> null
-            }
-        }, position = { record, receipt ->
-            when (record.kind) {
-                "ubx" -> UbloxNavPvtParser.parse(record.bytes, receipt)?.toSolutionCandidate()
-                "nmea" -> nmeaFix(record.text, receipt)
-                else -> null
-            }
-        })
-        return latestExpected(mixed!!.accept(bytes, onQuarantineEnd), positionReport, positionStartsAt, receiptAt, onNavigationRange, start = { it.startInInput }, size = { it.bytes.size }, kind = { record ->
-            when (record.kind) {
-                "unicore_binary" -> when (Um980BinaryParser.messageId(record.bytes)) {
-                    2118 -> StreamKind.UM980_BINARY_NAVIGATION.takeIf {
-                        ReceiverNavigationLayout.completeBestnavBinary(record.bytes)
-                    }
-                    12, 138 -> StreamKind.UM980_OBSERVATIONS.takeIf { Um980BinaryParser.hasCompleteObservationLayout(record.bytes) }
-                    else -> null
-                }
-                "unicore_ascii" -> unicoreAsciiKind(record.bytes, record.text)
-                "nmea" -> nmeaKind(record.bytes, record.text)
-                "rtcm3" -> baseKind(record.bytes)
-                else -> null
-            }
-        }, positionSource = { record ->
-            when {
-                record.kind == "unicore_binary" && Um980BinaryParser.messageId(record.bytes) == 2118 ||
-                    record.kind == "unicore_ascii" && record.text?.startsWith("#BESTNAVA,") == true -> "UM980-BESTNAV"
-                record.kind == "nmea" && isGga(record.text) -> "NMEA-GGA"
-                else -> null
-            }
-        }, position = { record, receipt ->
-            when (record.kind) {
-                "unicore_binary" -> Um980BinaryParser.parseBestnavb(record.bytes)?.toBestnavCandidate(receipt)
-                "unicore_ascii" -> record.text?.let { Um980AsciiSolutionParser().parseLine(it) }?.toBestnavCandidate(receipt)
-                "nmea" -> nmeaFix(record.text, receipt)
-                else -> null
-            }
-        })
-    }
-
-    private inline fun <Frame> latestExpected(
-        records: List<Frame>,
-        noinline positionReport: ((String, Int, Long?, SolutionCandidate?) -> Unit)?,
-        positionStartsAt: Int,
-        receiptAt: (Int) -> Long?,
-        noinline onNavigationRange: ((String, Int, Int) -> Unit)?,
-        start: (Frame) -> Int,
-        size: (Frame) -> Int,
-        kind: (Frame) -> StreamKind?,
-        positionSource: (Frame) -> String?,
-        position: (Frame, Long) -> SolutionCandidate?,
-    ): Int? {
         var streamStart: Int? = null
         for (index in records.lastIndex downTo 0) {
             val record = records[index]
-            val recordKind = kind(record) ?: continue
-            val offset = start(record)
+            val recordKind = classify(record) ?: continue
+            val offset = record.startInInput
             if (onNavigationRange != null) {
-                positionSource(record)?.let { onNavigationRange(it, offset, offset + size(record)) }
+                positionSource(record)?.let { onNavigationRange(it, offset, record.endInInput) }
             }
             if (!policy.accepts(recordKind)) continue
             if (streamStart == null) {
                 streamStart = offset
-                matchEnd = offset + size(record)
+                matchEnd = record.endInInput
             }
             if (positionReport == null) {
                 if (onNavigationRange == null) return streamStart
@@ -128,6 +91,35 @@ internal class ExpectedReceiverStream(private val family: String, private val po
                 receivedMs?.let { runCatching { position(record, it) }.getOrNull() })
         }
         return streamStart
+    }
+
+    fun classify(record: ReceiverFramedRecord): StreamKind? = when (record.kind) {
+        "ubx" -> ubloxKind(record.bytes)
+        "unicore_binary" -> when (Um980BinaryParser.messageId(record.bytes)) {
+            2118 -> StreamKind.UM980_BINARY_NAVIGATION.takeIf { ReceiverNavigationLayout.completeBestnavBinary(record.bytes) }
+            12, 138 -> StreamKind.UM980_OBSERVATIONS.takeIf { Um980BinaryParser.hasCompleteObservationLayout(record.bytes) }
+            else -> null
+        }
+        "unicore_ascii" -> unicoreAsciiKind(record.bytes, record.text)
+        "nmea" -> nmeaKind(record.bytes, record.text)
+        "rtcm3" -> baseKind(record.bytes)
+        else -> null
+    }
+
+    fun positionSource(record: ReceiverFramedRecord): String? = when {
+        record.kind == "ubx" && record.bytes[2].toInt() == 1 && record.bytes[3].toInt() == 7 -> "UBX-NAV-PVT"
+        record.kind == "unicore_binary" && Um980BinaryParser.messageId(record.bytes) == 2118 ||
+            record.kind == "unicore_ascii" && record.text?.startsWith("#BESTNAVA,") == true -> "UM980-BESTNAV"
+        record.kind == "nmea" && isGga(record.text) -> "NMEA-GGA"
+        else -> null
+    }
+
+    fun position(record: ReceiverFramedRecord, receipt: Long): SolutionCandidate? = when (record.kind) {
+        "ubx" -> UbloxNavPvtParser.parse(record.bytes, receipt)?.toSolutionCandidate()
+        "unicore_binary" -> Um980BinaryParser.parseBestnavb(record.bytes)?.toBestnavCandidate(receipt)
+        "unicore_ascii" -> record.text?.let { Um980AsciiSolutionParser().parseLine(it) }?.toBestnavCandidate(receipt)
+        "nmea" -> nmeaFix(record.text, receipt)
+        else -> null
     }
 
     private fun nmeaFix(text: String?, receipt: Long): SolutionCandidate? =

@@ -2,12 +2,14 @@ package org.rtkcollector.app.ui.profiles
 
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.lifecycle.LifecycleEventObserver
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -15,6 +17,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.rtkcollector.app.secrets.StoredNtripPassword
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
@@ -25,6 +28,7 @@ class SavedPasswordRevealTest {
     @Test
     fun revealsOnlyOnRequestAndNeverSubmitsSavedText() {
         val reads = AtomicInteger()
+        val readExits = AtomicInteger()
         val diagnostics = AtomicInteger()
         val demo = "demo value for reveal test"
         var saved: Map<String, String> = emptyMap()
@@ -32,7 +36,10 @@ class SavedPasswordRevealTest {
             MaterialTheme {
                 ProfileEditorScreen(ProfileEditorData("Edit caster", credentialEditorFields("Password", true)),
                     onBack = {}, onSave = { saved = it },
-                    readSavedPassword = { reads.incrementAndGet(); StoredNtripPassword.Available(demo) },
+                    readSavedPassword = {
+                        reads.incrementAndGet()
+                        try { StoredNtripPassword.Available(demo) } finally { readExits.incrementAndGet() }
+                    },
                     onSavedPasswordUnavailable = { diagnostics.incrementAndGet() })
             }
         }
@@ -41,7 +48,7 @@ class SavedPasswordRevealTest {
         compose.onNodeWithText("Show typed password").assertDoesNotExist()
         assertEquals(0, reads.get())
 
-        revealAndHide(demo, reads, diagnostics) {
+        revealAndHide(demo, reads, readExits, diagnostics) {
             assertEquals(1, reads.get())
         }
         compose.onNodeWithText("Save").performClick()
@@ -52,6 +59,7 @@ class SavedPasswordRevealTest {
     @Test
     fun unreadableSavedPasswordReportsOnlyTheRequestedFailure() {
         val reads = AtomicInteger()
+        val readExits = AtomicInteger()
         val diagnostics = AtomicInteger()
         val unavailable = "The saved password cannot be read. Enter a replacement to repair it."
         compose.setContent {
@@ -60,13 +68,14 @@ class SavedPasswordRevealTest {
                     onBack = {}, onSave = {},
                     readSavedPassword = {
                         reads.incrementAndGet()
-                        throw IllegalStateException("private store failure canary")
+                        try { throw IllegalStateException("private store failure canary") }
+                        finally { readExits.incrementAndGet() }
                     },
                     onSavedPasswordUnavailable = { diagnostics.incrementAndGet() })
             }
         }
         assertEquals(0, diagnostics.get())
-        revealAndHide(unavailable, reads, diagnostics) {
+        revealAndHide(unavailable, reads, readExits, diagnostics) {
             assertEquals(1, reads.get())
             assertEquals(1, diagnostics.get())
             compose.onNodeWithText("private store failure canary").assertDoesNotExist()
@@ -74,10 +83,14 @@ class SavedPasswordRevealTest {
         assertEquals(1, diagnostics.get())
     }
 
-    private fun revealAndHide(expected: String, reads: AtomicInteger, diagnostics: AtomicInteger, inspect: () -> Unit) {
+    private fun revealAndHide(expected: String, reads: AtomicInteger, readExits: AtomicInteger,
+        diagnostics: AtomicInteger, inspect: () -> Unit) {
         // The real IO read is not driven by Compose virtual time. Advance only
         // render frames while it completes; don't auto-advance the 30 s expiry.
         val previous = compose.mainClock.autoAdvance
+        val lifecycleEvents = CopyOnWriteArrayList<String>()
+        val observer = LifecycleEventObserver { _, event -> lifecycleEvents.add(event.name) }
+        compose.runOnIdle { compose.activity.lifecycle.addObserver(observer) }
         compose.mainClock.autoAdvance = false
         try {
             compose.onNodeWithText("Show saved password").performClick()
@@ -88,14 +101,46 @@ class SavedPasswordRevealTest {
                     compose.onAllNodesWithText(expected).fetchSemanticsNodes().isNotEmpty()
                 }
             } catch (timeout: ComposeTimeoutException) {
-                val dialog = compose.onAllNodesWithText("Hide").fetchSemanticsNodes().isNotEmpty()
-                val reading = compose.onAllNodesWithText("Reading saved password...").fetchSemanticsNodes().isNotEmpty()
-                throw AssertionError(
-                    "Saved password dialog timed out: reads=${reads.get()}, reports=${diagnostics.get()}, " +
-                        "dialog=$dialog, loading=$reading, lifecycle=${compose.activity.lifecycle.currentState}, " +
-                        "renderMillis=${compose.mainClock.currentTime - initialFrame}",
-                    timeout,
-                )
+                val details = runCatching {
+                    fun <T> capture(block: () -> T): String = try {
+                        block().toString()
+                    } catch (error: Throwable) {
+                        "error:${error.javaClass.simpleName}"
+                    }
+                    fun dialogIds() = compose.onAllNodesWithText("Hide").fetchSemanticsNodes().map { it.id }
+                    fun loading() = compose.onAllNodesWithText("Reading saved password...").fetchSemanticsNodes().isNotEmpty()
+                    fun shown() = compose.onAllNodesWithText(expected).fetchSemanticsNodes().isNotEmpty()
+                    val initialIds = runCatching { dialogIds() }.getOrNull()
+                    val initial = "dialog=${initialIds?.isNotEmpty()}, loading=${capture(::loading)}, " +
+                        "expectedVisible=${capture(::shown)}, lifecycle=${compose.activity.lifecycle.currentState}, " +
+                        "renderMillis=${compose.mainClock.currentTime - initialFrame}"
+                    val initialReads = reads.get()
+                    val initialExits = readExits.get()
+                    val initialReports = diagnostics.get()
+                    val initialEvents = lifecycleEvents.takeLast(16)
+                    fun observed(): String {
+                        val ids = dialogIds()
+                        return "sameDialog=${!initialIds.isNullOrEmpty() && initialIds == ids}, " +
+                            "loading=${loading()}, expectedVisible=${shown()}"
+                    }
+                    val queueProbe = "skipped:unbounded-current-queue"
+                    val snapshotProbe = capture { Snapshot.sendApplyNotifications(); "ok" }
+                    val afterSnapshot = capture(::observed)
+                    val frameProbe = if (compose.mainClock.currentTime - initialFrame < 29_000L) {
+                        capture { compose.mainClock.advanceTimeByFrame(); "ok" }
+                    } else "skipped:expiry-margin"
+                    val afterIds = runCatching { dialogIds() }.getOrNull()
+                    val after = "dialog=${afterIds?.isNotEmpty()}, sameDialog=${!initialIds.isNullOrEmpty() && initialIds == afterIds}, " +
+                        "loading=${capture(::loading)}, expectedVisible=${capture(::shown)}, " +
+                        "lifecycle=${compose.activity.lifecycle.currentState}, renderMillis=${compose.mainClock.currentTime - initialFrame}"
+                    "reads=$initialReads, readExits=$initialExits, " +
+                        "reports=$initialReports, events=$initialEvents, $initial; " +
+                        "probeQueue=$queueProbe, " +
+                        "probeSnapshot=$snapshotProbe, afterSnapshot=[$afterSnapshot], probeFrame=$frameProbe, " +
+                        "afterReads=${reads.get()}, afterReadExits=${readExits.get()}, afterReports=${diagnostics.get()}, " +
+                        "afterEvents=${lifecycleEvents.takeLast(16)}, $after"
+                }.getOrElse { "probeError:${it.javaClass.simpleName}" }
+                throw AssertionError("Saved password dialog timed out: $details", timeout)
             }
             compose.onNodeWithText(expected).assertIsDisplayed()
             inspect()
@@ -107,6 +152,7 @@ class SavedPasswordRevealTest {
             compose.onNodeWithText(expected).assertDoesNotExist()
         } finally {
             compose.mainClock.autoAdvance = previous
+            runCatching { compose.runOnIdle { compose.activity.lifecycle.removeObserver(observer) } }
         }
     }
 }

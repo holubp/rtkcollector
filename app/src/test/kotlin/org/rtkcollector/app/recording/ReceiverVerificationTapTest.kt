@@ -19,15 +19,63 @@ import java.util.concurrent.Executor
 
 class ReceiverVerificationTapTest {
     @Test
+    fun provisionalOverflowAndRearmDoNotExposeTheInteriorOnTheSameHandle() {
+        val navigation = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)
+        val header = contradictoryObservationHeader(navigation)
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 1"), SessionMode.ROVER)
+        val worker = ManualExecutor()
+        ReceiverVerificationTap("um980", worker).use { tap ->
+            tap.arm(GENERATION, ATTEMPT, 0, policy)
+            tap.offer(ATTEMPT, span(0, header), 1, header)
+            worker.drain()
+            val extra = byteArrayOf(0)
+            repeat(17) { index -> tap.offer(ATTEMPT, span(header.size.toLong() + index, extra), 2L + index, extra) }
+            assertTrue(tap.attemptFailed(ATTEMPT))
+            val next = header.size.toLong() + 17
+            tap.arm(GENERATION, ATTEMPT + 1, next, policy)
+            tap.offer(ATTEMPT + 1, span(next, navigation), 20, navigation)
+            worker.drain()
+            assertNull(tap.proofAt(ATTEMPT + 1), "same-handle rearm cannot prove an interior frame")
+            val reopened = next + navigation.size
+            tap.arm(GENERATION + 1, ATTEMPT + 2, reopened, policy)
+            tap.offer(ATTEMPT + 2, span(reopened, navigation, GENERATION + 1), 21, navigation)
+            worker.drain()
+            assertEquals(21L, tap.proofAt(ATTEMPT + 2))
+        }
+    }
+
+    @Test
+    fun validFrameAndInvalidSuffixInTheSameReadKeepSeparateReceiptEvidence() {
+        val navigation = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L, hasFix = false)
+        val first = navigation + contradictoryObservationHeader(navigation)
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 1"), SessionMode.ROVER)
+        val worker = ManualExecutor()
+        ReceiverVerificationTap("um980", worker, continuous = true).use { tap ->
+            tap.arm(GENERATION, ATTEMPT, 0, policy)
+            tap.offer(ATTEMPT, span(0, first), 1, first)
+            worker.drain()
+            val progress = requireNotNull(tap.progress())
+            assertEquals(navigation.size.toLong(), progress.validEnd)
+            assertEquals(first.size.toLong(), progress.checkedProtocolEnd)
+            assertEquals(navigation.size.toLong(), progress.invalidStart)
+            assertEquals(1L, progress.invalidSinceMs)
+            var cursor = first.size.toLong()
+            for (second in listOf(5, 10, 15)) {
+                tap.offer(ATTEMPT, span(cursor, navigation), 1 + second * 1_000L, navigation)
+                cursor += navigation.size
+                worker.drain()
+            }
+            val current = requireNotNull(tap.progress())
+            assertEquals(1L, current.invalidSinceMs)
+            assertEquals(15_001L, current.invalidReceivedMs)
+            assertEquals(1L, current.validMs)
+        }
+    }
+
+    @Test
     fun contradictoryEnvelopeAdvancesInvalidReceiptsWithoutPromotingInteriorNavigation() {
         val navigation = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)
-        val header = navigation.copyOf(28).apply {
-            this[4] = 12
-            this[5] = 0
-            this[6] = 0xf4.toByte()
-            this[7] = 0xff.toByte() // 65,524 bytes, structurally aligned for OBSVMB.
-            fill(0, 24)
-        }
+        val header = contradictoryObservationHeader(navigation)
         val policy = streamPolicy("um980", listOf("BESTNAVB COM1 1"), SessionMode.ROVER)
         for (continuous in listOf(false, true)) {
             val worker = ManualExecutor()
@@ -56,6 +104,15 @@ class ReceiverVerificationTapTest {
             }
         }
     }
+
+    private fun contradictoryObservationHeader(navigation: ByteArray, payloadBytes: Int = 65524): ByteArray =
+        navigation.copyOf(28).apply {
+            this[4] = 12
+            this[5] = 0
+            this[6] = payloadBytes.toByte()
+            this[7] = (payloadBytes ushr 8).toByte()
+            fill(0, 24)
+        }
 
     @Test
     fun navigationBeforeObservationsInOneReadStillSuppliesRecoveryPosition() {

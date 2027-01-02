@@ -58,6 +58,53 @@ class RecordingAlarmServiceTest {
 
     @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun livePositionParserInheritsTheSamePhysicalHandleExclusionAfterPromotion() {
+        val io = StartupIo("bestnav-exclusion-handoff")
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+        val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            config = base.config.copy(profileBaud = 230400, serialBaud = 230400,
+                baudSwitchCommands = emptyList(), initCommands = emptyList(),
+                modeCommands = listOf("BESTNAVB COM1 1"), shutdownCommands = emptyList()))
+        val utc = MockRoverEpochsTest.gpst(2300, 1000) - 18_000L
+        val noFix = MockGpsServiceTest.bestnavAtUtc(utc, hasFix = false)
+        val valid = MockGpsServiceTest.bestnavAtUtc(utc + 1_000L)
+        val header = noFix.copyOf(28).apply { this[4] = 12; this[5] = 0; this[6] = 164.toByte(); this[7] = 0; fill(0, 24) }
+        val first = noFix + header
+        val tail = ByteArray(164 - valid.size) + valid
+        fun state() = field("state").get(service) as RecordingServiceState
+        try {
+            armStreamProof(service, io, first)
+            startWithUsb(service, snapshot, inputPacketSize = 512)
+            awaitUsbCondition("top-level no-fix did not verify the stream") { state().rawRecordingActive }
+            val path = requireNotNull(state().sessionPath)
+            val timeline = field("recoveryEvidence").get(service) as org.rtkcollector.app.diagnostics.RecoveryEvidenceOwner
+            val attempt = requireNotNull(timeline.current())
+            val fix = org.rtkcollector.app.diagnostics.RecoveryStage.FIRST_SELECTED_FIX
+            assertFalse(attempt.has(fix))
+            val fanout = field("advisoryFanout").get(service) as org.rtkcollector.core.capture.AsyncAdvisoryFanout
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(20))
+            val admission = android.os.SystemClock.elapsedRealtime()
+            io.incoming.add(valid)
+            awaitUsbCondition("interior bytes never passed the live parser") { fanout.processedThroughMillis >= admission }
+            assertFalse("live parser treated interior navigation as a fresh fix", attempt.has(fix))
+            io.incoming.add(tail)
+            awaitUsbCondition("top-level navigation after the envelope did not establish position") { attempt.has(fix) }
+            service.onStartCommand(confirmedStopForTest(service), 0, 3)
+            awaitStop(service)
+            assertArrayEquals(first + valid + tail, java.io.File(path, "receiver-rx.raw").readBytes())
+        } finally {
+            controller.destroy()
+            awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId)
+            startupIo = null
+        }
+    }
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
     fun incompleteLiveBestnavCannotEstablishAlarmPosition() {
         val io = StartupIo("bestnava-proof")
         startupIo = io

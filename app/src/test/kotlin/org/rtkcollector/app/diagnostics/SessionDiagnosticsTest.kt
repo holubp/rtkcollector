@@ -8,6 +8,32 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class SessionDiagnosticsTest {
+    @Test fun saturatedRecoveryClosesTheMatchingStallAndAccountsForItsRepeats() {
+        lateinit var worker: Runnable
+        val fillerWritten = CountDownLatch(1)
+        val records = mutableListOf<JSONObject>()
+        val log = SessionDiagnostics("session", capacity = 4, startWorker = { worker = it }, write = {
+            val event = JSONObject(it)
+            records += event
+            if (event.getString("type") == "filler") fillerWritten.countDown()
+        })
+        fun stalled() = log.record("receiver-rx-stalled", "No bytes", "WARNING", correlationId = "first")
+        assertTrue(stalled())
+        assertTrue(stalled())
+        assertTrue(log.record("filler", "Independent event"))
+        assertFalse(log.record("receiver-rx-recovered", "Stream resumed", correlationId = "first"))
+        Thread(worker).apply { isDaemon = true; start() }
+        try {
+            assertTrue(fillerWritten.await(5, TimeUnit.SECONDS))
+            assertTrue(stalled(), "Recovery must retire the previous repeat run even at saturation")
+        } finally {
+            log.seal()
+            assertTrue(log.awaitClosed(5_000))
+        }
+        assertEquals(2, records.count { it.optString("type") == "receiver-rx-stalled" })
+        assertEquals(2L, log.droppedRecords, "Unwritten recovery and its detached repeat must both be accounted for")
+    }
+
     @Test fun stopFlushesAppJournalEvenIfSessionJournalHasNoSpace() {
         lateinit var worker: Runnable
         var appFlushRequests = 0

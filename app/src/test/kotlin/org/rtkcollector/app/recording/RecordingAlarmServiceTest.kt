@@ -2647,6 +2647,49 @@ class RecordingAlarmServiceTest {
 
     @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `truncated NAV-PVT is saved but only a complete no-fix can promote u-blox`() {
+        val io = StartupIo("ublox-nav-pvt-structure")
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+        val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            config = base.config.copy(receiverProfileId = "ublox-m8p", commandReceiverFamily = "ublox-m8p",
+                profileBaud = 230400, serialBaud = 230400, initCommands = emptyList(),
+                baudSwitchCommands = emptyList(), modeCommands = listOf("!UBX CFG-MSG 1 7 0 1 0 1 0 0"),
+                shutdownCommands = emptyList()))
+        val malformed = org.rtkcollector.receiver.ublox.UbloxFrame.build(1, 7, ByteArray(20))
+        val noFix = org.rtkcollector.receiver.ublox.UbloxFrame.build(1, 7, ByteArray(92))
+        fun state() = field("state").get(service) as RecordingServiceState
+        try {
+            armStreamProof(service, io, malformed)
+            startWithUsb(service, snapshot, nativeUblox = true)
+            awaitUsbCondition("malformed NAV-PVT was not appended") {
+                state().receiverRxBytes == malformed.size.toLong()
+            }
+            val decoder = field("receiverVerifier").get(service) as java.util.concurrent.ExecutorService
+            decoder.submit {}.get(2, TimeUnit.SECONDS)
+            assertFalse("Checksum alone cannot establish stream proof", state().rawRecordingActive)
+            val read = requireNotNull(field("provisionalRead").get(service))
+            val proof = ReflectionHelpers.getField<ReceiverHandleVerification>(read, "verification").proof
+            assertNull("A truncated NAV-PVT must not qualify", proof.witness(proof.readToken()))
+            noFix.asList().chunked(62).forEach { io.incoming.add(it.toByteArray()) }
+            awaitUsbCondition("structurally valid no-fix NAV-PVT did not qualify") { state().rawRecordingActive }
+            assertSame(read, field("receiverRead").get(service))
+            val path = requireNotNull(state().sessionPath)
+            service.onStartCommand(confirmedStopForTest(service), 0, 3)
+            awaitStop(service)
+            assertArrayEquals(malformed + noFix, java.io.File(path, "receiver-rx.raw").readBytes())
+        } finally {
+            controller.destroy()
+            awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId)
+            startupIo = null
+        }
+    }
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
     fun `continuous corrupt input triggers stall after a delayed watchdog sample`() =
         verifyDelayedCorruptionWatchdog(insertFrame = false)
 

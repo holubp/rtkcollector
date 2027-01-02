@@ -16,6 +16,39 @@ class DiagnosticsZipExporterTest {
     @TempDir
     lateinit var tempDir: Path
 
+    @Test fun failedEventWriterRetainsTypedStopSequenceInMinimalZip() {
+        val store = DiagnosticsStore(tempDir.resolve("stop-fallback").toFile())
+        val log = SessionDiagnostics("38b062d6-c09a-4f4b-b511-cc2dd5381768",
+            fallback = store::appendEssentialJson, write = { throw IOException("Private writer path sentinel") })
+        val correlation = "e184f276-777d-4c28-9c2a-a699511a8d19"
+        val codes = listOf("stop-requested", "stop-contributing-cause", "shutdown-producers-stopped", "stop-finalized")
+        for ((index, code) in codes.withIndex()) {
+            val fields = when (index) {
+                0 -> mapOf("stopReason" to "USER")
+                1 -> mapOf("stopReason" to "WRITER_CLOSE_FAILURE")
+                2 -> mapOf("stopReason" to "private-reason-canary")
+                else -> emptyMap()
+            }
+            assertTrue(log.record(code, "Private event text sentinel", correlationId = correlation,
+                critical = true, fields = fields))
+        }
+        log.seal()
+        assertTrue(log.awaitClosed(5_000))
+        assertEquals(4L, log.writeFailures)
+        val zip = DiagnosticsZipExporter(tempDir.resolve("stop-export").toFile())
+            .exportRuntimeLogs(store, store.status(false, false))
+        ZipFile(zip).use { opened ->
+            val records = opened.getInputStream(opened.getEntry("essential/essential.jsonl")).bufferedReader()
+                .use { lines -> lines.readLines().map(::JSONObject) }
+            assertEquals(codes, records.map { it.getString("type") })
+            assertTrue(records.all { it.getString("correlationId") == correlation })
+            assertEquals(listOf("USER", "WRITER_CLOSE_FAILURE"), records.take(2).map { it.getString("stopReason") })
+            assertTrue(records.drop(2).none { it.has("stopReason") })
+            assertFalse(records.toString().contains("Private"))
+            assertFalse(records.toString().contains("private-reason-canary"))
+        }
+    }
+
     @Test
     fun exportDuringBurstAndRotation() {
         val now = 1_767_225_600_000L

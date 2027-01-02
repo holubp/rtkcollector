@@ -21,12 +21,15 @@ class DiagnosticsZipExporterTest {
         val log = SessionDiagnostics("38b062d6-c09a-4f4b-b511-cc2dd5381768",
             fallback = store::appendEssentialJson, write = { throw IOException("Private writer path sentinel") })
         val correlation = "e184f276-777d-4c28-9c2a-a699511a8d19"
-        val codes = listOf("stop-requested", "stop-contributing-cause", "shutdown-producers-stopped", "stop-finalized")
+        val codes = listOf("stop-requested", "stop-contributing-cause", "shutdown-producers-stopped",
+            "base-caster-upload-final", "stop-finalized")
         for ((index, code) in codes.withIndex()) {
             val fields = when (index) {
                 0 -> mapOf("stopReason" to "USER")
                 1 -> mapOf("stopReason" to "WRITER_CLOSE_FAILURE")
                 2 -> mapOf("stopReason" to "private-reason-canary")
+                3 -> mapOf("state" to "STOPPED", "uploadedBytes" to 1234L, "droppedBytes" to 56L,
+                    "bitrateKbps" to 4.5, "rtcmHz" to 1.25, "stopReason" to "private-upload-reason-canary")
                 else -> emptyMap()
             }
             assertTrue(log.record(code, "Private event text sentinel", correlationId = correlation,
@@ -34,7 +37,7 @@ class DiagnosticsZipExporterTest {
         }
         log.seal()
         assertTrue(log.awaitClosed(5_000))
-        assertEquals(4L, log.writeFailures)
+        assertEquals(5L, log.writeFailures)
         val zip = DiagnosticsZipExporter(tempDir.resolve("stop-export").toFile())
             .exportRuntimeLogs(store, store.status(false, false))
         ZipFile(zip).use { opened ->
@@ -44,6 +47,13 @@ class DiagnosticsZipExporterTest {
             assertTrue(records.all { it.getString("correlationId") == correlation })
             assertEquals(listOf("USER", "WRITER_CLOSE_FAILURE"), records.take(2).map { it.getString("stopReason") })
             assertTrue(records.drop(2).none { it.has("stopReason") })
+            assertFalse(records.toString().contains("private-upload-reason-canary"))
+            val upload = records.single { it.getString("type") == "base-caster-upload-final" }
+            assertEquals("STOPPED", upload.getString("state"))
+            assertEquals(1234L, upload.getLong("uploadedBytes"))
+            assertEquals(56L, upload.getLong("droppedBytes"))
+            assertEquals(4.5, upload.getDouble("bitrateKbps"), 0.00001)
+            assertEquals(1.25, upload.getDouble("rtcmHz"), 0.00001)
             assertFalse(records.toString().contains("Private"))
             assertFalse(records.toString().contains("private-reason-canary"))
         }

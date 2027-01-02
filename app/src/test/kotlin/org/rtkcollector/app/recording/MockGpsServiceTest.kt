@@ -699,6 +699,67 @@ class MockGpsServiceTest {
     @Test fun minimalJournalCorrelatesTwoReceiverInterruptionsAndConfirmedPlaybackCallbacks() =
         verifyReceiverRecoveryJournal(DiagnosticLevel.MINIMAL)
 
+    @Test fun positionAlarmLossAckAndFreshFixExportOneIncidentWithoutHome() {
+        Fixture(enabled = false, logsBestnav = true).use { f ->
+            val service = f.service
+            DiagnosticsSettings(service).level = DiagnosticLevel.VERBOSE
+            f.start()
+            val alarms = ReflectionHelpers.getField<RecordingAlarmController>(service, "alarmController")
+            val policy = ReflectionHelpers.getField<org.rtkcollector.app.alarms.RecordingAlarmPolicy>(alarms, "policy")
+            val delay = ReflectionHelpers.getField<org.rtkcollector.app.alarms.AlarmSettingsSnapshot>(
+                service, "alarmSettingsSnapshot").positionLossDelayMillis
+            ShadowSystemClock.advanceBy(Duration.ofMillis(1))
+            val receivedAt = android.os.SystemClock.elapsedRealtime()
+            f.enqueue(fix(19, "07.238"))
+            f.awaitWorker("policy did not accept checked position") {
+                ReflectionHelpers.getField<Long?>(policy, "lastValid")?.let { it >= receivedAt } == true
+            }
+            ShadowSystemClock.advanceBy(Duration.ofMillis(delay + 1))
+            fun activePosition() = alarms.snapshot().activeEpisodes.singleOrNull {
+                it.id.cause == RecordingAlarmEvidence.POSITION
+            }
+            f.awaitWorker("policy tick did not raise position loss") { activePosition() != null }
+            val occurrence = requireNotNull(activePosition()).id
+            fun acknowledge() = alarms.post(AlarmCommand.Acknowledge(
+                occurrence.generation, setOf(occurrence), android.os.SystemClock.elapsedRealtime()))
+            assertTrue(acknowledge())
+            f.awaitWorker("position acknowledgement was not reduced") { activePosition()?.acknowledged == true }
+            assertTrue(acknowledge())
+            ShadowSystemClock.advanceBy(Duration.ofMillis(1))
+            f.enqueue(fix(20, "07.338"))
+            f.awaitWorker("fresh checked position did not clear the loss") { activePosition() == null }
+            assertNull(f.connectionEpisode())
+            f.stop()
+            f.assertRaw()
+
+            val diagnostics = ReflectionHelpers.getField<Lazy<RuntimeDiagnostics>>(service, "runtimeDiagnostics\$delegate").value
+            assertTrue(diagnostics.flushForSnapshot())
+            val store = org.rtkcollector.app.diagnostics.DiagnosticsStore(service.filesDir)
+            val archive = org.rtkcollector.app.diagnostics.DiagnosticsZipExporter(service.cacheDir)
+                .exportRuntimeLogs(store, store.status(true, false, DiagnosticLevel.VERBOSE))
+            try {
+                java.util.zip.ZipFile(archive).use { zip ->
+                    val records = zip.entries().asSequence().filter {
+                        it.name.startsWith("essential/") && it.name.endsWith(".jsonl")
+                    }.flatMap { entry ->
+                        zip.getInputStream(entry).bufferedReader().use { reader ->
+                            reader.readLines().filter(String::isNotBlank).map { org.json.JSONObject(it) }
+                        }.asSequence()
+                    }.toList()
+                    val types = listOf("alarm-position-lost", "alarm-position-acknowledged", "position-recovered")
+                    val transitions = records.filter { it.optString("type") in types }
+                    assertEquals(types, transitions.map { it.getString("type") })
+                    assertEquals(listOf(occurrence.revision.toString()), transitions.map {
+                        it.getJSONObject("attributes").getString("incidentId")
+                    }.distinct())
+                    assertEquals(1, transitions.map { it.getJSONObject("attributes").getString("ownerId") }.distinct().size)
+                }
+            } finally {
+                archive.delete()
+            }
+        }
+    }
+
     @Test fun checkedFixDuringStartedReceiverWaitingProducesOneFollowUpAfterCompletion() {
         Fixture(enabled = false, logsBestnav = true).use { f ->
             val service = f.service

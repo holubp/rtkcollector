@@ -100,12 +100,12 @@ internal class ProvisionalReceiverProof(
         afterFaultOffset: Long = -1L, keepPositionHandoff: Boolean = false,
         receivedBefore: Long? = null): ReceiverVerificationTap.Proof? {
         if (attempt <= 0 || token.get() != attempt) return null
-        // A checked stream prefix can justify recovery before a newer read is
-        // decoded. Position decisions must cover that newer admitted input.
-        val positionThrough = admission.observedEnd()
         val witness = tap.retryProgress(attempt, afterFaultOffset.takeIf { receivedBefore != null })?.proof
             ?.takeIf { it.eligible(through, maxAgeMs, afterFaultOffset, receivedBefore) } ?: return null
         if (!token.compareAndSet(attempt, -attempt)) return null
+        // Stream proof may be earlier than this claim. Position proof must cover
+        // the cursor at the claim's handoff, including a concurrent admission.
+        val positionThrough = admission.observedEnd()
         val positionsReady = witness.checkedThrough >= positionThrough &&
             witness.pendingFrameStart?.let { it < positionThrough } != true
         if (keepPositionHandoff) {

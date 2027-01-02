@@ -663,6 +663,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     @Volatile private var alarmGeneration = -1L
     @Volatile private var alarmDeliveryDiagnosticOwner = OperatorDiagnosticOwner()
     @Volatile private var receiverHealthDiagnosticOwner = OperatorDiagnosticOwner()
+    @Volatile private var positionAlarmDiagnosticOwner = OperatorDiagnosticOwner()
     private val alarmSettingsFence = AlarmSettingsFence()
     @Volatile private var alarmSettingsSnapshot = AlarmSettingsSnapshot.defaults()
     @Volatile private var alarmDestroyed = false
@@ -813,7 +814,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }, onTick = ::checkAlarmPlaybackDeadline,
             onStoppedTransferRetirements = { generation, proofs ->
                 presentation.rememberStoppedRetirements(generation, proofs)?.let { broadcaster?.offer(it) }
-            }, onReceiverAlarmReduced = ::recordReceiverAlarmReduction)
+            }, onAlarmReduced = ::recordAlarmReduction)
         // Attaching the host only publishes ownership. The process runtime acquires and
         // configures each Android effect on its own lane, not here or during Stop.
         alarmEffects = runCatching { AlarmEffectsRuntime.get(this).also { it.attach(this) } }
@@ -1004,6 +1005,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         alarmGeneration = alarmGenerationSequence.incrementAndGet()
         alarmDeliveryDiagnosticOwner = OperatorDiagnosticOwner()
         receiverHealthDiagnosticOwner = OperatorDiagnosticOwner()
+        positionAlarmDiagnosticOwner = OperatorDiagnosticOwner()
         recoveryEvidence.begin(alarmGeneration)
         val revision = alarmSettingsFence.bind(alarmGeneration)
         alarmReceiverLost.set(false); alarmProtocolLost.set(false); alarmPositionSequence.set(0)
@@ -1050,8 +1052,28 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         alarmController?.post(AlarmCommand.CauseRecovered(alarmGeneration, key, SystemClock.elapsedRealtime()))
     }
 
-    private fun recordReceiverAlarmReduction(command: AlarmCommand, before: AlarmDesiredState, after: AlarmDesiredState) {
+    private fun recordAlarmReduction(command: AlarmCommand, before: AlarmDesiredState, after: AlarmDesiredState) {
+        val positionOwner = positionAlarmDiagnosticOwner
         if (command.generation != alarmGeneration) return
+        val oldPosition = before.activeEpisodes.firstOrNull { it.id.cause == RecordingAlarmEvidence.POSITION }
+        val position = after.activeEpisodes.firstOrNull { it.id.cause == RecordingAlarmEvidence.POSITION }
+        val positionRecovered = when (command) {
+            is AlarmCommand.Position -> command.evidence.valid
+            is AlarmCommand.CauseRecovered -> command.streamProofPosition?.valid == true
+            else -> false
+        }
+        when {
+            position != null && position.id != oldPosition?.id ->
+                runtimeDiagnostics.report(positionOwner.event(position.id.revision, DiagnosticCode.ALARM_POSITION_LOST,
+                    DiagnosticSeverity.WARNING, DiagnosticCause.STALE))
+            position != null && oldPosition != null && position.id == oldPosition.id &&
+                position.acknowledged && !oldPosition.acknowledged ->
+                runtimeDiagnostics.report(positionOwner.event(position.id.revision, DiagnosticCode.ALARM_POSITION_ACKNOWLEDGED,
+                    DiagnosticSeverity.INFO, DiagnosticCause.UNKNOWN))
+            position == null && oldPosition != null && positionRecovered ->
+                runtimeDiagnostics.report(positionOwner.event(oldPosition.id.revision, DiagnosticCode.POSITION_RECOVERED,
+                    DiagnosticSeverity.INFO, DiagnosticCause.RECOVERED))
+        }
         val old = before.activeEpisodes.firstOrNull { it.id.cause == RecordingAlarmEvidence.CONNECTION }
         val now = after.activeEpisodes.firstOrNull { it.id.cause == RecordingAlarmEvidence.CONNECTION }
         when (command) {

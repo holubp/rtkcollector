@@ -16,6 +16,7 @@ internal enum class DiagnosticCode {
     ALARM_NOTIFICATION_DELIVERY_FAILED,
     ALARM_NOTIFICATION_STATE_UNKNOWN,
     ALARM_PLAYBACK_TIMEOUT,
+    ALARM_POSITION_ACKNOWLEDGED,
     ALARM_POSITION_LOST,
     ALARM_RECORDING_INTERRUPTED,
     ALARM_ROUTE_FALLBACK,
@@ -250,7 +251,7 @@ internal enum class DiagnosticCode {
         "DOWNLOAD", "UPLOAD", "MOUNTPOINT", "CORRECTION", "CASTER", "SOURCETABLE", "SWITCH" -> DiagnosticCategory.NTRIP
         "RAW", "STORAGE", "SESSION" -> DiagnosticCategory.STORAGE
         "CONSOLE", "COMMAND", "MAINTENANCE", "RECEIVER" -> DiagnosticCategory.RECEIVER_COMMAND
-        "SERVICE", "CAPTURE", "RECORDING", "STOP", "ALARM" -> DiagnosticCategory.SERVICE
+        "SERVICE", "CAPTURE", "RECORDING", "STOP", "ALARM", "POSITION" -> DiagnosticCategory.SERVICE
         "MOCK" -> DiagnosticCategory.MOCK_LOCATION
         "RTKLIB", "POSTPROCESS" -> DiagnosticCategory.RTKLIB
         else -> DiagnosticCategory.APP

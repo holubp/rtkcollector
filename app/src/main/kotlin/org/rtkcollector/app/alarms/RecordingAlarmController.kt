@@ -11,7 +11,7 @@ import java.util.concurrent.atomic.AtomicReference
 class RecordingAlarmController(private val clock: () -> Long, private val onChange: (AlarmDesiredState) -> Unit,
     private val onInvalidate: (Long) -> Unit = {}, private val onTick: (Long) -> Unit = {},
     private val onStoppedTransferRetirements: (Long, List<TransferIncident>) -> Unit = { _, _ -> },
-    private val onReceiverAlarmReduced: (AlarmCommand, AlarmDesiredState, AlarmDesiredState) -> Unit = { _, _, _ -> },
+    private val onAlarmReduced: (AlarmCommand, AlarmDesiredState, AlarmDesiredState) -> Unit = { _, _, _ -> },
 ) : Closeable {
     private data class Entry(val command: AlarmCommand, val sequence: Long)
     private data class Mailbox(val generation: Long = -1, val commands: Map<String, Entry> = emptyMap(),
@@ -40,18 +40,18 @@ class RecordingAlarmController(private val clock: () -> Long, private val onChan
             val commands = (batch.commands.values + transferEntries).distinct().sortedWith(compareBy<Entry>(
                 { if (it.command is AlarmCommand.Begin) 0 else 1 }, { elapsed(it.command) }, { it.sequence })).map { it.command }
             var result = latest
+            fun reduce(command: AlarmCommand) {
+                val before = result
+                result = policy.accept(command)
+                if (before !== result) runCatching { onAlarmReduced(command, before, result) }
+            }
             fun applyGaps() = batch.transferGaps.forEach { policy.noteTransferGap(batch.generation, it) }
             applyGaps()
             commands.forEach {
-                val before = result
-                result = policy.accept(it)
-                if (before != result && (it is AlarmCommand.CauseRaised || it is AlarmCommand.CauseRecovered ||
-                        it is AlarmCommand.Acknowledge)) {
-                    runCatching { onReceiverAlarmReduced(it, before, result) }
-                }
+                reduce(it)
                 if (it is AlarmCommand.Begin) applyGaps()
             }
-            result = policy.accept(if (stopped.get() == batch.generation)
+            reduce(if (stopped.get() == batch.generation)
                 AlarmCommand.UserStop(batch.generation, cutoff) else AlarmCommand.Tick(batch.generation, cutoff))
             if (result != latest) {
                 beforeDesiredPublication?.invoke(result)

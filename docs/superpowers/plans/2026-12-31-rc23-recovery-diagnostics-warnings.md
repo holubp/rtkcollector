@@ -1375,13 +1375,14 @@ or skips. These tests do not close the separate findings below.
    of when the initializer polls.
 4. **P1 In repair:** Use the lifecycle settings snapshot in diagnostic
    producers and add a real recorder reconnect probe for preference reads.
-5. **P2 Open:** Emit typed position loss, acknowledgement and recovery at the
-   alarm decision owner, including a loss originating at a Tick, without Home.
+5. **P2 In repair:** Emit typed position loss, acknowledgement and recovery
+   at the alarm decision owner, including a loss originating at a Tick.
+   The no-Home service test checks the Verbose export and raw byte parity.
 6. **P2 In repair:** Reconnect failures use the original USB incident owner
    and retire on verified recovery. Extend the hosted dialog/USB service
    fixture to assert exported first/repeat records and exact raw continuation.
-7. **P2 Open:** Retire pending diagnostic repeat work at an ordered log-delete
-   boundary.
+7. **P2 In repair (Terra):** Retire pending diagnostic repeat work at an
+   ordered log-delete boundary without acquiring file locks on producers.
 8. **P2 In repair (Luna, integrated):** Preserve typed baud-switch, host-baud
    and RX-drain stages in the redacted ZIP and allowlist writer failure classes.
 9. **P2 In repair (Luna):** Match the footer bell in both visual states and cover all

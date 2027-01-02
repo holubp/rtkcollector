@@ -126,7 +126,8 @@ internal class DiagnosticRepeats(
 
     private companion object {
         val ACTIVE_USB_FAILURES = setOf(DiagnosticCode.USB_RX_STALLED, DiagnosticCode.USB_PROTOCOL_STALLED,
-            DiagnosticCode.USB_RECONNECT_ATTEMPT_FAILED, DiagnosticCode.USB_RECONNECT_WORKER_FAILED)
+            DiagnosticCode.USB_RECONNECT_ATTEMPT_FAILED, DiagnosticCode.USB_RECONNECT_WORKER_FAILED,
+            DiagnosticCode.USB_RATE_VERIFICATION_FAILED)
         val RECOVERY_CODES = setOf(DiagnosticCode.RECEIVER_STREAM_VERIFIED, DiagnosticCode.POSITION_RECOVERED,
             DiagnosticCode.DOWNLOAD_RECOVERED, DiagnosticCode.UPLOAD_RECOVERED)
 

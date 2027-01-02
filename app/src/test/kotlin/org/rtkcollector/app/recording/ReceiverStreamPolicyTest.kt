@@ -235,14 +235,23 @@ class ReceiverStreamPolicyTest {
 
     @Test fun checksummedObservationEnvelopeCannotProveRecoveryUsingItsEmbeddedBytes() {
         val nested = unicoreFrame(2118, ByteArray(120))
-        val outer = unicoreFrame(12, ByteArray(164).also { nested.copyInto(it, 4) })
-        val verifier = ExpectedReceiverStream(
-            "um980-n4", streamPolicy("um980-n4", listOf("BESTNAVB COM1 1"), SessionMode.ROVER),
-        )
-        assertFalse(verifier.accept(outer))
-        val extracted = Um980BinaryParser.extractFrames(outer + nested)
-        assertEquals(1, extracted.count { it.contentEquals(nested) }, "only the following top-level navigation")
-        assertTrue(verifier.accept(nested))
+        val policy = streamPolicy("um980-n4", listOf("BESTNAVB COM1 1"), SessionMode.ROVER)
+        for ((id, payload) in listOf(12 to 164, 138 to 172)) {
+            val outer = unicoreFrame(id, ByteArray(payload).also { nested.copyInto(it, 4) })
+            for (split in 0..outer.size) {
+                val verifier = ExpectedReceiverStream("um980-n4", policy)
+                assertFalse(verifier.accept(outer.copyOf(split)), "message $id prefix $split")
+                assertFalse(verifier.accept(outer.copyOfRange(split, outer.size)), "message $id suffix $split")
+                assertTrue(verifier.accept(nested), "message $id top-level navigation after split $split")
+            }
+            val oneByteAtATime = ExpectedReceiverStream("um980-n4", policy)
+            outer.forEachIndexed { index, byte ->
+                assertFalse(oneByteAtATime.accept(byteArrayOf(byte)), "message $id byte $index")
+            }
+            assertTrue(oneByteAtATime.accept(nested))
+            val extracted = Um980BinaryParser.extractFrames(outer + nested)
+            assertEquals(1, extracted.count { it.contentEquals(nested) }, "only the following top-level navigation")
+        }
     }
 
     @Test fun checkedLegacyBaseMessagesRequireTheirDeclaredBodies() {

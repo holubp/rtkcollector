@@ -56,6 +56,62 @@ import org.rtkcollector.core.session.SessionWriterIssueSeverity
 class RecordingAlarmServiceTest {
     private enum class SolverFailureTiming { IMMEDIATE, ASYNC_BEFORE_DECISION, ASYNC_AFTER_DECISION, BLOCKED_CLOSE }
 
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun incompleteLiveBestnavCannotEstablishAlarmPosition() {
+        val io = StartupIo("bestnava-proof")
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+        val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            config = base.config.copy(profileBaud = 230400, serialBaud = 230400,
+                baudSwitchCommands = emptyList(), initCommands = emptyList(),
+                modeCommands = listOf("BESTNAVA COM1 1"), shutdownCommands = emptyList()))
+        fun report(body: String): ByteArray {
+            val text = "BESTNAVA,97,GPS,FINE,2294,472312000,0,0,18,16;$body"
+            val crc = text.encodeToByteArray().fold(0u) { prior, byte ->
+                var next = prior xor byte.toUByte().toUInt()
+                repeat(8) { next = (next shr 1) xor if (next and 1u != 0u) 0xedb88320u else 0u }
+                next
+            }
+            return "#$text*${crc.toString(16).padStart(8, '0')}\r\n".encodeToByteArray()
+        }
+        val noFix = report("INSUFFICIENT_OBS,NONE,0,0,0,0,WGS84,0,0,0,\"0\",0,0,0,0,0,0,0,00,00,00," +
+            "INSUFFICIENT_OBS,NONE,0,0,0,0,0,0,0")
+        val incomplete = report("SOL_COMPUTED,NARROW_INT,50,14,300")
+        val valid = report("SOL_COMPUTED,SINGLE,40.07895888272,116.23651029820,65.8312,-8.4925,WGS84," +
+            "1.2221,1.1053,2.1970,\"0\",0.000,0.000,50,28,28,0,1,12,12,41," +
+            "SOL_COMPUTED,DOPPLER_VELOCITY,0.000,0.000,0.0046,335.592288,0.0045,0.0194,0.0123")
+        fun state() = field("state").get(service) as RecordingServiceState
+        try {
+            armStreamProof(service, io, noFix)
+            startWithUsb(service, snapshot, inputPacketSize = 512)
+            awaitUsbCondition("no-fix BESTNAVA never verified the stream") { state().rawRecordingActive }
+            val path = requireNotNull(state().sessionPath)
+            val timeline = field("recoveryEvidence").get(service) as org.rtkcollector.app.diagnostics.RecoveryEvidenceOwner
+            val attempt = requireNotNull(timeline.current())
+            val fix = org.rtkcollector.app.diagnostics.RecoveryStage.FIRST_SELECTED_FIX
+            assertFalse(attempt.has(fix))
+            val fanout = field("advisoryFanout").get(service) as org.rtkcollector.core.capture.AsyncAdvisoryFanout
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(20))
+            val admission = android.os.SystemClock.elapsedRealtime()
+            io.incoming.add(incomplete)
+            awaitUsbCondition("incomplete frame never passed the live parser") { fanout.processedThroughMillis >= admission }
+            assertFalse("a five-field BESTNAVA established alarm position", attempt.has(fix))
+            io.incoming.add(valid)
+            awaitUsbCondition("complete BESTNAVA did not establish alarm position") { attempt.has(fix) }
+            service.onStartCommand(confirmedStopForTest(service), 0, 3)
+            awaitStop(service)
+            assertArrayEquals(noFix + incomplete + valid, java.io.File(path, "receiver-rx.raw").readBytes())
+        } finally {
+            controller.destroy()
+            awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId)
+            startupIo = null
+        }
+    }
+
     @Test fun tentativeImmediateSolverFailureRequiresPublishedIngress() {
         for (accept in listOf(false, true)) verifySolverFailureOwnership(SolverFailureTiming.IMMEDIATE, accept)
     }

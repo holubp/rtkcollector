@@ -233,6 +233,18 @@ class ReceiverStreamPolicyTest {
         }
     }
 
+    @Test fun checksummedObservationEnvelopeCannotProveRecoveryUsingItsEmbeddedBytes() {
+        val nested = unicoreFrame(2118, ByteArray(120))
+        val outer = unicoreFrame(12, ByteArray(164).also { nested.copyInto(it, 4) })
+        val verifier = ExpectedReceiverStream(
+            "um980-n4", streamPolicy("um980-n4", listOf("BESTNAVB COM1 1"), SessionMode.ROVER),
+        )
+        assertFalse(verifier.accept(outer))
+        val extracted = Um980BinaryParser.extractFrames(outer + nested)
+        assertEquals(1, extracted.count { it.contentEquals(nested) }, "only the following top-level navigation")
+        assertTrue(verifier.accept(nested))
+    }
+
     @Test fun checkedLegacyBaseMessagesRequireTheirDeclaredBodies() {
         val verifier = ExpectedReceiverStream("um980-n4", streamPolicy("um980-n4", emptyList(), SessionMode.FIXED_BASE))
         assertFalse(verifier.accept(rtcm(1006, 20)))

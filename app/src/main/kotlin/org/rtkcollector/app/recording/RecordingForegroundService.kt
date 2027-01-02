@@ -669,6 +669,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private val alarmReceiverLost = java.util.concurrent.atomic.AtomicBoolean(false)
     private val receiverAlarmRecovery = ReceiverAlarmRecovery(RecordingHealthMonitor.DEFAULT_RECEIVER_STALL_MILLIS)
     private val alarmProtocolLost = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var lastReportedReceiverFault: ReceiverFault? = null // Read fence.
     private var alarmPositionAfter = Long.MIN_VALUE // Read fence.
     private val alarmPositionSequence = java.util.concurrent.atomic.AtomicLong(0)
     private var alarmSourceSelector = AlarmSourceSelector("generic", false)
@@ -1003,6 +1004,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         recoveryEvidence.begin(alarmGeneration)
         val revision = alarmSettingsFence.bind(alarmGeneration)
         alarmReceiverLost.set(false); alarmProtocolLost.set(false); alarmPositionSequence.set(0)
+        lastReportedReceiverFault = null
         alarmPositionAfter = Long.MIN_VALUE
         receiverAlarmRecovery.reset()
         alarmRtklibEpoch = AlarmRtklibEpochTracker()
@@ -1032,8 +1034,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             recoveryEvidence.retryEpisode(now) else attempt
         markRecovery(if (fault == ReceiverFault.DISCONNECTED) RecoveryStage.DISCONNECTED
             else RecoveryStage.COMMUNICATION_FAILED, now, active)
-        alarmController?.post(AlarmCommand.CauseRaised(alarmGeneration, RecordingAlarmEvidence.CONNECTION,
-            detail, now, newEpisode = newEpisode, receiverFault = fault))
+        postReceiverFault(detail, now, fault, newEpisode)
+    }
+
+    private fun postReceiverFault(detail: String, now: Long, fault: ReceiverFault, newEpisode: Boolean = false) {
+        if (alarmController?.post(AlarmCommand.CauseRaised(alarmGeneration, RecordingAlarmEvidence.CONNECTION,
+                detail, now, newEpisode = newEpisode, receiverFault = fault)) == true) {
+            lastReportedReceiverFault = fault
+        }
     }
     private fun recoverAlarm(key: AlarmCauseKey) {
         alarmController?.post(AlarmCommand.CauseRecovered(alarmGeneration, key, SystemClock.elapsedRealtime()))
@@ -3613,6 +3621,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             alarmController?.post(AlarmCommand.Position(alarmGeneration, position))
         }
         alarmProtocolLost.set(false)
+        lastReportedReceiverFault = null
         if (recovering) read.verification.finishSameHandleRecovery()
         receiverAlarmRecovery.streamVerified(receivedAt)
         usbRecoveryStage = null
@@ -3747,7 +3756,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             if (protocol != null || silence != null) {
                 val detail = if (protocol != null) receiverProtocolStallMessage(protocol)
                     else "USB receiver produced no bytes for ${checkNotNull(silence).staleForMillis / 1000}s; reconnecting."
-                val changedToUndecodable = protocol != null && !alarmProtocolLost.get()
+                val changedToUndecodable = protocol != null && lastReportedReceiverFault != ReceiverFault.UNDECODABLE
                 if (protocol != null) publishReceiverProtocolStall(protocol)
                 val newLoss = !alarmReceiverLost.getAndSet(true)
                 if (newLoss) raiseReceiverLossAlarm(detail, fault = if (protocol != null) ReceiverFault.UNDECODABLE
@@ -3756,8 +3765,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     // This is the same interruption. Update its guidance
                     // without resetting the episode, acknowledgement, or RX window.
                     markRecovery(RecoveryStage.COMMUNICATION_FAILED, now)
-                    alarmController?.post(AlarmCommand.CauseRaised(alarmGeneration, RecordingAlarmEvidence.CONNECTION,
-                        detail, now, receiverFault = ReceiverFault.UNDECODABLE))
+                    postReceiverFault(detail, now, ReceiverFault.UNDECODABLE)
                 }
                 if (protocol != null) reportReceiverStall("receiver-protocol-stalled", "USB receiver stream could not be decoded.",
                     DiagnosticCode.USB_PROTOCOL_STALLED, DiagnosticCause.INVALID)
@@ -5165,7 +5173,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         if (essential != null) {
             if (essentialStopSealed.compareAndSet(false, true)) {
                 casterUploadSnapshot?.let { snapshot ->
-                    essential.record("base-caster-upload-final", "Caster upload stopped.", critical = true,
+                    essential.record("base-caster-upload-final", "Caster upload stopped.",
+                        correlationId = stopContext.correlationId, critical = true,
                         fields = mapOf("state" to snapshot.state, "uploadedBytes" to snapshot.bytesUploaded,
                             "droppedBytes" to snapshot.bytesDropped, "bitrateKbps" to snapshot.bitrateKbps,
                             "rtcmHz" to snapshot.totalRtcmHz, "stopReason" to snapshot.stopReason))

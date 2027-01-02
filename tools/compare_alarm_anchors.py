@@ -172,6 +172,11 @@ def compare_warning_control_anchors(reference, actual, label):
               sum(ref_group) / 2 - (ref_footer["x"] + ref_footer["w"] / 2), 4, f"{label} footer action group")
         for action in actions:
             ref, native = reference[action], actual[action]
+            # The compact native group may be 100 px instead of 132 px,
+            # moving an equal-width pair's centers inward by 8 px.
+            close(native["x"] + native["w"] / 2 - (actual_footer["x"] + actual_footer["w"] / 2),
+                  ref["x"] + ref["w"] / 2 - (ref_footer["x"] + ref_footer["w"] / 2), 10,
+                  f"{label} footer action center {action}")
             close(bottom(native) - bottom(actual_footer), bottom(ref) - bottom(ref_footer), 6,
                   f"{label} footer action anchor {action}")
             close(native["h"], ref["h"], 2, f"{label} footer action height {action}")

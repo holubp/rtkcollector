@@ -247,6 +247,9 @@ private fun writeDiagnosticField(source: JsonReader, destination: JsonWriter, ke
     when (source.peek()) {
         JsonToken.NUMBER -> if (key in DIAGNOSTIC_NUMBERS) {
             source.nextString().toLongOrNull()?.let { destination.name(key).value(it) }
+        } else if (key in DIAGNOSTIC_RATES) {
+            source.nextString().toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
+                ?.let { destination.name(key).value(it) }
         } else source.skipValue()
         JsonToken.BOOLEAN -> if (key in DIAGNOSTIC_BOOLEANS) destination.name(key).value(source.nextBoolean())
             else source.skipValue()
@@ -264,6 +267,7 @@ private fun writeDiagnosticField(source: JsonReader, destination: JsonWriter, ke
                 "controlId" -> value in EXPORT_STOP_CONTROLS
                 "reason" -> value == "invalid-rtcm-crc" || value == "CLOSE_FAILED" || value in EXPORT_CAUSES
                 "stopReason" -> value in EXPORT_STOP_REASONS
+                "state" -> value in EXPORT_UPLOAD_STATES
                 "level" -> value in EXPORT_LEVELS
                 else -> isSafeExportFailureField(key, value)
             }
@@ -276,7 +280,7 @@ private fun writeDiagnosticField(source: JsonReader, destination: JsonWriter, ke
 private val EXPORT_CODES = DiagnosticCode.entries.mapTo(mutableSetOf()) { it.wireCode } +
     RecoveryStage.entries.map { "recovery-" + it.name.lowercase(Locale.ROOT).replace('_', '-') } +
     setOf("runtime-diagnostic", "diagnostic-repeat-summary", "diagnostic-export-omission",
-        "base-caster-upload", "base-caster-upload-started", "base-caster-upload-audit-overflow",
+        "base-caster-upload", "base-caster-upload-started", "base-caster-upload-audit-overflow", "base-caster-upload-final",
         "base-caster-upload-frame-dropped", "capture-started", "correction-dial", "correction-mirror-backpressure",
         "logging-level", "logging-level-changed", "ntrip-config-updated", "ntrip-corrections-recovered",
         "ntrip-corrections-stalled", "ntrip-next-selection-not-updated", "ntrip-reconnect-deferred", "ntrip-reconnect-failed",
@@ -292,6 +296,8 @@ private val EXPORT_CODES = DiagnosticCode.entries.mapTo(mutableSetOf()) { it.wir
 private val EXPORT_CATEGORIES = DiagnosticCategory.entries.mapTo(mutableSetOf()) { it.name }
 private val EXPORT_CAUSES = DiagnosticCause.entries.mapTo(mutableSetOf()) { it.name }
 private val EXPORT_STOP_REASONS = org.rtkcollector.app.recording.RecordingStopReason.entries.mapTo(mutableSetOf()) { it.name }
+private val EXPORT_UPLOAD_STATES = org.rtkcollector.core.correction.NtripConnectionState.entries.mapTo(mutableSetOf()) { it.name } +
+    setOf("IDLE", "DEGRADED", "RECONNECT_WAIT", "TLS_ERROR", "AUTH_ERROR", "STOPPED")
 private val EXPORT_CUE_PHASES = org.rtkcollector.app.alarms.CuePhase.entries.mapTo(mutableSetOf()) { it.name }
 private val EXPORT_LEVELS = DiagnosticLevel.entries.mapTo(mutableSetOf()) { it.name }
 private val EXPORT_SEVERITIES = DiagnosticSeverity.entries.mapTo(mutableSetOf()) { it.name } +
@@ -308,6 +314,7 @@ private val DIAGNOSTIC_NUMBERS = setOf("elapsedRealtimeMillis", "rxEnd", "correc
     "playbackAttempt", "cueDueElapsedMs", "alarmEpisodeRevision", "speechPreparation", "sourceTimestampMillis",
     "uploadedBytes", "droppedBytes")
 private val DIAGNOSTIC_BOOLEANS = setOf("ntripEnabled", "rtklibEnabled", "usernamePresent")
+private val DIAGNOSTIC_RATES = setOf("bitrateKbps", "rtcmHz")
 private val DIAGNOSTIC_IDS = setOf("sessionId", "ownerId", "incidentId", "requestId", "correlationId", "processInstanceId")
 private val DIAGNOSTIC_UUID = Regex("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 

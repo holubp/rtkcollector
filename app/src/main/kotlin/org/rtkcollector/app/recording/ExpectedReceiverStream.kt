@@ -122,9 +122,9 @@ internal class ExpectedReceiverStream(private val family: String, private val po
         return when (bytes[2].toInt()) {
             1 -> StreamKind.UBX_NAVIGATION.takeIf {
                 when (id) {
-                    2 -> payloadBytes >= 28 // NAV-POSLLH
-                    6 -> payloadBytes >= 52 // NAV-SOL
-                    7 -> payloadBytes >= UbloxNavPvtParser.MIN_PAYLOAD_BYTES
+                    2 -> payloadBytes == 28 // NAV-POSLLH
+                    6 -> payloadBytes == 52 // NAV-SOL
+                    7 -> payloadBytes == UbloxNavPvtParser.PAYLOAD_BYTES
                     else -> false
                 }
             }

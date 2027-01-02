@@ -1052,6 +1052,18 @@ their position within the footer plus the unread control's panel/viewport
 anchors. Re-review the production fixes and rerun the full source scope;
 do not carry forward a passing attestation or change evidence states.
 
+Astra's repair review at `609643cd` closed session-repeat retirement and
+coordinate-copy evidence. Four deterministic follow-ups remain covered by
+the [regressions at `4f2563e0`](https://github.com/holubp/rtkcollector/actions/runs/53225535004):
+oversized NAV-PVT, two detach-to-corruption transitions before recovery,
+final caster-upload counters in a fallback archive, and individual footer
+actions displaced by symmetric dilation. Use exact supported UBX navigation
+wire sizes without filtering raw data; track the reported alarm cause
+separately from unresolved protocol health; project only typed upload state
+and bounded numeric counters; compare each action center with the reference
+as well as the group center. Continue to require exact hosted and review
+results before qualification.
+
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
 and the source file matches the run SHA. APK SHA-256:

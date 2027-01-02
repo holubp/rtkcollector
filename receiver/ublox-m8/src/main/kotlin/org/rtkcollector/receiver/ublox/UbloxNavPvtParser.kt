@@ -8,13 +8,13 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
 object UbloxNavPvtParser {
-    const val MIN_PAYLOAD_BYTES = 92
+    const val PAYLOAD_BYTES = 92
 
     fun parse(frame: ByteArray, nowMillis: Long): UbloxTelemetry? {
         if (!UbloxFrame.isValid(frame)) return null
         if ((frame[2].toInt() and 0xff) != 0x01 || (frame[3].toInt() and 0xff) != 0x07) return null
         val length = (frame[4].toInt() and 0xff) or ((frame[5].toInt() and 0xff) shl 8)
-        if (length < MIN_PAYLOAD_BYTES) return null
+        if (length != PAYLOAD_BYTES) return null
         val payload = ByteBuffer.wrap(frame.copyOfRange(6, 6 + length)).order(ByteOrder.LITTLE_ENDIAN)
         val fixType = payload.get(20).toInt() and 0xff
         val flags = payload.get(21).toInt() and 0xff

@@ -1149,6 +1149,38 @@ speculative live framing exclusions, candidate timestamps or mock provenance.
 No waiting, allocation or protocol work is added to raw capture. Await exact
 CI and independent review before qualification.
 
+The independent review of `483174fd` found a common ownership problem:
+newly armed provisional and live parsers can disagree with the continuous
+framer on a top-level boundary. Exact matching of position candidates alone
+still leaves derived exports, rover clock and attribution, u-blox handoff,
+and pending fix order exposed. Do not extend the candidate-matching design;
+the reviewer recommends one framer for each physical handle instead. This
+changes the implementation strategy, not the approved contracts or gates.
+Current [RED traces at `4fb6e702`](https://github.com/holubp/rtkcollector/actions/runs/53234788337)
+distinguish the nested and genuine navigation, test live export and a false
+long nested header, and arm across an undecided envelope.
+
+1. Make one post-append verifier offer carry the existing pre-read attempt,
+   origin and mock stamp, effective live eligibility, admission offsets and
+   elapsed receipt. Keep the current byte and item bounds and do not add
+   another read, clock call, wait or byte copy in capture.
+2. Frame once on the current continuous verifier worker. Retain the physical
+   decoder across arming and promotion. Report top-level frames in wire
+   order with both first and completing admission/receipt. Separate layout,
+   expected stream, rate, position and maintenance reply checks. Arm/rearm
+   changes eligible evidence, never the parser's byte boundary.
+3. Use those decisions in the provisional claim and a separately bounded,
+   ordered live delivery lane. Frames starting before the live cut may
+   complete the existing bounded alarm-only handoff, never normal exports
+   or mock publication. Replace stale live/provisional framers and matching
+   queue. Preserve checked byte order even when a first receipt is evicted.
+   Keep native rover byte admission and the RTCM caster audit path unchanged.
+4. Verify the alternate lane orders, nested UBX and OBS, last-frame delivery
+   without a further read, output/input saturation, Stops and replacement
+   handles. Separately report raw receipt, framing and live processing times.
+   Repeat prior regressions and full-load checks in Actions and obtain the
+   exact source verdict before touching assurance receipts or promoting.
+
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
 and the source file matches the run SHA. APK SHA-256:

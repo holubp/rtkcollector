@@ -48,7 +48,7 @@ internal class DiagnosticRepeats(
 
     @Synchronized
     internal fun offer(event: OperatorDiagnostic, nowMs: Long): Boolean {
-        val stop = event.code == DiagnosticCode.RECORDING_STOPPED
+        val stop = event.code == DiagnosticCode.RECORDING_STOP_REQUESTED || event.code == DiagnosticCode.RECORDING_STOPPED
         val recovery = event.cause == DiagnosticCause.RECOVERED || event.code in RECOVERY_CODES
         val transition = stop || recovery || event.severity == DiagnosticSeverity.INFO ||
             event.severity == DiagnosticSeverity.FATAL || event.code == DiagnosticCode.RAW_STORAGE_FAILED
@@ -61,10 +61,8 @@ internal class DiagnosticRepeats(
             return true
         }
 
-        val ordinaryLimit = firstCapacity - (firstCapacity / 4).coerceAtLeast(1)
-        if (readyFirsts >= if (transition) firstCapacity else ordinaryLimit) return false
-        if (!transition && previous == null && runs.size >= keyCapacity) return false
-
+        // A terminal transition releases live keys even when its own first-record
+        // slot is unavailable. Already-admitted repeats still go to the sink.
         if (stop || recovery) {
             val entries = runs.entries.iterator()
             while (entries.hasNext()) {
@@ -76,7 +74,11 @@ internal class DiagnosticRepeats(
                     entries.remove()
                 }
             }
-        } else {
+        }
+        val ordinaryLimit = firstCapacity - (firstCapacity / 4).coerceAtLeast(1)
+        if (readyFirsts >= if (transition) firstCapacity else ordinaryLimit) return false
+        if (!transition && previous == null && runs.size >= keyCapacity) return false
+        if (!stop && !recovery) {
             runs.remove(key)?.summarize()?.let(ready::addLast)
         }
         if (!transition) runs[key] = Run(event, nowMs)

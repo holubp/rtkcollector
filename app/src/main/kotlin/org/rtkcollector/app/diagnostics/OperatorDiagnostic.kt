@@ -239,6 +239,7 @@ internal enum class DiagnosticCode {
     POSITION_RECOVERED,
     DOWNLOAD_RECOVERED,
     UPLOAD_RECOVERED,
+    RECORDING_STOP_REQUESTED,
     RECORDING_STOPPED,
     ;
 

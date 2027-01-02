@@ -30,9 +30,12 @@ class ProvisionalReceiverProofTest {
             assertNull(proof.witness(attempt))
             assertEquals(ProvisionalRetryEvidence.PENDING, proof.retryEvidence(policy.silenceMs, faultOffset))
             observe(frame.copyOfRange(prefix.size, frame.size), 15_020)
-            assertEquals(ProvisionalRetryEvidence.FRESH, proof.retryEvidence(policy.silenceMs, faultOffset))
-            val confirmed = requireNotNull(proof.claim(attempt, policy.silenceMs, afterFaultOffset = faultOffset))
-            assertEquals(faultOffset, confirmed.latestFrameStart)
+            observe(frame, 15_520)
+            assertEquals(ProvisionalRetryEvidence.FRESH, proof.retryEvidence(policy.silenceMs, faultOffset, receivedBefore = 15_500))
+            val confirmed = requireNotNull(proof.claim(attempt, policy.silenceMs, afterFaultOffset = faultOffset,
+                receivedBefore = 15_500))
+            assertEquals(15_020L, confirmed.recoveryReceivedMs(faultOffset))
+            assertEquals(faultOffset, confirmed.firstFrameStart)
         }
     }
 

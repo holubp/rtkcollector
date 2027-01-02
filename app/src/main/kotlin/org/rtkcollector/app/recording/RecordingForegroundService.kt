@@ -2598,7 +2598,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         usbReadFence.publish(revision, current) {
             val witness = proof.claim(verifiedAttempt, policy.silenceMs, promotionThrough,
                 read.provisionalFaultAfterOffset, keepPositionHandoff = policy.expectsPosition &&
-                    receiverPositionExpected() && screenSolutionPolicy != SolutionSourcePolicy.RTKLIB_ONLY)
+                    receiverPositionExpected() && screenSolutionPolicy != SolutionSourcePolicy.RTKLIB_ONLY,
+                receivedBefore = read.retryAfterFaultAt)
             if (witness == null) {
                 lostProof = true
                 return@publish
@@ -3737,11 +3738,12 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 state = state.copy(lastError = detail, errorCategory = RecordingErrorCategory.USB,
                     errorSeverity = RecordingErrorSeverity.DEGRADED, rawRecordingActive = false)
                 if (provisional != null) {
-                    if (protocol != null && progress != null) {
-                        // Undecodable bytes advancing the cursor do not make a prior valid frame fresh evidence.
-                        provisional.provisionalFaultAfterOffset = maxOf(provisional.provisionalFaultAfterOffset, progress.checkedProtocolEnd)
-                    }
                     if (provisional.retryAfterFaultAt == null) {
+                        // Older bytes cannot satisfy this deadline. Keep a prefix the
+                        // protocol verifier has not decided yet, but not one from before
+                        // a full silence interval.
+                        val boundary = if (protocol != null) progress?.checkedProtocolEnd else raw?.end
+                        provisional.provisionalFaultAfterOffset = maxOf(provisional.provisionalFaultAfterOffset, boundary ?: -1L)
                         provisional.retryAfterFaultAt = now + PROVISIONAL_FAULT_PROOF_GRACE_MS
                     }
                 } else if (read != null && newLoss) {
@@ -3754,8 +3756,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }
             val retryAt = provisional?.retryAfterFaultAt
             if (provisional != null && retryAt != null) {
-                when (provisional.verification.retryEvidence(provisional.provisionalFaultAfterOffset)) {
-                    ProvisionalRetryEvidence.FRESH -> provisional.retryAfterFaultAt = null
+                when (provisional.verification.retryEvidence(provisional.provisionalFaultAfterOffset, retryAt)) {
+                    // Retain the deadline until the initializer claims the qualifying receipt.
+                    ProvisionalRetryEvidence.FRESH -> Unit
                     ProvisionalRetryEvidence.PENDING -> if (now >= retryAt) {
                         usbReadFence.detached { fenceProvisionalRetry("Receiver stream proof did not complete; retrying.") }
                     }
@@ -4735,7 +4738,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             sessionDiagnostics?.record(if (first) "stop-requested" else "stop-contributing-cause",
                 reason.name, correlationId = stopContext.correlationId, critical = true)
             if (first) {
-                reportReceiverHealth(DiagnosticCode.RECORDING_STOPPED, DiagnosticSeverity.INFO, DiagnosticCause.UNKNOWN, 0)
+                reportReceiverHealth(DiagnosticCode.RECORDING_STOP_REQUESTED, DiagnosticSeverity.INFO, DiagnosticCause.UNKNOWN, 0)
                 recordRuntimeDiagnostic(DiagnosticCategory.SERVICE, "NOTICE", { "Recording stop requested: ${reason.name}" })
             }
         }
@@ -5351,6 +5354,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             ubloxFrequency = "Frequency RAWX/SFRBX/TM2/NAV-PVT/NAV-SAT/NAV-DOP/GGA -/-/-/-/-/-/- Hz",
         )
         releaseReceiverConnectionLease()
+        if (stopContext.initiator != null) {
+            reportReceiverHealth(DiagnosticCode.RECORDING_STOPPED, DiagnosticSeverity.INFO, DiagnosticCause.UNKNOWN, 0)
+        }
         stopping.set(false)
         runCatching { broadcastState() }
         alarmMain.post {
@@ -7563,8 +7569,8 @@ internal class ReceiverHandleVerification(
         private set
 
     fun readToken(): Long = if (closed) 0 else proof.readToken().takeIf { it > 0 } ?: OBSERVE
-    fun retryEvidence(afterFaultOffset: Long): ProvisionalRetryEvidence =
-        proof.retryEvidence(policy.silenceMs, afterFaultOffset)
+    fun retryEvidence(afterFaultOffset: Long, receivedBefore: Long? = null): ProvisionalRetryEvidence =
+        proof.retryEvidence(policy.silenceMs, afterFaultOffset, receivedBefore)
     fun progress(): ReceiverVerificationTap.Progress? = observer?.progress()
     fun droppedInput(): Boolean = observer?.droppedInput() == true
     fun beginSameHandleRecovery(now: Long): Long {

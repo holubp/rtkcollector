@@ -37,13 +37,14 @@ internal class ProvisionalReceiverProof(
     fun witness(attempt: Long): ReceiverVerificationTap.Proof? =
         tap.witness(attempt).takeIf { attempt > 0 && token.get() == attempt }
 
-    fun retryEvidence(maxAgeMs: Long, afterFaultOffset: Long): ProvisionalRetryEvidence {
+    fun retryEvidence(maxAgeMs: Long, afterFaultOffset: Long, receivedBefore: Long? = null): ProvisionalRetryEvidence {
         val attempt = token.get()
         if (attempt <= 0) return ProvisionalRetryEvidence.NONE
         val through = admission.observedEnd()
         val progress = tap.retryProgress(attempt)?.takeIf { token.get() == attempt }
             ?: return ProvisionalRetryEvidence.NONE
-        if (progress.proof?.eligible(through, maxAgeMs, afterFaultOffset) == true) return ProvisionalRetryEvidence.FRESH
+        if (progress.proof?.eligible(through, maxAgeMs, afterFaultOffset, receivedBefore) == true)
+            return ProvisionalRetryEvidence.FRESH
         val fault = maxOf(afterFaultOffset, progress.checkedFaultAfter)
         return if (progress.checkedThrough < through || progress.pendingFrameStart?.let { it >= fault } == true)
             ProvisionalRetryEvidence.PENDING else ProvisionalRetryEvidence.NONE
@@ -83,9 +84,10 @@ internal class ProvisionalReceiverProof(
 
     /** Claim once while the service still owns the handle promotion fence. Never wait here. */
     fun claim(attempt: Long, maxAgeMs: Long, through: Long = admission.observedEnd(),
-        afterFaultOffset: Long = -1L, keepPositionHandoff: Boolean = false): ReceiverVerificationTap.Proof? {
+        afterFaultOffset: Long = -1L, keepPositionHandoff: Boolean = false,
+        receivedBefore: Long? = null): ReceiverVerificationTap.Proof? {
         if (attempt <= 0 || !token.compareAndSet(attempt, -attempt)) return null
-        val witness = tap.witness(attempt)?.takeIf { it.eligible(through, maxAgeMs, afterFaultOffset) }
+        val witness = tap.witness(attempt)?.takeIf { it.eligible(through, maxAgeMs, afterFaultOffset, receivedBefore) }
         if (witness != null && keepPositionHandoff) {
             handoff.set(Handoff(witness.checkedThrough, elapsedMs() + POSITION_HANDOFF_MS))
         } else {
@@ -94,9 +96,11 @@ internal class ProvisionalReceiverProof(
         return witness
     }
 
-    private fun ReceiverVerificationTap.Proof.eligible(through: Long, maxAgeMs: Long, afterFaultOffset: Long): Boolean =
+    private fun ReceiverVerificationTap.Proof.eligible(through: Long, maxAgeMs: Long, afterFaultOffset: Long,
+        receivedBefore: Long? = null): Boolean =
         checkedThrough >= through && latestFrameStart >= maxOf(afterFaultOffset, checkedFaultAfter) &&
-            elapsedMs() - latestReceivedMs in 0 until maxAgeMs
+            elapsedMs() - latestReceivedMs in 0 until maxAgeMs &&
+            (receivedBefore == null || recoveryReceivedMs(afterFaultOffset) < receivedBefore)
 
     fun attemptFailed(attempt: Long): Boolean = tap.attemptFailed(attempt)
 

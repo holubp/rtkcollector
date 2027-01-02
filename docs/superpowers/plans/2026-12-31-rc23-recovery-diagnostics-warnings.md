@@ -985,7 +985,7 @@ The [hosted Kotlin suite at `9758f504`](https://github.com/holubp/rtkcollector/a
 passed the compilation gate and both complete app test suites. The follow-up
 Astra review held promotion on narrower cases. The
 [regression batch at `d79dc522`](https://github.com/holubp/rtkcollector/actions/runs/53219180561)
-covers a first split frame with no earlier witness, a stale Home Stop/Start,
+reproduced the exact behavioral failures in both hosted suites: a first split frame with no earlier witness, a stale Home Stop/Start,
 late stall repeats, historical recovery ZIP projection, loss of all matching
 USB devices, and distinct recurring audibility warnings. Follow-up repairs
 publish pending verification progress independently of stream proof, bind
@@ -994,6 +994,16 @@ runs until a terminal boundary, and keep stale Home actions inactive. A
 service fixture checks timely tail versus deadline, complete raw bytes and
 matching stall/recovery correlation on both paths. These follow-up results
 remain pending; rebind assurance only after the code is verified.
+
+Astra xhigh verified four follow-up fixes at `d7b24aef` and held promotion
+for two boundary cases: a tail received after the proof deadline could win
+before the watchdog sampled, and saturation could prevent journal owner
+retirement. The [hosted regression at `675b5f2f`](https://github.com/holubp/rtkcollector/actions/runs/53220707457)
+covers both. The repair enforces the original qualifying frame receipt at
+the promotion fence as well as the watchdog, and retires diagnostic keys
+even when the terminal record is rejected, preserving admitted repeat counts.
+Stop requested and recording stopped now have distinct event codes.
+Independent re-review and exact-source CI are still pending.
 
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`

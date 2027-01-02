@@ -716,6 +716,13 @@ class RecordingAlarmServiceTest {
         val blockedClose = timing == SolverFailureTiming.BLOCKED_CLOSE
         val receiverBytes = byteArrayOf(1, 0, 0xd3.toByte(), 2)
         val directory = java.nio.file.Files.createTempDirectory("solver-alarm-ownership")
+        val diagnosticsStore = org.rtkcollector.app.diagnostics.DiagnosticsStore(directory.resolve("diagnostics").toFile())
+        val diagnostics = org.rtkcollector.app.diagnostics.RuntimeDiagnostics(
+            diagnosticsStore,
+            level = { org.rtkcollector.app.diagnostics.DiagnosticLevel.VERBOSE },
+            submit = { _, task -> task.run() },
+        ) { true }
+        field("runtimeDiagnostics\$delegate").set(service, lazyOf(diagnostics))
         val writers = PathRecordingSessionWriters.open(directory, filePlan = SessionFilePlan.raw(indexedCorrections = false))
         val recorder = RecordingForegroundService.SessionRawRecorder(writers, blockedClose, false, 0)
         recorder.enableCorrectionIngress()
@@ -736,7 +743,7 @@ class RecordingAlarmServiceTest {
                     override fun start(config: RtklibConfig): RtklibStartResult {
                         startEntered.countDown()
                         check(releaseFailure.await(10, TimeUnit.SECONDS))
-                        return RtklibStartResult.failed("Injected asynchronous startup failure")
+                        return RtklibStartResult.failed("Injected asynchronous startup failure startup-error-canary")
                     }
                     override fun feed(chunk: RtklibInputChunk) = error("Failed startup must not feed")
                     override fun snapshot() = error("Failed startup must not query the backend")
@@ -856,6 +863,27 @@ class RecordingAlarmServiceTest {
                 assertEquals(receiverBytes.size.toLong(), recorder.receiverRxBytes)
             }
             assertAlarmState(hasSolverAlarm = accept)
+            assertTrue(diagnostics.flushForSnapshot())
+            val archive = org.rtkcollector.app.diagnostics.DiagnosticsZipExporter(directory.resolve("diagnostic-cache").toFile())
+                .exportRuntimeLogs(diagnosticsStore, diagnosticsStore.status(false, false))
+            java.util.zip.ZipFile(archive).use { zip ->
+                val jsonl = listOf("essential/essential.jsonl", "runtime/runtime.jsonl").mapNotNull { entryName ->
+                    zip.getEntry(entryName)?.let { entry ->
+                        zip.getInputStream(entry).bufferedReader().use { it.readText() }
+                    }
+                }
+                val records = jsonl.flatMap { content ->
+                    content.lineSequence().filter(String::isNotBlank).map { org.json.JSONObject(it) }.toList()
+                }
+                val engineFailures = records.filter {
+                    it.getString("type") == org.rtkcollector.app.diagnostics.DiagnosticCode.RTKLIB_ENGINE_FAILED.wireCode
+                }
+                assertEquals(if (accept) 1 else 0, engineFailures.size)
+                if (accept) {
+                    assertEquals("FAILED", engineFailures.single().getJSONObject("attributes").getString("causeCode"))
+                }
+                assertFalse(jsonl.any { it.contains("startup-error-canary") })
+            }
         } finally {
             releaseFailure.countDown()
             releaseClose.countDown()

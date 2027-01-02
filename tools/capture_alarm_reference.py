@@ -22,7 +22,7 @@ SCREENS = (
 RC23_SCREENS = ((360, 640), (360, 780), (780, 360), (800, 1280), (320, 640))
 RC23_STATES = ("empty", "shown", "mixed", "minimized", "pinned", "unread", "icon-gallery", "reset")
 RC23_ORIGINAL_SHA = "08565af0080532d73dcdd554cbeb1ef397aa604b17d2d040dfbd3d966e72f435"
-RC23_REFERENCE_SHA = "a4cccf31ec61a1647f084be262de424b61873788280831d416f641fc5d2c6f31"
+RC23_REFERENCE_SHA = "49c37a57e9ef89fa7ff87a0950ec6ca3ae1d4f1eaa6ce0ecdb9de728cd7b2428"
 
 
 def capture_rc23(browser, out, source_sha):
@@ -71,7 +71,8 @@ def capture_rc23(browser, out, source_sha):
                         const gallery = by('reference-gallery');
                         for (const name of ['unplug','map-pin-off','radio-tower','battery-warning','moon','file-text','triangle-alert','bell-off','satellite-dish','sliders-horizontal','download','upload','storage']) {
                           const item = document.createElement('div'); item.dataset.icon = name;
-                          item.innerHTML = svg(name) + '<div>' + name + '</div>'; gallery.append(item);
+                          item.innerHTML = svg(name === 'storage' ? 'warning-storage' : name) + '<div>' + name + '</div>';
+                          gallery.append(item);
                         }
                       } else if (state === 'reset') {
                         phone.innerHTML = '<div style="padding:24px"><button id="reference-reset-control" aria-label="Reset to built-in" style="width:48px;height:48px">' + svg('reference-reset') + '</button></div>';

@@ -289,7 +289,7 @@ class WarningOverlayRenderTest {
                 .put("minimizedCount", if (minimized > 0) minimized.toString() else JSONObject.NULL)
                 .put("rows", rowData).put("icons", iconData).put("source_sha", source)
                 .put("original_reference_sha256", "08565af0080532d73dcdd554cbeb1ef397aa604b17d2d040dfbd3d966e72f435")
-                .put("reference_sha256", "a4cccf31ec61a1647f084be262de424b61873788280831d416f641fc5d2c6f31")
+                .put("reference_sha256", "49c37a57e9ef89fa7ff87a0950ec6ca3ae1d4f1eaa6ce0ecdb9de728cd7b2428")
                 .put("viewport", viewport).put("state", name).put("theme", if (dark) "dark" else "light")
                 .put("font_scale", fontScale.toDouble()).put("width", width).put("height", height)
             val bitmap = fixture.draw("rc23-home")

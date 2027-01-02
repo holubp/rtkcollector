@@ -2,7 +2,7 @@
 
 import unittest
 
-from compare_alarm_anchors import compare_silhouettes, rc23_footer_glyph_visibility
+from compare_alarm_anchors import compare_glyph, compare_silhouettes, rc23_footer_glyph_visibility
 
 
 class Rc23FooterGlyphComparatorTest(unittest.TestCase):
@@ -37,6 +37,12 @@ class Rc23FooterGlyphComparatorTest(unittest.TestCase):
         compare_silhouettes(glyph, set(glyph), "same glyph")
         with self.assertRaisesRegex(ValueError, "glyph silhouette differs"):
             compare_silhouettes(glyph, {(x, 4) for x in range(4, 20)}, "different glyph")
+
+    def test_invisible_glyph_reports_fixture_and_render_side(self):
+        blank = ([bytes(24 * 3)] * 24, 3)
+        bounds = {"x": 0, "y": 0, "w": 24, "h": 24}
+        with self.assertRaisesRegex(ValueError, "icon-gallery storage reference: visual silhouette has no visible glyph"):
+            compare_glyph(blank, bounds, blank, bounds, "icon-gallery storage")
 
 
 if __name__ == "__main__":

@@ -1395,7 +1395,7 @@ or skips. These tests do not close the separate findings below.
    for full and split controls; compare 13 icon families and those footer
    glyphs in the real Compose/browser evidence. Extend the reference symbol
    library for Download, Upload and Storage without changing the mockup
-   controls; the candidate reference SHA-256 is `a4cccf31…c6f31`.
+   controls; the candidate reference SHA-256 is `49c37a57…b2428`.
 
 Next: integrate the four scoped repair paths, close the five P2 findings,
 then verify the entire repair delta on GitHub Actions and obtain independent
@@ -1409,6 +1409,11 @@ the exact started ticket; the sound and no-duplicate-speech assertions stay.
 The [combined source review context](https://github.com/holubp/rtkcollector/actions/runs/53275448523/artifacts/18456152779)
 at `e6980d2c` supplied 155 new implementation digests for existing not-run
 receipts. Their states and the Play blocker did not change.
+The [first paired run with all glyphs](https://github.com/holubp/rtkcollector/actions/runs/53274853924/job/164989400844)
+rejected a blank browser glyph. Its hosted screenshot showed that Storage's
+SVG symbol reused the dashboard Storage field's ID. The reference now uses
+an unambiguous symbol ID and the comparator traces non-visible pixels to
+the fixture, glyph and render side. Contrast and silhouette gates are unchanged.
 
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`

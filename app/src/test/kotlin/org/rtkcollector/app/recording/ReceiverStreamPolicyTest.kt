@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.rtkcollector.core.capture.RecordingHealthEvent
 import org.rtkcollector.core.capture.RecordingHealthMonitor
+import org.rtkcollector.core.correction.Rtcm3Extractor
 import org.rtkcollector.core.session.SessionMode
 import org.rtkcollector.core.workflow.ReceiverCommandPhase
 import org.rtkcollector.core.workflow.ReceiverCommandSequence
@@ -14,6 +15,7 @@ import org.rtkcollector.core.workflow.ReceiverCommandSource
 import org.rtkcollector.receiver.unicore.NmeaGgaParser
 import org.rtkcollector.receiver.unicore.ReceiverProtocolHealth
 import org.rtkcollector.receiver.unicore.toCandidate
+import org.rtkcollector.receiver.ublox.UbloxFrame
 
 class ReceiverStreamPolicyTest {
     @Test fun sparseIsNotCorrupt() {
@@ -148,16 +150,97 @@ class ReceiverStreamPolicyTest {
     }
 
     @Test fun checkedRtcmOnUbloxProvesBaseStreamButNotRoverStream() {
-        val frame = byteArrayOf(0xd3.toByte(), 0, 6, 0x43, 0x20, 1, 2, 3, 4, 0, 0, 0)
-        val crc = org.rtkcollector.core.correction.Rtcm3Extractor.crc24q(frame, frame.size - 3)
-        repeat(3) { frame[frame.size - 3 + it] = (crc shr (16 - 8 * it)).toByte() }
         val base = ExpectedReceiverStream("ublox", streamPolicy("ublox", emptyList(), SessionMode.FIXED_BASE))
         val rover = ExpectedReceiverStream("ublox", streamPolicy("ublox", emptyList(), SessionMode.ROVER))
+        assertFalse(base.accept(rtcm(1074, 6)), "CRC does not supply missing MSM masks")
+        val selected = rtcm(1074, 22) {
+            it[12] = 0x40 // First satellite bit.
+            it[20] = 0x40 // First signal bit.
+            it[24] = 0x40 // Active cell.
+        }
+        assertFalse(base.accept(selected), "An active MSM cell requires measurement data")
+        val frame = rtcm(1074, 22) // Complete 169-bit header and empty masks.
         assertFalse(base.accept(frame.copyOf(4)))
         assertTrue(base.accept(frame.copyOfRange(4, frame.size)))
         assertFalse(rover.accept(frame))
         frame[frame.lastIndex] = (frame.last().toInt() xor 1).toByte()
         assertFalse(base.accept(frame))
+    }
+
+    @Test fun recognizedChecksummedObservationsRequireCompleteCountedBodies() {
+        fun stream(family: String, command: String) =
+            ExpectedReceiverStream(family, streamPolicy(family, listOf(command), SessionMode.ROVER))
+        for ((id, header, countOffset) in listOf(Triple(16, 8, 6), Triple(19, 8, 4), Triple(21, 16, 11))) {
+            val ublox = stream("ublox-m8t", "!UBX CFG-MSG 2 $id 0 0 0 1 0 0")
+            assertFalse(ublox.accept(UbloxFrame.build(2, id, ByteArray(header - 1))))
+            assertFalse(ublox.accept(UbloxFrame.build(2, id, ByteArray(header).also { it[countOffset] = 1 })))
+            assertTrue(ublox.accept(UbloxFrame.build(2, id, ByteArray(header))))
+        }
+        for ((id, command, width) in listOf(Triple(12, "OBSVMB", 40), Triple(138, "OBSVMCMPB", 24))) {
+            val unicore = stream("um980-n4", "$command COM1 1")
+            assertFalse(unicore.accept(unicoreFrame(id, byteArrayOf(1, 0, 0, 0))))
+            assertTrue(unicore.accept(unicoreFrame(id, ByteArray(4))))
+            assertTrue(unicore.accept(unicoreFrame(id, ByteArray(4 + width).also { it[0] = 1 })))
+        }
+        val compressed = stream("um980-n4", "OBSVMCMPA COM1 1")
+        assertFalse(compressed.accept(unicoreAscii("OBSVMCMPA", "1,00")))
+        assertTrue(compressed.accept(unicoreAscii("OBSVMCMPA", "1," + "00".repeat(24))))
+        val uncompressed = stream("um980-n4", "OBSVMA COM1 1")
+        assertFalse(uncompressed.accept(unicoreAscii("OBSVMA", "1,1")))
+        assertTrue(uncompressed.accept(unicoreAscii("OBSVMA", "0")))
+        val nav = stream("um980-n4", "BESTNAVA COM1 1")
+        assertFalse(nav.accept(unicoreAscii("BESTNAVA", "SOL_COMPUTED")))
+    }
+
+    @Test fun expectedNmeaNavigationRequiresTheSentenceShapeNotOnlyItsChecksum() {
+        val family = "generic-nmea-rtcm"
+        val verifier = ExpectedReceiverStream(family, streamPolicy(family, emptyList(), SessionMode.ROVER))
+        for (type in listOf("GGA", "GNS", "RMC", "GLL")) assertFalse(verifier.accept(nmea("GN$type,0")), type)
+        assertTrue(verifier.accept(nmea("GNGGA,120000,,,,,0,00,99.9,,,,,,")))
+        assertTrue(verifier.accept(nmea("GNGNS,120000,,,,,NN,00,99.9,,,,,")))
+        assertTrue(verifier.accept(nmea("GNRMC,120000,V,,,,,,,010127,,,N")))
+        assertTrue(verifier.accept(nmea("GNGLL,,,,,120000,V,N")))
+    }
+
+    private fun rtcm(type: Int, payloadBytes: Int, setup: (ByteArray) -> Unit = {}): ByteArray =
+        ByteArray(payloadBytes + 6).apply {
+            this[0] = 0xd3.toByte()
+            this[1] = (payloadBytes ushr 8).toByte()
+            this[2] = payloadBytes.toByte()
+            this[3] = (type ushr 4).toByte()
+            this[4] = (type shl 4).toByte()
+            setup(this)
+            val crc = Rtcm3Extractor.crc24q(this, size - 3)
+            repeat(3) { this[size - 3 + it] = (crc ushr (16 - 8 * it)).toByte() }
+        }
+
+    private fun nmea(body: String): ByteArray {
+        val checksum = body.fold(0) { crc, char -> crc xor char.code }
+        return ("$" + body + "*" + checksum.toString(16).padStart(2, '0') + "\r\n").encodeToByteArray()
+    }
+
+    private fun unicoreFrame(type: Int, payload: ByteArray): ByteArray =
+        ByteArray(24 + payload.size + 4).apply {
+            this[0] = 0xaa.toByte()
+            this[1] = 0x44
+            this[2] = 0xb5.toByte()
+            this[4] = type.toByte()
+            this[6] = payload.size.toByte()
+            payload.copyInto(this, 24)
+            val crc = unicoreCrc(copyOfRange(0, size - 4))
+            repeat(4) { this[size - 4 + it] = (crc shr (8 * it)).toByte() }
+        }
+
+    private fun unicoreAscii(name: String, body: String): ByteArray {
+        val text = "$name,97,GPS,FINE,2244,271100000,0,0,18,14;$body"
+        return ("#" + text + "*" + unicoreCrc(text.encodeToByteArray()).toString(16).padStart(8, '0') + "\r\n")
+            .encodeToByteArray()
+    }
+
+    private fun unicoreCrc(bytes: ByteArray): UInt = bytes.fold(0u) { crc, byte ->
+        var state = crc xor byte.toUByte().toUInt()
+        repeat(8) { state = (state shr 1) xor if (state and 1u != 0u) 0xedb88320u else 0u }
+        state
     }
 
     @Test fun checkedNoFixNavigationRecoversTheStreamWithoutAPositionCandidate() {

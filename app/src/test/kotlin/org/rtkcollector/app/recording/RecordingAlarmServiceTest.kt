@@ -2648,24 +2648,35 @@ class RecordingAlarmServiceTest {
     @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
     fun `wrong-size NAV-PVT is saved but only a complete no-fix can promote u-blox`() {
-        val io = StartupIo("ublox-nav-pvt-structure")
+        verifyUbloxStreamLayout("ublox-m8p", 1, 7, ByteArray(20), ByteArray(93), ByteArray(92))
+    }
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `malformed RAWX is saved but only a complete observation header can promote u-blox`() {
+        verifyUbloxStreamLayout("ublox-m8t", 2, 21, ByteArray(8), ByteArray(16).also { it[11] = 1 }, ByteArray(16))
+    }
+
+    private fun verifyUbloxStreamLayout(family: String, messageClass: Int, messageId: Int,
+        shortBody: ByteArray, wrongBody: ByteArray, validBody: ByteArray) {
+        val io = StartupIo("ublox-stream-structure")
         startupIo = io
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
         val service = controller.get()
         val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
         val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
-            config = base.config.copy(receiverProfileId = "ublox-m8p", commandReceiverFamily = "ublox-m8p",
+            config = base.config.copy(receiverProfileId = family, commandReceiverFamily = family,
                 profileBaud = 230400, serialBaud = 230400, initCommands = emptyList(),
-                baudSwitchCommands = emptyList(), modeCommands = listOf("!UBX CFG-MSG 1 7 0 1 0 1 0 0"),
+                baudSwitchCommands = emptyList(), modeCommands = listOf("!UBX CFG-MSG $messageClass $messageId 0 1 0 1 0 0"),
                 shutdownCommands = emptyList()))
-        val malformed = org.rtkcollector.receiver.ublox.UbloxFrame.build(1, 7, ByteArray(20))
-        val oversized = org.rtkcollector.receiver.ublox.UbloxFrame.build(1, 7, ByteArray(93))
-        val noFix = org.rtkcollector.receiver.ublox.UbloxFrame.build(1, 7, ByteArray(92))
+        val malformed = org.rtkcollector.receiver.ublox.UbloxFrame.build(messageClass, messageId, shortBody)
+        val inconsistent = org.rtkcollector.receiver.ublox.UbloxFrame.build(messageClass, messageId, wrongBody)
+        val complete = org.rtkcollector.receiver.ublox.UbloxFrame.build(messageClass, messageId, validBody)
         fun state() = field("state").get(service) as RecordingServiceState
         try {
             armStreamProof(service, io, malformed)
             startWithUsb(service, snapshot, nativeUblox = true)
-            awaitUsbCondition("malformed NAV-PVT was not appended") {
+            awaitUsbCondition("truncated UBX frame was not appended") {
                 state().receiverRxBytes == malformed.size.toLong()
             }
             val decoder = field("receiverVerifier").get(service) as java.util.concurrent.ExecutorService
@@ -2673,21 +2684,21 @@ class RecordingAlarmServiceTest {
             assertFalse("Checksum alone cannot establish stream proof", state().rawRecordingActive)
             val read = requireNotNull(field("provisionalRead").get(service))
             val proof = ReflectionHelpers.getField<ReceiverHandleVerification>(read, "verification").proof
-            assertNull("A truncated NAV-PVT must not qualify", proof.witness(proof.readToken()))
-            oversized.asList().chunked(62).forEach { io.incoming.add(it.toByteArray()) }
-            awaitUsbCondition("oversized NAV-PVT was not appended") {
-                state().receiverRxBytes == (malformed.size + oversized.size).toLong()
+            assertNull("A truncated UBX frame must not qualify", proof.witness(proof.readToken()))
+            inconsistent.asList().chunked(62).forEach { io.incoming.add(it.toByteArray()) }
+            awaitUsbCondition("inconsistent UBX frame was not appended") {
+                state().receiverRxBytes == (malformed.size + inconsistent.size).toLong()
             }
             decoder.submit {}.get(2, TimeUnit.SECONDS)
-            assertFalse("An oversized NAV-PVT must not qualify", state().rawRecordingActive)
-            assertNull("The supported NAV-PVT payload is exactly 92 bytes", proof.witness(proof.readToken()))
-            noFix.asList().chunked(62).forEach { io.incoming.add(it.toByteArray()) }
-            awaitUsbCondition("structurally valid no-fix NAV-PVT did not qualify") { state().rawRecordingActive }
+            assertFalse("A mismatched payload must not qualify", state().rawRecordingActive)
+            assertNull("Only a complete supported UBX body can qualify", proof.witness(proof.readToken()))
+            complete.asList().chunked(62).forEach { io.incoming.add(it.toByteArray()) }
+            awaitUsbCondition("structurally valid UBX did not qualify") { state().rawRecordingActive }
             assertSame(read, field("receiverRead").get(service))
             val path = requireNotNull(state().sessionPath)
             service.onStartCommand(confirmedStopForTest(service), 0, 3)
             awaitStop(service)
-            assertArrayEquals(malformed + oversized + noFix, java.io.File(path, "receiver-rx.raw").readBytes())
+            assertArrayEquals(malformed + inconsistent + complete, java.io.File(path, "receiver-rx.raw").readBytes())
         } finally {
             controller.destroy()
             awaitStop(service)

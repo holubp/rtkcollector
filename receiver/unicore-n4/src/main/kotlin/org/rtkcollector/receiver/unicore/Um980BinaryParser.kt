@@ -8,6 +8,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 object Um980BinaryParser {
+    const val BESTNAV_PAYLOAD_BYTES = 120
     private const val OBSVMB_MESSAGE_ID = 12
     private const val OBSVMCMPB_MESSAGE_ID = 138
     private const val UNICORE_BINARY_CRC32_POLY = 0xEDB88320u
@@ -76,7 +77,7 @@ object Um980BinaryParser {
                 continue
             }
             val payloadLength = u16(input, index + 6)
-            if (payloadLength > MAX_BINARY_PAYLOAD_LENGTH) {
+            if (!acceptsBinaryPayload(u16(input, index + 4), payloadLength)) {
                 index += 1
                 continue
             }
@@ -99,7 +100,7 @@ object Um980BinaryParser {
         if (frame.size < BINARY_HEADER_LENGTH + CRC_LENGTH) return false
         if (!hasBinarySync(frame, 0)) return false
         val payloadLength = u16(frame, 6)
-        if (payloadLength > MAX_BINARY_PAYLOAD_LENGTH) return false
+        if (!acceptsBinaryPayload(u16(frame, 4), payloadLength)) return false
         val expectedLength = BINARY_HEADER_LENGTH + payloadLength + CRC_LENGTH
         if (frame.size != expectedLength) return false
         return u32(frame, frame.size - CRC_LENGTH) == crc32(frame, 0, frame.size - CRC_LENGTH)
@@ -109,6 +110,17 @@ object Um980BinaryParser {
         if (!isValidFrame(frame)) return null
         if (messageId(frame) != BESTNAVB_MESSAGE_ID) return null
         return parseNavPayload(frame, source = "BESTNAVB")
+    }
+
+    internal fun acceptsBinaryPayload(message: Int, bytes: Int): Boolean {
+        if (bytes in 0..MAX_BINARY_PAYLOAD_LENGTH) return true
+        if (bytes !in 0..65535) return false // The wire payload length is an unsigned short.
+        val width = when (message) {
+            OBSVMB_MESSAGE_ID -> OBSVMB_RECORD_LENGTH
+            OBSVMCMPB_MESSAGE_ID -> OBSVMCMPB_RECORD_LENGTH
+            else -> return false
+        }
+        return (bytes - SATELLITE_MONITOR_COUNT_LENGTH) % width == 0
     }
 
     fun parsePppnavb(frame: ByteArray): Um980Telemetry? {
@@ -397,9 +409,8 @@ object Um980BinaryParser {
     }
 
     private fun isReasonableRecordSet(payloadSize: Int, count: Int, recordLength: Int): Boolean =
-        count >= 0 &&
-            count <= (MAX_BINARY_PAYLOAD_LENGTH / recordLength) &&
-            SATELLITE_MONITOR_COUNT_LENGTH + count * recordLength <= payloadSize
+        payloadSize >= SATELLITE_MONITOR_COUNT_LENGTH &&
+            count in 0..((payloadSize - SATELLITE_MONITOR_COUNT_LENGTH) / recordLength)
 
     private fun observationKeyFromTrackingStatus(svid: Int, trackingStatus: Int): SatelliteSignalKey? =
         Um980SatelliteMapping.signalKeyFromTrackingStatus(svid, trackingStatus)

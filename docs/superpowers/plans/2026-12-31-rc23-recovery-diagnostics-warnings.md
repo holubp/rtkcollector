@@ -1075,6 +1075,18 @@ without certifying a position. Every rejected frame still belongs to the
 raw recording. Tests are on [e303f1f5](https://github.com/holubp/rtkcollector/actions/runs/53226743316);
 require exact CI and independent source review for the resulting repair.
 
+Astra's scoped source review at `e384c877` cleared the counted UBX
+RAW/RAWX and legacy/MSM RTCM bodies, but found remaining partial BESTNAV,
+ASCII observation fields, short NMEA version variants, and constellation
+subframe lengths. It also exposed the old 4,096-byte Unicore ceiling for
+valid dense observations. The [regression at `77042962`](https://github.com/holubp/rtkcollector/actions/runs/53227837842)
+checks those layouts and a valid split 103-record observation. Use the
+Unicore N4 R1.4 BESTNAV wire sizes and the
+[u-blox M8 subframe data formats](https://cdn.sparkfun.com/assets/learn_tutorials/8/6/9/u-blox8-M8_ReceiverDescrProtSpec__UBX-13003221__Public.pdf#page=47)
+for operational proof. Keep the existing size bound for other Unicore
+messages; allow only recognized, aligned observation layouts through the
+larger bounded framing path. Evidence and release gates are unchanged.
+
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
 and the source file matches the run SHA. APK SHA-256:

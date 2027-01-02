@@ -51,7 +51,9 @@ internal class ExpectedReceiverStream(private val family: String, private val po
         return latestExpected(mixed!!.accept(bytes), positionReport, positionStartsAt, receiptAt, start = { it.startInInput }, kind = { record ->
             when (record.kind) {
                 "unicore_binary" -> when (Um980BinaryParser.messageId(record.bytes)) {
-                    2118 -> StreamKind.UM980_BINARY_NAVIGATION.takeIf { record.bytes.size >= 100 }
+                    2118 -> StreamKind.UM980_BINARY_NAVIGATION.takeIf {
+                        record.bytes.size == 24 + Um980BinaryParser.BESTNAV_PAYLOAD_BYTES + 4
+                    }
                     12, 138 -> StreamKind.UM980_OBSERVATIONS.takeIf { Um980BinaryParser.hasCompleteObservationLayout(record.bytes) }
                     else -> null
                 }
@@ -126,7 +128,7 @@ internal class ExpectedReceiverStream(private val family: String, private val po
             2 -> StreamKind.UBX_OBSERVATIONS.takeIf {
                 when (id) {
                     16 -> countedUbxPayload(bytes, payloadBytes, 8, 6, 24) // RXM-RAW
-                    19 -> countedUbxPayload(bytes, payloadBytes, 8, 4, 4) // RXM-SFRBX
+                    19 -> completeUbxSubframe(bytes, payloadBytes)
                     21 -> countedUbxPayload(bytes, payloadBytes, 16, 11, 32) // RXM-RAWX
                     else -> false
                 }
@@ -139,13 +141,30 @@ internal class ExpectedReceiverStream(private val family: String, private val po
         recordBytes: Int): Boolean = payloadBytes >= headerBytes &&
         payloadBytes == headerBytes + recordBytes * (bytes[6 + countOffset].toInt() and 255)
 
+    private fun completeUbxSubframe(bytes: ByteArray, payloadBytes: Int): Boolean {
+        if (!countedUbxPayload(bytes, payloadBytes, 8, 4, 4)) return false
+        val words = bytes[10].toInt() and 255
+        // UBX-13003221, decoded subframe data formats for the supported M8 signals.
+        return when (bytes[6].toInt() and 255) {
+            0, 3 -> words == 10 // GPS, BeiDou
+            1, 2 -> words == 8 // SBAS, Galileo
+            4 -> words in 1..4 // IMES
+            5 -> words == 8 || words == 10 // QZSS L1SAIF / L1C/A
+            6 -> words == 4 // GLONASS
+            else -> false
+        }
+    }
+
     private fun unicoreAsciiKind(bytes: ByteArray, text: String?): StreamKind? {
         if (text == null || ';' !in text || text.substringBefore(';').count { it == ',' } < 9 ||
             !ReceiverProtocolHealth.isValidUnicoreAscii(bytes)) return null
         val fields = text.substringAfter(';').substringBefore('*').split(',', '|')
         return when (text.substringBefore(',')) {
             "#BESTNAVA", "#BESTPOSA" -> StreamKind.UM980_ASCII_NAVIGATION.takeIf {
-                fields.size >= 5 && fields[0].isNotBlank() && fields[1].isNotBlank()
+                val count = if (text.startsWith("#BESTNAVA,")) 30 else 21
+                fields.size == count && fields[0].isNotBlank() && fields[1].isNotBlank() &&
+                    (2..6).all { fields[it].toDoubleOrNull() != null ||
+                        (fields[0] != "SOL_COMPUTED" && fields[it].isEmpty()) }
             }
             "#OBSVMA", "#OBSVMCMPA" -> {
                 val count = fields[0].toIntOrNull()?.takeIf { it >= 0 } ?: return null
@@ -154,11 +173,25 @@ internal class ExpectedReceiverStream(private val family: String, private val po
                 val fieldCount = fields.size - 1
                 StreamKind.UM980_OBSERVATIONS.takeIf {
                     fieldCount % width == 0 && count == fieldCount / width &&
-                        (!compressed || fields.drop(1).all { it.length == 48 && it.all { digit -> digit.digitToIntOrNull(16) != null } })
+                        if (compressed) fields.drop(1).all { it.length == 48 && it.all { digit -> digit.digitToIntOrNull(16) != null } }
+                        else (1 until fields.size step width).all { observationFieldsDecode(fields, it) }
                 }
             }
             else -> null
         }
+    }
+
+    private fun observationFieldsDecode(fields: List<String>, start: Int): Boolean {
+        for (index in 0..9) {
+            val field = fields[start + index]
+            val valid = when (index) {
+                0, 1, 4, 5, 7, 8 -> field.toUShortOrNull() != null
+                else -> field.toDoubleOrNull()?.isFinite() == true
+            }
+            if (!valid) return false
+        }
+        val flags = fields[start + 10]
+        return flags.removePrefix("0x").removePrefix("0X").toUIntOrNull(16) != null || flags.toUIntOrNull() != null
     }
 
     private fun nmeaKind(bytes: ByteArray, text: String?): StreamKind? {
@@ -167,10 +200,10 @@ internal class ExpectedReceiverStream(private val family: String, private val po
         val header = fields[0]
         if (header.length != 6) return null
         val valid = when (header.takeLast(3)) {
-            "GGA" -> fields.size >= 10 && fields[6].toIntOrNull()?.let { it in 0..9 } == true
-            "GNS" -> fields.size >= 11 && fields[6].isNotEmpty() && fields[6].all { it in "NADPRFEMS" }
-            "RMC" -> fields.size >= 10 && (fields[2] == "A" || fields[2] == "V")
-            "GLL" -> fields.size >= 7 && (fields[6] == "A" || fields[6] == "V")
+            "GGA" -> fields.size == 15 && fields[6].toIntOrNull()?.let { it in 0..9 } == true
+            "GNS" -> fields.size in 13..14 && fields[6].isNotEmpty() && fields[6].all { it in "NADPRFEMS" }
+            "RMC" -> fields.size in 12..14 && (fields[2] == "A" || fields[2] == "V")
+            "GLL" -> fields.size in 7..8 && (fields[6] == "A" || fields[6] == "V")
             else -> false
         }
         return StreamKind.NMEA_NAVIGATION.takeIf { valid }

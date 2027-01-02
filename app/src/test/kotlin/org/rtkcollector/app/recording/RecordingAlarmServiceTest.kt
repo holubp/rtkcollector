@@ -140,7 +140,7 @@ class RecordingAlarmServiceTest {
                 requireNotNull(org.rtkcollector.receiver.unicore.Um980BinaryParser.parseBestnavb(frame)),
             ).single { it.contains("GGA,") }.trim()
             assertTrue("interior navigation was exported", expectedGga(embedded) !in nmea)
-            assertEquals(1, nmea.count { it == expectedGga(valid) }, "export the genuine successor once")
+            assertEquals("export the genuine successor once", 1, nmea.count { it == expectedGga(valid) })
         } finally {
             release.countDown()
             controller.destroy()

@@ -1222,6 +1222,20 @@ a later setting lease, and late processing still retires its device epoch.
 Added the 129th-offer, byte-at-a-time, late bad-CRC, and delayed/admitted-Off
 lease tests. Verify these on the exact candidate before qualification.
 
+The `f14416d6` hosted XML passes the nested/genuine UM980 service traces in
+both distributions and SDK fixtures. Its failures include a native-first
+fixture invoking the removed live parser; feed the same checked observation
+and preserve that fixture's native/receipt order assertions. Track the
+unrelated saved-password UI timeout separately; do not treat the suite as
+green. The `c44b2c30` source follow-up closed the Mock lease issue.
+An unrecoverable framing gap during configured startup now triggers the
+existing paced provisional reopen without attributing corruption or closing
+the raw session. A newer checked but unattributable position can veto
+older evidence without proving recovery, and a delayed invalid suffix
+uses the original contiguous receipt interval. Tests cover a real mailbox
+overflow and same-session reopen, untimed no-fix, delayed suffix timing,
+and nested u-blox handoff. Hosted qualification and exact review remain open.
+
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
 and the source file matches the run SHA. APK SHA-256:

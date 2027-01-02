@@ -19,6 +19,66 @@ import java.util.concurrent.Executor
 
 class ReceiverVerificationTapTest {
     @Test
+    fun recoveredUntimedNoFixInsideARejectedCarrierStillVetoesAnEarlierProofPosition() {
+        val fix = MockGpsServiceTest.navPvt(19, "07.038")
+        val noFixBody = MockGpsServiceTest.navPvt(20, "07.048").copyOfRange(6, 98).apply {
+            this[20] = 0
+            this[21] = 0
+        }
+        val noFix = org.rtkcollector.receiver.ublox.UbloxFrame.build(1, 7, noFixBody)
+        val outer = org.rtkcollector.receiver.ublox.UbloxFrame.build(2, 21, noFix + ByteArray(40))
+        outer[outer.lastIndex] = (outer.last().toInt() xor 1).toByte()
+        val cursor = RoverAdmission()
+        val worker = ManualExecutor()
+        val policy = streamPolicy("ublox-m8t", emptyList(), SessionMode.ROVER)
+        var time = 0L
+        ReceiverHandleVerification("ublox", GENERATION, cursor, worker, policy, { time }, { false }).use { read ->
+            val attempt = read.proof.arm(policy)
+            fun offer(bytes: ByteArray) {
+                read.offer(read.readToken(), cursor.admit(bytes.size, GENERATION), ++time, bytes)
+                worker.drain()
+            }
+            offer(fix)
+            assertTrue(requireNotNull(read.proof.witness(attempt)).positions.single().candidate != null)
+            offer(outer.copyOf(6))
+            outer.copyOfRange(6, outer.size).forEach { offer(byteArrayOf(it)) }
+            val proof = requireNotNull(read.proof.witness(attempt))
+            assertEquals(0L, proof.latestFrameStart, "an ambiguous attempt owner cannot prove the stream")
+            val veto = proof.positions.single()
+            assertEquals(fix.size.toLong() + 6, veto.frameStart)
+            assertNull(veto.receivedMs)
+            assertNull(veto.candidate)
+        }
+    }
+
+    @Test
+    fun invalidSuffixReleasedByRejectedCarrierUsesTheOriginalReceiptInterval() {
+        val fix = MockGpsServiceTest.navPvt(19, "07.038")
+        val outer = org.rtkcollector.receiver.ublox.UbloxFrame.build(2, 21, fix + ByteArray(16))
+        outer[outer.lastIndex] = (outer.last().toInt() xor 1).toByte()
+        val worker = ManualExecutor()
+        val cursor = RoverAdmission()
+        val policy = streamPolicy("ublox-m8t", emptyList(), SessionMode.ROVER)
+        ReceiverVerificationTap("ublox", worker, continuous = true).use { tap ->
+            tap.arm(GENERATION, ATTEMPT, 0, policy)
+            val first = outer.copyOf(6 + fix.size + 1)
+            tap.offer(ATTEMPT, cursor.admit(first.size, GENERATION), 1, first)
+            worker.drain()
+            for (second in 1..16) {
+                val offset = first.size + second - 1
+                val part = outer.copyOfRange(offset, if (second == 16) outer.size else offset + 1)
+                tap.offer(ATTEMPT, cursor.admit(part.size, GENERATION), 1 + second * 1_000L, part)
+                worker.drain()
+            }
+            val progress = requireNotNull(tap.progress())
+            assertEquals(1L, progress.validMs)
+            assertEquals(6L + fix.size, progress.invalidStart)
+            assertEquals(1L, progress.invalidSinceMs)
+            assertEquals(16_001L, progress.invalidReceivedMs)
+        }
+    }
+
+    @Test
     fun verifierDropInsideAnEnvelopeKeepsTheDeclaredEndAndNotTheNestedPosition() {
         val embedded = MockGpsServiceTest.navPvt(1, "07.038")
         val actual = MockGpsServiceTest.navPvt(2, "07.048")
@@ -530,7 +590,7 @@ class ReceiverVerificationTapTest {
     }
 
     @Test
-    fun continuousObserverResynchronizesAcrossDroppedInputWithoutJoiningAFrame() {
+    fun unknownInterruptedSentenceNeedsAFreshPhysicalHandleBeforeProof() {
         val worker = ManualExecutor()
         val policy = streamPolicy("um980", emptyList(), SessionMode.ROVER)
         val frame = "\$GNGGA,120000,5000.000,N,01400.000,E,0,00,99.9,,,,,,*57\r\n".encodeToByteArray()
@@ -547,8 +607,15 @@ class ReceiverVerificationTapTest {
             assertEquals(Long.MIN_VALUE, afterGap.validMs)
             tap.offer(ATTEMPT, span(afterGap.end, frame), 300, frame)
             worker.drain()
-            assertEquals(afterGap.end, tap.progress()?.validStart)
-            assertEquals(300L, tap.progress()?.validMs)
+            assertTrue(tap.cannotEstablishBoundary())
+            assertEquals(Long.MIN_VALUE, tap.progress()?.validMs)
+            val newStart = afterGap.end + frame.size
+            tap.arm(GENERATION + 1, ATTEMPT + 1, newStart, policy)
+            tap.offer(ATTEMPT + 1, span(newStart, frame, GENERATION + 1), 400, frame)
+            worker.drain()
+            assertFalse(tap.cannotEstablishBoundary())
+            assertEquals(newStart, tap.progress()?.validStart)
+            assertEquals(400L, tap.progress()?.validMs)
         }
     }
 

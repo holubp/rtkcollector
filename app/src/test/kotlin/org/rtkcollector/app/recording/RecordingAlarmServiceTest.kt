@@ -60,6 +60,64 @@ class RecordingAlarmServiceTest {
 
     @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun startupVerifierOverflowReopensInconclusiveHandleWithoutClosingTheRecording() {
+        val io = StartupIo("framing-gap-start")
+        startupIo = io
+        val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
+        val service = controller.get()
+        val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
+        val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
+            config = base.config.copy(profileBaud = 230400, serialBaud = 230400,
+                baudSwitchCommands = emptyList(), initCommands = emptyList(),
+                modeCommands = listOf("GNGGA COM1 1"), shutdownCommands = emptyList()))
+        val blocked = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val verifier = field("receiverVerifier").get(service) as java.util.concurrent.ExecutorService
+        fun state() = field("state").get(service) as RecordingServiceState
+        try {
+            verifier.execute {
+                blocked.countDown()
+                check(release.await(15, TimeUnit.SECONDS))
+            }
+            assertTrue(blocked.await(5, TimeUnit.SECONDS))
+            startWithUsb(service, snapshot)
+            awaitUsbCondition("first receiver did not complete configuration") {
+                field("provisionalRead").get(service)?.let { ReflectionHelpers.getField<Long?>(it, "configuredAt") } != null
+            }
+            val original = requireNotNull(field("provisionalRead").get(service))
+            val verification = ReflectionHelpers.getField<ReceiverHandleVerification>(original, "verification")
+            val recorder = field("activeRecorder").get(service) as RecordingForegroundService.SessionRawRecorder
+            val overflow = ByteArray(129) { 0x55 }
+            overflow.forEach { io.incoming.add(byteArrayOf(it)) }
+            awaitUsbCondition("raw bytes were not saved during verifier backlog") {
+                recorder.admission.observedEnd() == overflow.size.toLong() && verification.droppedInput()
+            }
+            release.countDown()
+            verifier.submit {}.get(2, TimeUnit.SECONDS)
+            val uncertain = noFixStreamProof
+            io.incoming.add(uncertain)
+            awaitUsbCondition("an inconclusive startup handle was not replaced") { io.successfulOpens.get() == 2 }
+            assertSame(recorder, field("activeRecorder").get(service))
+            val checked = armStreamProof(service, io)
+            awaitUsbCondition("fresh owner failed to verify the stream") { state().rawRecordingActive }
+            val path = requireNotNull(state().sessionPath)
+            service.onStartCommand(confirmedStopForTest(service), 0, 3)
+            awaitStop(service)
+            assertArrayEquals(overflow + uncertain + checked, java.io.File(path, "receiver-rx.raw").readBytes())
+            val events = java.io.File(path, "events.jsonl").readText()
+            assertTrue(events.contains("usb-reconnect-pending"))
+            assertFalse("a verifier gap alone is not corruption", events.contains("receiver-protocol-stalled"))
+        } finally {
+            release.countDown()
+            controller.destroy()
+            awaitStop(service)
+            RecordingSetupBridge.stop(snapshot.sessionId)
+            startupIo = null
+        }
+    }
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
     fun ubloxHandoffExportsOnlyTheTopLevelPositionAfterASplitOuterFrame() {
         val io = StartupIo("ublox-envelope-handoff")
         startupIo = io
@@ -560,12 +618,18 @@ class RecordingAlarmServiceTest {
                     val readType = Class.forName("org.rtkcollector.app.recording.MockAdvisoryRead")
                     val read = readType.declaredConstructors.single().apply { isAccessible = true }
                         .newInstance(null)
-                    val context = org.rtkcollector.core.capture.AdvisoryReadContext(origin, stamp.readTag(),
-                        observedAt, rover.size, false, recorder.admission.admit(rover.size, 1))
-                    readType.getDeclaredMethod("beginChunk", context.javaClass).apply { isAccessible = true }
-                        .invoke(read, context)
-                    readType.getDeclaredMethod("beginFrame", Int::class.javaPrimitiveType).apply { isAccessible = true }
-                        .invoke(read, 0)
+                    val admission = recorder.admission.admit(rover.size, 1)
+                    val readStamp = ReceiverFrameReadStamp(admission.rxStart, admission.rxEnd,
+                        observedAt, stamp.readTag(), origin, proofToken = 1, publicationLease = null)
+                    val framed = ExpectedReceiverStream("um980",
+                        streamPolicy("um980", listOf("OBSVMB COM1 0.5"), SessionMode.ROVER)).frameRead(rover).single()
+                    val checked = CheckedReceiverFrame(framed, admission.rxStart, readStamp,
+                        readStamp.proofToken, readStamp)
+                    val batch = CheckedReceiverRead(admission, readStamp, admission.rxEnd,
+                        pendingStart = null, gap = 0, frames = listOf(checked), framingInconclusive = false)
+                    readType.getDeclaredMethod("beginCheckedFrame", CheckedReceiverRead::class.java,
+                        CheckedReceiverFrame::class.java, Any::class.java).apply { isAccessible = true }
+                        .invoke(read, batch, checked, origin)
                     RecordingForegroundService::class.java
                         .getDeclaredMethod("recordAlarmRoverReceipt", readType, ByteArray::class.java)
                         .apply { isAccessible = true }.invoke(service, read, rover)

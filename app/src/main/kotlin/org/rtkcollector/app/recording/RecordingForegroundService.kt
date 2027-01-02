@@ -3686,6 +3686,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val revision = usbReadFence.beforeRead()
         var reconnect = false
         var verifierGap = false
+        var inconclusiveRetry = false
         var receiverHealthChanged = false
         val events = mutableListOf<RecordingHealthEvent>()
         val current = { running.get() && !sessionCancellation.isCancelled && activeRecorder === recorder &&
@@ -3800,7 +3801,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 }
             }
             val retryAt = provisional?.retryAfterFaultAt
-            if (provisional != null && retryAt != null) {
+            if (provisional != null && provisional.configuredAt != null && provisional.verification.cannotEstablishBoundary()) {
+                usbReadFence.detached {
+                    fenceProvisionalRetry("Receiver verification lost a frame boundary; reopening to verify the stream.")
+                }
+                inconclusiveRetry = true
+                receiverHealthChanged = true
+            } else if (provisional != null && retryAt != null) {
                 val evidence = provisional.verification.retryEvidence(provisional.provisionalFaultAfterOffset, retryAt)
                 if (!evidence.keepsHandle(now, retryAt)) {
                     val message = if (evidence == ProvisionalRetryEvidence.PENDING)
@@ -3813,6 +3820,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             reconnect = provisional == null && (usbRecoveryNeeded.get() || read != null && alarmReceiverLost.get())
         }
         if (!observed || !current()) return
+        if (inconclusiveRetry) {
+            recordSessionEvent("usb-reconnect-pending", "Provisional receiver framing was inconclusive; retrying.")
+        }
         if (verifierGap) recordRuntimeDiagnostic(DiagnosticCategory.USB, "NOTICE",
             { "Receiver stream observer lost continuity; unchecked bytes are not evidence of corruption." })
         if (receiverHealthChanged) {
@@ -7642,6 +7652,7 @@ internal class ReceiverHandleVerification(
         proof.retryEvidence(policy.silenceMs, afterFaultOffset, receivedBefore)
     fun progress(): ReceiverVerificationTap.Progress? = observer?.progress()
     fun droppedInput(): Boolean = observer?.droppedInput() == true
+    fun cannotEstablishBoundary(): Boolean = observer?.cannotEstablishBoundary() == true
     fun beginSameHandleRecovery(now: Long): Long {
         val boundary = admission.beginRecovery(generation, now)
         recoveryBoundary = boundary

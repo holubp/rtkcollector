@@ -227,6 +227,7 @@ internal class ReceiverVerificationTap(
 
     fun progress(): Progress? = current.get()?.takeUnless { it.overflow.get() }?.progress?.get()
     fun droppedInput(): Boolean = current.get()?.let { it.overflow.get() || it.framingInconclusive } == true
+    fun cannotEstablishBoundary(): Boolean = current.get()?.framingInconclusive == true
 
     private fun dispatch() {
         if (!draining.compareAndSet(false, true)) return
@@ -349,6 +350,16 @@ internal class ReceiverVerificationTap(
                     owner.positions.clear()
                     owner.inputReceipts.clear()
                 }
+                if (authority != null) {
+                    for (unknown in authority.frames) {
+                        if (unknown.start < owner.firstOffset || unknown.startProofToken != null ||
+                            stream.classify(unknown.record)?.let(owner.streamPolicy::accepts) != true) continue
+                        val source = stream.positionSource(unknown.record) ?: continue
+                        if (unknown.start > (owner.positions[source]?.frameStart ?: Long.MIN_VALUE)) {
+                            owner.positions[source] = Position(source, owner.firstOffset, unknown.start, null, null, owner.nextOffset)
+                        }
+                    }
+                }
                 if (boundary == null || chunk.admission.rxEnd <= boundary) {
                     stream.lastMatchStart(framed, hasStreamReceipt = timedMatch)
                 }
@@ -431,15 +442,25 @@ internal class ReceiverVerificationTap(
             }
             val suffixStart = maxOf(owner.unverifiedUntil, if (match == null) priorCheckedEnd else owner.validEnd)
             if (owner.checkedProtocolEnd > suffixStart) {
-                if (owner.invalidReceivedMs?.let { chunk.receivedMs - it < DEFAULT_RECEIVER_STALL_MILLIS } != true) {
-                    owner.invalidSinceMs = chunk.receivedMs
+                val last = receiptAt(owner.checkedProtocolEnd - 1)?.elapsedMs ?: chunk.receivedMs
+                var earliest = last
+                var start = owner.checkedProtocolEnd
+                for (receipt in owner.frameReceipts.asReversed()) {
+                    if (receipt.start >= start) continue
+                    if (receipt.end < start || earliest - receipt.elapsedMs >= DEFAULT_RECEIVER_STALL_MILLIS) break
+                    earliest = receipt.elapsedMs
+                    start = maxOf(suffixStart, receipt.start)
+                    if (start == suffixStart) break
+                }
+                if (owner.invalidReceivedMs?.let { earliest - it < DEFAULT_RECEIVER_STALL_MILLIS } != true) {
+                    owner.invalidSinceMs = earliest
                     owner.invalidStart = suffixStart
                 }
-                owner.invalidReceivedMs = chunk.receivedMs
+                owner.invalidReceivedMs = last
                 // This proof can reach the initializer before the watchdog.
                 // Only decided bytes qualify, not retained frame prefixes.
                 if (!continuous && owner.invalidSinceMs?.let {
-                        chunk.receivedMs - it >= DEFAULT_RECEIVER_PROTOCOL_STALL_MILLIS
+                        last - it >= DEFAULT_RECEIVER_PROTOCOL_STALL_MILLIS
                     } == true) {
                     owner.checkedFaultAfter = owner.checkedProtocolEnd
                     owner.firstAfterFault = null

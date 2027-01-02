@@ -827,12 +827,29 @@ class MockGpsServiceTest {
             val service = f.service
             DiagnosticsSettings(service).level = level
             val effects = ReflectionHelpers.getField<Any?>(service, "alarmEffects")
+            val settings = ReflectionHelpers.getField<Lazy<DiagnosticsSettings>>(service, "diagnosticsSettings\$delegate").value
+            val preferences = ReflectionHelpers.getField<android.content.SharedPreferences>(settings, "preferences")
+            val producerReads = java.util.concurrent.ConcurrentLinkedQueue<String>()
+            val observedPreferences = object : android.content.SharedPreferences by preferences {
+                override fun getString(key: String?, defValue: String?): String? {
+                    if (key == "level") producerReads.add(Thread.currentThread().name)
+                    return preferences.getString(key, defValue)
+                }
+
+                override fun getBoolean(key: String?, defValue: Boolean): Boolean {
+                    if (key == "runtimeLoggingEnabled" || key == "performanceMonitoringEnabled") {
+                        producerReads.add(Thread.currentThread().name)
+                    }
+                    return preferences.getBoolean(key, defValue)
+                }
+            }
             ReflectionHelpers.setField(service, "alarmEffects", null)
             try {
                 f.beginStart()
                 f.feedUntil(fix(19, "07.038"), "initial startup publication") {
                     f.state.lifecycle == RecordingLifecycleState.RECORDING
                 }
+                ReflectionHelpers.setField(settings, "preferences", observedPreferences)
                 val directory = java.io.File(requireNotNull(f.state.sessionPath))
                 val alarms = ReflectionHelpers.getField<RecordingAlarmController>(service, "alarmController")
                 val ownership = ReflectionHelpers.getField<RecoveryEvidenceOwner>(service, "recoveryEvidence")
@@ -880,6 +897,7 @@ class MockGpsServiceTest {
                 }
                 assertEquals(2, incidents.toSet().size)
                 f.assertRaw(directory.resolve("receiver-rx.raw"))
+                assertTrue(producerReads.isEmpty(), "Recording and recovery read logging preferences: $producerReads")
                 assertTrue(ReflectionHelpers.getField<Lazy<RuntimeDiagnostics>>(service, "runtimeDiagnostics\$delegate")
                     .value.flushForSnapshot())
                 val session = directory.resolve("events.jsonl").readLines().map { org.json.JSONObject(it) }
@@ -921,6 +939,7 @@ class MockGpsServiceTest {
                     } else assertTrue(stages.isEmpty())
                 }
             } finally {
+                ReflectionHelpers.setField(settings, "preferences", preferences)
                 ReflectionHelpers.setField(service, "alarmEffects", effects)
             }
         }

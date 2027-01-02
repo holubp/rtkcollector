@@ -59,6 +59,48 @@ class DiagnosticsZipExporterTest {
         }
     }
 
+    @Test fun `runtime export preserves known baud stages and safe writer failure classes`() {
+        val store = DiagnosticsStore(tempDir.resolve("startup-stages").toFile())
+        val stages = listOf("device-baud-switch", "host-baud", "rx-drain")
+        stages.forEachIndexed { index, stage ->
+            assertTrue(store.appendRuntime(true, RuntimeDiagnosticRecord(
+                timestampMillis = index.toLong() + 1,
+                category = DiagnosticCategory.SERVICE,
+                severity = "NOTICE",
+                message = "Receiver startup stage: $stage.",
+                attributes = mapOf("stage" to stage, "startupGeneration" to "7",
+                    "stageElapsedMillis" to (index * 10).toString()),
+                code = "startup-stage",
+            )))
+        }
+        val failureCode = DiagnosticCode.SESSION_ARTIFACT_FAILED.wireCode
+        listOf("java.io.IOException", "OtherFailure", "private.ExceptionCanary").forEachIndexed { index, exceptionClass ->
+            assertTrue(store.appendRuntime(true, RuntimeDiagnosticRecord(
+                timestampMillis = 10L + index,
+                category = DiagnosticCategory.STORAGE,
+                severity = "ERROR",
+                message = "Session artifact close failed.",
+                attributes = mapOf("artifact" to "receiver-rx.raw", "operation" to "close",
+                    "exceptionClass" to exceptionClass),
+                code = failureCode,
+            )))
+        }
+
+        val archive = DiagnosticsZipExporter(tempDir.resolve("startup-stages-cache").toFile())
+            .exportRuntimeLogs(store, store.status(true, false, DiagnosticLevel.MINIMAL))
+        ZipFile(archive).use { zip ->
+            val records = zip.getInputStream(zip.getEntry("runtime/runtime.jsonl")).bufferedReader()
+                .use { lines -> lines.readLines().map(::JSONObject) }
+            val startup = records.filter { it.getString("type") == "startup-stage" }
+            assertEquals(stages, startup.map { it.getJSONObject("attributes").getString("stage") })
+            assertEquals(listOf("startup-stage"), startup.map { it.getString("message") }.distinct())
+            val failures = records.filter { it.getString("type") == failureCode }
+            assertEquals(listOf("java.io.IOException", "OtherFailure"),
+                failures.map { it.getJSONObject("attributes").getString("exceptionClass") })
+            assertFalse(records.toString().contains("private.ExceptionCanary"))
+        }
+    }
+
     @Test
     fun exportDuringBurstAndRotation() {
         val now = 1_767_225_600_000L

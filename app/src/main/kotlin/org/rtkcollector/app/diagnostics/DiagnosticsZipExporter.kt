@@ -303,7 +303,8 @@ private val EXPORT_LEVELS = DiagnosticLevel.entries.mapTo(mutableSetOf()) { it.n
 private val EXPORT_SEVERITIES = DiagnosticSeverity.entries.mapTo(mutableSetOf()) { it.name } +
     setOf("NOTICE", "DEBUG", "WARN", "DEGRADED")
 private val EXPORT_STARTUP_STAGES = setOf("accepted", "capture-started", "failed", "canceled", "receiver-open", "storage-open",
-    "init-commands", "baud-switch", "mode-commands", "rate-attempt", "rate-verified", "rate-inconclusive")
+    "init-commands", "baud-switch", "mode-commands", "rate-attempt", "rate-verified", "rate-inconclusive",
+    "device-baud-switch", "host-baud", "rx-drain")
 private val EXPORT_STOP_CONTROLS = setOf("home", "settings-recovery")
 private val PERFORMANCE_NUMBERS = setOf("receiverRxBytes", "correctionInputBytes", "txToReceiverBytes",
     "sessionTotalBytes", "heapUsedBytes", "heapMaxBytes", "threadCount", "mockLastIntervalMs")

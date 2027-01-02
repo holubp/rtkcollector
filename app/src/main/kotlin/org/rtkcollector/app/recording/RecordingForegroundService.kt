@@ -497,7 +497,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         DiagnosticsStore(filesDir, retentionProvider = { settings.retention })
     }
     private val runtimeDiagnostics by lazy {
-        RuntimeDiagnostics(diagnosticsStore, level = { diagnosticsSettings.level }) { diagnosticsSettings.runtimeLoggingEnabled }
+        RuntimeDiagnostics(diagnosticsStore, level = ::currentDiagnosticLevel) { false }
     }
     @Volatile private var sessionDiagnostics: SessionDiagnostics? = null
     private val recoveryEvidence = RecoveryEvidenceOwner()
@@ -550,6 +550,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private var diagnosticSubscription: java.io.Closeable? = null
     private var debugTicker: java.util.concurrent.ScheduledFuture<*>? = null
     @Volatile private var observedDiagnosticLevel: DiagnosticLevel? = null
+    @Volatile private var performanceMonitoringEnabled = false
+
+    // Capture and the USB fence read snapshots only; the lifecycle/settings observer refreshes them.
+    private fun currentDiagnosticLevel(): DiagnosticLevel = observedDiagnosticLevel ?: DiagnosticLevel.MINIMAL
 
     private fun refreshDiagnostics() {
         runCatching { refreshDiagnosticsUnchecked() }.onFailure { diagnosticsStore.noteWriteFailure() }
@@ -558,6 +562,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun refreshDiagnosticsUnchecked() {
         if (diagnosticMaintenance.isShutdown) return
         val selected = diagnosticsSettings.level
+        performanceMonitoringEnabled = diagnosticsSettings.performanceMonitoringEnabled
         if (selected != observedDiagnosticLevel) {
             observedDiagnosticLevel = selected
             val journal = sessionDiagnostics
@@ -582,7 +587,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         } else null
     }
     private val performanceDiagnostics by lazy {
-        PerformanceDiagnostics(diagnosticsStore) { diagnosticsSettings.performanceMonitoringEnabled }
+        PerformanceDiagnostics(diagnosticsStore) { performanceMonitoringEnabled }
     }
     private val persistentWriteInProgress = AtomicBoolean(false)
     private val persistentWriteThreadLock = Any()
@@ -2055,7 +2060,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             refreshDiagnostics()
             essentialLog.record("session-created", "Session writers opened.", critical = true)
             essentialLog.record("start-accepted", "Validated recording setup accepted.", critical = true)
-            essentialLog.record("logging-level", diagnosticsSettings.level.name, critical = true)
+            essentialLog.record("logging-level", currentDiagnosticLevel().name, critical = true)
             try { sessionWriters.writeSessionJson(sessionJsonWithSetupProvenance(metadata)) }
             catch (failure: Throwable) { throw RawRecordingStorageException("Unable to write session.json.", failure,
                 artifact = "session.json", operation = "write") }
@@ -2661,13 +2666,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun retryProvisional(revision: Long, current: () -> Boolean, message: String,
         code: DiagnosticCode, cause: DiagnosticCause) {
         val recoveryAttempt = recoveryEvidence.current()
-        if (!usbReadFence.invalidate(revision, current) { fenceProvisionalRetry(message) }) return
-        if (observedDiagnosticLevel?.includes(DiagnosticLevel.VERBOSE) == true) {
-            recoveryAttempt?.let { attempt ->
-                recoveryTimeline.mark(RecoveryStage.PROVISIONAL_RETRY, attempt.generation, attempt.number,
-                    SystemClock.elapsedRealtime(), failureCode = code, reason = cause)
-            }
-        }
+        if (!usbReadFence.invalidate(revision, current) {
+            fenceProvisionalRetry(message)
+            reportReceiverHealth(code, DiagnosticSeverity.WARNING, cause, recoveryAttempt?.number)
+        }) return
         recordSessionEvent("usb-reconnect-pending", "Receiver initialization did not qualify; retrying.")
         queueReceiverDashboard()
     }
@@ -2748,33 +2750,41 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         runCatching { broadcastState() }
     }
 
-    private fun tryReconnectUsb(recorder: SessionRawRecorder): Boolean = synchronized(usbReconnectLock) {
-        if (!running.get() || usbReconnectThread != null) return@synchronized false
-        val lease = usbIdentity.current() ?: return@synchronized false
-        if (!usbIdentity.claimAttempt(lease, SystemClock.elapsedRealtime())) return@synchronized false
-        val worker = Thread({
-            try {
-                reopenUsb(recorder, lease)
-            } finally {
-                usbIdentity.finishAttempt(lease, SystemClock.elapsedRealtime())
-                synchronized(usbReconnectLock) {
-                    if (usbReconnectThread === Thread.currentThread()) usbReconnectThread = null
+    private fun tryReconnectUsb(recorder: SessionRawRecorder): Boolean {
+        var failedAttempt: RecoveryEvidenceOwner.Attempt? = null
+        val started = synchronized(usbReconnectLock) {
+            if (!running.get() || usbReconnectThread != null) return@synchronized false
+            val lease = usbIdentity.current() ?: return@synchronized false
+            if (!usbIdentity.claimAttempt(lease, SystemClock.elapsedRealtime())) return@synchronized false
+            val recoveryAttempt = recoveryEvidence.current()
+            val worker = Thread({
+                try {
+                    reopenUsb(recorder, lease, recoveryAttempt)
+                } finally {
+                    usbIdentity.finishAttempt(lease, SystemClock.elapsedRealtime())
+                    synchronized(usbReconnectLock) {
+                        if (usbReconnectThread === Thread.currentThread()) usbReconnectThread = null
+                    }
                 }
+            }, "rtkcollector-usb-reconnect").apply { isDaemon = true }
+            usbReconnectThread = worker
+            try {
+                worker.start()
+                true
+            } catch (_: Throwable) {
+                usbReconnectThread = null
+                usbIdentity.finishAttempt(lease, SystemClock.elapsedRealtime())
+                failedAttempt = recoveryAttempt
+                false
             }
-        }, "rtkcollector-usb-reconnect").apply { isDaemon = true }
-        usbReconnectThread = worker
-        try {
-            worker.start()
-            true
-        } catch (failure: Throwable) {
-            usbReconnectThread = null
-            usbIdentity.finishAttempt(lease, SystemClock.elapsedRealtime())
-            serviceDiagnostic(DiagnosticCode.USB_RECONNECT_WORKER_FAILED, DiagnosticSeverity.ERROR, DiagnosticCause.UNAVAILABLE)
-            false
         }
+        reportReceiverReconnectFailure(failedAttempt, DiagnosticCode.USB_RECONNECT_WORKER_FAILED,
+            DiagnosticSeverity.ERROR, DiagnosticCause.UNAVAILABLE)
+        return started
     }
 
-    private fun reopenUsb(recorder: SessionRawRecorder, lease: UsbConnectionLease): Boolean {
+    private fun reopenUsb(recorder: SessionRawRecorder, lease: UsbConnectionLease,
+        recoveryAttempt: RecoveryEvidenceOwner.Attempt?): Boolean {
         return runUsbReconnectAttempt(running::get, { error ->
             if (error is RecordingUsbMismatchException) {
                 if (usbIdentity.isCurrent(lease)) reportUsbRecoveryMismatch()
@@ -2782,8 +2792,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 if (usbRecoveryNeeded.get()) usbRecoveryStatus("retry-after-failure",
                     "USB reinitialization failed; retrying. ${error.message ?: error.javaClass.simpleName}")
                 recordSessionEvent("usb-reconnect-failed", "USB reconnect attempt failed.")
-                serviceDiagnostic(DiagnosticCode.USB_RECONNECT_ATTEMPT_FAILED, DiagnosticSeverity.WARNING,
-                    org.rtkcollector.app.diagnostics.operatorFailureCause(error))
+                if (error !is ReceiverOperationCancelledException) {
+                    reportReceiverReconnectFailure(recoveryAttempt, DiagnosticCode.USB_RECONNECT_ATTEMPT_FAILED,
+                        DiagnosticSeverity.WARNING, operatorFailureCause(error))
+                }
             }
         }, attempt@{
             val vid = activeUsbVid ?: return@attempt false
@@ -3571,6 +3583,16 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         incident: Long?) {
         val active = incident ?: return
         runCatching { runtimeDiagnostics.report(receiverHealthDiagnosticOwner.event(active, code, severity, cause)) }
+    }
+
+    private fun reportReceiverReconnectFailure(attempt: RecoveryEvidenceOwner.Attempt?, code: DiagnosticCode,
+        severity: DiagnosticSeverity, cause: DiagnosticCause) {
+        if (attempt == null) return
+        // The same fence orders verified recovery and excludes failures from retired attempts.
+        usbReadFence.publish(usbReadFence.beforeRead(), {
+            running.get() && !stopping.get() && attempt.generation == alarmGeneration &&
+                recoveryEvidence.current() === attempt && !attempt.has(RecoveryStage.FIRST_VALID_STREAM)
+        }) { reportReceiverHealth(code, severity, cause, attempt.number) }
     }
 
     private fun receiverProtocolStallMessage(event: RecordingHealthEvent.ReceiverProtocolStalled): String =
@@ -5271,7 +5293,10 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         { "Session artifact close failed." }, { buildMap {
                             put("artifact", issue.artifact)
                             issue.operation?.let { put("operation", it) }
-                            issue.exceptionClass?.let { put("exceptionClass", it) }
+                            issue.exceptionClass?.let { exceptionClass ->
+                                put("exceptionClass", if (org.rtkcollector.app.diagnostics.isSafeExportFailureField(
+                                        "exceptionClass", exceptionClass)) exceptionClass else "OtherFailure")
+                            }
                             if (issue.causeClasses.isNotEmpty()) put("causeClasses", issue.causeClasses.joinToString(" -> ").take(256))
                         } + ProcessDiagnosticIdentity.attributes(android.os.Process.myPid()) },
                         code = DiagnosticCode.SESSION_ARTIFACT_FAILED)
@@ -5533,15 +5558,17 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     return passiveResult
                 }
                 var probe = 0L
+                var replyDeadline = 0L
                 captureRuntime.sendToReceiver(protocol.request, current, beforeWire = {
                     // Finish any pre-query read before arming, but never hold
                     // runtimeLock during the write or reply wait.
                     synchronized(runtimeLock) {
                         if (!current()) throw ReceiverOperationCancelledException()
                         probe = proof.arm()
+                        replyDeadline = SystemClock.elapsedRealtime() + timeoutMs
                     }
                 })
-                return proof.await(probe, timeoutMs, current).also {
+                return proof.awaitProbe(probe, replyDeadline, current).also {
                     if (it == RateProof.VERIFIED) onStage("rate-verified")
                     else if (current()) onStage("rate-inconclusive")
                 }
@@ -5886,7 +5913,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     ) {
         runCatching {
             val required = when (severity) { "DEBUG" -> DiagnosticLevel.DEBUG; "INFO" -> DiagnosticLevel.VERBOSE; else -> DiagnosticLevel.MINIMAL }
-            if (!diagnosticsSettings.level.includes(required)) return
+            if (!currentDiagnosticLevel().includes(required)) return
             runtimeDiagnostics.record(
                 RuntimeDiagnosticRecord(
                     timestampMillis = System.currentTimeMillis(),
@@ -5914,7 +5941,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
 
     private fun recordPerformanceDiagnosticIfDue(mockIntervalMs: Long?) {
         runCatching {
-            if (!diagnosticsSettings.performanceMonitoringEnabled || !performanceDiagnostics.isEnabled) return
+            if (!performanceMonitoringEnabled) return
             val now = System.currentTimeMillis()
             performanceDiagnostics.recordIfDue(now) {
                 val runtime = Runtime.getRuntime()

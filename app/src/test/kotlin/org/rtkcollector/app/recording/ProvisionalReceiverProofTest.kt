@@ -94,6 +94,56 @@ class ProvisionalReceiverProofTest {
         }
     }
 
+    @Test fun ordinaryPromotionWithholdsAFixBehindANewerAdmittedReport() {
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05"), SessionMode.ROVER)
+        val fix = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)
+        val noFix = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_100L, hasFix = false)
+        for (decodeHead in listOf(false, true)) {
+            val cursor = RoverAdmission()
+            val tasks = ArrayDeque<Runnable>()
+            var now = 100L
+            ProvisionalReceiverProof("um980", 7L, cursor, { tasks.addLast(it) }, { now },
+                { now += it; true }).use { proof ->
+                val attempt = proof.arm(policy)
+                fun offer(bytes: ByteArray) = proof.offer(attempt, cursor.admit(bytes.size, 7L), ++now, bytes)
+                offer(fix)
+                tasks.removeFirst().run()
+                val through = requireNotNull(proof.preparePromotion(attempt, policy.silenceMs) { true })
+                offer(noFix.copyOf(noFix.size - 1))
+                if (decodeHead) tasks.removeFirst().run()
+                val claim = requireNotNull(proof.claim(attempt, policy.silenceMs, through, keepPositionHandoff = true))
+                assertTrue(claim.positions.isEmpty(), "A newer undecoded or partial report must veto the old fix")
+                proof.sealPositionHandoff()
+                if (!decodeHead) tasks.removeFirst().run()
+                assertTrue(proof.takePositionHandoff().isEmpty())
+                offer(noFix.takeLast(1).toByteArray())
+                tasks.removeFirst().run()
+                assertNull(proof.takePositionHandoff().single().candidate)
+                assertTrue(proof.takePositionHandoff().isEmpty())
+            }
+        }
+    }
+
+    @Test fun baudProbeUsesReplyReceiptRatherThanPollTime() {
+        val reply = "#VERSIONA,79,GPS,FINE,2326,378237000,15434,0,18,889;\"UM980\",\"R4.10\"*386b1705\r\n"
+            .encodeToByteArray()
+        for ((receivedAt, expected) in listOf(1_499L to RateProof.VERIFIED, 1_500L to RateProof.ABSENT,
+            1_501L to RateProof.ABSENT)) {
+            val cursor = RoverAdmission()
+            val tasks = ArrayDeque<Runnable>()
+            var now = 0L
+            ProvisionalReceiverProof("um980", 7L, cursor, { tasks.addLast(it) }, { now },
+                { error("The write and scheduler delay already used the reply budget") }).use { proof ->
+                val attempt = proof.arm()
+                proof.offer(attempt, cursor.admit(reply.size, 7L), receivedAt, reply)
+                now = 1_600L
+                tasks.removeFirst().run()
+                assertEquals(receivedAt, proof.witness(attempt)?.receivedMs)
+                assertEquals(expected, proof.awaitProbe(attempt, 1_500L) { true })
+            }
+        }
+    }
+
     @Test fun timelySilenceRecoveryProofIsNotLostToAnUncheckedRead() {
         verifyTimelySilenceRecovery(decodeLaterRead = false)
     }
@@ -325,8 +375,8 @@ class ProvisionalReceiverProofTest {
             assertEquals(expectedEnd, through)
             assertEquals(expectedEnd + 10, cursor.observedEnd())
             val claimed = requireNotNull(proof.claim(attempt, 1_000, through))
-            assertNull(claimed.positions.single().candidate)
-            assertEquals(120L, claimed.positions.single().receivedMs)
+            assertTrue(claimed.positions.isEmpty(), "Newly admitted input can change position, not stream proof")
+            assertEquals(expectedEnd, claimed.checkedThrough)
         }
     }
 
@@ -377,7 +427,7 @@ class ProvisionalReceiverProofTest {
             val tail = fix.copyOfRange(40, fix.size) + ordinaryLiveGga
             proof.offer(attempt, cursor.admit(head.size, 7L), ++now, head)
             val claimed = requireNotNull(proof.claim(attempt, 1_000, prefix, keepPositionHandoff = true))
-            assertNull(claimed.positions.single().candidate)
+            assertTrue(claimed.positions.isEmpty())
             assertEquals(attempt, proof.readToken())
             proof.sealPositionHandoff()
             tasks.removeFirst().run()

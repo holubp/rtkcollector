@@ -102,12 +102,12 @@ internal class ProvisionalReceiverProof(
         if (attempt <= 0 || token.get() != attempt) return null
         // A checked stream prefix can justify recovery before a newer read is
         // decoded. Position decisions must cover that newer admitted input.
-        val positionThrough = if (receivedBefore != null) admission.observedEnd() else through
+        val positionThrough = admission.observedEnd()
         val witness = tap.retryProgress(attempt, afterFaultOffset.takeIf { receivedBefore != null })?.proof
             ?.takeIf { it.eligible(through, maxAgeMs, afterFaultOffset, receivedBefore) } ?: return null
         if (!token.compareAndSet(attempt, -attempt)) return null
         val positionsReady = witness.checkedThrough >= positionThrough &&
-            (receivedBefore == null || witness.pendingFrameStart?.let { it < positionThrough } != true)
+            witness.pendingFrameStart?.let { it < positionThrough } != true
         if (keepPositionHandoff) {
             val applied = if (positionsReady) witness.checkedThrough else -1L
             handoff.set(Handoff(applied, elapsedMs() + POSITION_HANDOFF_MS))
@@ -190,13 +190,21 @@ internal class ProvisionalReceiverProof(
 
     fun await(attempt: Long, timeoutMs: Long, current: () -> Boolean): RateProof {
         require(timeoutMs in 0..MAX_WAIT_MS)
+        return awaitProof(attempt, elapsedMs() + timeoutMs, null, current)
+    }
+
+    /** A probe's reply must be complete within its budget, even if polling or decoding runs late. */
+    fun awaitProbe(attempt: Long, receivedBefore: Long, current: () -> Boolean): RateProof =
+        awaitProof(attempt, receivedBefore, receivedBefore, current)
+
+    private fun awaitProof(attempt: Long, deadline: Long, receivedBefore: Long?, current: () -> Boolean): RateProof {
         if (attempt <= 0) return RateProof.INCONCLUSIVE
-        val started = elapsedMs()
         while (current() && token.get() == attempt) {
-            if (tap.proofAt(attempt) != null) {
+            val receipt = tap.proofAt(attempt)
+            if (receipt != null && (receivedBefore == null || receipt < receivedBefore)) {
                 return if (current() && token.get() == attempt) RateProof.VERIFIED else RateProof.INCONCLUSIVE
             }
-            val remaining = timeoutMs - (elapsedMs() - started)
+            val remaining = deadline - elapsedMs()
             if (remaining <= 0) {
                 return if (tap.hasVerificationGap(attempt) || authorityHasGap()) RateProof.INCONCLUSIVE else RateProof.ABSENT
             }

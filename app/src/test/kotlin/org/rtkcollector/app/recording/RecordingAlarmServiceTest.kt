@@ -1326,6 +1326,14 @@ class RecordingAlarmServiceTest {
                 service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
                 await("failed USB reopen not exercised", advanceRecoveryClock = true) { io.openFailures.get() > 0 }
                 await("connection-loss alarm not raised") { hasAlarm(AlarmCategory.CONNECTION_LOST) }
+                val evidenceOwner = ReflectionHelpers.getField<org.rtkcollector.app.diagnostics.RecoveryEvidenceOwner>(
+                    service, "recoveryEvidence")
+                val interruption = requireNotNull(evidenceOwner.current())
+                val expectedFailures = io.openFailures.get() + 3
+                await("repeated USB reopen failures not exercised", advanceRecoveryClock = true) {
+                    io.openFailures.get() >= expectedFailures
+                }
+                assertSame(interruption, evidenceOwner.current())
                 assertTrue("disconnect sound cue must remain active", hasSound(AlarmCategory.CONNECTION_LOST))
                 assertTrue(dialog.isShowing)
                 assertTrue((field("running").get(service) as java.util.concurrent.atomic.AtomicBoolean).get())
@@ -1346,6 +1354,41 @@ class RecordingAlarmServiceTest {
                 service.onStartCommand(RecordingForegroundService.fixedBaseStopIntent(service, snapshot.sessionId), 0, 2)
                 awaitStop(service)
                 assertArrayEquals(expected.toByteArray(), raw.readBytes())
+                val diagnostics = ReflectionHelpers.getField<Lazy<org.rtkcollector.app.diagnostics.RuntimeDiagnostics>>(
+                    service, "runtimeDiagnostics\$delegate").value
+                assertTrue(diagnostics.flushForSnapshot())
+                val store = org.rtkcollector.app.diagnostics.DiagnosticsStore(service.filesDir)
+                val archive = org.rtkcollector.app.diagnostics.DiagnosticsZipExporter(service.cacheDir)
+                    .exportRuntimeLogs(store, store.status(false, false))
+                try {
+                    java.util.zip.ZipFile(archive).use { zip ->
+                        val records = zip.entries().asSequence().filter {
+                            it.name.startsWith("essential/") && it.name.endsWith(".jsonl")
+                        }.flatMap { entry ->
+                            zip.getInputStream(entry).bufferedReader().use { reader ->
+                                reader.readLines().filter(String::isNotBlank).map { org.json.JSONObject(it) }
+                            }.asSequence()
+                        }.toList()
+                        val recovered = records.last { it.optString("type") == "receiver-stream-verified" }
+                        val attributes = recovered.getJSONObject("attributes")
+                        assertEquals(interruption.number.toString(), attributes.getString("incidentId"))
+                        val first = records.single {
+                            it.optString("type") == "usb-reconnect-attempt-failed" &&
+                                it.optJSONObject("attributes")?.optString("ownerId") == attributes.getString("ownerId") &&
+                                it.optJSONObject("attributes")?.optString("incidentId") == interruption.number.toString()
+                        }
+                        assertEquals("WARNING", first.getString("severity"))
+                        val summaries = records.filter {
+                            it.optString("repeatedCode") == "usb-reconnect-attempt-failed" &&
+                                it.optJSONObject("attributes")?.optString("ownerId") == attributes.getString("ownerId") &&
+                                it.optJSONObject("attributes")?.optString("incidentId") == interruption.number.toString()
+                        }
+                        assertTrue(summaries.sumOf { it.getLong("additional") } >= 2L)
+                        assertTrue(summaries.all { records.indexOf(it) < records.indexOf(recovered) })
+                    }
+                } finally {
+                    archive.delete()
+                }
             } finally {
                 io.disconnected = false; io.release.countDown()
                 activityController.pause().stop().destroy()

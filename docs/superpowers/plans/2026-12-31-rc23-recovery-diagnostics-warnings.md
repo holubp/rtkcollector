@@ -1353,6 +1353,44 @@ no premature follow-up, one cue on completion, and no effect from a late
 duplicate callback. Both changes require hosted verification; the latter
 does not substitute for audible playback on hardware.
 
+**Exact independent review (2027-01-02): HOLD.** Astra 6.3 xhigh reviewed
+`175a5545ddc213ea0491a71d3597251074df2720` using [the full hosted
+context](https://github.com/holubp/rtkcollector/actions/runs/53271217870/artifacts/18455435001),
+scope `sha256:dbb8c2ff8a7d7d031c7a0667384ce3a20d0d9fdd9d67c55ab997eb9ec68f8d28`:
+949 paths, 180 requirements, 1,190 trace pairs, no structural findings.
+Do not enroll an attestation from this HOLD. The same run's XML confirms
+the new ZIP assertion once per distribution and the checked-fix callback
+case on both configured SDKs in each distribution, with no case failures
+or skips. These tests do not close the separate findings below.
+
+1. **P1 In repair:** Gate provisional positions at every claim's current
+   admitted cursor and retained frame boundary, including ordinary startup
+   or reconnect. Do not delay stream publication for a position. Test a
+   newer split no-fix behind an earlier checked fix.
+2. **P1 In repair (Terra):** Re-evaluate the ordinary receiver recovery words
+   against position expiry at dispatch and retain the correct waiting
+   variant and existing callback ownership.
+3. **P1 In repair:** Start the VERSIONA budget before wire send; require
+   attempt-bound complete reply receipt before its deadline, independently
+   of when the initializer polls.
+4. **P1 In repair:** Use the lifecycle settings snapshot in diagnostic
+   producers and add a real recorder reconnect probe for preference reads.
+5. **P2 Open:** Emit typed position loss, acknowledgement and recovery at the
+   alarm decision owner, including a loss originating at a Tick, without Home.
+6. **P2 In repair:** Reconnect failures use the original USB incident owner
+   and retire on verified recovery. Extend the hosted dialog/USB service
+   fixture to assert exported first/repeat records and exact raw continuation.
+7. **P2 Open:** Retire pending diagnostic repeat work at an ordered log-delete
+   boundary.
+8. **P2 In repair (Luna, integrated):** Preserve typed baud-switch, host-baud
+   and RX-drain stages in the redacted ZIP and allowlist writer failure classes.
+9. **P2 In repair (Luna):** Match the footer bell in both visual states and cover all
+   required icon families in the real Compose gallery and comparison.
+
+Next: integrate the four scoped repair paths, close the five P2 findings,
+then verify the entire repair delta on GitHub Actions and obtain independent
+re-review. Real device evidence remains unrun.
+
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
 and the source file matches the run SHA. APK SHA-256:

@@ -107,7 +107,7 @@ internal class DiagnosticRepeats(
             val run = entries.next()
             if (force || nowMs >= run.due) {
                 run.summarize()?.let(result::add)
-                if (run.first.code !in ACTIVE_USB_STALLS &&
+                if (run.first.code !in ACTIVE_USB_FAILURES &&
                     nowMs - run.lastSeen >= DIAGNOSTIC_REPEAT_WINDOW_MS) entries.remove()
                 else run.due = nowMs + DIAGNOSTIC_REPEAT_WINDOW_MS
             }
@@ -125,7 +125,8 @@ internal class DiagnosticRepeats(
     }
 
     private companion object {
-        val ACTIVE_USB_STALLS = setOf(DiagnosticCode.USB_RX_STALLED, DiagnosticCode.USB_PROTOCOL_STALLED)
+        val ACTIVE_USB_FAILURES = setOf(DiagnosticCode.USB_RX_STALLED, DiagnosticCode.USB_PROTOCOL_STALLED,
+            DiagnosticCode.USB_RECONNECT_ATTEMPT_FAILED, DiagnosticCode.USB_RECONNECT_WORKER_FAILED)
         val RECOVERY_CODES = setOf(DiagnosticCode.RECEIVER_STREAM_VERIFIED, DiagnosticCode.POSITION_RECOVERED,
             DiagnosticCode.DOWNLOAD_RECOVERED, DiagnosticCode.UPLOAD_RECOVERED)
 

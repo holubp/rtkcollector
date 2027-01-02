@@ -2733,7 +2733,13 @@ class RecordingAlarmServiceTest {
         verifyFirstProvisionalTail(501)
     }
 
-    private fun verifyFirstProvisionalTail(tailAt: Long?) {
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `silence and corruption together invalidate a pre-silence partial frame`() {
+        verifyFirstProvisionalTail(null, silenceBeforeFault = true)
+    }
+
+    private fun verifyFirstProvisionalTail(tailAt: Long?, silenceBeforeFault: Boolean = false) {
         val io = StartupIo("first-provisional-tail")
         startupIo = io
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
@@ -2775,6 +2781,13 @@ class RecordingAlarmServiceTest {
                 if (second == 0) checkHealth.invoke(service, recorder)
             }
             assertNull(verifier.proof.witness(verifier.proof.readToken()))
+            if (silenceBeforeFault) {
+                main.idleFor(java.time.Duration.ofSeconds(11))
+                checkHealth.invoke(service, recorder)
+                assertNotSame("A pre-silence prefix cannot extend a failed transport",
+                    first, field("provisionalRead").get(service))
+                return
+            }
             checkHealth.invoke(service, recorder)
             assertSame("The first valid frame prefix deserves a bounded wait", first, field("provisionalRead").get(service))
             if (tailAt != null) {

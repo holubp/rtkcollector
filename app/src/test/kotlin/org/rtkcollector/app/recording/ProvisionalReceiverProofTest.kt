@@ -8,6 +8,48 @@ import org.rtkcollector.core.capture.RoverAdmission
 import org.rtkcollector.core.session.SessionMode
 
 class ProvisionalReceiverProofTest {
+    @Test fun timelySilenceRecoveryProofIsNotLostToAnUncheckedRead() {
+        verifyTimelySilenceRecovery(decodeLaterRead = false)
+    }
+
+    @Test fun timelySilenceRecoveryReceiptSurvivesALaterCheckedFrame() {
+        verifyTimelySilenceRecovery(decodeLaterRead = true)
+    }
+
+    private fun verifyTimelySilenceRecovery(decodeLaterRead: Boolean) {
+        val policy = streamPolicy("um980", listOf("GNGGA COM1 1"), SessionMode.ROVER)
+        val frame = "\$GNGGA,120000,5000.000,N,01400.000,E,0,00,99.9,,,,,,*57\r\n".encodeToByteArray()
+        val cursor = RoverAdmission()
+        val tasks = ArrayDeque<Runnable>()
+        var now = 0L
+        ProvisionalReceiverProof("um980", 7L, cursor, { tasks.addLast(it) }, { now },
+            { now += it; true }).use { proof ->
+            val attempt = proof.arm(policy)
+            fun offer(time: Long, decode: Boolean) {
+                now = time
+                proof.offer(attempt, cursor.admit(frame.size, 7L), now, frame)
+                if (decode) tasks.removeFirst().run()
+            }
+            offer(0, decode = true)
+            val faultOffset = cursor.observedEnd()
+            val start = policy.silenceMs + 1
+            val deadline = start + 500
+            offer(start + 1, decode = false)
+            assertEquals(ProvisionalRetryEvidence.PENDING,
+                proof.retryEvidence(policy.silenceMs, faultOffset, receivedBefore = deadline))
+            tasks.removeFirst().run()
+            val timelyCursor = cursor.observedEnd()
+            offer(if (decodeLaterRead) deadline + 20 else deadline - 1, decode = decodeLaterRead)
+            now = maxOf(now, deadline)
+            assertEquals(ProvisionalRetryEvidence.FRESH,
+                proof.retryEvidence(policy.silenceMs, faultOffset, receivedBefore = deadline),
+                "The timely post-silence frame still qualifies against its checked prefix")
+            val confirmed = requireNotNull(proof.claim(attempt, policy.silenceMs, through = timelyCursor,
+                afterFaultOffset = faultOffset, receivedBefore = deadline))
+            assertEquals(start + 1, confirmed.recoveryReceivedMs(faultOffset))
+        }
+    }
+
     @Test fun firstSplitFrameCanCompleteAfterCorruptionWithoutAPriorWitness() {
         val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05"), SessionMode.ROVER)
         val frame = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)

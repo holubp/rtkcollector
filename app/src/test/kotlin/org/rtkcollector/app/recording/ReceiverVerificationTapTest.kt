@@ -19,6 +19,63 @@ import java.util.concurrent.Executor
 
 class ReceiverVerificationTapTest {
     @Test
+    fun verifierDropInsideAnEnvelopeKeepsTheDeclaredEndAndNotTheNestedPosition() {
+        val embedded = MockGpsServiceTest.navPvt(1, "07.038")
+        val actual = MockGpsServiceTest.navPvt(2, "07.048")
+        val prefix = ByteArray(129)
+        val outer = org.rtkcollector.receiver.ublox.UbloxFrame.build(2, 21, prefix + embedded + ByteArray(12))
+        val cursor = RoverAdmission()
+        val worker = ManualExecutor()
+        val checked = mutableListOf<CheckedReceiverRead>()
+        val policy = streamPolicy("ublox-m8t", emptyList(), SessionMode.ROVER)
+        var time = 0L
+        ReceiverVerificationTap("ublox", worker, continuous = true, onFramedRead = { checked += it }).use { tap ->
+            tap.arm(GENERATION, ATTEMPT, 0, policy)
+            fun offer(bytes: ByteArray) {
+                tap.offer(ATTEMPT, cursor.admit(bytes.size, GENERATION), ++time, bytes)
+            }
+            offer(outer.copyOf(6))
+            worker.drain()
+            prefix.forEach { offer(byteArrayOf(it)) }
+            assertTrue(tap.droppedInput(), "the 129th queued read must be dropped")
+            worker.drain()
+            offer(embedded)
+            worker.drain()
+            assertTrue(checked.flatMap { it.frames }.isEmpty())
+            val afterGap = requireNotNull(tap.progress())
+            assertEquals(1L, afterGap.gap)
+            assertNull(afterGap.invalidSinceMs, "unverified outer bytes are not confirmed corruption")
+            offer(outer.copyOfRange(6 + prefix.size + embedded.size, outer.size) + actual)
+            worker.drain()
+            val delivered = checked.flatMap { it.frames }.single()
+            assertEquals(outer.size.toLong(), delivered.start)
+            assertTrue(delivered.record.bytes.contentEquals(actual))
+            assertEquals(time, requireNotNull(tap.progress()).validMs)
+        }
+    }
+
+    @Test
+    fun verifierDropWithNoKnownBoundaryIsInconclusiveNotCorruptOrQualified() {
+        val worker = ManualExecutor()
+        val cursor = RoverAdmission()
+        val checked = mutableListOf<CheckedReceiverRead>()
+        val policy = streamPolicy("ublox-m8t", emptyList(), SessionMode.ROVER)
+        ReceiverVerificationTap("ublox", worker, continuous = true, onFramedRead = { checked += it }).use { tap ->
+            tap.arm(GENERATION, ATTEMPT, 0, policy)
+            val bytes = byteArrayOf(0)
+            repeat(129) { tap.offer(ATTEMPT, cursor.admit(1, GENERATION), 1, bytes) }
+            worker.drain()
+            val later = MockGpsServiceTest.navPvt(1, "07.038")
+            tap.offer(ATTEMPT, cursor.admit(later.size, GENERATION), 20_000, later)
+            worker.drain()
+            assertTrue(checked.last().framingInconclusive)
+            assertTrue(checked.last().frames.isEmpty())
+            assertNull(requireNotNull(tap.progress()).invalidSinceMs)
+            assertEquals(Long.MIN_VALUE, requireNotNull(tap.progress()).validStart)
+        }
+    }
+
+    @Test
     fun authoritativeFragmentKeepsAttemptOwnershipWithoutFabricatingAPositionReceipt() {
         val fix = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)
         val noFix = MockGpsServiceTest.bestnavAtUtc(1_710_000_001_000L, hasFix = false)

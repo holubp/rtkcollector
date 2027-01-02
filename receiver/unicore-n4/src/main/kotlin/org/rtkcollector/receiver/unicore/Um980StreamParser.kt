@@ -86,14 +86,32 @@ class Um980StreamParser(private val validateRtcmFrame: ((ByteArray) -> Boolean)?
     fun accept(input: ByteArray, onQuarantineEnd: ((Int) -> Unit)?): List<Um980StreamRecord> =
         parse(input, eof = false, onQuarantineEnd = onQuarantineEnd)
 
-    /** A same-stream gap cannot turn payload inside a rejected envelope into frame evidence. */
-    fun discardPartialAfterGap(skippedBytes: Long, knownQuarantineBytes: Long = 0) {
+    /** Keep a declared framing boundary across an advisory gap; null means that none is proven. */
+    fun discardPartialAfterGap(skippedBytes: Long, knownQuarantineBytes: Long = 0): Long? {
         require(skippedBytes >= 0 && knownQuarantineBytes >= 0)
-        quarantinedBinaryBytes = maxOf(quarantinedBinaryBytes - skippedBytes, knownQuarantineBytes)
+        val remaining = maxOf(quarantinedBinaryBytes, remainingEnvelopeBytes().toLong())
+        val boundary = maxOf(remaining - skippedBytes,
+            if (knownQuarantineBytes > 0) knownQuarantineBytes else -1L)
+        quarantinedBinaryBytes = boundary.coerceAtLeast(0)
         start = 0
         end = 0
         textScan = 0
         recoveringBinary = false
+        return boundary.takeIf { remaining > 0 && it >= 0 || knownQuarantineBytes > 0 }
+    }
+
+    private fun remainingEnvelopeBytes(): Int {
+        val count = retainedByteCount
+        if (count >= BINARY_LENGTH_FIELD_END && buffer[start] == 0xAA.toByte() &&
+            buffer[start + 1] == 0x44.toByte() && buffer[start + 2] == 0xB5.toByte()) {
+            val payload = (buffer[start + 6].toInt() and 255) or ((buffer[start + 7].toInt() and 255) shl 8)
+            return (BINARY_HEADER_LENGTH + payload + CRC_LENGTH - count).coerceAtLeast(0)
+        }
+        if (count >= 3 && buffer[start] == 0xD3.toByte() && (buffer[start + 1].toInt() and 0xfc) == 0) {
+            val payload = ((buffer[start + 1].toInt() and 3) shl 8) or (buffer[start + 2].toInt() and 255)
+            return (payload + 6 - count).coerceAtLeast(0)
+        }
+        return 0
     }
 
     /** Only for an actual end of input. A partial USB read must never split a valid outer frame. */

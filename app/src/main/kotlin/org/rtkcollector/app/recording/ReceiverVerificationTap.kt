@@ -25,7 +25,8 @@ internal data class CheckedReceiverFrame(val record: ReceiverFramedRecord, val s
 }
 
 internal data class CheckedReceiverRead(val admission: RxAdmission, val lastRead: ReceiverFrameReadStamp,
-    val decidedThrough: Long, val pendingStart: Long?, val gap: Long, val frames: List<CheckedReceiverFrame>)
+    val decidedThrough: Long, val pendingStart: Long?, val gap: Long, val frames: List<CheckedReceiverFrame>,
+    val framingInconclusive: Boolean)
 
 /** Only advisory workers update the exclusion; a fresh decoder inherits it on this handle. */
 internal class ReceiverFramingFence {
@@ -113,6 +114,8 @@ internal class ReceiverVerificationTap(
         var validEnd = firstOffset
         var validMs = Long.MIN_VALUE
         var gap = 0L
+        @Volatile var framingInconclusive = false
+        var unverifiedUntil = firstOffset
         var positionBoundary: Long? = null
         var recovery: RxRecoveryBoundary? = null
         var firstRecoveryStream: RecoveryStream? = null
@@ -181,6 +184,10 @@ internal class ReceiverVerificationTap(
         val owner = current.get() ?: return
         if (owner.id != attempt || owner.generation != read.admission.usbGeneration ||
             read.admission.rxStart < owner.firstOffset || owner.overflow.get()) return
+        if (read.framingInconclusive) {
+            owner.overflow.set(true)
+            return
+        }
         // The authority already has the serial verifier worker and input bound.
         // Do not feed a second mailbox while that worker is draining.
         process(Chunk(owner, read.admission, read.lastRead.elapsedMs, byteArrayOf(),
@@ -211,13 +218,13 @@ internal class ReceiverVerificationTap(
 
     fun hasVerificationGap(attempt: Long): Boolean =
         pending.get() != 0 || draining.get() ||
-            (current.get()?.let { it.id != attempt || it.overflow.get() } ?: true)
+            (current.get()?.let { it.id != attempt || it.overflow.get() || it.framingInconclusive } ?: true)
 
     fun attemptFailed(attempt: Long): Boolean =
         current.get()?.let { it.id != attempt || it.overflow.get() } ?: true
 
     fun progress(): Progress? = current.get()?.takeUnless { it.overflow.get() }?.progress?.get()
-    fun droppedInput(): Boolean = current.get()?.overflow?.get() == true
+    fun droppedInput(): Boolean = current.get()?.let { it.overflow.get() || it.framingInconclusive } == true
 
     private fun dispatch() {
         if (!draining.compareAndSet(false, true)) return
@@ -261,12 +268,16 @@ internal class ReceiverVerificationTap(
                 owner.overflow.set(true)
                 return
             }
-            if (chunk.admission.rxStart < owner.nextOffset ||
-                owner.stream?.discardPartialAfterGap(
+            val retainedBoundary = if (chunk.admission.rxStart < owner.nextOffset) null
+                else owner.stream?.discardPartialAfterGap(
                     chunk.admission.rxStart - owner.nextOffset,
                     framingFence.excludedPrefix(owner.generation, chunk.admission.rxStart),
-                ) != true) {
+                )
+            if (retainedBoundary == null) {
                 owner.stream = null
+                owner.framingInconclusive = true
+            } else {
+                owner.unverifiedUntil = chunk.admission.rxStart + retainedBoundary
             }
             owner.validStart = Long.MIN_VALUE
             owner.validEnd = chunk.admission.rxStart
@@ -297,7 +308,9 @@ internal class ReceiverVerificationTap(
         var framed = emptyList<ReceiverFramedRecord>()
         var matchReceivedMs: Long? = null
         val match = runCatching {
-            if (owner.streamPolicy?.opaque == true) {
+            if (owner.framingInconclusive) {
+                null
+            } else if (owner.streamPolicy?.opaque == true) {
                 val window = DEFAULT_RECEIVER_STALL_MILLIS
                 if (owner.firstOpaqueReceipt == null || chunk.receivedMs - owner.lastReceipt >= window) {
                     owner.firstOpaqueReceipt = chunk.receivedMs
@@ -375,6 +388,7 @@ internal class ReceiverVerificationTap(
             owner.overflow.set(true)
             if (continuous) {
                 owner.stream = null
+                owner.framingInconclusive = true
                 owner.validStart = Long.MIN_VALUE
                 owner.validEnd = owner.nextOffset
                 owner.validMs = Long.MIN_VALUE
@@ -393,7 +407,9 @@ internal class ReceiverVerificationTap(
         val retained = owner.stream?.retainedByteCount ?: 0
         val pendingStart = chunk.checked?.pendingStart ?: (if (retained > 0) owner.nextOffset - retained else null)
         val priorCheckedEnd = owner.checkedProtocolEnd
-        owner.checkedProtocolEnd = maxOf(owner.firstOffset, chunk.checked?.decidedThrough ?: pendingStart ?: owner.nextOffset)
+        if (!owner.framingInconclusive) {
+            owner.checkedProtocolEnd = maxOf(owner.firstOffset, chunk.checked?.decidedThrough ?: pendingStart ?: owner.nextOffset)
+        }
         val matchTime = matchReceivedMs ?: chunk.receivedMs
         if (match != null && current.get() === owner) {
             val boundary = owner.positionBoundary
@@ -411,7 +427,7 @@ internal class ReceiverVerificationTap(
                 owner.invalidReceivedMs = null
                 owner.invalidStart = owner.validEnd
             }
-            val suffixStart = if (match == null) priorCheckedEnd else owner.validEnd
+            val suffixStart = maxOf(owner.unverifiedUntil, if (match == null) priorCheckedEnd else owner.validEnd)
             if (owner.checkedProtocolEnd > suffixStart) {
                 if (owner.invalidReceivedMs?.let { chunk.receivedMs - it < DEFAULT_RECEIVER_STALL_MILLIS } != true) {
                     owner.invalidSinceMs = chunk.receivedMs
@@ -465,7 +481,7 @@ internal class ReceiverVerificationTap(
                         receiptAt(frameStamp.start + frame.endInInput - 1))
                 }
                 onFramedRead?.invoke(CheckedReceiverRead(chunk.admission, frameStamp, owner.checkedProtocolEnd,
-                    pendingStart, owner.gap, checked))
+                    pendingStart, owner.gap, checked, owner.framingInconclusive))
             }
         }
         owner.partialFrameRead = pendingStart?.let { offset ->

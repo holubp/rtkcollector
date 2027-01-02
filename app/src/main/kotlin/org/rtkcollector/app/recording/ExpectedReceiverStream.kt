@@ -29,11 +29,9 @@ internal class ExpectedReceiverStream(private val family: String, private val po
     var matchEnd: Int? = null
         private set
 
-    fun discardPartialAfterGap(skippedBytes: Long, knownQuarantineBytes: Long = 0): Boolean {
-        val parser = mixed ?: return false
-        parser.discardPartialAfterGap(skippedBytes, knownQuarantineBytes)
-        return true
-    }
+    fun discardPartialAfterGap(skippedBytes: Long, knownQuarantineBytes: Long = 0): Long? =
+        if (mixed != null) mixed.discardPartialAfterGap(skippedBytes, knownQuarantineBytes)
+        else ublox?.discardPartialAfterGap(skippedBytes)
 
     fun accept(bytes: ByteArray): Boolean = lastMatchStart(bytes) != null
 

@@ -18,16 +18,39 @@ data class UbloxStreamRecord(
 class UbloxStreamParser(private val validateRtcmFrame: ((ByteArray) -> Boolean)? = null) {
     private var pending = ByteArray(0)
     private var discardingOversizedNmea = false
+    private var skipToEnvelopeEnd = 0L
 
     /** Bytes of an incomplete candidate retained between reads. */
     val retainedByteCount: Int get() = pending.size
+
+    /** A payload remaining after a verifier gap must not be rescanned for interior sync. */
+    fun discardPartialAfterGap(skippedBytes: Long): Long? {
+        require(skippedBytes >= 0)
+        val remaining = when {
+            skipToEnvelopeEnd > 0 -> skipToEnvelopeEnd
+            pending.size >= 6 && hasUbxSync(pending, 0) -> {
+                val payload = (pending[4].toInt() and 255) or ((pending[5].toInt() and 255) shl 8)
+                (payload + 8 - pending.size).toLong()
+            }
+            pending.size >= 3 && pending[0] == 0xd3.toByte() && (pending[1].toInt() and 0xfc) == 0 -> {
+                val payload = ((pending[1].toInt() and 3) shl 8) or (pending[2].toInt() and 255)
+                (payload + 6 - pending.size).toLong()
+            }
+            else -> 0L
+        }
+        pending = ByteArray(0)
+        discardingOversizedNmea = false
+        skipToEnvelopeEnd = (remaining - skippedBytes).coerceAtLeast(0)
+        return (remaining - skippedBytes).takeIf { remaining > 0 && it >= 0 }
+    }
 
     fun accept(input: ByteArray): List<UbloxStreamRecord> {
         val retained = pending.size
         val data = pending + input
         pending = ByteArray(0)
         val records = mutableListOf<UbloxStreamRecord>()
-        var index = 0
+        var index = minOf(data.size.toLong(), skipToEnvelopeEnd).toInt()
+        skipToEnvelopeEnd -= index
         while (index < data.size) {
             if (discardingOversizedNmea) {
                 val end = findNmeaBoundary(data, index)

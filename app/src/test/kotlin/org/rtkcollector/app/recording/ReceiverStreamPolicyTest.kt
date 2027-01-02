@@ -232,7 +232,7 @@ class ReceiverStreamPolicyTest {
             assertEquals(0, verifier.retainedByteCount)
             assertTrue(Um980BinaryParser.extractFrames(contradictory + nav).isEmpty())
             val skipped = 100L
-            assertTrue(verifier.discardPartialAfterGap(skipped))
+            assertTrue(verifier.discardPartialAfterGap(skipped) != null)
             assertFalse(verifier.accept(nav), "a same-stream gap does not retire the envelope")
             val remaining = payload + 28 - contradictory.size - 2 * nav.size - skipped.toInt()
             assertTrue(verifier.accept(ByteArray(remaining) + nav), "only a frame beyond the boundary can prove recovery")

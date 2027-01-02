@@ -170,11 +170,16 @@ class ReceiverStreamPolicyTest {
     @Test fun recognizedChecksummedObservationsRequireCompleteCountedBodies() {
         fun stream(family: String, command: String) =
             ExpectedReceiverStream(family, streamPolicy(family, listOf(command), SessionMode.ROVER))
-        for ((id, header, countOffset) in listOf(Triple(16, 8, 6), Triple(19, 8, 4), Triple(21, 16, 11))) {
+        for ((id, header, countOffset) in listOf(Triple(16, 8, 6), Triple(21, 16, 11))) {
             val ublox = stream("ublox-m8t", "!UBX CFG-MSG 2 $id 0 0 0 1 0 0")
             assertFalse(ublox.accept(UbloxFrame.build(2, id, ByteArray(header - 1))))
             assertFalse(ublox.accept(UbloxFrame.build(2, id, ByteArray(header).also { it[countOffset] = 1 })))
             assertTrue(ublox.accept(UbloxFrame.build(2, id, ByteArray(header))))
+        }
+        val subframe = stream("ublox-m8t", "!UBX CFG-MSG 2 19 0 0 0 1 0 0")
+        for (words in listOf(0, 1, 10)) {
+            val payload = ByteArray(8 + 4 * words).also { it[1] = 1; it[4] = words.toByte(); it[6] = 2 }
+            assertEquals(words == 10, subframe.accept(UbloxFrame.build(2, 19, payload)), "GPS subframe of $words words")
         }
         for ((id, command, width) in listOf(Triple(12, "OBSVMB", 40), Triple(138, "OBSVMCMPB", 24))) {
             val unicore = stream("um980-n4", "$command COM1 1")
@@ -187,9 +192,25 @@ class ReceiverStreamPolicyTest {
         assertTrue(compressed.accept(unicoreAscii("OBSVMCMPA", "1," + "00".repeat(24))))
         val uncompressed = stream("um980-n4", "OBSVMA COM1 1")
         assertFalse(uncompressed.accept(unicoreAscii("OBSVMA", "1,1")))
+        assertFalse(uncompressed.accept(unicoreAscii("OBSVMA", "1," + List(11) { "x" }.joinToString(","))))
         assertTrue(uncompressed.accept(unicoreAscii("OBSVMA", "0")))
+        assertTrue(uncompressed.accept(unicoreAscii("OBSVMA", "1,0,21,25260138.371,136999037.257,20,99,-963.336,3531,0,45.120,0050800b")))
         val nav = stream("um980-n4", "BESTNAVA COM1 1")
         assertFalse(nav.accept(unicoreAscii("BESTNAVA", "SOL_COMPUTED")))
+        assertFalse(nav.accept(unicoreAscii("BESTNAVA", "SOL_COMPUTED,SINGLE,50,14,300")))
+        val complete = "INSUFFICIENT_OBS,NONE," + List(28) { "0" }.joinToString(",")
+        assertTrue(nav.accept(unicoreAscii("BESTNAVA", complete)))
+    }
+
+    @Test fun unicoreProofRequiresFullBestnavAndHandlesDenseObservationEpochs() {
+        val nav = ExpectedReceiverStream("um980-n4", streamPolicy("um980-n4", listOf("BESTNAVB COM1 1"), SessionMode.ROVER))
+        assertFalse(nav.accept(unicoreFrame(2118, ByteArray(72))))
+        assertTrue(nav.accept(unicoreFrame(2118, ByteArray(120))))
+        val body = ByteArray(4 + 103 * 40).also { it[0] = 103 }
+        val dense = unicoreFrame(12, body)
+        val observations = ExpectedReceiverStream("um980-n4", streamPolicy("um980-n4", listOf("OBSVMB COM1 1"), SessionMode.ROVER))
+        assertFalse(observations.accept(dense.copyOf(2000)))
+        assertTrue(observations.accept(dense.copyOfRange(2000, dense.size)))
     }
 
     @Test fun checkedLegacyBaseMessagesRequireTheirDeclaredBodies() {
@@ -208,6 +229,10 @@ class ReceiverStreamPolicyTest {
         val family = "generic-nmea-rtcm"
         val verifier = ExpectedReceiverStream(family, streamPolicy(family, emptyList(), SessionMode.ROVER))
         for (type in listOf("GGA", "GNS", "RMC", "GLL")) assertFalse(verifier.accept(nmea("GN$type,0")), type)
+        assertFalse(verifier.accept(nmea("GNGGA,120000,5000.000,N,01400.000,E,1,08,1.0,12.0")))
+        assertFalse(verifier.accept(nmea("GNGNS,120000,,,,,NN,00,99.9,,")))
+        assertFalse(verifier.accept(nmea("GNRMC,120000,V,,,,,,,010127")))
+        assertFalse(verifier.accept(nmea("GNGLL,,,,,120000,V,N,X,Y")))
         assertTrue(verifier.accept(nmea("GNGGA,120000,,,,,0,00,99.9,,,,,,")))
         assertTrue(verifier.accept(nmea("GNGNS,120000,,,,,NN,00,99.9,,,,,")))
         assertTrue(verifier.accept(nmea("GNRMC,120000,V,,,,,,,010127,,,N")))
@@ -237,7 +262,9 @@ class ReceiverStreamPolicyTest {
             this[1] = 0x44
             this[2] = 0xb5.toByte()
             this[4] = type.toByte()
+            this[5] = (type ushr 8).toByte()
             this[6] = payload.size.toByte()
+            this[7] = (payload.size ushr 8).toByte()
             payload.copyInto(this, 24)
             val crc = unicoreCrc(copyOfRange(0, size - 4))
             repeat(4) { this[size - 4 + it] = (crc shr (8 * it)).toByte() }

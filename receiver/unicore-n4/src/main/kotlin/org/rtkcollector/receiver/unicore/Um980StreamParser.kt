@@ -76,17 +76,20 @@ class Um980StreamParser(private val validateRtcmFrame: ((ByteArray) -> Boolean)?
     private var end = 0
     private var textScan = 0
     private var recoveringBinary = false
-    private var quarantinedBinaryBytes = 0
+    private var quarantinedBinaryBytes = 0L
 
     /** Bytes of an incomplete candidate retained between reads. */
     val retainedByteCount: Int get() = end - start
 
-    fun accept(input: ByteArray): List<Um980StreamRecord> = parse(input, eof = false)
+    fun accept(input: ByteArray): List<Um980StreamRecord> = accept(input, onQuarantineEnd = null)
+
+    fun accept(input: ByteArray, onQuarantineEnd: ((Int) -> Unit)?): List<Um980StreamRecord> =
+        parse(input, eof = false, onQuarantineEnd = onQuarantineEnd)
 
     /** A same-stream gap cannot turn payload inside a rejected envelope into frame evidence. */
-    fun discardPartialAfterGap(skippedBytes: Long) {
-        require(skippedBytes >= 0)
-        quarantinedBinaryBytes -= minOf(skippedBytes, quarantinedBinaryBytes.toLong()).toInt()
+    fun discardPartialAfterGap(skippedBytes: Long, knownQuarantineBytes: Long = 0) {
+        require(skippedBytes >= 0 && knownQuarantineBytes >= 0)
+        quarantinedBinaryBytes = maxOf(quarantinedBinaryBytes - skippedBytes, knownQuarantineBytes)
         start = 0
         end = 0
         textScan = 0
@@ -94,9 +97,9 @@ class Um980StreamParser(private val validateRtcmFrame: ((ByteArray) -> Boolean)?
     }
 
     /** Only for an actual end of input. A partial USB read must never split a valid outer frame. */
-    fun finish(): List<Um980StreamRecord> = parse(byteArrayOf(), eof = true)
+    fun finish(): List<Um980StreamRecord> = parse(byteArrayOf(), eof = true, onQuarantineEnd = null)
 
-    private fun parse(input: ByteArray, eof: Boolean): List<Um980StreamRecord> {
+    private fun parse(input: ByteArray, eof: Boolean, onQuarantineEnd: ((Int) -> Unit)?): List<Um980StreamRecord> {
         val records = mutableListOf<Um980StreamRecord>()
         var noise: ByteArrayOutputStream? = null
         fun collectNoise(from: Int, to: Int) {
@@ -121,7 +124,7 @@ class Um980StreamParser(private val validateRtcmFrame: ((ByteArray) -> Boolean)?
             var noiseStart = start
             parse@ while (start < end) {
                 if (quarantinedBinaryBytes > 0) {
-                    val skipped = minOf(end - start, quarantinedBinaryBytes)
+                    val skipped = minOf((end - start).toLong(), quarantinedBinaryBytes).toInt()
                     start += skipped
                     quarantinedBinaryBytes -= skipped
                     continue@parse
@@ -219,7 +222,8 @@ class Um980StreamParser(private val validateRtcmFrame: ((ByteArray) -> Boolean)?
                             val length = BINARY_HEADER_LENGTH + payloadLength + CRC_LENGTH
                             if (Um980BinaryParser.hasContradictoryObservationCount(buffer, start, end, messageId, payloadLength)) {
                                 // Count proves the observation invalid, not a boundary inside its declared payload.
-                                quarantinedBinaryBytes = length
+                                quarantinedBinaryBytes = length.toLong()
+                                onQuarantineEnd?.invoke(inputOrigin + start + length)
                                 continue@parse
                             }
                             // Do not interpret embedded sync or text in a plausible frame before its CRC.

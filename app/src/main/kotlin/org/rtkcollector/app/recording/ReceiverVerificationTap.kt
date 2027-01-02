@@ -14,11 +14,29 @@ import java.util.concurrent.atomic.AtomicReference
 
 internal enum class RateProof { VERIFIED, ABSENT, INCONCLUSIVE }
 
+/** Only advisory workers update the exclusion; a fresh decoder inherits it on this handle. */
+internal class ReceiverFramingFence {
+    private data class Boundary(val generation: Long, val end: Long)
+    private val latest = AtomicReference<Boundary?>()
+
+    fun excludeThrough(generation: Long, end: Long) {
+        latest.updateAndGet { previous ->
+            if (previous != null && (previous.generation > generation ||
+                    previous.generation == generation && previous.end >= end)) previous
+            else Boundary(generation, end)
+        }
+    }
+
+    fun excludedPrefix(generation: Long, start: Long): Long =
+        latest.get()?.takeIf { it.generation == generation }?.let { (it.end - start).coerceAtLeast(0) } ?: 0
+}
+
 /** Single RX producer, with decoding confined to a serial, non-inline executor. */
 internal class ReceiverVerificationTap(
     private val family: String,
     private val worker: Executor,
     private val continuous: Boolean = false,
+    private val framingFence: ReceiverFramingFence = ReceiverFramingFence(),
 ) : AutoCloseable {
     data class Progress(val end: Long, val checkedProtocolEnd: Long, val receivedMs: Long, val validStart: Long, val validEnd: Long,
         val validMs: Long, val gap: Long, val invalidStart: Long, val invalidSinceMs: Long?, val invalidReceivedMs: Long?,
@@ -200,7 +218,10 @@ internal class ReceiverVerificationTap(
                         return@repeat
                     }
                     if (chunk.admission.rxStart < owner.nextOffset ||
-                        owner.stream?.discardPartialAfterGap(chunk.admission.rxStart - owner.nextOffset) != true) {
+                        owner.stream?.discardPartialAfterGap(
+                            chunk.admission.rxStart - owner.nextOffset,
+                            framingFence.excludedPrefix(owner.generation, chunk.admission.rxStart),
+                        ) != true) {
                         owner.stream = null
                     }
                     owner.validStart = Long.MIN_VALUE
@@ -223,7 +244,12 @@ internal class ReceiverVerificationTap(
                         }
                         0.takeIf { chunk.receivedMs - checkNotNull(owner.firstOpaqueReceipt) >= window }
                     } else if (owner.streamPolicy != null) {
-                        val stream = owner.stream ?: ExpectedReceiverStream(family, owner.streamPolicy).also { owner.stream = it }
+                        val inputStart = chunk.admission.rxStart
+                        val stream = owner.stream ?: ExpectedReceiverStream(family, owner.streamPolicy).also {
+                            it.discardPartialAfterGap(0, framingFence.excludedPrefix(owner.generation, inputStart))
+                            owner.stream = it
+                        }
+                        val quarantine: (Int) -> Unit = { framingFence.excludeThrough(owner.generation, inputStart + it) }
                         val recovery = chunk.admission.recovery?.takeIf { chunk.receivedMs >= it.armedAtMillis }
                         val boundary = if (continuous) recovery?.afterOffset else owner.firstOffset
                         if (boundary != owner.positionBoundary || continuous && owner.recovery !== recovery) {
@@ -233,17 +259,18 @@ internal class ReceiverVerificationTap(
                             owner.positions.clear()
                             owner.inputReceipts.clear()
                         }
-                        if (boundary == null || chunk.admission.rxEnd <= boundary) stream.lastMatchStart(chunk.bytes)
+                        if (boundary == null || chunk.admission.rxEnd <= boundary) {
+                            stream.lastMatchStart(chunk.bytes, onQuarantineEnd = quarantine)
+                        }
                         else {
                             if (owner.inputReceipts.size == MAX_POSITION_RECEIPTS) owner.inputReceipts.removeFirst()
-                            val inputStart = chunk.admission.rxStart
                             owner.inputReceipts.addLast(InputReceipt(inputStart, chunk.receivedMs))
                             val startsAt = (boundary - inputStart)
                                 .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
                             stream.lastMatchStart(chunk.bytes, startsAt, receiptAt = { offset ->
                                 if (offset >= 0) chunk.receivedMs
                                 else owner.inputReceipts.lastOrNull { it.start <= inputStart + offset }?.receivedMs
-                            }) { source, offset, receivedMs, candidate ->
+                            }, onQuarantineEnd = quarantine) { source, offset, receivedMs, candidate ->
                                 val frameStart = inputStart + offset
                                 if (frameStart > (owner.positions[source]?.frameStart ?: Long.MIN_VALUE)) {
                                     owner.positions[source] = Position(source, boundary, frameStart, receivedMs,
@@ -284,18 +311,20 @@ internal class ReceiverVerificationTap(
                         owner.firstRecoveryStream = RecoveryStream(boundary, chunk.receivedMs)
                     }
                     owner.validStart = chunk.admission.rxStart + match
-                    owner.validEnd = owner.checkedProtocolEnd
+                    owner.validEnd = owner.stream?.matchEnd?.let { chunk.admission.rxStart + it } ?: owner.checkedProtocolEnd
                     owner.validMs = chunk.receivedMs
                 }
                 if (owner.streamPolicy?.opaque == false && !owner.overflow.get()) {
                     if (match != null) {
                         owner.invalidSinceMs = null
                         owner.invalidReceivedMs = null
-                        owner.invalidStart = owner.checkedProtocolEnd
-                    } else if (owner.checkedProtocolEnd > priorCheckedEnd) {
+                        owner.invalidStart = owner.validEnd
+                    }
+                    val suffixStart = if (match == null) priorCheckedEnd else owner.validEnd
+                    if (owner.checkedProtocolEnd > suffixStart) {
                         if (owner.invalidReceivedMs?.let { chunk.receivedMs - it < DEFAULT_RECEIVER_STALL_MILLIS } != true) {
                             owner.invalidSinceMs = chunk.receivedMs
-                            owner.invalidStart = priorCheckedEnd
+                            owner.invalidStart = suffixStart
                         }
                         owner.invalidReceivedMs = chunk.receivedMs
                         // This proof can reach the initializer before the watchdog.

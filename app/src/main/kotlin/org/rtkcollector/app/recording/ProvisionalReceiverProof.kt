@@ -21,8 +21,9 @@ internal class ProvisionalReceiverProof(
     executor: Executor,
     private val elapsedMs: () -> Long,
     private val delay: (Long) -> Boolean,
+    framingFence: ReceiverFramingFence = ReceiverFramingFence(),
 ) : AutoCloseable {
-    private val tap = ReceiverVerificationTap(family, executor)
+    private val tap = ReceiverVerificationTap(family, executor, framingFence = framingFence)
     private val token = AtomicLong(0)
     private data class Handoff(val appliedThrough: Long, val expiresAt: Long, val sealedThrough: Long? = null)
     private val handoff = AtomicReference<Handoff?>()

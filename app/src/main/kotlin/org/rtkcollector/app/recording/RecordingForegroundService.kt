@@ -6647,20 +6647,27 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                         return@AdvisoryConsumer
                     }
                     val read = mockRead.context.admission
-                    val origin = mockRead.context.origin
+                    val origin = mockRead.context.origin as? ReceiverAdvisoryRead
+                    val framingFence = origin?.verification?.framingFence
                     if (streamGap || origin !== lastMixedOrigin) {
                         val priorEnd = lastMixedEnd
+                        val knownPrefix = if (read != null && framingFence != null) {
+                            framingFence.excludedPrefix(read.usbGeneration, read.rxStart)
+                        } else 0
                         if (origin != null && origin === lastMixedOrigin && priorEnd != null &&
                             read != null && read.rxStart >= priorEnd) {
-                            streamParser.discardPartialAfterGap(read.rxStart - priorEnd)
+                            streamParser.discardPartialAfterGap(read.rxStart - priorEnd, knownPrefix)
                         } else {
                             streamParser = um980ReplyStreamParser()
+                            streamParser.discardPartialAfterGap(0, knownPrefix)
                         }
                         streamGap = false
                     }
                     lastMixedEnd = read?.rxEnd
                     lastMixedOrigin = origin
-                    streamParser.accept(bytes).forEach { record ->
+                    streamParser.accept(bytes) { end ->
+                        if (read != null) framingFence?.excludeThrough(read.usbGeneration, read.rxStart + end)
+                    }.forEach { record ->
                         val validProtocolFrame = validUm980Telemetry(record)
                         if (replyFraming.accept(record, validProtocolFrame) && read != null) {
                             receiverReply.get()?.observeFrame(read.usbGeneration,
@@ -7621,8 +7628,11 @@ internal class ReceiverHandleVerification(
     data class Receipt(val end: Long, val receivedMs: Long)
     private data class RecoveryRx(val boundary: RxRecoveryBoundary, val first: Receipt)
 
-    val proof = ProvisionalReceiverProof(family, generation, admission, executor, elapsedMs, delay)
-    private val observer = if (policy.opaque) null else ReceiverVerificationTap(family, executor, continuous = true)
+    val framingFence = ReceiverFramingFence()
+    val proof = ProvisionalReceiverProof(family, generation, admission, executor, elapsedMs, delay, framingFence)
+    private val observer = if (policy.opaque) null else ReceiverVerificationTap(
+        family, executor, continuous = true, framingFence = framingFence,
+    )
         .apply { arm(generation, OBSERVE, admission.observedEnd(), policy) }
     @Volatile private var closed = false
     @Volatile private var recoveryBoundary: RxRecoveryBoundary? = null

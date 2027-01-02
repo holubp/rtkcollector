@@ -1124,6 +1124,19 @@ receipt timeline. Fresh proof may arrive beyond the extent or on a new
 handle, never merely at a timeout. No input bytes are removed from raw
 capture. Require CI and independent review on the repaired candidate.
 
+The `866b3d9c` run passed both Android unit suites, native replay and the
+timed recording-load gate. The source review still found that a same-handle
+rearm or promotion could forget a decided exclusion and that a valid frame
+plus an invalid suffix in one read delayed the fault clock. The
+[regression at `74c201ec`](https://github.com/holubp/rtkcollector/actions/runs/53233095341)
+checks these cases, including exact raw bytes through live promotion.
+Carry decided exclusions as an absolute end offset per physical handle and
+measure the valid frame's actual end separately from its invalid suffix.
+Still open: explicitly fence live position evidence when promotion occurs
+before the predecessor has decided a partial frame; an already-published
+exclusion alone cannot close that race. Do not treat this candidate as
+qualified until that handoff and independent review pass.
+
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
 and the source file matches the run SHA. APK SHA-256:

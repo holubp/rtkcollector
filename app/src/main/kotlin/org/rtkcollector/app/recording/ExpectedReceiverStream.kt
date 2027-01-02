@@ -20,10 +20,12 @@ internal class ExpectedReceiverStream(private val family: String, private val po
     ) else null
     private val mixed = if (ublox == null) Um980StreamParser(validateRtcmFrame = ::validRtcmCrc) else null
     val retainedByteCount: Int get() = ublox?.retainedByteCount ?: mixed?.retainedByteCount ?: 0
+    var matchEnd: Int? = null
+        private set
 
-    fun discardPartialAfterGap(skippedBytes: Long): Boolean {
+    fun discardPartialAfterGap(skippedBytes: Long, knownQuarantineBytes: Long = 0): Boolean {
         val parser = mixed ?: return false
-        parser.discardPartialAfterGap(skippedBytes)
+        parser.discardPartialAfterGap(skippedBytes, knownQuarantineBytes)
         return true
     }
 
@@ -31,10 +33,12 @@ internal class ExpectedReceiverStream(private val family: String, private val po
 
     fun lastMatchStart(bytes: ByteArray, positionStartsAt: Int = Int.MIN_VALUE,
         receiptAt: (Int) -> Long? = { null },
+        onQuarantineEnd: ((Int) -> Unit)? = null,
         positionReport: ((String, Int, Long?, SolutionCandidate?) -> Unit)? = null): Int? {
+        matchEnd = null
         if (policy.opaque) return null
         val ubx = ublox
-        if (ubx != null) return latestExpected(ubx.accept(bytes), positionReport, positionStartsAt, receiptAt, start = { it.startInInput }, kind = { record ->
+        if (ubx != null) return latestExpected(ubx.accept(bytes), positionReport, positionStartsAt, receiptAt, start = { it.startInInput }, size = { it.bytes.size }, kind = { record ->
             when (record.kind) {
                 "ubx" -> ubloxKind(record.bytes)
                 "nmea" -> nmeaKind(record.bytes, record.text)
@@ -54,7 +58,7 @@ internal class ExpectedReceiverStream(private val family: String, private val po
                 else -> null
             }
         })
-        return latestExpected(mixed!!.accept(bytes), positionReport, positionStartsAt, receiptAt, start = { it.startInInput }, kind = { record ->
+        return latestExpected(mixed!!.accept(bytes, onQuarantineEnd), positionReport, positionStartsAt, receiptAt, start = { it.startInInput }, size = { it.bytes.size }, kind = { record ->
             when (record.kind) {
                 "unicore_binary" -> when (Um980BinaryParser.messageId(record.bytes)) {
                     2118 -> StreamKind.UM980_BINARY_NAVIGATION.takeIf {
@@ -91,6 +95,7 @@ internal class ExpectedReceiverStream(private val family: String, private val po
         positionStartsAt: Int,
         receiptAt: (Int) -> Long?,
         start: (Frame) -> Int,
+        size: (Frame) -> Int,
         kind: (Frame) -> StreamKind?,
         positionSource: (Frame) -> String?,
         position: (Frame, Long) -> SolutionCandidate?,
@@ -101,7 +106,10 @@ internal class ExpectedReceiverStream(private val family: String, private val po
             val recordKind = kind(record) ?: continue
             if (!policy.accepts(recordKind)) continue
             val offset = start(record)
-            if (streamStart == null) streamStart = offset
+            if (streamStart == null) {
+                streamStart = offset
+                matchEnd = offset + size(record)
+            }
             if (positionReport == null) return streamStart
             if (offset < positionStartsAt) continue
             val source = positionSource(record) ?: continue

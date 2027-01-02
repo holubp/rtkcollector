@@ -2723,10 +2723,17 @@ class RecordingAlarmServiceTest {
     @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
     fun `first split provisional frame keeps the handle only within its proof grace`() {
-        for (sendTail in listOf(true, false)) verifyFirstProvisionalTail(sendTail)
+        verifyFirstProvisionalTail(20)
+        verifyFirstProvisionalTail(null)
     }
 
-    private fun verifyFirstProvisionalTail(sendTail: Boolean) {
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `late first split frame cannot promote between watchdog ticks`() {
+        verifyFirstProvisionalTail(501)
+    }
+
+    private fun verifyFirstProvisionalTail(tailAt: Long?) {
         val io = StartupIo("first-provisional-tail")
         startupIo = io
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
@@ -2770,20 +2777,29 @@ class RecordingAlarmServiceTest {
             assertNull(verifier.proof.witness(verifier.proof.readToken()))
             checkHealth.invoke(service, recorder)
             assertSame("The first valid frame prefix deserves a bounded wait", first, field("provisionalRead").get(service))
-            if (sendTail) {
-                main.idleFor(java.time.Duration.ofMillis(20))
+            if (tailAt != null) {
+                main.idleFor(java.time.Duration.ofMillis(tailAt))
                 val tail = frame.copyOfRange(prefix.size, frame.size)
                 expected.write(tail)
                 io.incoming.add(tail)
+            }
+            if (tailAt == 20L) {
                 awaitUsbCondition("completed tail was not promoted on its original transport") { state().rawRecordingActive }
                 assertEquals(1, io.successfulOpens.get())
-            } else {
+            } else if (tailAt == null) {
                 main.idleFor(java.time.Duration.ofMillis(499))
                 checkHealth.invoke(service, recorder)
                 assertSame(first, field("provisionalRead").get(service))
                 main.idleFor(java.time.Duration.ofMillis(1))
                 checkHealth.invoke(service, recorder)
                 assertNotSame("No tail must retire the old handle at the deadline", first, field("provisionalRead").get(service))
+            } else {
+                awaitUsbCondition("After processing the late tail the original handle must not be promoted") {
+                    field("receiverRead").get(service) === first || field("provisionalRead").get(service) !== first
+                }
+                assertNotSame("Late-tail proof must not promote the expired handle", first, field("receiverRead").get(service))
+            }
+            if (tailAt != 20L) {
                 checkHealth.invoke(service, recorder)
                 awaitUsbCondition("receiver did not reopen after the first prefix expired") { io.successfulOpens.get() == 2 }
                 expected.write(armStreamProof(service, io))

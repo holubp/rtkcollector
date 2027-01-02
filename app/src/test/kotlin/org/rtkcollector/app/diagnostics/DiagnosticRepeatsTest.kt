@@ -9,6 +9,23 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class DiagnosticRepeatsTest {
+    @Test fun anOverflowedStopDoesNotRetainTheOldOwnerOrLoseAdmittedRepeatCounts() {
+        val repeats = DiagnosticRepeats(firstCapacity = 2, keyCapacity = 1)
+        val first = stalled(0)
+        assertTrue(repeats.offer(first))
+        assertTrue(repeats.offer(stalled(1)))
+        val unrelated = stalled(2, owner = 2).copy(code = DiagnosticCode.RECEIVER_STREAM_VERIFIED,
+            severity = DiagnosticSeverity.INFO, cause = DiagnosticCause.RECOVERED)
+        assertTrue(repeats.offer(unrelated))
+        val stop = stalled(3).copy(code = DiagnosticCode.RECORDING_STOPPED, severity = DiagnosticSeverity.INFO)
+        assertFalse(repeats.offer(stop), "The two first-record slots are both occupied")
+        val drained = repeats.drain(4, force = false)
+        val next = stalled(5, owner = 3)
+        assertTrue(repeats.offer(next), "Overflowed Stop must release the old owner before the next recording")
+        assertEquals(listOf(firstBatch(first), firstBatch(unrelated), DiagnosticBatch(first, 1, 1, 1)), drained)
+        assertEquals(listOf(firstBatch(next)), repeats.drain(5, force = false))
+    }
+
     @Test fun liveUsbStallStillAggregatesWhenTheWatchdogSampleIsLate() {
         val repeats = DiagnosticRepeats()
         val first = stalled(0)

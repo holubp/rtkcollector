@@ -225,7 +225,8 @@ fun WarningRecallControl(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (bulk.expanded.isNotEmpty()) {
-                WarningRecallAction("Minimize", bulk.expanded.size, false, Modifier.weight(1f)) {
+                WarningRecallAction("Minimize", bulk.expanded.size, showBell = bulk.minimized.isEmpty(),
+                    up = false, modifier = Modifier.weight(1f)) {
                     onMinimize(bulk.expanded)
                 }
             }
@@ -233,7 +234,8 @@ fun WarningRecallControl(
                 Box(Modifier.width(1.dp).height(24.dp).background(MaterialTheme.colorScheme.outlineVariant))
             }
             if (bulk.minimized.isNotEmpty()) {
-                WarningRecallAction("Restore", bulk.minimized.size, true, Modifier.weight(1f)) {
+                WarningRecallAction("Restore", bulk.minimized.size, showBell = true,
+                    up = true, modifier = Modifier.weight(1f)) {
                     onRestore(bulk.minimized)
                 }
             }
@@ -245,6 +247,7 @@ fun WarningRecallControl(
 private fun WarningRecallAction(
     verb: String,
     count: Int,
+    showBell: Boolean,
     up: Boolean,
     modifier: Modifier,
     onClick: () -> Unit,
@@ -252,9 +255,11 @@ private fun WarningRecallAction(
     Row(modifier.height(48.dp).clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
         .semantics { contentDescription = "$verb $count ${if (count == 1) "warning" else "warnings"}" },
         horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-        if (up) Icon(painterResource(R.drawable.ic_rc23_bell), null, Modifier.size(14.dp))
+        if (showBell) Icon(painterResource(R.drawable.ic_rc23_bell), null, Modifier.size(14.dp)
+            .testTag(if (up) "warning-restore-bell" else "warning-minimize-bell"))
         Icon(painterResource(if (up) R.drawable.ic_rc23_chevron_up else R.drawable.ic_rc23_chevron_down),
-            contentDescription = null, modifier = Modifier.size(16.dp))
+            contentDescription = null, modifier = Modifier.size(16.dp)
+                .testTag(if (up) "warning-restore-chevron" else "warning-minimize-chevron"))
         Text(count.toString(), style = MaterialTheme.typography.labelMedium, maxLines = 1)
     }
 }

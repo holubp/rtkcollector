@@ -22,7 +22,7 @@ SCREENS = (
 RC23_SCREENS = ((360, 640), (360, 780), (780, 360), (800, 1280), (320, 640))
 RC23_STATES = ("empty", "shown", "mixed", "minimized", "pinned", "unread", "icon-gallery", "reset")
 RC23_ORIGINAL_SHA = "08565af0080532d73dcdd554cbeb1ef397aa604b17d2d040dfbd3d966e72f435"
-RC23_REFERENCE_SHA = "067f787aee3d063c8da7e7a233e383c63a884ffa319dda84164a1aee103d00c6"
+RC23_REFERENCE_SHA = "a4cccf31ec61a1647f084be262de424b61873788280831d416f641fc5d2c6f31"
 
 
 def capture_rc23(browser, out, source_sha):
@@ -69,7 +69,7 @@ def capture_rc23(browser, out, source_sha):
                       } else if (state === 'icon-gallery') {
                         phone.innerHTML = '<div id="reference-gallery" style="padding:16px;display:grid;grid-template-columns:repeat(3,1fr);gap:12px;align-content:start"></div>';
                         const gallery = by('reference-gallery');
-                        for (const name of ['unplug','map-pin-off','radio-tower','battery-warning','moon','file-text','triangle-alert','bell-off']) {
+                        for (const name of ['unplug','map-pin-off','radio-tower','battery-warning','moon','file-text','triangle-alert','bell-off','satellite-dish','sliders-horizontal','download','upload','storage']) {
                           const item = document.createElement('div'); item.dataset.icon = name;
                           item.innerHTML = svg(name) + '<div>' + name + '</div>'; gallery.append(item);
                         }
@@ -84,11 +84,15 @@ def capture_rc23(browser, out, source_sha):
                     settled(page)
                     info = page.evaluate("""() => {
                       const origin = phone.getBoundingClientRect();
-                      const box = el => { if (!el || el.hidden || getComputedStyle(el).visibility === 'hidden') return null;
+                      const box = el => { if (!el || el.closest('[hidden]') || el.hidden || getComputedStyle(el).visibility === 'hidden') return null;
                         const r = el.getBoundingClientRect(); return {x:r.x-origin.x,y:r.y-origin.y,w:r.width,h:r.height}; };
                       return {screen:box(phone), footer:box(phone.querySelector('footer')),
                         overlay:box(phone.querySelector('#dock')), panel:box(phone.querySelector('#alerts')),
                         hideAll:box(phone.querySelector('#hideAll')), restore:box(phone.querySelector('#hiddenCount')),
+                        hideAllBell:box(phone.querySelector('#hideAll .ico use[href="#bell"]')?.closest('svg')),
+                        hideAllChevron:box(phone.querySelector('#hideAll .ico use[href="#chevron-down"]')?.closest('svg')),
+                        restoreBell:box(phone.querySelector('#hiddenCount .ico use[href="#bell"]')?.closest('svg')),
+                        restoreChevron:box(phone.querySelector('#hiddenCount .ico use[href="#chevron-up"]')?.closest('svg')),
                         unread:box(phone.querySelector('#more')), reset:box(phone.querySelector('#reference-reset-control')),
                         resetGlyph:box(phone.querySelector('#reference-reset-control svg')),
                         openCount:phone.querySelector('#hideAll b')?.textContent || null,

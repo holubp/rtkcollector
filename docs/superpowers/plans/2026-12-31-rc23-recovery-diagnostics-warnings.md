@@ -1389,8 +1389,11 @@ or skips. These tests do not close the separate findings below.
 8. **P2 In repair (Luna, integrated):** Preserve typed baud-switch, host-baud
    and RX-drain stages in the redacted ZIP. Startup cleanup and finalization
    share a writer issue allowlist before journal admission.
-9. **P2 In repair (Luna):** Match the footer bell in both visual states and cover all
-   required icon families in the real Compose gallery and comparison.
+9. **P2 In repair (Luna, integrated):** Match the footer bell and chevrons
+   for full and split controls; compare 13 icon families and those footer
+   glyphs in the real Compose/browser evidence. Extend the reference symbol
+   library for Download, Upload and Storage without changing the mockup
+   controls; the candidate reference SHA-256 is `a4cccf31…c6f31`.
 
 Next: integrate the four scoped repair paths, close the five P2 findings,
 then verify the entire repair delta on GitHub Actions and obtain independent

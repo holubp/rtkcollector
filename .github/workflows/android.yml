@@ -601,6 +601,9 @@ jobs:
         run: |
           python3 tools/compare_rc20_visual_anchors.py \
             "$RUNNER_TEMP/rc20-pair/browser" "$RUNNER_TEMP/rc20-pair/native" "$RUNNER_TEMP/rc20-pair/comparison.json"
+      - name: Check RC23 visual comparison oracles
+        if: ${{ needs.alarm-evidence-policy.outputs.load_required != 'false' }}
+        run: python3 -B tools/test_compare_alarm_anchors.py -v
       - name: Download alarm reference
         if: ${{ needs.alarm-evidence-policy.outputs.required != 'false' }}
         uses: actions/download-artifact@v4

@@ -212,7 +212,9 @@ class WarningOverlayRenderTest {
         val gallery = listOf("unplug" to WarningIcon.USB, "map-pin-off" to WarningIcon.POSITION,
             "radio-tower" to WarningIcon.FIRMWARE, "battery-warning" to WarningIcon.BATTERY,
             "moon" to WarningIcon.DND, "file-text" to WarningIcon.DEBUG,
-            "triangle-alert" to WarningIcon.GENERIC, "bell-off" to WarningIcon.MUTED)
+            "triangle-alert" to WarningIcon.GENERIC, "bell-off" to WarningIcon.MUTED,
+            "satellite-dish" to WarningIcon.RTKLIB, "sliders-horizontal" to WarningIcon.CONFIGURATION,
+            "download" to WarningIcon.DOWNLOAD, "upload" to WarningIcon.UPLOAD, "storage" to WarningIcon.STORAGE)
         val fixture = ComposeRenderFixture(compose) { compose.activity.findViewById(android.R.id.content) }
         fixture.capture("rc23-home", width, height, dark, fontScale) {
             key(variant.value) {
@@ -256,6 +258,14 @@ class WarningOverlayRenderTest {
             if (open > 0) checkNotNull(hideAll) { "$name missing minimize count $open" }
             if (minimized > 0) checkNotNull(restore) { "$name missing restore count $minimized" }
             if (unread > 0) checkNotNull(unreadBounds) { "$name missing unread count $unread" }
+            val minimizeBell = tag("warning-minimize-bell")
+            val minimizeChevron = tag("warning-minimize-chevron")
+            val restoreBell = tag("warning-restore-bell")
+            val restoreChevron = tag("warning-restore-chevron")
+            check((minimizeChevron != null) == (open > 0)) { "$name Minimize chevron visibility differs" }
+            check((minimizeBell != null) == (open > 0 && minimized == 0)) { "$name Minimize bell visibility differs" }
+            check((restoreChevron != null) == (minimized > 0)) { "$name Restore chevron visibility differs" }
+            check((restoreBell != null) == (minimized > 0)) { "$name Restore bell visibility differs" }
             val rowData = JSONArray()
             val iconData = JSONArray()
             if (name == "icon-gallery") gallery.forEach { (icon, _) ->
@@ -272,12 +282,14 @@ class WarningOverlayRenderTest {
             val info = JSONObject().put("screen", box(origin, origin)).put("footer", value(tag("home-bottom-controls")))
                 .put("overlay", value(tag("warning-overlay"))).put("panel", value(tag("warning-panel")))
                 .put("hideAll", value(hideAll)).put("restore", value(restore)).put("unread", value(unreadBounds))
+                .put("hideAllBell", value(minimizeBell)).put("hideAllChevron", value(minimizeChevron))
+                .put("restoreBell", value(restoreBell)).put("restoreChevron", value(restoreChevron))
                 .put("reset", value(tag("rc23-reset"))).put("resetGlyph", value(tag("rc23-reset-glyph")))
                 .put("openCount", if (open > 0) open.toString() else JSONObject.NULL)
                 .put("minimizedCount", if (minimized > 0) minimized.toString() else JSONObject.NULL)
                 .put("rows", rowData).put("icons", iconData).put("source_sha", source)
                 .put("original_reference_sha256", "08565af0080532d73dcdd554cbeb1ef397aa604b17d2d040dfbd3d966e72f435")
-                .put("reference_sha256", "067f787aee3d063c8da7e7a233e383c63a884ffa319dda84164a1aee103d00c6")
+                .put("reference_sha256", "a4cccf31ec61a1647f084be262de424b61873788280831d416f641fc5d2c6f31")
                 .put("viewport", viewport).put("state", name).put("theme", if (dark) "dark" else "light")
                 .put("font_scale", fontScale.toDouble()).put("width", width).put("height", height)
             val bitmap = fixture.draw("rc23-home")

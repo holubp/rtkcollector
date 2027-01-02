@@ -13,7 +13,7 @@ REFERENCE_SHA = "15a14d8fbd0bec5464043a378418397bf0a28b38495e9ccaf3b502cbb7a2da5
 RC23_SCREENS = ((360, 640), (360, 780), (780, 360), (800, 1280), (320, 640))
 RC23_STATES = ("empty", "shown", "mixed", "minimized", "pinned", "unread", "icon-gallery", "reset")
 RC23_ORIGINAL_SHA = "08565af0080532d73dcdd554cbeb1ef397aa604b17d2d040dfbd3d966e72f435"
-RC23_REFERENCE_SHA = "067f787aee3d063c8da7e7a233e383c63a884ffa319dda84164a1aee103d00c6"
+RC23_REFERENCE_SHA = "a4cccf31ec61a1647f084be262de424b61873788280831d416f641fc5d2c6f31"
 
 
 def sha(path):
@@ -191,6 +191,15 @@ def compare_warning_control_anchors(reference, actual, label):
         close(native["h"], ref["h"], 2, f"{label} unread height")
 
 
+def rc23_footer_glyph_visibility(open_count, minimized_count):
+    return {
+        "hideAllBell": open_count > 0 and minimized_count == 0,
+        "hideAllChevron": open_count > 0,
+        "restoreBell": minimized_count > 0,
+        "restoreChevron": minimized_count > 0,
+    }
+
+
 def compare_rc23_pair(browser, compose, stem, source_commit, expected=None):
     """Reject incomplete, unrelated or geometrically inconsistent evidence."""
     ref = json.loads((browser / stem).with_suffix(".json").read_text())
@@ -227,8 +236,29 @@ def compare_rc23_pair(browser, compose, stem, source_commit, expected=None):
             if not ref["icons"] or {item["key"] for item in ref["icons"]} != set(by_key):
                 raise ValueError(f"{stem}: icon gallery differs")
             for icon in ref["icons"]:
+                native_bounds = by_key[icon["key"]]
+                for label, bounds in (("reference", icon["bounds"]), ("native", native_bounds)):
+                    if (bounds["x"] < 0 or bounds["y"] < 0 or bounds["w"] <= 0 or bounds["h"] <= 0 or
+                            bounds["x"] + bounds["w"] > ref["width"] + 1 or
+                            bounds["y"] + bounds["h"] > ref["height"] + 1):
+                        raise ValueError(f"{stem}: {icon['key']} {label} glyph clipped")
                 compare_silhouettes(silhouette(browser_image, icon["bounds"]),
-                                    silhouette(native_image, by_key[icon["key"]]), icon["key"])
+                                    silhouette(native_image, native_bounds), icon["key"])
+        open_count = int(ref.get("openCount") or 0)
+        minimized_count = int(ref.get("minimizedCount") or 0)
+        for name, visible in rc23_footer_glyph_visibility(open_count, minimized_count).items():
+            ref_bounds, native_bounds = ref.get(name), actual.get(name)
+            if (ref_bounds is not None) != visible or (native_bounds is not None) != visible:
+                raise ValueError(f"{stem}: {name} visibility differs from the reference contract")
+            if not visible:
+                continue
+            for label, bounds in (("reference", ref_bounds), ("native", native_bounds)):
+                if (bounds["x"] < 0 or bounds["y"] < 0 or bounds["w"] <= 0 or bounds["h"] <= 0 or
+                        bounds["x"] + bounds["w"] > ref["width"] + 1 or
+                        bounds["y"] + bounds["h"] > ref["height"] + 1):
+                    raise ValueError(f"{stem}: {name} {label} glyph clipped")
+            compare_silhouettes(silhouette(browser_image, ref_bounds), silhouette(native_image, native_bounds),
+                                f"{stem} {name}")
         if expected["state"] in ("shown", "mixed"):
             visible = [row for row in actual["rows"] if row.get("close") and row["close"]["h"] >= 47]
             if not visible:

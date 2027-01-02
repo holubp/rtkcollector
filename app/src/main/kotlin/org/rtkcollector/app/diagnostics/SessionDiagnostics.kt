@@ -110,7 +110,10 @@ internal class SessionDiagnostics(
         if (pending.size >= if (critical) capacity else ordinaryLimit) {
             val replaceable = if (critical) pending.firstOrNull { it.event?.critical == false } else null
             if (replaceable == null) {
-                dropped.incrementAndGet()
+                // Recovery is the lifetime boundary even if its own record
+                // cannot enter a full queue. Do not retain a stale repeat key.
+                val lostRepeats = retireRecoveryRepeats(code, correlationId).sumOf { it.additional }
+                dropped.addAndGet(1L + lostRepeats)
                 if (critical) criticalDrops.incrementAndGet()
                 return false
             }
@@ -151,9 +154,7 @@ internal class SessionDiagnostics(
             wallMs, now, critical, safeFields, clipped)
         val before = when {
             code in APP_FLUSH_BOUNDARIES -> closeRepeats { true }
-            code in RECOVERY_CODES -> closeRepeats {
-                it.code == RECOVERY_CODES[code] && (correlationId == null || it.correlation == correlationId)
-            }
+            code in RECOVERY_CODES -> retireRecoveryRepeats(code, correlationId)
             key != null && active != null -> listOfNotNull(repeats.remove(key)?.summarize())
             else -> emptyList()
         }
@@ -250,6 +251,11 @@ internal class SessionDiagnostics(
             }
         }
         return summaries
+    }
+
+    private fun retireRecoveryRepeats(code: String, correlationId: String?): List<Summary> {
+        val failureCode = RECOVERY_CODES[code] ?: return emptyList()
+        return closeRepeats { it.code == failureCode && (correlationId == null || it.correlation == correlationId) }
     }
 
     private fun persist(event: Event, summary: Summary?) {

@@ -118,8 +118,16 @@ internal class ExpectedReceiverStream(private val family: String, private val po
 
     private fun ubloxKind(bytes: ByteArray): StreamKind? {
         val id = bytes.getOrNull(3)?.toInt() ?: return null
+        val payloadBytes = bytes.size - 8 // The framer already verified length and checksum.
         return when (bytes[2].toInt()) {
-            1 -> StreamKind.UBX_NAVIGATION.takeIf { id in ubxNavigation && bytes.size >= 28 }
+            1 -> StreamKind.UBX_NAVIGATION.takeIf {
+                when (id) {
+                    2 -> payloadBytes >= 28 // NAV-POSLLH
+                    6 -> payloadBytes >= 52 // NAV-SOL
+                    7 -> payloadBytes >= UbloxNavPvtParser.MIN_PAYLOAD_BYTES
+                    else -> false
+                }
+            }
             2 -> StreamKind.UBX_OBSERVATIONS.takeIf { id in ubxObservations && bytes.size >= 16 }
             else -> null
         }
@@ -147,7 +155,6 @@ internal class ExpectedReceiverStream(private val family: String, private val po
 
     private companion object {
         val nmeaNavigation = setOf("GGA", "GNS", "RMC", "GLL")
-        val ubxNavigation = setOf(2, 6, 7)
         val ubxObservations = setOf(16, 19, 21)
     }
 }

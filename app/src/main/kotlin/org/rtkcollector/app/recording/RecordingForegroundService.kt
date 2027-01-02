@@ -3747,10 +3747,18 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             if (protocol != null || silence != null) {
                 val detail = if (protocol != null) receiverProtocolStallMessage(protocol)
                     else "USB receiver produced no bytes for ${checkNotNull(silence).staleForMillis / 1000}s; reconnecting."
+                val changedToUndecodable = protocol != null && !alarmProtocolLost.get()
                 if (protocol != null) publishReceiverProtocolStall(protocol)
                 val newLoss = !alarmReceiverLost.getAndSet(true)
                 if (newLoss) raiseReceiverLossAlarm(detail, fault = if (protocol != null) ReceiverFault.UNDECODABLE
                     else ReceiverFault.DISCONNECTED)
+                else if (changedToUndecodable) {
+                    // This is the same interruption. Update its guidance
+                    // without resetting the episode, acknowledgement, or RX window.
+                    markRecovery(RecoveryStage.COMMUNICATION_FAILED, now)
+                    alarmController?.post(AlarmCommand.CauseRaised(alarmGeneration, RecordingAlarmEvidence.CONNECTION,
+                        detail, now, receiverFault = ReceiverFault.UNDECODABLE))
+                }
                 if (protocol != null) reportReceiverStall("receiver-protocol-stalled", "USB receiver stream could not be decoded.",
                     DiagnosticCode.USB_PROTOCOL_STALLED, DiagnosticCause.INVALID)
                 if (silence != null) reportReceiverStall("receiver-rx-stalled", "USB receiver stopped sending bytes.",
@@ -4756,7 +4764,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         if (running.get() || writers != null || stopping.get()) {
             val first = stopContext.request(reason)
             sessionDiagnostics?.record(if (first) "stop-requested" else "stop-contributing-cause",
-                reason.name, correlationId = stopContext.correlationId, critical = true)
+                reason.name, correlationId = stopContext.correlationId, critical = true,
+                fields = mapOf("stopReason" to reason.name))
             if (first) {
                 reportReceiverHealth(DiagnosticCode.RECORDING_STOP_REQUESTED, DiagnosticSeverity.INFO, DiagnosticCause.UNKNOWN, 0)
                 recordRuntimeDiagnostic(DiagnosticCategory.SERVICE, "NOTICE", { "Recording stop requested: ${reason.name}" })

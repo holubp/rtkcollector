@@ -142,6 +142,50 @@ def check_close_face(image, control, label):
         raise ValueError(f"{label}: close face is not a distinct circle")
 
 
+def compare_warning_control_anchors(reference, actual, label):
+    def right(bounds):
+        return bounds["x"] + bounds["w"]
+
+    def bottom(bounds):
+        return bounds["y"] + bounds["h"]
+
+    controls = ("hideAll", "restore", "unread")
+    for action in controls:
+        if bool(reference.get(action)) != bool(actual.get(action)):
+            raise ValueError(f"{label}: inconsistent {action} control")
+
+    actions = [name for name in controls[:2] if reference.get(name)]
+    if actions:
+        def group(record):
+            left = min(record[action]["x"] for action in actions)
+            end = max(right(record[action]) for action in actions)
+            if end <= left:
+                raise ValueError(f"{label}: empty footer action group")
+            return left, end
+
+        ref_group = group(reference)
+        actual_group = group(actual)
+        ref_footer, actual_footer = reference["footer"], actual["footer"]
+        # Compare against each footer's center: the browser's intrinsic footer
+        # can overflow at large font scale, while the app must fit the screen.
+        close(sum(actual_group) / 2 - (actual_footer["x"] + actual_footer["w"] / 2),
+              sum(ref_group) / 2 - (ref_footer["x"] + ref_footer["w"] / 2), 4, f"{label} footer action group")
+        for action in actions:
+            ref, native = reference[action], actual[action]
+            close(bottom(native) - bottom(actual_footer), bottom(ref) - bottom(ref_footer), 6,
+                  f"{label} footer action anchor {action}")
+            close(native["h"], ref["h"], 2, f"{label} footer action height {action}")
+            close((native["x"] + native["w"] / 2 - actual_group[0]) / (actual_group[1] - actual_group[0]),
+                  (ref["x"] + ref["w"] / 2 - ref_group[0]) / (ref_group[1] - ref_group[0]),
+                  .06, f"{label} footer action slot {action}")
+    if reference.get("unread"):
+        ref, native = reference["unread"], actual["unread"]
+        close(actual["width"] - right(native), reference["width"] - right(ref), 3, f"{label} unread right anchor")
+        close(bottom(native) - bottom(actual["panel"]), bottom(ref) - bottom(reference["panel"]), 3,
+              f"{label} unread bottom anchor")
+        close(native["h"], ref["h"], 2, f"{label} unread height")
+
+
 def compare_rc23_pair(browser, compose, stem, source_commit, expected=None):
     """Reject incomplete, unrelated or geometrically inconsistent evidence."""
     ref = json.loads((browser / stem).with_suffix(".json").read_text())
@@ -164,6 +208,7 @@ def compare_rc23_pair(browser, compose, stem, source_commit, expected=None):
     for field in ("openCount", "minimizedCount"):
         if int(ref.get(field) or 0) != int(actual.get(field) or 0):
             raise ValueError(f"{stem}: warning count differs")
+    compare_warning_control_anchors(ref, actual, stem)
     ref_png = (browser / stem).with_suffix(".png")
     actual_png = (compose / stem).with_suffix(".png")
     browser_image, native_image = [rc23_pixels(image_path, ref["width"], ref["height"])

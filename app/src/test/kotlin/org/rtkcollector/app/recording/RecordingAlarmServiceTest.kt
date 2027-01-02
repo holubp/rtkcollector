@@ -2806,9 +2806,9 @@ class RecordingAlarmServiceTest {
         try {
             if (afterDetach) expected.write(armStreamProof(service, io))
             startWithUsb(service, snapshot)
-            val alarms = field("alarmController").get(service) as RecordingAlarmController
             val disconnected = if (afterDetach) {
                 awaitUsbCondition("initial proof was not promoted") { state().rawRecordingActive }
+                val alarms = field("alarmController").get(service) as RecordingAlarmController
                 val usb = service.getSystemService(Context.USB_SERVICE) as UsbManager
                 val device = usb.deviceList.values.single()
                 service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
@@ -2857,6 +2857,7 @@ class RecordingAlarmServiceTest {
             }
             checkHealth.invoke(service, recorder)
             if (disconnected != null) {
+                val alarms = field("alarmController").get(service) as RecordingAlarmController
                 awaitUsbCondition("corruption must update the original acknowledged USB alarm", advanceClock = false) {
                     alarms.snapshot().activeEpisodes.any {
                         it.id == disconnected && it.acknowledged &&

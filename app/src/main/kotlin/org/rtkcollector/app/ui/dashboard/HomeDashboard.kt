@@ -636,7 +636,11 @@ private fun BottomActionBar(
                 )
             }
             WarningRecallControl(bulk, sounding, onMinimize, onRestore, Modifier.width(recallWidth))
-            secondary.forEach { action ->
+            Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+            ) {
+                secondary.forEach { action ->
                     val fixedNtrip = action.kind == DashboardActionKind.NTRIP &&
                         DashboardSetupItem.MOUNTPOINT in state.status.fixedSetupItems
                     Button(
@@ -646,7 +650,7 @@ private fun BottomActionBar(
                             else -> onPrimaryAction
                         },
                         colors = dashboardSecondaryButtonColors(),
-                        modifier = Modifier.widthIn(max = secondaryWidth),
+                        modifier = Modifier.widthIn(max = secondaryWidth).weight(1f, fill = false),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp),
                         enabled = !fixedNtrip,
                     ) {
@@ -657,6 +661,7 @@ private fun BottomActionBar(
                         )
                     }
                 }
+            }
         }
         }
     }
@@ -1399,6 +1404,12 @@ private fun PositionCard(
         ?: state.position.baseCoordinateCandidateOrNull()
     val ellipsoidalHeightM = state.position.ellipsoidalHeightMetersOrNull()
     val context = LocalContext.current
+    val diagnostics = remember(context) { lazy {
+        val app = context.applicationContext
+        val settings = org.rtkcollector.app.diagnostics.DiagnosticsSettings(app)
+        val store = org.rtkcollector.app.diagnostics.DiagnosticsStore(app.filesDir, retentionProvider = { settings.retention })
+        org.rtkcollector.app.diagnostics.RuntimeDiagnostics(store, level = { settings.level }) { settings.runtimeLoggingEnabled }
+    } }
     var showCopyDialog by remember { mutableStateOf(false) }
     val baseControlsVisible = state.status.workflow.isBaseCoordinateWorkflow()
     DashboardCard(
@@ -1413,6 +1424,12 @@ private fun PositionCard(
                 if (coordinates != null) {
                     showCopyDialog = true
                 } else {
+                    org.rtkcollector.app.diagnostics.reportOperatorDecision(
+                        { diagnostics.value.report(it, org.rtkcollector.app.diagnostics.DiagnosticLevel.VERBOSE) },
+                        org.rtkcollector.app.diagnostics.DiagnosticCode.COORDINATE_COPY_UNAVAILABLE,
+                        org.rtkcollector.app.diagnostics.DiagnosticSeverity.WARNING,
+                        org.rtkcollector.app.diagnostics.DiagnosticCause.ABSENT,
+                    )
                     Toast.makeText(context, "No coordinate available to copy.", Toast.LENGTH_SHORT).show()
                 }
             },

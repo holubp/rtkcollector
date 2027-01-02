@@ -263,6 +263,7 @@ private fun writeDiagnosticField(source: JsonReader, destination: JsonWriter, ke
                 "stage" -> value in EXPORT_STARTUP_STAGES
                 "controlId" -> value in EXPORT_STOP_CONTROLS
                 "reason" -> value == "invalid-rtcm-crc" || value == "CLOSE_FAILED" || value in EXPORT_CAUSES
+                "stopReason" -> value in EXPORT_STOP_REASONS
                 "level" -> value in EXPORT_LEVELS
                 else -> isSafeExportFailureField(key, value)
             }
@@ -283,12 +284,14 @@ private val EXPORT_CODES = DiagnosticCode.entries.mapTo(mutableSetOf()) { it.wir
         "persistent-receiver-write-started", "persistent-receiver-write-succeeded", "raw-storage-failed",
         "receiver-protocol-recovered", "receiver-protocol-stalled", "receiver-rx-recovered", "receiver-rx-stalled",
         "receiver-stream-verified", "receiver-tx-generation", "recording-alarm-state", "session-created", "session-recovery-assessed",
-        "shutdown-command-failed", "shutdown-commands-finished", "shutdown-started", "solution-saving-failed",
-        "start-accepted", "start-failed", "startup-stage", "stop-confirmation", "stop-requested", "stop-source",
+        "shutdown-command-failed", "shutdown-commands-finished", "shutdown-producers-stopped", "shutdown-started",
+        "solution-saving-failed", "start-accepted", "start-failed", "startup-stage", "stop-confirmation",
+        "stop-contributing-cause", "stop-finalized", "stop-requested", "stop-source",
         "usb-reconnect-failed", "usb-reconnect-pending", "usb-reconnect-succeeded",
         "advisory-async-error", "advisory-consumer-error", "advisory-queue-drop-summary", "advisory-queue-dropped")
 private val EXPORT_CATEGORIES = DiagnosticCategory.entries.mapTo(mutableSetOf()) { it.name }
 private val EXPORT_CAUSES = DiagnosticCause.entries.mapTo(mutableSetOf()) { it.name }
+private val EXPORT_STOP_REASONS = org.rtkcollector.app.recording.RecordingStopReason.entries.mapTo(mutableSetOf()) { it.name }
 private val EXPORT_CUE_PHASES = org.rtkcollector.app.alarms.CuePhase.entries.mapTo(mutableSetOf()) { it.name }
 private val EXPORT_LEVELS = DiagnosticLevel.entries.mapTo(mutableSetOf()) { it.name }
 private val EXPORT_SEVERITIES = DiagnosticSeverity.entries.mapTo(mutableSetOf()) { it.name } +

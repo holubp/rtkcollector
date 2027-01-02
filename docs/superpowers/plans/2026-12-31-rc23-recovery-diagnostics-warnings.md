@@ -1035,6 +1035,23 @@ at expiry or the byte cap, discard the unresolved advisory instead of
 publishing it. Live stream promotion and capture are not gated on this work.
 Hosted results and same-source review remain pending.
 
+The independent full review of `c7b91503` (949 paths, 180 requirements and
+1,163 pairs; scope `sha256:13eccfc305ae528136877966453600e461f4118138cdeec212dbfc489f8d9df6`)
+closed the provisional handoff source findings but did not attest release
+compliance. It found malformed UBX navigation qualifying USB, an acknowledged
+disconnect not updating to undecodable data, a saturated session journal
+retaining recovered stall keys, missing Stop fallback ZIP codes, a missing
+Home coordinate-copy warning, and insufficient visual placement checks.
+Development-branch RED runs:
+[1e644ac5](https://github.com/holubp/rtkcollector/actions/runs/53224048886),
+[f3e44ead](https://github.com/holubp/rtkcollector/actions/runs/53224301999) and
+[bb70cb16](https://github.com/holubp/rtkcollector/actions/runs/53224531285).
+The prior paired geometry shows mixed footer actions displaced by up to
+225 px on wide viewports. Center the real warning controls, and compare
+their position within the footer plus the unread control's panel/viewport
+anchors. Re-review the production fixes and rerun the full source scope;
+do not carry forward a passing attestation or change evidence states.
+
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
 and the source file matches the run SHA. APK SHA-256:

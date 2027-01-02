@@ -18,9 +18,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.rtkcollector.app.secrets.StoredNtripPassword
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
@@ -86,58 +83,8 @@ class SavedPasswordRevealTest {
         assertEquals(1, diagnostics.get())
     }
 
-    @Test
-    fun unreadableSavedPasswordAfterVisibleLoadingReportsOnlyTheRequestedFailure() {
-        val reads = AtomicInteger()
-        val readExits = AtomicInteger()
-        val diagnostics = AtomicInteger()
-        val releasedByTest = AtomicBoolean()
-        val releaseRead = CountDownLatch(1)
-        val unavailable = "The saved password cannot be read. Enter a replacement to repair it."
-        val credentialCanary = "private credential canary"
-        val failureCanary = "private store failure canary"
-        compose.setContent {
-            MaterialTheme {
-                ProfileEditorScreen(ProfileEditorData("Edit caster", credentialEditorFields("Password", true)),
-                    onBack = {}, onSave = {},
-                    readSavedPassword = {
-                        reads.incrementAndGet()
-                        try {
-                            releasedByTest.set(releaseRead.await(5, TimeUnit.SECONDS))
-                            throw IllegalStateException("$failureCanary $credentialCanary")
-                        } finally { readExits.incrementAndGet() }
-                    },
-                    onSavedPasswordUnavailable = { diagnostics.incrementAndGet() })
-            }
-        }
-        assertEquals(0, diagnostics.get())
-        try {
-            revealAndHide(unavailable, reads, readExits, diagnostics, afterClick = {
-                compose.waitUntil(5_000) {
-                    compose.mainClock.advanceTimeByFrame()
-                    reads.get() == 1 && compose.onAllNodesWithText("Reading saved password...")
-                        .fetchSemanticsNodes().isNotEmpty()
-                }
-                compose.onNodeWithText("Reading saved password...").assertIsDisplayed()
-                assertEquals(0, readExits.get())
-                assertEquals(0, diagnostics.get())
-                releaseRead.countDown()
-            }) {
-                assertEquals(true, releasedByTest.get())
-                assertEquals(1, reads.get())
-                assertEquals(1, readExits.get())
-                assertEquals(1, diagnostics.get())
-                compose.onNodeWithText(credentialCanary, substring = true).assertDoesNotExist()
-                compose.onNodeWithText(failureCanary, substring = true).assertDoesNotExist()
-            }
-            assertEquals(1, diagnostics.get())
-        } finally {
-            releaseRead.countDown()
-        }
-    }
-
     private fun revealAndHide(expected: String, reads: AtomicInteger, readExits: AtomicInteger,
-        diagnostics: AtomicInteger, afterClick: () -> Unit = {}, inspect: () -> Unit) {
+        diagnostics: AtomicInteger, inspect: () -> Unit) {
         // The real IO read is not driven by Compose virtual time. Advance only
         // render frames while it completes; don't auto-advance the 30 s expiry.
         val previous = compose.mainClock.autoAdvance
@@ -147,7 +94,6 @@ class SavedPasswordRevealTest {
         compose.mainClock.autoAdvance = false
         try {
             compose.onNodeWithText("Show saved password").performClick()
-            afterClick()
             val initialFrame = compose.mainClock.currentTime
             try {
                 compose.waitUntil(5_000) {

@@ -1382,6 +1382,20 @@ known; the follow-up compares immediate and deliberately gated reads.
 `1c369d50` adds service-level regression cases for startup, provisional
 read failure, and solution-only reopen; those cases need a hosted run.
 
+The [next hosted run for `c524e632`](https://github.com/holubp/rtkcollector/actions/runs/53279213514)
+passed all four new USB diagnostics cases in both distributions, including
+API 33 and 35 for the two provisional cases. Its full specification context
+has zero structural findings; the independent semantic result remains
+pending. The original password test passed in both distributions. The new
+gated experiment failed to observe initial loading, before releasing the
+lookup, so it did not reproduce or explain the original failure. One
+existing sideload detach test timed out waiting for replacement proof.
+The next candidate drops only the failed experimental test, retaining the
+original password behavior and privacy assertions. It enriches the existing
+detach test's failure output with non-sensitive scalar state, without
+changing the deadline or raw-byte assertions. Neither timeout establishes
+a production root cause; no production code was changed for either one.
+
 1. **P1 In repair:** Gate provisional positions at every claim's current
    admitted cursor and retained frame boundary, including ordinary startup
    or reconnect. Do not delay stream publication for a position. Test a

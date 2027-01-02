@@ -3305,7 +3305,22 @@ class RecordingAlarmServiceTest {
             awaitUsbCondition("replacement did not reopen") { io.successfulOpens.get() == 2 }
             assertFalse("old partial bytes proved the replacement", state().rawRecordingActive)
             val second = armStreamProof(service, io)
-            awaitUsbCondition("replacement proof did not restore the session") { state().rawRecordingActive }
+            try {
+                awaitUsbCondition("replacement proof did not restore the session") { state().rawRecordingActive }
+            } catch (failure: AssertionError) {
+                runCatching {
+                    val provisional = field("provisionalRead").get(service)
+                    val configured = provisional?.let { ReflectionHelpers.getField<Long?>(it, "configuredAt") } != null
+                    val current = state()
+                    failure.addSuppressed(AssertionError(
+                        "timeout context: provisionalPresent=${provisional != null}, configured=$configured, " +
+                            "proofPending=${io.pendingStreamProof.get() != null}, " +
+                            "receiverBytes=${current.receiverRxBytes}, lifecycle=${current.lifecycle}, " +
+                            "rawActive=${current.rawRecordingActive}, successfulOpens=${io.successfulOpens.get()}"
+                    ))
+                }
+                throw failure
+            }
             assertSame(reader, field("captureThread").get(service))
             assertSame(writers, field("writers").get(service))
             assertEquals(path, state().sessionPath)

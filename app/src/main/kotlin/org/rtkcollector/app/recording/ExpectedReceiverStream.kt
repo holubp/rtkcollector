@@ -161,10 +161,10 @@ internal class ExpectedReceiverStream(private val family: String, private val po
         val fields = text.substringAfter(';').substringBefore('*').split(',', '|')
         return when (text.substringBefore(',')) {
             "#BESTNAVA", "#BESTPOSA" -> StreamKind.UM980_ASCII_NAVIGATION.takeIf {
-                val count = if (text.startsWith("#BESTNAVA,")) 30 else 21
-                fields.size == count && fields[0].isNotBlank() && fields[1].isNotBlank() &&
-                    (2..6).all { fields[it].toDoubleOrNull() != null ||
-                        (fields[0] != "SOL_COMPUTED" && fields[it].isEmpty()) }
+                val bestnav = text.startsWith("#BESTNAVA,")
+                completeUnicorePosition(fields, if (bestnav) 30 else 21) &&
+                    (!bestnav || (isWireEnum(fields[21]) && isWireEnum(fields[22]) &&
+                        (23..29).all { fields[it].toDoubleOrNull()?.isFinite() == true }))
             }
             "#OBSVMA", "#OBSVMCMPA" -> {
                 val count = fields[0].toIntOrNull()?.takeIf { it >= 0 } ?: return null
@@ -180,6 +180,19 @@ internal class ExpectedReceiverStream(private val family: String, private val po
             else -> null
         }
     }
+
+    // N4 Table 7-85: position enum and numeric fields, datum, station ID, counters and masks.
+    private fun completeUnicorePosition(fields: List<String>, count: Int): Boolean =
+        fields.size == count && isWireEnum(fields[0]) && isWireEnum(fields[1]) &&
+            (2..5).all { fields[it].toDoubleOrNull()?.isFinite() == true } &&
+            isWireEnum(fields[6]) && (7..9).all { fields[it].toDoubleOrNull()?.isFinite() == true } &&
+            (11..12).all { fields[it].toDoubleOrNull()?.isFinite() == true } &&
+            (13..17).all { fields[it].toUByteOrNull() != null } &&
+            (18..20).all { fields[it].toUByteOrNull(16) != null }
+
+    private fun isWireEnum(value: String): Boolean =
+        value.firstOrNull()?.let { it in 'A'..'Z' } == true &&
+            value.all { it in 'A'..'Z' || it in '0'..'9' || it == '_' }
 
     private fun observationFieldsDecode(fields: List<String>, start: Int): Boolean {
         for (index in 0..9) {
@@ -200,13 +213,31 @@ internal class ExpectedReceiverStream(private val family: String, private val po
         val header = fields[0]
         if (header.length != 6) return null
         val valid = when (header.takeLast(3)) {
-            "GGA" -> fields.size == 15 && fields[6].toIntOrNull()?.let { it in 0..9 } == true
-            "GNS" -> fields.size in 13..14 && fields[6].isNotEmpty() && fields[6].all { it in "NADPRFEMS" }
-            "RMC" -> fields.size in 12..14 && (fields[2] == "A" || fields[2] == "V")
-            "GLL" -> fields.size in 7..8 && (fields[6] == "A" || fields[6] == "V")
+            "GGA" -> fields.size == 15 && fields[6].toIntOrNull()?.let {
+                it in 0..9 && (it == 0 || hasNmeaPosition(fields, 2))
+            } == true
+            "GNS" -> fields.size in 13..14 && fields[6].isNotEmpty() && fields[6].all { it in "NADPRFEMS" } &&
+                (fields[6].all { it == 'N' } || hasNmeaPosition(fields, 2))
+            "RMC" -> fields.size in 12..14 && (fields[2] == "V" || fields[2] == "A" && hasNmeaPosition(fields, 3))
+            "GLL" -> fields.size in 7..8 && (fields[6] == "V" || fields[6] == "A" && hasNmeaPosition(fields, 1))
             else -> false
         }
         return StreamKind.NMEA_NAVIGATION.takeIf { valid }
+    }
+
+    private fun hasNmeaPosition(fields: List<String>, lat: Int): Boolean {
+        val northSouth = fields[lat + 1]
+        val eastWest = fields[lat + 3]
+        return (northSouth == "N" || northSouth == "S") && (eastWest == "E" || eastWest == "W") &&
+            validNmeaCoordinate(fields[lat], 4, 90) && validNmeaCoordinate(fields[lat + 2], 5, 180)
+    }
+
+    private fun validNmeaCoordinate(field: String, wholeDigits: Int, maxDegrees: Int): Boolean {
+        if (field.length < wholeDigits || !field.take(wholeDigits).all { it in '0'..'9' }) return false
+        if (field.length > wholeDigits && (field[wholeDigits] != '.' || field.length == wholeDigits + 1 ||
+                !field.drop(wholeDigits + 1).all { it in '0'..'9' })) return false
+        val value = field.toDoubleOrNull() ?: return false
+        return value <= maxDegrees * 100.0 && value % 100 < 60
     }
 
     private fun baseKind(bytes: ByteArray): StreamKind? =

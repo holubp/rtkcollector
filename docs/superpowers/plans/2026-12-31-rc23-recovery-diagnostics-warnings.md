@@ -1087,6 +1087,17 @@ for operational proof. Keep the existing size bound for other Unicore
 messages; allow only recognized, aligned observation layouts through the
 larger bounded framing path. Evidence and release gates are unchanged.
 
+Astra's exact `17848d00` follow-up found valid BESTNAVA rejected on its
+text datum, corrupt observation counts withholding later messages, and
+active NMEA without coordinates accepted. The
+[regression at `4cff6ef6`](https://github.com/holubp/rtkcollector/actions/runs/53228566669)
+uses the N4 manual's example, a complete no-fix record, split contradictory
+OBSVMB/OBSVMCMPB headers before valid BESTNAVB, and paired active/void NMEA.
+Require typed position and velocity fields, reject an observation length/count
+contradiction as soon as both fields arrive, and distinguish valid no-fix
+sentences from incomplete active positions. The shared framing rule does not
+affect the byte-exact capture path. CI and independent review remain required.
+
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
 and the source file matches the run SHA. APK SHA-256:

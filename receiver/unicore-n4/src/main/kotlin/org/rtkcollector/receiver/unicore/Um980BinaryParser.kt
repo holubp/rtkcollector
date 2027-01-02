@@ -77,7 +77,9 @@ object Um980BinaryParser {
                 continue
             }
             val payloadLength = u16(input, index + 6)
-            if (!acceptsBinaryPayload(u16(input, index + 4), payloadLength)) {
+            val message = u16(input, index + 4)
+            if (!acceptsBinaryPayload(message, payloadLength) ||
+                hasContradictoryObservationCount(input, index, input.size, message, payloadLength)) {
                 index += 1
                 continue
             }
@@ -115,13 +117,27 @@ object Um980BinaryParser {
     internal fun acceptsBinaryPayload(message: Int, bytes: Int): Boolean {
         if (bytes in 0..MAX_BINARY_PAYLOAD_LENGTH) return true
         if (bytes !in 0..65535) return false // The wire payload length is an unsigned short.
-        val width = when (message) {
-            OBSVMB_MESSAGE_ID -> OBSVMB_RECORD_LENGTH
-            OBSVMCMPB_MESSAGE_ID -> OBSVMCMPB_RECORD_LENGTH
-            else -> return false
-        }
+        val width = observationRecordWidth(message) ?: return false
         return (bytes - SATELLITE_MONITOR_COUNT_LENGTH) % width == 0
     }
+
+    internal fun hasContradictoryObservationCount(
+        input: ByteArray, start: Int, end: Int, message: Int, payloadBytes: Int,
+    ): Boolean {
+        val width = observationRecordWidth(message) ?: return false
+        val body = start + BINARY_HEADER_LENGTH
+        if (payloadBytes < SATELLITE_MONITOR_COUNT_LENGTH) return true
+        if (end - body < SATELLITE_MONITOR_COUNT_LENGTH) return false
+        val recordsBytes = payloadBytes - SATELLITE_MONITOR_COUNT_LENGTH
+        return recordsBytes % width != 0 || u32(input, body).toLong() != (recordsBytes / width).toLong()
+    }
+
+    private fun observationRecordWidth(message: Int): Int? =
+        when (message) {
+            OBSVMB_MESSAGE_ID -> OBSVMB_RECORD_LENGTH
+            OBSVMCMPB_MESSAGE_ID -> OBSVMCMPB_RECORD_LENGTH
+            else -> null
+        }
 
     fun parsePppnavb(frame: ByteArray): Um980Telemetry? {
         if (!isValidFrame(frame)) return null

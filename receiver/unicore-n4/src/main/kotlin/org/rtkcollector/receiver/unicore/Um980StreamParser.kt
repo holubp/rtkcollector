@@ -198,7 +198,8 @@ class Um980StreamParser(private val validateRtcmFrame: ((ByteArray) -> Boolean)?
                             ((buffer[start + 7].toInt() and 0xff) shl 8)
                         val messageId = (buffer[start + 4].toInt() and 0xff) or
                             ((buffer[start + 5].toInt() and 0xff) shl 8)
-                        if (Um980BinaryParser.acceptsBinaryPayload(messageId, payloadLength)) {
+                        if (Um980BinaryParser.acceptsBinaryPayload(messageId, payloadLength) &&
+                            !Um980BinaryParser.hasContradictoryObservationCount(buffer, start, end, messageId, payloadLength)) {
                             val length = BINARY_HEADER_LENGTH + payloadLength + CRC_LENGTH
                             // Do not interpret embedded sync or text in a plausible frame before its CRC.
                             if (remaining < length) {

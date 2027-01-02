@@ -1327,8 +1327,31 @@ hosted results. The saved-password reveal and Mock GPS startup intermittent
 failures have test-only probes at `ace86183` and `da4dd14b`; the original
 assertions and deadlines are preserved. [53268355952](https://github.com/holubp/rtkcollector/actions/runs/53268355952)
 at `da4dd14b` passed native and reference visuals and has zero structural
-assurance findings. Full Kotlin, exact semantic review and device evidence
-remain pending. No scope or checkpoint completion is inferred from this update.
+assurance findings. The uploaded XML contains 2,183 unit tests per Android
+distribution and 585 module tests, with no failures, errors or skips.
+The SHA-bound load report also passed all 15 trials and six injected-fault
+cases, with zero diagnostic waits: median Verbose allocation was +636,619 B/s
+and CPU +0.75 percentage points; maximum decoded-frame delivery was 3 ms in
+Verbose versus 9 ms in Minimal. Exact semantic review and device evidence
+remain separate gates. No full checkpoint completion is inferred from this
+update.
+
+The [timed workload at `ca71a172`](https://github.com/holubp/rtkcollector/actions/runs/53267865810)
+passed all 15 trials and six injected-fault cases. The candidate-bound report
+records a median Verbose allocation increase of 635,528 B/s and CPU increase
+of 0.15 percentage points; maximum decoded-frame delivery took 2 ms in
+Verbose versus 6 ms in Minimal. The six cases reported zero diagnostic waits
+and preserved the 98,880 receiver, 630 TX and 530 correction bytes. This is
+the predecessor's synthetic workload, not current-source or device evidence.
+
+The candidate adds two previously untested integration assertions without
+changing production code: `stopWhileCandidateWaitsForProofCancelsWithoutRestorationOrRawLoss`
+now checks the exported Verbose ZIP for one typed rejection and no duplicate
+receipt or private marker. `checkedFixDuringStartedReceiverWaitingProducesOneFollowUpAfterCompletion`
+checks the service's owned playback callbacks and a verified receiver fix:
+no premature follow-up, one cue on completion, and no effect from a late
+duplicate callback. Both changes require hosted verification; the latter
+does not substitute for audible playback on hardware.
 
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`

@@ -1129,6 +1129,35 @@ class Rc20RecordingMatrixTest {
                         assertFalse(busy.single().toString().contains("test-busy-private-request"))
                         assertFalse(busy.single().toString().contains("switch is already in progress"))
                         assertFalse(records.any { it.optString("repeatedCode") == "live-setup-request-rejected" })
+
+                        val exportRoot = java.nio.file.Files.createTempDirectory("live-setup-busy-export").toFile()
+                        try {
+                            val diagnosticsStore = DiagnosticsStore(service.filesDir)
+                            val archive = org.rtkcollector.app.diagnostics.DiagnosticsZipExporter(
+                                exportRoot.resolve("export-cache"),
+                            ).exportRuntimeLogs(diagnosticsStore, diagnosticsStore.status(false, false))
+                            java.util.zip.ZipFile(archive).use { zip ->
+                                val exportedJsonl = listOf("essential/essential.jsonl", "runtime/runtime.jsonl")
+                                    .mapNotNull { name ->
+                                        zip.getEntry(name)?.let { entry ->
+                                            zip.getInputStream(entry).bufferedReader().use { it.readText() }
+                                        }
+                                    }.joinToString("\n")
+                                val exportedRecords = exportedJsonl.lineSequence().filter(String::isNotBlank)
+                                    .map { JSONObject(it) }.toList()
+                                val exportedBusy = exportedRecords.filter {
+                                    it.optString("type") == "live-setup-request-rejected"
+                                }
+                                assertEquals(1, exportedBusy.size)
+                                assertEquals("WARNING", exportedBusy.single().getString("severity"))
+                                assertFalse(exportedRecords.any {
+                                    it.optString("repeatedCode") == "live-setup-request-rejected"
+                                })
+                                assertFalse(exportedJsonl.contains("test-busy-private-request"))
+                            }
+                        } finally {
+                            exportRoot.deleteRecursively()
+                        }
                     }
                     assertEquals(if (mode == Handover.REJECT_RESTORE || mode == Handover.ROTATED_ROLLBACK) 1 else 0,
                         switchFailures.size)

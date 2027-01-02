@@ -699,6 +699,98 @@ class MockGpsServiceTest {
     @Test fun minimalJournalCorrelatesTwoReceiverInterruptionsAndConfirmedPlaybackCallbacks() =
         verifyReceiverRecoveryJournal(DiagnosticLevel.MINIMAL)
 
+    @Test fun checkedFixDuringStartedReceiverWaitingProducesOneFollowUpAfterCompletion() {
+        Fixture(enabled = false, logsBestnav = true).use { f ->
+            val service = f.service
+            val effects = ReflectionHelpers.getField<Any?>(service, "alarmEffects")
+            ReflectionHelpers.setField(service, "alarmEffects", null)
+            try {
+                f.start()
+                val alarms = ReflectionHelpers.getField<RecordingAlarmController>(service, "alarmController")
+                val fence = ReflectionHelpers.getField<ReceiverReadRecoveryFence>(service, "usbReadFence")
+                ShadowSystemClock.advanceBy(Duration.ofMillis(1))
+                f.enqueue(fix(19, "07.238"))
+                f.awaitWorker("initial checked fix was not admitted") { f.hasCandidate("07.238") }
+                // The candidate and its alarm post are published under this same fence.
+                fence.beforeRead()
+                ShadowSystemClock.advanceBy(Duration.ofMillis(1))
+                val opens = f.io.successfulOpens.get()
+                f.detachReceiver()
+                f.await("receiver loss") { f.connectionEpisode() != null }
+                val episode = requireNotNull(f.connectionEpisode())
+                assertTrue(alarms.post(AlarmCommand.Acknowledge(episode.generation, setOf(episode),
+                    android.os.SystemClock.elapsedRealtime())))
+                f.await("receiver acknowledgement") {
+                    alarms.snapshot().activeEpisodes.any { it.id == episode && it.acknowledged }
+                }
+                f.await("replacement receiver initialization") {
+                    f.io.successfulOpens.get() > opens &&
+                        ReflectionHelpers.getField<Any?>(service, "provisionalRead")?.let {
+                            ReflectionHelpers.getField<Long?>(it, "configuredAt") != null
+                        } == true
+                }
+                ShadowSystemClock.advanceBy(Duration.ofMillis(1))
+                f.enqueue(bestnavAtGps(2300, tow(20), "07.138", 160, hasFix = false))
+                f.await("verified receiver waiting cue") {
+                    f.connectionEpisode() == null && f.state.rawRecordingActive && alarms.snapshot().cues.any {
+                        it.id.episode == episode && it.id.receiverWaiting && service.ownsAlarmCue(it)
+                    }
+                }
+                val receiver = f.readOrigin()
+                val generation = ReflectionHelpers.getField<Long>(service, "alarmGeneration")
+                assertEquals(episode.generation, generation)
+                val waiting = alarms.snapshot().cues.single { it.id.episode == episode && it.id.receiverWaiting }
+                ReflectionHelpers.setField(service, "alarmPlaybackForeground", true)
+                val ticket = AlarmCueAttempt(waiting.id, waiting.dueAt, 101L)
+                assertTrue(service.beginAlarmCue(ticket))
+                service.alarmCueStarted(ticket, android.os.SystemClock.elapsedRealtime())
+
+                ShadowSystemClock.advanceBy(Duration.ofMillis(5_001))
+                f.awaitWorker("position loss did not reach the grace boundary") {
+                    alarms.snapshot().activeEpisodes.any { it.id.cause == RecordingAlarmEvidence.POSITION }
+                }
+                val lost = alarms.snapshot()
+                assertTrue(lost.cues.any { it.id == waiting.id })
+                assertTrue(lost.cues.any { it.id.episode.cause == RecordingAlarmEvidence.POSITION && it.id.phase == CuePhase.FIRST_SOUND })
+                assertFalse(lost.cues.any { it.id.episode.cause == RecordingAlarmEvidence.POSITION && it.id.phase == CuePhase.WARNING })
+
+                ShadowSystemClock.advanceBy(Duration.ofMillis(1))
+                f.enqueue(fix(21, "07.338"))
+                f.awaitWorker("fresh checked position did not clear the position incident") {
+                    alarms.snapshot().activeEpisodes.none { it.id.cause == RecordingAlarmEvidence.POSITION }
+                }
+                val beforeFinish = alarms.snapshot()
+                assertSame(receiver, f.readOrigin())
+                assertTrue(service.ownsAlarmAttempt(ticket))
+                assertTrue(beforeFinish.cues.any { it.id == waiting.id })
+                assertFalse(beforeFinish.cues.any { it.id.episode.cause == RecordingAlarmEvidence.POSITION && it.id.phase == CuePhase.RECOVERY })
+                service.endAlarmCue(ticket, played = true, repeatOnFailure = false)
+                f.awaitWorker("position follow-up was not published") {
+                    alarms.snapshot().cues.any { it.id.episode.cause == RecordingAlarmEvidence.POSITION && it.id.phase == CuePhase.RECOVERY }
+                }
+                val followUp = alarms.snapshot().cues.single {
+                    it.id.episode.cause == RecordingAlarmEvidence.POSITION && it.id.phase == CuePhase.RECOVERY
+                }
+                assertEquals("Position acquired again.",
+                    (followUp.material as org.rtkcollector.app.alarms.AlarmCueMaterial.Phrase).text)
+                service.endAlarmCue(ticket, played = true, repeatOnFailure = false)
+                ShadowSystemClock.advanceBy(Duration.ofMillis(1))
+                val barrier = org.rtkcollector.app.alarms.AlarmCauseKey(
+                    org.rtkcollector.app.alarms.AlarmCategory.RTKLIB_FAILED, "test", "late-callback-barrier")
+                assertTrue(alarms.post(AlarmCommand.CauseRaised(generation, barrier, "test barrier",
+                    android.os.SystemClock.elapsedRealtime())))
+                f.awaitWorker("late completion barrier was not reduced") {
+                    alarms.snapshot().activeEpisodes.any { it.id.cause == barrier }
+                }
+                assertEquals(listOf(followUp), alarms.snapshot().cues.filter {
+                    it.id.episode.cause == RecordingAlarmEvidence.POSITION && it.id.phase == CuePhase.RECOVERY
+                })
+            } finally {
+                ReflectionHelpers.setField(service, "alarmEffects", effects)
+            }
+        }
+    }
+
     @Test fun firstVerifiedStartupFrameIsJournaledAgainstTheInterveningCommunicationIncident() {
         Fixture(enabled = false, logsBestnav = true).use { f ->
             val service = f.service

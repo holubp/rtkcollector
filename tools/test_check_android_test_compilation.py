@@ -40,6 +40,7 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
                 "width": 320, "height": 640, "theme": "light", "font_scale": 1.0,
                 "screen": box(0, 0, 320, 640), "footer": box(0, 580, 320, 60),
                 "hideAll": box(110, 585), "restore": box(159, 585),
+                "unread": box(266, 527),
                 "openCount": "2", "minimizedCount": "1",
                 "panel": box(6, 480, 308, 95),
                 "rows": [{"key": "usb", "bounds": box(6, 510, 308, 50),
@@ -53,6 +54,10 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
             for changes, cause in (
                 ({"source_sha": "b" * 40}, "SHA"),
                 ({"hideAll": box(140, 585)}, "overlap"),
+                ({"hideAll": box(134, 585), "restore": box(183, 585)}, "footer action group"),
+                ({"hideAll": box(110, 557), "restore": box(159, 557)}, "footer action anchor"),
+                ({"unread": box(242, 527)}, "unread right anchor"),
+                ({"unread": box(266, 500)}, "unread bottom anchor"),
                 ({"openCount": "1", "minimizedCount": "2"}, "count"),
             ):
                 with self.subTest(cause=cause):

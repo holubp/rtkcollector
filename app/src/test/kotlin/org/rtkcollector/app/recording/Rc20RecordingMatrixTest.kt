@@ -69,6 +69,7 @@ import org.rtkcollector.core.correction.NtripTransportMode
 import org.rtkcollector.core.correction.RoverEpoch
 import org.rtkcollector.core.correction.Rtcm3Extractor
 import org.rtkcollector.core.session.SegmentDecision
+import org.rtkcollector.core.session.SessionArtifactFile
 import org.rtkcollector.core.rtklib.*
 import org.rtkcollector.receiver.ublox.UbloxStreamParser
 
@@ -113,6 +114,10 @@ class Rc20RecordingMatrixTest {
     @Test fun m8tRtklibAndMockWithoutRaw() =
         verifyM8tPreset("ublox-m8t-raw-rtklib-mock", raw = false, solver = true, mock = true, format = RtklibFileFormat.POS_ONLY)
 
+    @Test fun m8tLastSolutionOutputRecoversFromAnActiveVerifierGap() =
+        verifyM8tPreset("ublox-m8t-raw-rtklib-mock", raw = false, solver = true, mock = true,
+            format = RtklibFileFormat.POS_ONLY, allowMock = false, recoverLastReceiverOutput = true)
+
     @Test fun rawAndSolutionOnlyNtripSessionsFinalizeWithBothAlarmLanesBlocked() {
         for (raw in listOf(true, false)) verifyM8tPreset(M8tDefaults.RAW_RTKLIB_ID, raw = raw, solver = true,
             mock = false, format = RtklibFileFormat.BOTH, blockAlarmEffects = true)
@@ -150,7 +155,7 @@ class Rc20RecordingMatrixTest {
         saf: Boolean = false, allowMock: Boolean = true, failPos: Boolean = false, switchWhileMockBlocked: Boolean = false,
         blockPosClose: Boolean = false, blockExtractedRtcmOpen: Boolean = false,
         blockCorrectionMirrorOpen: Boolean = false, blockCorrectionIndexOpen: Boolean = false,
-        blockAlarmEffects: Boolean = false) {
+        blockAlarmEffects: Boolean = false, recoverLastReceiverOutput: Boolean = false) {
         val correction = msm(System.currentTimeMillis())
         val excludedCorrection = msm(System.currentTimeMillis() - 45_000L)
         val nextCorrection = AtomicReference<ByteArray>()
@@ -284,6 +289,10 @@ class Rc20RecordingMatrixTest {
                 }
                 allowCorrections.countDown()
                 await { state().lifecycle == RecordingLifecycleState.RECORDING && (!solver || sink.correctionSeen.get()) }
+                if (recoverLastReceiverOutput) {
+                    verifyReceiverOutputReopensAfterVerifierGap(service, helpers, io)
+                    return
+                }
                 // This epoch intentionally puts an ASCII dollar byte inside a valid receiver RTCM frame.
                 val receiverRtcm = if (blockExtractedRtcmOpen || blockAlarmEffects) msm(1_798_450_000_057L) else byteArrayOf()
                 if (blockedOpen != null) assertTrue(io.entered.await(5, TimeUnit.SECONDS))
@@ -548,6 +557,70 @@ class Rc20RecordingMatrixTest {
                 RecordingSetupBridge.stop(sessionId)
                 RecordingAlarmServiceTest.startupIo = null
             }
+        }
+    }
+
+    private fun verifyReceiverOutputReopensAfterVerifierGap(service: RecordingForegroundService,
+        helpers: RecordingAlarmServiceTest, io: RecordingAlarmServiceTest.StartupIo) {
+        val recorder = ReflectionHelpers.getField<RecordingForegroundService.SessionRawRecorder>(service, "activeRecorder")
+        val writers = ReflectionHelpers.getField<LiveSolutionWriters>(service, "liveSolutionWriters")
+        val rtklib = ReflectionHelpers.getField<RtklibWorker>(service, "rtklibWorker")
+        fun state(): RecordingServiceState = ReflectionHelpers.getField(service, "state")
+        val nmea = SessionArtifactFile.RECEIVER_SOLUTION_NMEA
+        fun offerNavigation(second: Int) {
+            MockGpsServiceTest.navPvt(second, "07.038").asList().chunked(64)
+                .forEach { io.incoming.add(it.toByteArray()) }
+        }
+        assertFalse(recorder.savesObservations)
+        offerNavigation(19)
+        await { (writers.health()[nmea]?.written ?: 0L) > 0L }
+        val initialLines = checkNotNull(writers.health()[nmea]).written
+        rtklib.stop()
+        val receiverRead = ReflectionHelpers.getField<Any>(service, "receiverRead")
+        val verification = ReflectionHelpers.getField<ReceiverHandleVerification>(receiverRead, "verification")
+        val executor = ReflectionHelpers.getField<java.util.concurrent.ExecutorService>(service, "receiverVerifier")
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            executor.execute {
+                entered.countDown()
+                check(release.await(15, TimeUnit.SECONDS))
+            }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            repeat(129) { io.incoming.add(byteArrayOf(0x55)) }
+            await { verification.droppedInput() }
+            release.countDown()
+            executor.submit {}.get(2, TimeUnit.SECONDS)
+            io.incoming.add(byteArrayOf(0x55))
+            await {
+                service.onStartCommand(Intent(RecordingForegroundService.ACTION_QUERY), 0, 7)
+                nmea.fileName in state().failedSolutionFiles && io.successfulOpens.get() == 2
+            }
+            assertFalse(state().solutionSavingFailed)
+            assertEquals(initialLines, checkNotNull(writers.health()[nmea]).written)
+            assertSame(recorder, ReflectionHelpers.getField<Any>(service, "activeRecorder"))
+            assertSame(writers, ReflectionHelpers.getField<Any>(service, "liveSolutionWriters"))
+            helpers.armStreamProof(service, io, MockRoverEpochsTest.rawx(2300, 2.0))
+            await {
+                ReflectionHelpers.getField<Any?>(service, "receiverRead")?.let { it !== receiverRead } == true
+            }
+            offerNavigation(21)
+            await {
+                service.onStartCommand(Intent(RecordingForegroundService.ACTION_QUERY), 0, 8)
+                nmea.fileName !in state().failedSolutionFiles &&
+                    (writers.health()[nmea]?.written ?: 0L) > initialLines
+            }
+            assertFalse(state().solutionSavingFailed)
+            val directory = java.io.File(requireNotNull(state().sessionPath))
+            service.onStartCommand(helpers.confirmedStopForTest(service), 0, 9)
+            helpers.awaitStop(service)
+            assertFalse(directory.resolve("receiver-rx.raw").exists())
+            val events = directory.resolve("events.jsonl").readText()
+            assertTrue(events.contains("receiver-solution-framing-gap"))
+            assertTrue(events.contains("receiver-solution-retry"))
+            assertFalse(events.contains("receiver-protocol-stalled"))
+        } finally {
+            release.countDown()
         }
     }
 

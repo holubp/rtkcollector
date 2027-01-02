@@ -453,7 +453,7 @@ internal class ReceiverVerificationTap(
             val suffixStart = maxOf(owner.unverifiedUntil, if (match == null) priorCheckedEnd else owner.validEnd)
             val last = receiptAt(owner.checkedProtocolEnd - 1)?.elapsedMs
             if (owner.checkedProtocolEnd > suffixStart && last != null) {
-                var earliest = last
+                var earliest: Long = last
                 var start = owner.checkedProtocolEnd
                 for (receipt in owner.frameReceipts.asReversed()) {
                     if (receipt.start >= start) continue

@@ -79,6 +79,65 @@ class ReceiverVerificationTapTest {
     }
 
     @Test
+    fun authoritativeCorruptionVetoesStartupClaimUntilAnotherValidFrame() {
+        val fix = MockGpsServiceTest.navPvt(19, "07.038")
+        val outer = org.rtkcollector.receiver.ublox.UbloxFrame.build(2, 21, fix + ByteArray(16))
+        outer[outer.lastIndex] = (outer.last().toInt() xor 1).toByte()
+        val worker = ManualExecutor()
+        val cursor = RoverAdmission()
+        val policy = streamPolicy("ublox-m8t", emptyList(), SessionMode.ROVER)
+        var now = 1L
+        ReceiverHandleVerification("ublox", GENERATION, cursor, worker, policy, { now }, { false }).use { read ->
+            val attempt = read.proof.arm(policy)
+            fun offer(bytes: ByteArray) {
+                read.offer(read.readToken(), cursor.admit(bytes.size, GENERATION), now, bytes)
+                worker.drain()
+            }
+            val first = outer.copyOf(6 + fix.size + 1)
+            offer(first)
+            for (second in 1..16) {
+                val offset = first.size + second - 1
+                now = 1 + second * 1_000L
+                offer(outer.copyOfRange(offset, if (second == 16) outer.size else offset + 1))
+            }
+            assertEquals(1L, requireNotNull(read.progress()).invalidSinceMs)
+            val progress = requireNotNull(read.proof.witness(attempt))
+            assertEquals(cursor.observedEnd(), progress.checkedFaultAfter)
+            assertEquals(1L, progress.latestReceivedMs)
+            assertNull(read.proof.claim(attempt, 20_000))
+            now++
+            offer(fix)
+            assertTrue(read.proof.claim(attempt, 20_000) != null)
+        }
+    }
+
+    @Test
+    fun evictedInvalidEndpointDoesNotAcquireTheDecisionTime() {
+        val innerHeader = byteArrayOf(0xb5.toByte(), 0x62, 1, 7, 0xd0.toByte(), 7)
+        val outer = org.rtkcollector.receiver.ublox.UbloxFrame.build(2, 21, innerHeader + ByteArray(160))
+        outer[outer.lastIndex] = (outer.last().toInt() xor 1).toByte()
+        val worker = ManualExecutor()
+        val cursor = RoverAdmission()
+        val policy = streamPolicy("ublox-m8t", emptyList(), SessionMode.ROVER)
+        ReceiverVerificationTap("ublox", worker, continuous = true).use { tap ->
+            tap.arm(GENERATION, ATTEMPT, 0, policy)
+            fun offer(bytes: ByteArray, time: Long) {
+                tap.offer(ATTEMPT, cursor.admit(bytes.size, GENERATION), time, bytes)
+                worker.drain()
+            }
+            for (second in 0..10) offer(byteArrayOf(0), second * 1_000L)
+            offer(outer.copyOf(6), 10_000)
+            outer.copyOfRange(6, outer.size).forEachIndexed { index, value ->
+                offer(byteArrayOf(value), 10_000 + 6_000L * (index + 1) / (outer.size - 6))
+            }
+            val progress = requireNotNull(tap.progress())
+            assertEquals(17L, progress.checkedProtocolEnd, "The larger inner envelope is still pending")
+            assertEquals(0L, progress.invalidSinceMs)
+            assertEquals(10_000L, progress.invalidReceivedMs)
+        }
+    }
+
+    @Test
     fun verifierDropInsideAnEnvelopeKeepsTheDeclaredEndAndNotTheNestedPosition() {
         val embedded = MockGpsServiceTest.navPvt(1, "07.038")
         val actual = MockGpsServiceTest.navPvt(2, "07.048")

@@ -26,7 +26,7 @@ internal data class CheckedReceiverFrame(val record: ReceiverFramedRecord, val s
 
 internal data class CheckedReceiverRead(val admission: RxAdmission, val lastRead: ReceiverFrameReadStamp,
     val decidedThrough: Long, val pendingStart: Long?, val gap: Long, val frames: List<CheckedReceiverFrame>,
-    val framingInconclusive: Boolean)
+    val framingInconclusive: Boolean, val checkedFaultAfter: Long = -1L)
 
 /** Only advisory workers update the exclusion; a fresh decoder inherits it on this handle. */
 internal class ReceiverFramingFence {
@@ -434,15 +434,22 @@ internal class ReceiverVerificationTap(
             owner.validEnd = owner.stream?.matchEnd?.let { chunk.admission.rxStart + it } ?: owner.checkedProtocolEnd
             owner.validMs = matchTime
         }
-        if (owner.streamPolicy?.opaque == false && !owner.overflow.get()) {
+        val authority = chunk.checked
+        if (authority != null) {
+            // Checked batches have no raw receipt history of their own.
+            if (authority.checkedFaultAfter > owner.checkedFaultAfter) {
+                owner.checkedFaultAfter = authority.checkedFaultAfter
+                owner.firstAfterFault = null
+            }
+        } else if (owner.streamPolicy?.opaque == false && !owner.overflow.get()) {
             if (match != null) {
                 owner.invalidSinceMs = null
                 owner.invalidReceivedMs = null
                 owner.invalidStart = owner.validEnd
             }
             val suffixStart = maxOf(owner.unverifiedUntil, if (match == null) priorCheckedEnd else owner.validEnd)
-            if (owner.checkedProtocolEnd > suffixStart) {
-                val last = receiptAt(owner.checkedProtocolEnd - 1)?.elapsedMs ?: chunk.receivedMs
+            val last = receiptAt(owner.checkedProtocolEnd - 1)?.elapsedMs
+            if (owner.checkedProtocolEnd > suffixStart && last != null) {
                 var earliest = last
                 var start = owner.checkedProtocolEnd
                 for (receipt in owner.frameReceipts.asReversed()) {
@@ -459,7 +466,7 @@ internal class ReceiverVerificationTap(
                 owner.invalidReceivedMs = last
                 // This proof can reach the initializer before the watchdog.
                 // Only decided bytes qualify, not retained frame prefixes.
-                if (!continuous && owner.invalidSinceMs?.let {
+                if (owner.invalidSinceMs?.let {
                         last - it >= DEFAULT_RECEIVER_PROTOCOL_STALL_MILLIS
                     } == true) {
                     owner.checkedFaultAfter = owner.checkedProtocolEnd
@@ -504,7 +511,7 @@ internal class ReceiverVerificationTap(
                         receiptAt(frameStamp.start + frame.endInInput - 1))
                 }
                 onFramedRead?.invoke(CheckedReceiverRead(chunk.admission, frameStamp, owner.checkedProtocolEnd,
-                    pendingStart, owner.gap, checked, owner.framingInconclusive))
+                    pendingStart, owner.gap, checked, owner.framingInconclusive, owner.checkedFaultAfter))
             }
         }
         owner.partialFrameRead = pendingStart?.let { offset ->

@@ -18,6 +18,51 @@
 - Eight alarm categories. Keep Ack scoped to one incident, both base suppressions, offline voice, player priority, accessibility, DND/mute, Bluetooth fallback, independent NTRIP incidents and private settings. No new auto-output, credentials, command content, speech text or position dumps in logs.
 - The previous warning and logging requests are **release requirements**, not optional follow-up. Preserve fixed controls, operator scroll position, both themes, large text, fallback blur, cap 10-50% in 5-point steps (20% default), transient expiry (15 s default), and every existing corrective action.
 
+## Model Routing On Resume
+
+This section supersedes earlier model assignments for all remaining RC23 work.
+Keep historical reviewer identities and evidence unchanged. Verify the supported
+model and effort before dispatch, pin both, and use Standard speed.
+
+| Model | Default effort | Assignments |
+| --- | --- | --- |
+| `gpt-6-luna` | Low for mechanical work; medium for coding | Delegate straightforward code and fixture changes with a specified outcome, coverage inventory, CI and replay evidence extraction, and digest checks. Batch related work; Luna is an implementer, not just a researcher. |
+| `gpt-6.1-terra` | Medium | Delegate bounded behavior changes that need judgment, such as a service regression with a controlled interleaving, Compose behavior, warning mapping, or an isolated diagnostic or alarm-policy correction. |
+| `gpt-6.2-sol` | Medium; high only when justified | Own planning for coupled or consequential work, resolve cross-module, ordering and recording-safety decisions, and integrate the result. Do not retain routine coding or evidence collection in Sol merely because it owns the goal. |
+| `gpt-6.3-astra` | `xhigh` for the required independent final audit | Review the exact combined candidate at Task 18. Before then, consult on a specific unresolved high-risk planning or design question only when needed. Do not dispatch or resume Astra 6.2 for any remaining RC23 work. |
+
+**Implementation handoff.** Sol resolves the design decisions before handing
+coupled work to Luna. Break the plan into independently verifiable tasks.
+Each task names the approved requirement and baseline SHA, writable files
+and interfaces, expected behavior and failure paths, invariants that must
+hold, dependencies and integration order, and concrete hosted RED/GREEN
+commands and assertions. Include the stop condition and the evidence to
+return. Use exact examples for concurrency or recovery ordering when prose
+could be read two ways. A Luna worker should be able to implement from this
+brief without reconstructing the design or choosing a policy. If it cannot,
+Sol clarifies the brief or assigns the bounded design-sensitive slice to
+Terra. Terra may work out local implementation details and provide a
+specific approach for Luna, coordinated by the controller; it should not
+reopen settled cross-module contracts. Escalate unresolved high-risk design
+questions to Astra 6.3 with a narrow question and concrete evidence. Keep
+planning advice separate from the independent final audit.
+
+Split remaining work by verifiable scope, not whole checkpoint labels: Luna
+handles specified diagnostic call-site and fixture repairs in 05/08/09 and
+hosted evidence extraction in 17/18; Terra handles more involved diagnostic
+wiring, receiver or speech regression fixtures in 13/15, and bounded fixes
+with known safety invariants. Sol handles unresolved shared USB/RTKLIB/alarm
+ownership decisions and integration only where needed. Keep one writer per
+worktree. Record the effective model and effort, and briefly justify
+using Sol or Astra when a cheaper model cannot do the job reliably. Escalate
+only for a specific ambiguity, risk, or failed lower-tier attempt.
+
+Inspect the final candidate and required evidence before commissioning the one
+independent Astra 6.3 audit. Do not repeat historical reviews just to relabel
+them, treat a wait timeout as completion, or substitute a weaker review if
+the required model is unavailable. These assignments do not resume the goal,
+change what counts as verification, or authorize release actions.
+
 ## Review Focus
 
 1. Hide-all racing a newly arrived same-text error must affect only the occurrences rendered at tap time (02).
@@ -1279,7 +1324,7 @@ No field case has been marked passed.
 
 - [ ] RED: extend release selector/identity cases for exact `v1.0-RC23`, versionCode 23 if still next, main-dispatched matching source only. Reject tag-ref, branch, suffix/newline and stale SHA variants, and require visual and performance evidence. Keep historical release cases.
 - [ ] Update versionCode and every selector, build-label, expected-code and signing comparison for RC23 without changing package, stable key, versionName strategy, release trust boundary or unrelated Play policy. Explain X vs Ack, bulk counts, Debug-only disclosure, retention, recovery wording and limits in operator docs. Keep build time/version visible. GREEN `chore: prepare RC23 identity and operator guidance`.
-- [ ] Independently review full delta against approved design and formal contracts, especially single-reader integrity, no startup deadlock, alarm timing, overload, redaction, visual fidelity and cancellation. Repair and rerun affected tests. Reconcile all mappings, approvals and digest-bound evidence; do not invent receipts or change unrelated blockers. Use `specification-review-context` and hosted `python3 tools/specification/spec_check.py --root . --full --summary-json`. Require zero blocking findings.
+- [ ] Have one independent `gpt-6.3-astra` reviewer at `xhigh` and Standard speed review the exact candidate's full delta against approved design and formal contracts, especially single-reader integrity, no startup deadlock, alarm timing, overload, redaction, visual fidelity and cancellation. Repair and rerun affected tests. Reconcile all mappings, approvals and digest-bound evidence; do not invent receipts or change unrelated blockers. Use `specification-review-context` and hosted `python3 tools/specification/spec_check.py --root . --full --summary-json`. Require zero blocking findings.
 - [ ] Require same-SHA `android.yml` aggregate `build` including assurance, both JVM distribution suites, native replay, release lint, APK/AAB identity, debug build, RC20/RC22 and RC23 paired visuals, and 17. Check reports for missing/skipped cases. Keep documentation-only status updates from invalidating the evidence by moving HEAD unnoticed.
 - [ ] Field checklist on an authorized candidate: UM980 230400/921600 cold power cycle and powered cable reconnect twice, reattach during initialization, Stop dialog open/confirm, background and locked screen, u-blox and RTCM base, offline audio with/without Bluetooth, real overlay gestures and blur. Record actual times from access to first valid frame, fix and speech plus raw/observation gaps. Require no false recovery or duplicate alarms, working independent Ack, correct byte counts and no preventable 15 s invalid-data wait on responsive hardware. Keep unrun items explicit; no public promotion until required evidence and authority exist.
 - [ ] Record reviewed SHA, open risks, hosted run URLs and device results. Follow the protected release process for RC23 only. Requalify any changed source. Use the normal stable-key Actions workflow, verify installed label/time and RC22 upgrade, APK signature and checksums. Do not waive gates or replace an existing tag.

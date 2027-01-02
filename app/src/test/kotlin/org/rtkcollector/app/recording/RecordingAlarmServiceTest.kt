@@ -1728,6 +1728,20 @@ class RecordingAlarmServiceTest {
             assertEquals(listOf("download-config-invalid", "upload-config-invalid"),
                 rows.map { it.getString("type") }.filter { it.endsWith("-config-invalid") })
             assertFalse(rows.any { it.toString().contains("password-canary") })
+
+            val archive = org.rtkcollector.app.diagnostics.DiagnosticsZipExporter(
+                directory.resolve("diagnostic-cache").toFile(),
+            ).exportRuntimeLogs(
+                store,
+                store.status(true, false, org.rtkcollector.app.diagnostics.DiagnosticLevel.VERBOSE),
+            )
+            java.util.zip.ZipFile(archive).use { zip ->
+                val exported = zip.getInputStream(requireNotNull(zip.getEntry("runtime/runtime.jsonl")))
+                    .bufferedReader().useLines { lines -> lines.map { org.json.JSONObject(it) }.toList() }
+                assertEquals(listOf("download-config-invalid", "upload-config-invalid"),
+                    exported.map { it.getString("type") })
+                assertFalse(exported.any { it.toString().contains("password-canary") })
+            }
         } finally {
             controller.destroy()
             awaitStop(service)

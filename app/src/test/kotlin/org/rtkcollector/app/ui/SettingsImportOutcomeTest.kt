@@ -7,13 +7,60 @@ import org.rtkcollector.app.profile.classifySecretStoreImportFailure
 import org.rtkcollector.app.diagnostics.DiagnosticCode
 import org.rtkcollector.app.diagnostics.DiagnosticSeverity
 import org.rtkcollector.app.diagnostics.OperatorDiagnostic
+import org.rtkcollector.app.diagnostics.DiagnosticLevel
+import org.rtkcollector.app.diagnostics.DiagnosticsStore
+import org.rtkcollector.app.diagnostics.DiagnosticsZipExporter
+import org.rtkcollector.app.diagnostics.RuntimeDiagnostics
+import org.json.JSONObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.IOException
+import java.nio.file.Path
+import java.util.zip.ZipFile
 
 class SettingsImportOutcomeTest {
+    @Test
+    fun `settings import wrapper exports each degraded or failed outcome once without canaries`(@TempDir directory: Path) {
+        val store = DiagnosticsStore(directory.resolve("files").toFile())
+        val runtime = RuntimeDiagnostics(store, submit = { _, task -> task.run() }) { true }
+        val report: (OperatorDiagnostic) -> Boolean = { runtime.report(it, DiagnosticLevel.VERBOSE) }
+        val successful = SettingsImportOutcome(0, SecretStoreImportOutcome.STORED)
+        assertEquals(Result.success(successful), captureSettingsImportOutcome(report) { successful })
+        assertTrue(store.runtimeFiles().isEmpty())
+
+        val degraded = SettingsImportOutcome(1, SecretStoreImportOutcome.FAILED)
+        assertEquals(Result.success(degraded), captureSettingsImportOutcome(report) { degraded })
+        val canary = "settings-path-canary credential-password-canary"
+        val failed = captureSettingsImportOutcome(report) { throw IOException(canary) }
+        assertTrue(failed.isFailure)
+        assertEquals("Settings backup could not be imported. Check the original backup and try again.",
+            failed.exceptionOrNull()?.message)
+        assertTrue(runtime.flushForSnapshot())
+
+        val archive = DiagnosticsZipExporter(directory.resolve("cache").toFile())
+            .exportRuntimeLogs(store, store.status(true, false, DiagnosticLevel.VERBOSE))
+        ZipFile(archive).use { zip ->
+            val rows = zip.getInputStream(requireNotNull(zip.getEntry("runtime/runtime.jsonl")))
+                .bufferedReader().useLines { lines -> lines.map(::JSONObject).toList() }
+            assertEquals(
+                listOf(
+                    DiagnosticCode.SETTINGS_IMPORT_SAF_RESELECT.wireCode,
+                    DiagnosticCode.SETTINGS_IMPORT_SECRET_DEGRADED.wireCode,
+                    DiagnosticCode.SETTINGS_IMPORT_APPLY_FAILED.wireCode,
+                ),
+                rows.map { it.getString("type") },
+            )
+            assertEquals("IO", rows.last().getJSONObject("attributes").getString("causeCode"))
+            assertFalse(rows.any { row ->
+                canary.split(' ').any { token -> row.toString().contains(token) }
+            })
+        }
+    }
+
     @Test
     fun `completed import emits only owned safe results and ignores logger rejection`() {
         val events = mutableListOf<OperatorDiagnostic>()

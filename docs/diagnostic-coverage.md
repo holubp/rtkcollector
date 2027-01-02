@@ -6,6 +6,13 @@ This inventory documents the originating decisions and their target codes.
 See the plan ledger for implemented paths and executed evidence. A test name
 in a table is a coverage reference, not a passing receipt.
 
+Two targeted ZIP checks extend the inventory: `SettingsImportOutcomeTest`
+drives the import operation wrapper through the diagnostic store and exporter;
+it does not drive the Activity launcher or saved-setup refresh. The
+`RecordingAlarmServiceTest` invalid download/upload settings case exercises
+both service configuration producers without an Activity and verifies their
+separate exported codes. It does not cover established-stream interruption.
+
 ## Conventions
 
 - Every source path below is relative to `app/src/main/kotlin/org/rtkcollector/app/`.

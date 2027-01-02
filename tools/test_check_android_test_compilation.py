@@ -244,6 +244,7 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
         rc20 = "4507698e50686e019ea768907978db5ea3e9be70"
         rc21 = "a5dc3a4de8118069e42d648d681082995e555b52"
         rc22 = "a66f7e2303c938ea5c937a90b2a7a4bdc46d3156"
+        rc23 = "9f8e7d6c5b4a39281716151413121110ffeeddcc"
         unknown = "f" * 40
         caller = "owner/rtkcollector/.github/workflows/release-debug-apk.yml@refs/heads/main"
         older_tags = (
@@ -263,6 +264,8 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
             ("RC22 new", dict(RELEASE_TAG="v1.0-RC22", SOURCE_SHA=unknown, EXPECTED_SHA=unknown), "true"),
             ("RC22 exact", dict(RELEASE_TAG="v1.0-RC22", SOURCE_SHA=rc22, EXPECTED_SHA=rc22), "true"),
             ("RC22 with historical SHA", dict(RELEASE_TAG="v1.0-RC22"), "true"),
+            ("RC23 matching arbitrary full SHA", dict(RELEASE_TAG="v1.0-RC23", SOURCE_SHA=rc23,
+                                                        EXPECTED_SHA=rc23), "true"),
             ("unknown tag", dict(RELEASE_TAG="v1.0-RC23"), "true"),
             ("development dispatch", dict(RELEASE_TAG="development"), "true"),
             ("push at historical SHA", dict(GITHUB_EVENT_NAME="push"), "true"),

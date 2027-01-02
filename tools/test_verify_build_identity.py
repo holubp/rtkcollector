@@ -19,6 +19,7 @@ from verify_build_identity import validate_identity, validate_release_tag, verif
 
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
+RC23_SHA = "9f8e7d6c5b4a39281716151413121110ffeeddcc"
 UTC = "2026-12-30T12:34:56Z"
 IDENTITY = {"label": "1.0-RC20", "revision": SHA, "utc": UTC,
             "flavor": "sideload", "buildType": "release", "container": "apk"}
@@ -81,6 +82,17 @@ class BuildIdentityVerificationTest(unittest.TestCase):
                             "flavor": "googlePlay" if kind == "aab" else "sideload"}
                 self.write_archive([(asset, self.encoded(identity))])
                 self.assertIsNone(verify_archive(self.archive, kind, identity))
+
+    def test_rc23_release_identity_archive_matches_exact_source(self):
+        expected = {**IDENTITY, "label": "1.0-RC23", "revision": RC23_SHA}
+        self.write_archive([("assets/rtk-build.json", self.encoded(expected))])
+        self.assertIsNone(verify_archive(self.archive, "apk", expected))
+
+        for field, value in (("label", "1.0-RC22"), ("revision", "a" * 40)):
+            with self.subTest(field=field):
+                self.write_archive([("assets/rtk-build.json", self.encoded({**expected, field: value}))])
+                with self.assertRaises(ValueError):
+                    verify_archive(self.archive, "apk", expected)
 
     def test_packaged_development_identity(self):
         identity = {**IDENTITY, "label": "development"}

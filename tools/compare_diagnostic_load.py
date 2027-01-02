@@ -177,15 +177,32 @@ def compare_report(report_dir: Path, *, expected_sha: str | None = None) -> dict
             _integer(report, "rotations_completed", positive=True)
             append, append_max = _samples(report, "append_ns", 1)
             gap, gap_max = _samples(report, "inter_read_ns", 2)
+            live_frames = _integer(report, "expected_live_frames", positive=True)
+            total_reads = len(report["append_ns"])
+            if not max(1, total_reads - 32) <= live_frames <= total_reads:
+                raise ValueError("too few timed receiver reads exercised live delivery")
+            lags = {}
+            for name in ("decision", "delivery"):
+                key = f"frame_{name}_lag_ms"
+                p99, maximum = _samples(report, key, live_frames)
+                if len(report[key]) != live_frames or p99 > 250 or maximum > 1_000:
+                    raise ValueError(f"incomplete or delayed receiver frame {name}")
+                lags[f"frame_{name}_p99_ms"] = p99
+                lags[f"frame_{name}_max_ms"] = maximum
+            if any(delivery < decision for decision, delivery in zip(
+                    report["frame_decision_lag_ms"], report["frame_delivery_lag_ms"])):
+                raise ValueError("receiver delivery precedes its framing decision")
             metrics = {"append_p99_ns": append, "inter_read_p99_ns": gap,
                        "append_max_ns": append_max, "inter_read_max_ns": gap_max,
                        "cpu_percentage_points": Fraction(100 * cpu, elapsed),
-                       "allocation_bytes_per_second": Fraction(allocated * 1_000_000_000, elapsed)}
+                       "allocation_bytes_per_second": Fraction(allocated * 1_000_000_000, elapsed),
+                       **lags}
             paired[pair, level] = metrics
             for key, value in metrics.items():
                 maxima[level][key] = max(maxima[level].get(key, value), value)
             trials.append({"pair": pair, "level": level, "run_index": report["run_index"],
                            "verification_checked_receiver_bytes": verified,
+                           "live_frames_delivered": live_frames,
                            **{key: _number(value) for key, value in metrics.items()}})
 
     medians = {}

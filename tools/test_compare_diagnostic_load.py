@@ -57,6 +57,9 @@ def report_files():
                 "run_index": 3 * pair + position + 1,
                 "warmup_completed": True,
                 "verification_checked_receiver_bytes": streams["rx"]["length"],
+                "expected_live_frames": 459,
+                "frame_decision_lag_ms": [2] * 459,
+                "frame_delivery_lag_ms": [4] * 459,
                 "scheduled_ns": 20_000_000_000,
                 "elapsed_ns": 20_000_000_000,
                 "sink_delay_ns": 5_000_000,
@@ -114,6 +117,8 @@ class CompareDiagnosticLoadTest(unittest.TestCase):
         self.assertAlmostEqual(27.0, result["paired_medians"]["debug"]["cpu_percentage_points"])
         self.assertEqual(10_000_000, result["maxima"]["debug"]["append_max_ns"])
         self.assertEqual(20_000_000, result["maxima"]["debug"]["inter_read_max_ns"])
+        self.assertEqual(4, result["maxima"]["debug"]["frame_delivery_max_ms"])
+        self.assertEqual(459, result["trials"][0]["live_frames_delivered"])
         self.assertEqual(6, len(result["faults"]))
 
     def test_load_gate_fails_closed(self):
@@ -132,6 +137,18 @@ class CompareDiagnosticLoadTest(unittest.TestCase):
             with self.subTest(missing_field=key):
                 files = report_files()
                 del files[normal][key]
+                with self.assertRaises(ValueError):
+                    self.compare(files)
+
+        for field, invalid in (
+            ("expected_live_frames", 1),
+            ("frame_decision_lag_ms", [2] * 458),
+            ("frame_delivery_lag_ms", [4] * 458 + [1001]),
+            ("frame_delivery_lag_ms", [251] * 459),
+        ):
+            with self.subTest(field=field):
+                files = report_files()
+                files[normal][field] = invalid
                 with self.assertRaises(ValueError):
                     self.compare(files)
 

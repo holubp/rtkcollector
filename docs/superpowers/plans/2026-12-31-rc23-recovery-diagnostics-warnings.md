@@ -1200,6 +1200,16 @@ Raw-byte RTKLIB and RTCM caster admission retain their existing code paths.
 Exact hosted and independent results, full-load dispatcher coverage, and the
 remaining hardware cases are pending.
 
+The timed load fixture now drives the checked-output mailbox and its
+BESTNAV/NMEA and observation handlers at the existing production schedule.
+It counts eligible frames and reports decision and live-delivery latency
+from each original completing read, independently from append and
+inter-read timings. The comparator rejects missing or reordered timing
+evidence, more than 32 provisional reads in a trial, p99 above 250 ms, or
+an individual lag above one second. These are hosted qualification bounds,
+not observed field timings. The existing five-pair resource limits, raw
+stream equality and fault evidence remain mandatory.
+
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
 and the source file matches the run SHA. APK SHA-256:

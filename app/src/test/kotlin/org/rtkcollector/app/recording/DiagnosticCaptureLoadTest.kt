@@ -20,6 +20,7 @@ import org.rtkcollector.app.diagnostics.LoadInputKind
 import org.rtkcollector.app.diagnostics.OperatorDiagnostic
 import org.rtkcollector.app.diagnostics.RuntimeDiagnostics
 import org.rtkcollector.app.diagnostics.RuntimeDiagnosticRecord
+import org.rtkcollector.core.capture.AsyncAdvisoryFanout
 import org.rtkcollector.core.capture.CaptureEventSink
 import org.rtkcollector.core.capture.CaptureEvent
 import org.rtkcollector.core.capture.CaptureRuntime
@@ -28,11 +29,14 @@ import org.rtkcollector.core.capture.RoverAdmission
 import org.rtkcollector.core.session.SessionMode
 import org.rtkcollector.core.session.SessionWriters
 import org.rtkcollector.core.transport.SerialTransport
+import org.rtkcollector.receiver.unicore.Um980BinaryParser
+import org.rtkcollector.receiver.unicore.Um980NmeaExporter
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
@@ -142,10 +146,11 @@ class DiagnosticCaptureLoadTest {
             assertTrue(diagnostics.flushForSnapshot())
             val verification = capture.requireCompleteVerification()
             capture.close()
+            val delivery = capture.requireCompleteDelivery()
             assertEquals(captureInputs.count { it.kind == LoadInputKind.RX }, timing.appendNs.size)
             assertEquals(timing.appendNs.size - 1, timing.interReadNs.size)
             return LoadResult(streams(recorderDirectory), observer, accounting, timing, window, exports.get(),
-                rotationsInWindow, verifiedReceiverBytes = verification)
+                rotationsInWindow, verifiedReceiverBytes = verification, delivery = delivery)
         } finally {
             worker.shutdownNow()
             if (worker.awaitTermination(5, TimeUnit.SECONDS)) capture.close()
@@ -249,6 +254,7 @@ class DiagnosticCaptureLoadTest {
         val rotations: Int = 0,
         val heldBytes: Long = 0,
         val verifiedReceiverBytes: Long? = null,
+        val delivery: DeliveryTiming? = null,
     ) {
         fun json(level: DiagnosticLevel, sha: String, digest: String): JSONObject = JSONObject()
             .put("candidate_sha", sha).put("schedule_sha256", digest).put("level", level.wireName())
@@ -267,6 +273,9 @@ class DiagnosticCaptureLoadTest {
                     .put("append_ns", JSONArray(timing.appendNs)).put("inter_read_ns", JSONArray(timing.interReadNs))
                     .put("exports_completed", exports).put("rotations_completed", rotations)
                     .put("verification_checked_receiver_bytes", checkNotNull(verifiedReceiverBytes))
+                    .put("expected_live_frames", checkNotNull(delivery).expected)
+                    .put("frame_decision_lag_ms", JSONArray(checkNotNull(delivery).decisionMs))
+                    .put("frame_delivery_lag_ms", JSONArray(checkNotNull(delivery).deliveryMs))
             }
     }
 
@@ -395,15 +404,45 @@ class DiagnosticCaptureLoadTest {
     ) : AutoCloseable {
         private var closed = false
         private val writers = SessionWriters.open(path)
-        private val events = mutableListOf<CaptureEvent>()
+        private val events = ConcurrentLinkedQueue<CaptureEvent>()
+        private val eventSink = object : CaptureEventSink {
+            override fun recordEvent(event: CaptureEvent) { events.add(event) }
+        }
         private var next = byteArrayOf()
         private val admission = RoverAdmission()
+        private val liveOrigin = Any()
+        private val expectedLiveFrames = AtomicInteger()
+        private val completedLiveFrames = AtomicInteger()
+        private val decisionLag = ConcurrentLinkedQueue<Long>()
+        private val deliveryLag = ConcurrentLinkedQueue<Long>()
+        private val advisory = if (timing == null) null else AsyncAdvisoryFanout(delegate = {}, eventSink = eventSink)
         private val verificationWorker = Executors.newSingleThreadExecutor()
         private val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05", "OBSVMB COM1 0.5"), SessionMode.ROVER)
         private val verification = ReceiverHandleVerification("um980", 1, admission,
             executor = if (beforeVerificationWork == null) verificationWorker else java.util.concurrent.Executor { task ->
                 verificationWorker.execute { beforeVerificationWork(); task.run() }
-            }, policy = policy, elapsedMs = { System.nanoTime() / 1_000_000L }, delay = { false })
+            }, policy = policy, elapsedMs = { System.nanoTime() / 1_000_000L }, delay = { false },
+            onCheckedRead = { read ->
+                if (advisory != null && read.lastRead.origin === liveOrigin) {
+                    val eligible = read.frames.filter { it.firstRead?.origin === liveOrigin }
+                    if (eligible.isNotEmpty()) {
+                        val decided = System.nanoTime() / 1_000_000L - read.lastRead.elapsedMs
+                        eligible.forEach { decisionLag.add(decided) }
+                        advisory.postDecoded(eligible.size, eligible.sumOf { it.record.bytes.size }) {
+                            for (frame in eligible) {
+                                val bytes = frame.record.bytes
+                                when (Um980BinaryParser.messageId(bytes)) {
+                                    2118 -> check(Um980NmeaExporter.export(checkNotNull(Um980BinaryParser.parseBestnavb(bytes))).isNotEmpty())
+                                    12 -> check(Um980BinaryParser.parseObsvmbObservations(bytes).isNotEmpty())
+                                    else -> error("Unexpected frame in the timed receiver fixture")
+                                }
+                                deliveryLag.add(System.nanoTime() / 1_000_000L - read.lastRead.elapsedMs)
+                                completedLiveFrames.incrementAndGet()
+                            }
+                        }
+                    }
+                }
+            })
         private val proofAttempt = verification.proof.arm(policy)
         private var qualified = false
         private val transport = object : SerialTransport {
@@ -428,9 +467,11 @@ class DiagnosticCaptureLoadTest {
             override fun appendCorrectionInputBytes(bytes: ByteArray) = writers.appendCorrectionInput(bytes)
             override fun close() = writers.close()
         }
-        private val capture = CaptureRuntime(transport, recorder, object : CaptureEventSink {
-            override fun recordEvent(event: CaptureEvent) { events += event }
-        }, rxAdmission = admission, physicalReadGeneration = 1,
+        private val capture = CaptureRuntime(transport, recorder, eventSink, rxAdmission = admission, physicalReadGeneration = 1,
+            admittedAdvisoryFanout = advisory?.let { fanout -> { data, rx, stamp, received, origin ->
+                fanout.accept(data, stamp, origin, received, continuityOrigin = liveOrigin, admission = rx)
+            } },
+            advisoryOriginBeforeRead = { liveOrigin },
             verificationAttemptBeforeRead = verification::readToken,
             verificationAfterAppend = verification::offer).also { it.open() }
 
@@ -442,6 +483,7 @@ class DiagnosticCaptureLoadTest {
                         qualified = true
                         verification.proof.close()
                     }
+                    if (qualified && advisory != null) expectedLiveFrames.incrementAndGet()
                     val received = if (qualified) capture.readOnce(16_384) else capture.readProvisionalOnce(16_384)
                     assertEquals(next.size, received)
                 }
@@ -464,7 +506,17 @@ class DiagnosticCaptureLoadTest {
             val checked = checkNotNull(progress) { "Verifier did not check any admitted bytes" }
             check(checked.end == end && checked.validEnd == end && checked.gap == 0L &&
                 !verification.droppedInput()) { "Verifier did not check the complete admitted stream" }
+            if (advisory != null) {
+                while (completedLiveFrames.get() < expectedLiveFrames.get() && System.nanoTime() < deadline) Thread.sleep(2L)
+                check(completedLiveFrames.get() == expectedLiveFrames.get()) { "Live frame delivery was incomplete" }
+            }
             return end
+        }
+
+        fun requireCompleteDelivery(): DeliveryTiming {
+            val expected = expectedLiveFrames.get()
+            check(expected > 0 && decisionLag.size == expected && deliveryLag.size == expected)
+            return DeliveryTiming(expected, decisionLag.toList(), deliveryLag.toList())
         }
 
         fun verificationOverflowed(): Boolean = verification.droppedInput()
@@ -476,10 +528,13 @@ class DiagnosticCaptureLoadTest {
                 verification.close()
                 verificationWorker.shutdown()
                 if (!verificationWorker.awaitTermination(5, TimeUnit.SECONDS)) verificationWorker.shutdownNow()
+                advisory?.close()
             }
             assertTrue(events.isEmpty(), "Unexpected capture errors: ${events.map(CaptureEvent::type)}")
         }
     }
+
+    private data class DeliveryTiming(val expected: Int, val decisionMs: List<Long>, val deliveryMs: List<Long>)
 
     private companion object {
         fun DiagnosticLevel.wireName() = name.lowercase(java.util.Locale.ROOT)

@@ -58,7 +58,15 @@ class RecordingAlarmServiceTest {
 
     @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
-    fun livePositionParserInheritsTheSamePhysicalHandleExclusionAfterPromotion() {
+    fun livePositionParserInheritsTheSamePhysicalHandleExclusionAfterPromotion() =
+        verifyPositionExclusionHandoff(28, holdVerifier = false)
+
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun livePositionCannotOvertakeVerificationOfAProvisionalHeaderPrefix() =
+        verifyPositionExclusionHandoff(26, holdVerifier = true)
+
+    private fun verifyPositionExclusionHandoff(prefixBytes: Int, holdVerifier: Boolean) {
         val io = StartupIo("bestnav-exclusion-handoff")
         startupIo = io
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
@@ -72,8 +80,12 @@ class RecordingAlarmServiceTest {
         val noFix = MockGpsServiceTest.bestnavAtUtc(utc, hasFix = false)
         val valid = MockGpsServiceTest.bestnavAtUtc(utc + 1_000L)
         val header = noFix.copyOf(28).apply { this[4] = 12; this[5] = 0; this[6] = 164.toByte(); this[7] = 0; fill(0, 24) }
-        val first = noFix + header
+        val first = noFix + header.copyOf(prefixBytes)
+        val interior = header.copyOfRange(prefixBytes, header.size) + valid
         val tail = ByteArray(164 - valid.size) + valid
+        val verifier = field("receiverVerifier").get(service) as java.util.concurrent.ExecutorService
+        val blocked = CountDownLatch(1)
+        val release = CountDownLatch(1)
         fun state() = field("state").get(service) as RecordingServiceState
         try {
             armStreamProof(service, io, first)
@@ -84,18 +96,29 @@ class RecordingAlarmServiceTest {
             val attempt = requireNotNull(timeline.current())
             val fix = org.rtkcollector.app.diagnostics.RecoveryStage.FIRST_SELECTED_FIX
             assertFalse(attempt.has(fix))
+            if (holdVerifier) {
+                verifier.execute {
+                    blocked.countDown()
+                    check(release.await(15, TimeUnit.SECONDS))
+                }
+                assertTrue(blocked.await(5, TimeUnit.SECONDS))
+            }
             val fanout = field("advisoryFanout").get(service) as org.rtkcollector.core.capture.AsyncAdvisoryFanout
             shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(20))
             val admission = android.os.SystemClock.elapsedRealtime()
-            io.incoming.add(valid)
+            io.incoming.add(interior)
             awaitUsbCondition("interior bytes never passed the live parser") { fanout.processedThroughMillis >= admission }
             assertFalse("live parser treated interior navigation as a fresh fix", attempt.has(fix))
+            release.countDown()
+            verifier.submit {}.get(2, TimeUnit.SECONDS)
+            assertFalse("completion of the provisional envelope exposed interior navigation", attempt.has(fix))
             io.incoming.add(tail)
             awaitUsbCondition("top-level navigation after the envelope did not establish position") { attempt.has(fix) }
             service.onStartCommand(confirmedStopForTest(service), 0, 3)
             awaitStop(service)
-            assertArrayEquals(first + valid + tail, java.io.File(path, "receiver-rx.raw").readBytes())
+            assertArrayEquals(first + interior + tail, java.io.File(path, "receiver-rx.raw").readBytes())
         } finally {
+            release.countDown()
             controller.destroy()
             awaitStop(service)
             RecordingSetupBridge.stop(snapshot.sessionId)

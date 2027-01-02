@@ -2142,6 +2142,7 @@
         {
           "pattern": "core/capture/src/main/kotlin/org/rtkcollector/core/capture/AdvisoryFanout.kt",
           "requirement_ids": [
+            "ANDROID-ALARM-005",
             "ARCH-RAW-002",
             "ARCH-WRITER-002"
           ]
@@ -2156,6 +2157,7 @@
         {
           "pattern": "core/capture/src/main/kotlin/org/rtkcollector/core/capture/CaptureRuntime.kt",
           "requirement_ids": [
+            "ANDROID-ALARM-005",
             "ANDROID-CAPTURE-001",
             "ANDROID-USB-002",
             "ANDROID-USB-004",
@@ -2181,13 +2183,19 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/ReceiverVerificationTap.kt",
           "requirement_ids": [
+            "ANDROID-ALARM-001",
+            "ANDROID-ALARM-004",
+            "ANDROID-ALARM-005",
             "ANDROID-USB-002",
-            "ANDROID-USB-004"
+            "ANDROID-USB-004",
+            "ARCH-RAW-002"
           ]
         },
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/ExpectedReceiverStream.kt",
           "requirement_ids": [
+            "ANDROID-ALARM-001",
+            "ANDROID-ALARM-004",
             "ANDROID-USB-002",
             "ANDROID-USB-004"
           ]
@@ -2200,6 +2208,22 @@
         },
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/ProvisionalReceiverProof.kt",
+          "requirement_ids": [
+            "ANDROID-ALARM-001",
+            "ANDROID-ALARM-004",
+            "ANDROID-USB-002",
+            "ANDROID-USB-004"
+          ]
+        },
+        {
+          "pattern": "receiver/ublox-m8/src/main/kotlin/org/rtkcollector/receiver/ublox/UbloxStreamParser.kt",
+          "requirement_ids": [
+            "ANDROID-USB-002",
+            "ANDROID-USB-004"
+          ]
+        },
+        {
+          "pattern": "receiver/unicore-n4/src/main/kotlin/org/rtkcollector/receiver/unicore/Um980StreamParser.kt",
           "requirement_ids": [
             "ANDROID-USB-002",
             "ANDROID-USB-004"
@@ -2374,6 +2398,18 @@
           "requirement_ids": [
             "ANDROID-CORRECTION-005",
             "ARCH-CORR-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/ExpectedReceiverStream.kt",
+          "requirement_ids": [
+            "ANDROID-CORRECTION-005"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/ReceiverVerificationTap.kt",
+          "requirement_ids": [
+            "ANDROID-CORRECTION-005"
           ]
         },
         {
@@ -3350,6 +3386,14 @@
           "requirement_ids": ["ANDROID-MOCK-003"]
         },
         {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/ExpectedReceiverStream.kt",
+          "requirement_ids": ["ANDROID-MOCK-003"]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/ReceiverVerificationTap.kt",
+          "requirement_ids": ["ANDROID-MOCK-003"]
+        },
+        {
           "pattern": "core/capture/src/main/kotlin/org/rtkcollector/core/capture/AdvisoryFanout.kt",
           "requirement_ids": ["ANDROID-MOCK-003"]
         },
@@ -3687,7 +3731,26 @@
         {
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/RecordingForegroundService.kt",
           "requirement_ids": [
-            "SESSION-SEGMENTS-001"
+            "SESSION-SEGMENTS-001",
+            "SESSION-NMEA-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/ExpectedReceiverStream.kt",
+          "requirement_ids": [
+            "SESSION-NMEA-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/ReceiverVerificationTap.kt",
+          "requirement_ids": [
+            "SESSION-NMEA-001"
+          ]
+        },
+        {
+          "pattern": "receiver/unicore-n4/src/main/kotlin/org/rtkcollector/receiver/unicore/Um980StreamParser.kt",
+          "requirement_ids": [
+            "SESSION-NMEA-001"
           ]
         },
         {
@@ -3943,6 +4006,18 @@
           "pattern": "app/src/main/kotlin/org/rtkcollector/app/profile/CasterCredentialReuse.kt",
           "requirement_ids": [
             "SEC-NTRIP-OWNER-001"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/ReceiverVerificationTap.kt",
+          "requirement_ids": [
+            "ANDROID-DIAGNOSTICS-003"
+          ]
+        },
+        {
+          "pattern": "app/src/main/kotlin/org/rtkcollector/app/recording/ProvisionalReceiverProof.kt",
+          "requirement_ids": [
+            "ANDROID-DIAGNOSTICS-003"
           ]
         },
         {

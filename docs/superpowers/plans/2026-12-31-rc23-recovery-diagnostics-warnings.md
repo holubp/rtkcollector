@@ -1236,6 +1236,28 @@ uses the original contiguous receipt interval. Tests cover a real mailbox
 overflow and same-session reopen, untimed no-fix, delayed suffix timing,
 and nested u-blox handoff. Hosted qualification and exact review remain open.
 
+Independent Astra review of `f1ee2984` declined aggregate attestation.
+`471bba32` carries the physical verifier's corruption boundary into the
+startup claim and drops decision-time substitution for an evicted receipt.
+Its two regressions are in [Actions run 53260417418](https://github.com/holubp/rtkcollector/actions/runs/53260417418).
+`0a42b96f` treats post-gap bytes inside an already rejected envelope as
+invalid, but starts a new receipt interval at the first newly observed byte.
+The actual 129th-offer regression and the plausible-envelope counterexample
+are in [Actions run 53260604961](https://github.com/holubp/rtkcollector/actions/runs/53260604961).
+`689cbca1` reports lost receiver solutions after an active framing gap and
+paces a same-session reopen only when a recoverable receiver output is the
+last solution-only path. It leaves raw capture and viable RTKLIB paths in
+place. [Actions run 53260944976](https://github.com/holubp/rtkcollector/actions/runs/53260944976)
+includes the raw-mode overflow and temporary-output health regressions.
+Runs on `471bba32` and `0a42b96f` hit Kotlin's nullable inference in the
+corruption interval; neither verified the new tests. `422cac56` fixes the
+typing and adds the no-raw M8T service trace: stop the solver, overflow the
+active verifier, reopen on the same session, and save a new receiver fix.
+[Actions run 53261162605](https://github.com/holubp/rtkcollector/actions/runs/53261162605)
+and Astra's scoped re-review are pending. A draft map adds
+24 direct path-to-requirement links; the existing approval remains bound to
+the previous map.
+
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
 and the source file matches the run SHA. APK SHA-256:

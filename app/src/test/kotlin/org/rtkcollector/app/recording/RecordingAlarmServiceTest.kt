@@ -2647,7 +2647,7 @@ class RecordingAlarmServiceTest {
 
     @Test
     @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
-    fun `truncated NAV-PVT is saved but only a complete no-fix can promote u-blox`() {
+    fun `wrong-size NAV-PVT is saved but only a complete no-fix can promote u-blox`() {
         val io = StartupIo("ublox-nav-pvt-structure")
         startupIo = io
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
@@ -2659,6 +2659,7 @@ class RecordingAlarmServiceTest {
                 baudSwitchCommands = emptyList(), modeCommands = listOf("!UBX CFG-MSG 1 7 0 1 0 1 0 0"),
                 shutdownCommands = emptyList()))
         val malformed = org.rtkcollector.receiver.ublox.UbloxFrame.build(1, 7, ByteArray(20))
+        val oversized = org.rtkcollector.receiver.ublox.UbloxFrame.build(1, 7, ByteArray(93))
         val noFix = org.rtkcollector.receiver.ublox.UbloxFrame.build(1, 7, ByteArray(92))
         fun state() = field("state").get(service) as RecordingServiceState
         try {
@@ -2673,13 +2674,20 @@ class RecordingAlarmServiceTest {
             val read = requireNotNull(field("provisionalRead").get(service))
             val proof = ReflectionHelpers.getField<ReceiverHandleVerification>(read, "verification").proof
             assertNull("A truncated NAV-PVT must not qualify", proof.witness(proof.readToken()))
+            oversized.asList().chunked(62).forEach { io.incoming.add(it.toByteArray()) }
+            awaitUsbCondition("oversized NAV-PVT was not appended") {
+                state().receiverRxBytes == (malformed.size + oversized.size).toLong()
+            }
+            decoder.submit {}.get(2, TimeUnit.SECONDS)
+            assertFalse("An oversized NAV-PVT must not qualify", state().rawRecordingActive)
+            assertNull("The supported NAV-PVT payload is exactly 92 bytes", proof.witness(proof.readToken()))
             noFix.asList().chunked(62).forEach { io.incoming.add(it.toByteArray()) }
             awaitUsbCondition("structurally valid no-fix NAV-PVT did not qualify") { state().rawRecordingActive }
             assertSame(read, field("receiverRead").get(service))
             val path = requireNotNull(state().sessionPath)
             service.onStartCommand(confirmedStopForTest(service), 0, 3)
             awaitStop(service)
-            assertArrayEquals(malformed + noFix, java.io.File(path, "receiver-rx.raw").readBytes())
+            assertArrayEquals(malformed + oversized + noFix, java.io.File(path, "receiver-rx.raw").readBytes())
         } finally {
             controller.destroy()
             awaitStop(service)
@@ -2828,8 +2836,7 @@ class RecordingAlarmServiceTest {
                     ReflectionHelpers.getField<Long?>(it, "configuredAt")
                 } != null
             }
-            val first = requireNotNull(field("provisionalRead").get(service))
-            val verifier = ReflectionHelpers.getField<ReceiverHandleVerification>(first, "verification")
+            var first = requireNotNull(field("provisionalRead").get(service))
             val recorder = requireNotNull(field("activeRecorder").get(service))
             val writers = requireNotNull(field("writers").get(service))
             (field("receiverWatch").get(service) as java.util.concurrent.Future<*>).cancel(false)
@@ -2837,17 +2844,21 @@ class RecordingAlarmServiceTest {
                 .submit {}.get(2, TimeUnit.SECONDS)
             val checkHealth = RecordingForegroundService::class.java
                 .getDeclaredMethod("checkReceiverHealth", recorder.javaClass).apply { isAccessible = true }
-            for (second in 0..15) {
-                if (second > 0) main.idleFor(java.time.Duration.ofSeconds(1))
-                val chunk = if (second == 15) noise + prefix else noise
-                expected.write(chunk)
-                io.incoming.add(chunk)
-                awaitUsbCondition("verifier did not check input at second $second", advanceClock = false) {
-                    (verifier.progress()?.end ?: 0L) >= expected.size().toLong()
+            fun feedCorruption(read: Any, samplingFirstRead: Boolean) {
+                val verifier = ReflectionHelpers.getField<ReceiverHandleVerification>(read, "verification")
+                for (second in 0..15) {
+                    if (second > 0) main.idleFor(java.time.Duration.ofSeconds(1))
+                    val chunk = if (second == 15) noise + prefix else noise
+                    expected.write(chunk)
+                    io.incoming.add(chunk)
+                    awaitUsbCondition("verifier did not check input at second $second", advanceClock = false) {
+                        (verifier.progress()?.end ?: 0L) >= expected.size().toLong()
+                    }
+                    if (second == 0 && samplingFirstRead) checkHealth.invoke(service, recorder)
                 }
-                if (second == 0) checkHealth.invoke(service, recorder)
+                assertNull(verifier.proof.witness(verifier.proof.readToken()))
             }
-            assertNull(verifier.proof.witness(verifier.proof.readToken()))
+            feedCorruption(first, samplingFirstRead = true)
             if (silenceBeforeFault) {
                 main.idleFor(java.time.Duration.ofSeconds(11))
                 checkHealth.invoke(service, recorder)
@@ -2858,12 +2869,28 @@ class RecordingAlarmServiceTest {
             checkHealth.invoke(service, recorder)
             if (disconnected != null) {
                 val alarms = field("alarmController").get(service) as RecordingAlarmController
-                awaitUsbCondition("corruption must update the original acknowledged USB alarm", advanceClock = false) {
-                    alarms.snapshot().activeEpisodes.any {
-                        it.id == disconnected && it.acknowledged &&
-                            it.receiverFault == org.rtkcollector.app.alarms.ReceiverFault.UNDECODABLE
+                fun awaitSameFault(fault: org.rtkcollector.app.alarms.ReceiverFault) {
+                    awaitUsbCondition("original acknowledged alarm did not change to $fault", advanceClock = false) {
+                        alarms.snapshot().activeEpisodes.any { it.id == disconnected && it.acknowledged && it.receiverFault == fault }
                     }
                 }
+                awaitSameFault(org.rtkcollector.app.alarms.ReceiverFault.UNDECODABLE)
+                assertFalse(alarms.snapshot().cues.any { it.id.episode == disconnected })
+                val usb = service.getSystemService(Context.USB_SERVICE) as UsbManager
+                val device = usb.deviceList.values.single()
+                service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
+                main.idle()
+                awaitSameFault(org.rtkcollector.app.alarms.ReceiverFault.DISCONNECTED)
+                checkHealth.invoke(service, recorder)
+                awaitUsbCondition("second provisional receiver did not initialize") {
+                    field("provisionalRead").get(service)?.takeIf { it !== first }?.let {
+                        ReflectionHelpers.getField<Long?>(it, "configuredAt")
+                    } != null
+                }
+                first = requireNotNull(field("provisionalRead").get(service))
+                feedCorruption(first, samplingFirstRead = false)
+                checkHealth.invoke(service, recorder)
+                awaitSameFault(org.rtkcollector.app.alarms.ReceiverFault.UNDECODABLE)
                 assertFalse(alarms.snapshot().cues.any { it.id.episode == disconnected })
             }
             assertSame("The first valid frame prefix deserves a bounded wait", first, field("provisionalRead").get(service))
@@ -2875,7 +2902,7 @@ class RecordingAlarmServiceTest {
             }
             if (tailAt == 20L) {
                 awaitUsbCondition("completed tail was not promoted on its original transport") { state().rawRecordingActive }
-                assertEquals(if (afterDetach) 2 else 1, io.successfulOpens.get())
+                assertEquals(if (afterDetach) 3 else 1, io.successfulOpens.get())
             } else if (tailAt == null) {
                 main.idleFor(java.time.Duration.ofMillis(499))
                 checkHealth.invoke(service, recorder)

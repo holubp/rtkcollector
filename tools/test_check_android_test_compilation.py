@@ -55,6 +55,7 @@ class AndroidTestCompilationGateTest(unittest.TestCase):
                 ({"source_sha": "b" * 40}, "SHA"),
                 ({"hideAll": box(140, 585)}, "overlap"),
                 ({"hideAll": box(134, 585), "restore": box(183, 585)}, "footer action group"),
+                ({"hideAll": box(61, 585, 97), "restore": box(158, 585, 97)}, "footer action center"),
                 ({"hideAll": box(110, 557), "restore": box(159, 557)}, "footer action anchor"),
                 ({"unread": box(242, 527)}, "unread right anchor"),
                 ({"unread": box(266, 500)}, "unread bottom anchor"),

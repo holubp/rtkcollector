@@ -1005,6 +1005,21 @@ even when the terminal record is rejected, preserving admitted repeat counts.
 Stop requested and recording stopped now have distinct event codes.
 Independent re-review and exact-source CI are still pending.
 
+The [hosted XML at `d7b24aef`](https://github.com/holubp/rtkcollector/actions/runs/53220104676)
+passes the first six regressions in both suites and the service split-tail
+cases on API 33 and 35. Astra xhigh cleared saturated-journal retirement and
+the original +501 ms trace in source at `6c00a82c`, but identified three
+combined-fault/decoder-ordering cases. The
+[regression at `2e686cda`](https://github.com/holubp/rtkcollector/actions/runs/53221348332)
+covers a prefix predating simultaneous silence and corruption, unchecked
+backlog after a timely frame, and a later frame after timely silence
+recovery. The repair uses the strictest offset of simultaneous faults,
+retains the first qualifying receipt for that watchdog offset in the
+decoder snapshot, and may qualify the already checked prefix. New checked
+faults and lost decoder continuity still invalidate proof. A failed
+claim cannot consume a verifier with its bounded grace still open.
+Combined hosted tests and independent review remain pending.
+
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
 and the source file matches the run SHA. APK SHA-256:

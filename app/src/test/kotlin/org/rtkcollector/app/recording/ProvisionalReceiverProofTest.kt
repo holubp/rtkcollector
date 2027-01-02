@@ -37,6 +37,9 @@ class ProvisionalReceiverProofTest {
             offer(start + 1, decode = false)
             assertEquals(ProvisionalRetryEvidence.PENDING,
                 proof.retryEvidence(policy.silenceMs, faultOffset, receivedBefore = deadline))
+            assertNull(proof.claim(attempt, policy.silenceMs, through = faultOffset,
+                afterFaultOffset = faultOffset, receivedBefore = deadline))
+            assertEquals(attempt, proof.readToken(), "A fault after preparation cannot consume the pending decoder")
             tasks.removeFirst().run()
             val timelyCursor = cursor.observedEnd()
             offer(if (decodeLaterRead) deadline + 20 else deadline - 1, decode = decodeLaterRead)
@@ -44,6 +47,10 @@ class ProvisionalReceiverProofTest {
             assertEquals(ProvisionalRetryEvidence.FRESH,
                 proof.retryEvidence(policy.silenceMs, faultOffset, receivedBefore = deadline),
                 "The timely post-silence frame still qualifies against its checked prefix")
+            if (!decodeLaterRead) {
+                assertEquals(timelyCursor, proof.preparePromotion(attempt, policy.silenceMs, faultOffset,
+                    retryWindow = true) { true })
+            }
             val confirmed = requireNotNull(proof.claim(attempt, policy.silenceMs, through = timelyCursor,
                 afterFaultOffset = faultOffset, receivedBefore = deadline))
             assertEquals(start + 1, confirmed.recoveryReceivedMs(faultOffset))

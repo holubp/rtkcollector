@@ -41,9 +41,13 @@ internal class ProvisionalReceiverProof(
         val attempt = token.get()
         if (attempt <= 0) return ProvisionalRetryEvidence.NONE
         val through = admission.observedEnd()
-        val progress = tap.retryProgress(attempt)?.takeIf { token.get() == attempt }
+        val progress = tap.retryProgress(attempt, afterFaultOffset.takeIf { receivedBefore != null })
+            ?.takeIf { token.get() == attempt }
             ?: return ProvisionalRetryEvidence.NONE
-        if (progress.proof?.eligible(through, maxAgeMs, afterFaultOffset, receivedBefore) == true)
+        // Admission can advance while initialization waits. An unchecked later
+        // read does not invalidate a timely, already checked prefix.
+        val requiredThrough = if (receivedBefore == null) through else minOf(through, progress.checkedThrough)
+        if (progress.proof?.eligible(requiredThrough, maxAgeMs, afterFaultOffset, receivedBefore) == true)
             return ProvisionalRetryEvidence.FRESH
         val fault = maxOf(afterFaultOffset, progress.checkedFaultAfter)
         return if (progress.checkedThrough < through || progress.pendingFrameStart?.let { it >= fault } == true)
@@ -51,11 +55,12 @@ internal class ProvisionalReceiverProof(
     }
 
     fun awaitPromotion(initialAttempt: Long, policy: ReceiverStreamPolicy, faultOffset: () -> Long,
-        current: () -> Boolean, onContinuityLost: () -> Unit): Pair<Long, Long>? {
+        current: () -> Boolean, hasRetryWindow: () -> Boolean = { false },
+        onContinuityLost: () -> Unit): Pair<Long, Long>? {
         var attempt = initialAttempt
         while (current() && attempt > 0 && token.get() == attempt) {
             if (await(attempt, PROMOTION_WAIT_MS, current) == RateProof.VERIFIED) {
-                val through = preparePromotion(attempt, policy.silenceMs, faultOffset(), current)
+                val through = preparePromotion(attempt, policy.silenceMs, faultOffset(), hasRetryWindow(), current)
                 if (through != null) return attempt to through
             }
             if (current() && token.get() == attempt && attemptFailed(attempt)) {
@@ -70,12 +75,13 @@ internal class ProvisionalReceiverProof(
 
     /** Wait on the initializer, against a fixed prefix, without delaying USB input. */
     fun preparePromotion(attempt: Long, maxAgeMs: Long, afterFaultOffset: Long = -1L,
-        current: () -> Boolean): Long? {
+        retryWindow: Boolean = false, current: () -> Boolean): Long? {
         val through = admission.observedEnd()
         val started = elapsedMs()
         while (current() && token.get() == attempt && !tap.attemptFailed(attempt)) {
-            val witness = tap.witness(attempt)
-            if (witness?.eligible(through, maxAgeMs, afterFaultOffset) == true) return through
+            val witness = tap.retryProgress(attempt, afterFaultOffset.takeIf { retryWindow })?.proof
+            val requiredThrough = if (retryWindow && witness != null) minOf(through, witness.checkedThrough) else through
+            if (witness?.eligible(requiredThrough, maxAgeMs, afterFaultOffset) == true) return requiredThrough
             val remaining = PROMOTION_WAIT_MS - (elapsedMs() - started)
             if (remaining <= 0 || !delay(minOf(POLL_MS, remaining))) break
         }
@@ -86,9 +92,11 @@ internal class ProvisionalReceiverProof(
     fun claim(attempt: Long, maxAgeMs: Long, through: Long = admission.observedEnd(),
         afterFaultOffset: Long = -1L, keepPositionHandoff: Boolean = false,
         receivedBefore: Long? = null): ReceiverVerificationTap.Proof? {
-        if (attempt <= 0 || !token.compareAndSet(attempt, -attempt)) return null
-        val witness = tap.witness(attempt)?.takeIf { it.eligible(through, maxAgeMs, afterFaultOffset, receivedBefore) }
-        if (witness != null && keepPositionHandoff) {
+        if (attempt <= 0 || token.get() != attempt) return null
+        val witness = tap.retryProgress(attempt, afterFaultOffset.takeIf { receivedBefore != null })?.proof
+            ?.takeIf { it.eligible(through, maxAgeMs, afterFaultOffset, receivedBefore) } ?: return null
+        if (!token.compareAndSet(attempt, -attempt)) return null
+        if (keepPositionHandoff) {
             handoff.set(Handoff(witness.checkedThrough, elapsedMs() + POSITION_HANDOFF_MS))
         } else {
             close()

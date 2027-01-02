@@ -2529,7 +2529,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         val proof = read.verification.proof
         val recoveryAttempt = recoveryEvidence.current()
         markRecovery(RecoveryStage.ACCESS_GRANTED, attempt = recoveryAttempt, once = false)
-        val (verifiedAttempt, promotionThrough) = try {
+        var attempt = try {
             provisionalStatus(revision, current, "initializing", "USB available; initializing receiver.")
             if (!configureProvisional(plan, captureRuntime, usb, proof, current) { stage ->
                 onStage(stage)
@@ -2556,10 +2556,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             }) return false
             provisionalStatus(revision, current, "awaiting-stream",
                 "Receiver profile applied; waiting for a fresh receiver stream.")
-            proof.awaitPromotion(attempt, policy, { read.provisionalFaultAfterOffset }, current) {
-                recordRuntimeDiagnostic(DiagnosticCategory.USB, "NOTICE",
-                    { "Receiver stream verification lost continuity; waiting for new proof." })
-            } ?: return false
+            attempt
         } catch (failure: Throwable) {
             if (!stopForFatalRawStorageFailure(failure) && current()) {
                 retryProvisional(revision, current, "Receiver initialization failed; retrying. ${failure.message.orEmpty()}",
@@ -2595,19 +2592,42 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
         }
         var installed = false
         var lostProof = false
-        usbReadFence.publish(revision, current) {
-            val witness = proof.claim(verifiedAttempt, policy.silenceMs, promotionThrough,
-                read.provisionalFaultAfterOffset, keepPositionHandoff = policy.expectsPosition &&
-                    receiverPositionExpected() && screenSolutionPolicy != SolutionSourcePolicy.RTKLIB_ONLY,
-                receivedBefore = read.retryAfterFaultAt)
-            if (witness == null) {
-                lostProof = true
-                return@publish
+        while (current()) {
+            val (verifiedAttempt, promotionThrough) = try {
+                proof.awaitPromotion(attempt, policy, { read.provisionalFaultAfterOffset }, current,
+                    hasRetryWindow = { read.retryAfterFaultAt != null }) {
+                    recordRuntimeDiagnostic(DiagnosticCategory.USB, "NOTICE",
+                        { "Receiver stream verification lost continuity; waiting for new proof." })
+                }
+            } catch (failure: Throwable) {
+                if (!stopForFatalRawStorageFailure(failure) && current()) {
+                    retryProvisional(revision, current, "Receiver proof failed; retrying.",
+                        DiagnosticCode.USB_RECONNECT_ATTEMPT_FAILED, operatorFailureCause(failure))
+                }
+                null
+            } ?: break
+            attempt = verifiedAttempt
+            var waitForProof = false
+            usbReadFence.publish(revision, current) {
+                val deadline = read.retryAfterFaultAt
+                val witness = proof.claim(verifiedAttempt, policy.silenceMs, promotionThrough,
+                    read.provisionalFaultAfterOffset, keepPositionHandoff = policy.expectsPosition &&
+                        receiverPositionExpected() && screenSolutionPolicy != SolutionSourcePolicy.RTKLIB_ONLY,
+                    receivedBefore = deadline)
+                if (witness == null) {
+                    // A watchdog fault can intervene between prepare and claim.
+                    // Keep the decoder only while the same grace is still open.
+                    waitForProof = deadline != null && SystemClock.elapsedRealtime() < deadline &&
+                        read.verification.retryEvidence(read.provisionalFaultAfterOffset, deadline) != ProvisionalRetryEvidence.NONE
+                    lostProof = !waitForProof
+                    return@publish
+                }
+                if (replacement == null) {
+                    install(witness)
+                    installed = true
+                } else installed = usbIdentity.promote(replacement, replacement.deviceId) { install(witness) }
             }
-            if (replacement == null) {
-                install(witness)
-                installed = true
-            } else installed = usbIdentity.promote(replacement, replacement.deviceId) { install(witness) }
+            if (!waitForProof) break
         }
         if (!installed) proof.close()
         if (installed) {
@@ -3738,12 +3758,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                 state = state.copy(lastError = detail, errorCategory = RecordingErrorCategory.USB,
                     errorSeverity = RecordingErrorSeverity.DEGRADED, rawRecordingActive = false)
                 if (provisional != null) {
+                    // Keep undecided protocol prefixes, but never a prefix that
+                    // was already in the file before a full silence interval.
+                    val protocolBoundary = if (protocol != null) progress?.checkedProtocolEnd else null
+                    val silenceBoundary = if (silence != null) raw?.end else null
+                    provisional.provisionalFaultAfterOffset = maxOf(provisional.provisionalFaultAfterOffset,
+                        protocolBoundary ?: -1L, silenceBoundary ?: -1L)
                     if (provisional.retryAfterFaultAt == null) {
-                        // Older bytes cannot satisfy this deadline. Keep a prefix the
-                        // protocol verifier has not decided yet, but not one from before
-                        // a full silence interval.
-                        val boundary = if (protocol != null) progress?.checkedProtocolEnd else raw?.end
-                        provisional.provisionalFaultAfterOffset = maxOf(provisional.provisionalFaultAfterOffset, boundary ?: -1L)
                         provisional.retryAfterFaultAt = now + PROVISIONAL_FAULT_PROOF_GRACE_MS
                     }
                 } else if (read != null && newLoss) {
@@ -7534,7 +7555,7 @@ private class ReceiverAdvisoryRead(
     var lastVerifiedMs = Long.MIN_VALUE
     var recoveryAfterOffset = -1L
     @Volatile var provisionalFaultAfterOffset = -1L
-    var retryAfterFaultAt: Long? = null
+    @Volatile var retryAfterFaultAt: Long? = null
     val livePositionOrder = LiveReceiverPositionOrder()
 
     fun origin(): Any = if (promoted) this else transitionOrigin

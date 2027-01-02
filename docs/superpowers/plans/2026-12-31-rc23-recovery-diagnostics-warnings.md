@@ -1310,6 +1310,26 @@ the recorder binds that scope to the resulting exact digest
 `sha256:a622ce11d01c5dd47696d84bb3baba888cc7e2a18485722f37279519a4f95339`.
 This is not approval of any test result, release evidence, or unrelated mapping.
 
+**Hosted checkpoint (2027-01-02).** At `d284e276`,
+[53262470707](https://github.com/holubp/rtkcollector/actions/runs/53262470707)
+passed 2,178 tests per distribution, native, paired visuals, both release
+variant jobs and debug packaging; assurance was red. Its 15 timed trials
+and six injected-fault trials checked 98,880 receiver bytes per trial.
+Median Verbose allocation was +635,382 B/s and CPU +0.75 percentage points;
+no diagnostic waits or missing raw bytes were observed while the sink was
+held. This is predecessor, synthetic-load evidence only.
+
+The archive-identity and required-gates regressions passed the repository
+contract lane. The settings-import and invalid-transfer ZIP assertions passed
+both JVM suites at [02340edf](https://github.com/holubp/rtkcollector/actions/runs/53264768981).
+Newer USB, solver and established-transfer ZIP cases still need their own
+hosted results. The saved-password reveal and Mock GPS startup intermittent
+failures have test-only probes at `ace86183` and `da4dd14b`; the original
+assertions and deadlines are preserved. [53268355952](https://github.com/holubp/rtkcollector/actions/runs/53268355952)
+at `da4dd14b` passed native and reference visuals and has zero structural
+assurance findings. Full Kotlin, exact semantic review and device evidence
+remain pending. No scope or checkpoint completion is inferred from this update.
+
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
 and the source file matches the run SHA. APK SHA-256:

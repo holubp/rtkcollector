@@ -1363,6 +1363,16 @@ the new ZIP assertion once per distribution and the checked-fix callback
 case on both configured SDKs in each distribution, with no case failures
 or skips. These tests do not close the separate findings below.
 
+The follow-up Astra 6.3 xhigh review of `2bfd3908` closed eight of the nine
+findings in source but also returned HOLD. The remaining USB logging
+finding covered cold-start promotion, a solution-only reopen, and repeated
+provisional read failures. The follow-up repair emits typed verification on
+promotion without requiring an active alarm, tracks solution-only reopening
+as a diagnostic incident, and attributes read failures to the USB owner.
+Verified evidence also retires superseded USB incidents for that owner,
+without affecting newer incidents or other sources. This repair needs
+hosted regression evidence and another exact independent review.
+
 1. **P1 In repair:** Gate provisional positions at every claim's current
    admitted cursor and retained frame boundary, including ordinary startup
    or reconnect. Do not delay stream publication for a position. Test a

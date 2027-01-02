@@ -67,9 +67,10 @@ internal class DiagnosticRepeats(
             val entries = runs.entries.iterator()
             while (entries.hasNext()) {
                 val (active, run) = entries.next()
-                if (active.owner == event.owner &&
-                    (stop || active.incident == event.incident && resolves(event.code, active.code))
-                ) {
+                // A disconnect can supersede an unresolved startup attempt before stream proof.
+                val resolvedIncident = if (event.code == DiagnosticCode.RECEIVER_STREAM_VERIFIED)
+                    active.incident <= event.incident else active.incident == event.incident
+                if (active.owner == event.owner && (stop || resolvedIncident && resolves(event.code, active.code))) {
                     run.summarize()?.let(ready::addLast)
                     entries.remove()
                 }
@@ -126,6 +127,7 @@ internal class DiagnosticRepeats(
 
     private companion object {
         val ACTIVE_USB_FAILURES = setOf(DiagnosticCode.USB_RX_STALLED, DiagnosticCode.USB_PROTOCOL_STALLED,
+            DiagnosticCode.USB_RX_READ_FAILED,
             DiagnosticCode.USB_RECONNECT_ATTEMPT_FAILED, DiagnosticCode.USB_RECONNECT_WORKER_FAILED,
             DiagnosticCode.USB_RATE_VERIFICATION_FAILED)
         val RECOVERY_CODES = setOf(DiagnosticCode.RECEIVER_STREAM_VERIFIED, DiagnosticCode.POSITION_RECOVERED,

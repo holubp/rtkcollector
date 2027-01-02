@@ -2485,7 +2485,7 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             usbReadFence.detached { invalidateReceiverRead() }
             if (stopForFatalRawStorageFailure(failure)) return
         }
-        if (!markUsbReadLoss(revision, current)) return
+        if (!markUsbReadLoss(revision, current, operatorFailureCause(failure))) return
         try {
             synchronized(runtimeLock) {
                 recorder.flushRawNow(SystemClock.elapsedRealtime())
@@ -2508,21 +2508,21 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             errorSeverity = RecordingErrorSeverity.DEGRADED,
             rawRecordingActive = false,
         )
-        serviceDiagnostic(DiagnosticCode.USB_RX_READ_FAILED, DiagnosticSeverity.WARNING,
-            org.rtkcollector.app.diagnostics.operatorFailureCause(failure))
         runCatching { broadcastState() }
         if (running.get() && !tryReconnectUsb(recorder) && running.get()) {
             sessionCancellation.awaitDelay(1_000)
         }
     }
 
-    private fun markUsbReadLoss(revision: Long, current: () -> Boolean): Boolean =
+    private fun markUsbReadLoss(revision: Long, current: () -> Boolean, cause: DiagnosticCause): Boolean =
         usbReadFence.invalidate(revision, { running.get() && !sessionCancellation.isCancelled && current() }) {
             retireProvisionalRead()
             invalidateReceiverRead()
             alarmReceiverLost.set(true)
             usbRecoveryNeeded.set(true)
             raiseReceiverLossAlarm("USB capture unavailable; reconnecting.")
+            reportReceiverHealth(DiagnosticCode.USB_RX_READ_FAILED, DiagnosticSeverity.WARNING, cause,
+                recoveryEvidence.current()?.number)
         }
 
     // Called with usbReadFence held, without session admission or controller calls.
@@ -2650,7 +2650,8 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             markRecovery(RecoveryStage.FIRST_VALID_STREAM, firstVerifiedAt,
                 recoveryEvidence.at(alarmGeneration, firstVerifiedAt) ?: recoveryAttempt)
             setReceiverStreamVerified(read, witness.latestReceivedMs,
-                witness.positions.filter { it.frameStart >= faultBoundary }, firstVerifiedAt, startupPublication)
+                witness.positions.filter { it.frameStart >= faultBoundary }, firstVerifiedAt, startupPublication,
+                promoted = true)
             sessionDiagnostics?.record("receiver-stream-verified", "Fresh expected receiver stream verified.",
                 correlationId = recoveryEvidence.current()?.number?.toString())
             usbRecoveryNeeded.set(false)
@@ -3658,12 +3659,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
     private fun setReceiverStreamVerified(read: ReceiverAdvisoryRead, receivedAt: Long,
         proofPositions: List<ReceiverVerificationTap.Position> = emptyList(),
         firstVerifiedAt: Long = receivedAt,
-        publishStartup: (RecordingServiceState.() -> RecordingServiceState)? = null): Boolean {
+        publishStartup: (RecordingServiceState.() -> RecordingServiceState)? = null,
+        promoted: Boolean = false): Boolean {
         read.lastVerifiedMs = receivedAt
         val events = recordingHealthMonitor.recordValidReceiverProtocolFrame(receivedAt, activeReceiverFamily) +
             recordingHealthMonitor.confirmReceiverRead()
         val recovering = alarmReceiverLost.getAndSet(false) || alarmProtocolLost.get()
-        if (recovering || events.isNotEmpty()) {
+        if (promoted || recovering || events.isNotEmpty()) {
             // These are bounded journal admissions, not sink I/O. Order them with the
             // acknowledged proof so a following detach cannot change the incident.
             val incident = recoveryEvidence.current()?.number
@@ -3949,7 +3951,13 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
             usbReadFence.invalidate(revision, { current() && receiverRead === read && provisionalRead == null }) {
                 invalidateReceiverRead()
                 usbRecoveryNeeded.set(true)
-                usbIdentity.current()?.let { usbIdentity.deferRetry(it, SystemClock.elapsedRealtime()) }
+                val now = SystemClock.elapsedRealtime()
+                // A solution-only reopen needs a diagnostic incident, not a connection alarm.
+                // Keep an unresolved loss incident if one already owns this recovery.
+                if (recoveryEvidence.current()?.has(RecoveryStage.FIRST_VALID_STREAM) == true) {
+                    recoveryEvidence.retryEpisode(now)
+                }
+                usbIdentity.current()?.let { usbIdentity.deferRetry(it, now) }
             }
         }
     }

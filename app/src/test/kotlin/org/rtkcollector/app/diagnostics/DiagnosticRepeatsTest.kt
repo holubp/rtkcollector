@@ -106,6 +106,23 @@ class DiagnosticRepeatsTest {
             repeats.drain(11, force = false))
     }
 
+    @Test fun verifiedUsbStreamRetiresSupersededStartupButNotNewerFailures() {
+        val repeats = DiagnosticRepeats()
+        val startup = stalled(0).copy(incident = 0, code = DiagnosticCode.USB_RECONNECT_ATTEMPT_FAILED)
+        val current = stalled(1).copy(incident = 1, code = DiagnosticCode.USB_RX_READ_FAILED)
+        val newer = stalled(2).copy(incident = 2)
+        for (event in listOf(startup, current, newer)) assertTrue(repeats.offer(event))
+        repeats.drain(2, force = false)
+        assertTrue(repeats.offer(startup.copy(elapsedMs = 3)))
+        assertTrue(repeats.offer(current.copy(elapsedMs = 4)))
+        val verified = current.copy(elapsedMs = 5, code = DiagnosticCode.RECEIVER_STREAM_VERIFIED,
+            cause = DiagnosticCause.RECOVERED, severity = DiagnosticSeverity.INFO)
+        assertTrue(repeats.offer(verified))
+        assertEquals(listOf(DiagnosticBatch(startup, 1, 3, 3), DiagnosticBatch(current, 1, 4, 4), firstBatch(verified)),
+            repeats.drain(5, force = false))
+        assertEquals(10_002L, repeats.nextDueMs())
+    }
+
     @Test fun receiverRecoveryDoesNotCloseADownloadWithTheSameIncidentNumber() {
         val repeats = DiagnosticRepeats()
         val usb = stalled(0)

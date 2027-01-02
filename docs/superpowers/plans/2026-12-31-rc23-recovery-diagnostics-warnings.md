@@ -1373,6 +1373,15 @@ Verified evidence also retires superseded USB incidents for that owner,
 without affecting newer incidents or other sources. This repair needs
 hosted regression evidence and another exact independent review.
 
+The [hosted visual comparison for `2bfd3908`](https://github.com/holubp/rtkcollector/actions/runs/53276896669)
+passed with the corrected Storage reference glyph. The Kotlin job in that
+run did not pass: the Google Play fixture for an unreadable saved password
+reported the lookup failure once but timed out waiting for the dialog to
+replace its loading text with the failure message. The cause is not yet
+known; the follow-up compares immediate and deliberately gated reads.
+`1c369d50` adds service-level regression cases for startup, provisional
+read failure, and solution-only reopen; those cases need a hosted run.
+
 1. **P1 In repair:** Gate provisional positions at every claim's current
    admitted cursor and retained frame boundary, including ordinary startup
    or reconnect. Do not delay stream publication for a position. Test a

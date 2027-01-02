@@ -1,6 +1,7 @@
 package org.rtkcollector.app.recording
 
 import org.rtkcollector.core.correction.Rtcm3Extractor
+import org.rtkcollector.core.correction.Rtcm3MsmParser
 import org.rtkcollector.core.solution.SolutionCandidate
 import org.rtkcollector.receiver.ublox.UbloxNavPvtParser
 import org.rtkcollector.receiver.ublox.UbloxStreamParser
@@ -51,16 +52,10 @@ internal class ExpectedReceiverStream(private val family: String, private val po
             when (record.kind) {
                 "unicore_binary" -> when (Um980BinaryParser.messageId(record.bytes)) {
                     2118 -> StreamKind.UM980_BINARY_NAVIGATION.takeIf { record.bytes.size >= 100 }
-                    12, 138 -> StreamKind.UM980_OBSERVATIONS.takeIf { record.bytes.size >= 32 }
+                    12, 138 -> StreamKind.UM980_OBSERVATIONS.takeIf { Um980BinaryParser.hasCompleteObservationLayout(record.bytes) }
                     else -> null
                 }
-                "unicore_ascii" -> if (ReceiverProtocolHealth.isValidUnicoreAscii(record.bytes)) {
-                    when (record.text?.substringBefore(',')) {
-                        "#BESTNAVA", "#BESTPOSA" -> StreamKind.UM980_ASCII_NAVIGATION
-                        "#OBSVMA", "#OBSVMCMPA" -> StreamKind.UM980_OBSERVATIONS
-                        else -> null
-                    }
-                } else null
+                "unicore_ascii" -> unicoreAsciiKind(record.bytes, record.text)
                 "nmea" -> nmeaKind(record.bytes, record.text)
                 "rtcm3" -> baseKind(record.bytes)
                 else -> null
@@ -128,24 +123,61 @@ internal class ExpectedReceiverStream(private val family: String, private val po
                     else -> false
                 }
             }
-            2 -> StreamKind.UBX_OBSERVATIONS.takeIf { id in ubxObservations && bytes.size >= 16 }
+            2 -> StreamKind.UBX_OBSERVATIONS.takeIf {
+                when (id) {
+                    16 -> countedUbxPayload(bytes, payloadBytes, 8, 6, 24) // RXM-RAW
+                    19 -> countedUbxPayload(bytes, payloadBytes, 8, 4, 4) // RXM-SFRBX
+                    21 -> countedUbxPayload(bytes, payloadBytes, 16, 11, 32) // RXM-RAWX
+                    else -> false
+                }
+            }
+            else -> null
+        }
+    }
+
+    private fun countedUbxPayload(bytes: ByteArray, payloadBytes: Int, headerBytes: Int, countOffset: Int,
+        recordBytes: Int): Boolean = payloadBytes >= headerBytes &&
+        payloadBytes == headerBytes + recordBytes * (bytes[6 + countOffset].toInt() and 255)
+
+    private fun unicoreAsciiKind(bytes: ByteArray, text: String?): StreamKind? {
+        if (text == null || ';' !in text || text.substringBefore(';').count { it == ',' } < 9 ||
+            !ReceiverProtocolHealth.isValidUnicoreAscii(bytes)) return null
+        val fields = text.substringAfter(';').substringBefore('*').split(',', '|')
+        return when (text.substringBefore(',')) {
+            "#BESTNAVA", "#BESTPOSA" -> StreamKind.UM980_ASCII_NAVIGATION.takeIf {
+                fields.size >= 5 && fields[0].isNotBlank() && fields[1].isNotBlank()
+            }
+            "#OBSVMA", "#OBSVMCMPA" -> {
+                val count = fields[0].toIntOrNull()?.takeIf { it >= 0 } ?: return null
+                val compressed = text.startsWith("#OBSVMCMPA,")
+                val width = if (compressed) 1 else 11
+                val fieldCount = fields.size - 1
+                StreamKind.UM980_OBSERVATIONS.takeIf {
+                    fieldCount % width == 0 && count == fieldCount / width &&
+                        (!compressed || fields.drop(1).all { it.length == 48 && it.all { digit -> digit.digitToIntOrNull(16) != null } })
+                }
+            }
             else -> null
         }
     }
 
     private fun nmeaKind(bytes: ByteArray, text: String?): StreamKind? {
-        val talkerAndType = text?.substringBefore(',') ?: return null
-        return StreamKind.NMEA_NAVIGATION.takeIf {
-            talkerAndType.length == 6 && talkerAndType.takeLast(3) in nmeaNavigation &&
-                ReceiverProtocolHealth.isValidNmea(bytes)
+        if (text == null || !ReceiverProtocolHealth.isValidNmea(bytes)) return null
+        val fields = text.substringBefore('*').split(',')
+        val header = fields[0]
+        if (header.length != 6) return null
+        val valid = when (header.takeLast(3)) {
+            "GGA" -> fields.size >= 10 && fields[6].toIntOrNull()?.let { it in 0..9 } == true
+            "GNS" -> fields.size >= 11 && fields[6].isNotEmpty() && fields[6].all { it in "NADPRFEMS" }
+            "RMC" -> fields.size >= 10 && (fields[2] == "A" || fields[2] == "V")
+            "GLL" -> fields.size >= 7 && (fields[6] == "A" || fields[6] == "V")
+            else -> false
         }
+        return StreamKind.NMEA_NAVIGATION.takeIf { valid }
     }
 
-    private fun baseKind(bytes: ByteArray): StreamKind? {
-        if (bytes.size < 12) return null
-        val type = ((bytes[3].toInt() and 255) shl 4) or ((bytes[4].toInt() and 255) ushr 4)
-        return StreamKind.BASE_RTCM.takeIf { type in 1001..1013 || type == 1033 || type in 1071..1137 || type == 1230 }
-    }
+    private fun baseKind(bytes: ByteArray): StreamKind? =
+        StreamKind.BASE_RTCM.takeIf { Rtcm3MsmParser.hasCompleteBaseLayout(bytes) }
 
     private fun validRtcmCrc(bytes: ByteArray): Boolean {
         var wireCrc = 0
@@ -153,8 +185,4 @@ internal class ExpectedReceiverStream(private val family: String, private val po
         return Rtcm3Extractor.crc24q(bytes, bytes.size - 3) == wireCrc
     }
 
-    private companion object {
-        val nmeaNavigation = setOf("GGA", "GNS", "RMC", "GLL")
-        val ubxObservations = setOf(16, 19, 21)
-    }
 }

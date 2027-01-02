@@ -1064,6 +1064,17 @@ and bounded numeric counters; compare each action center with the reference
 as well as the group center. Continue to require exact hosted and review
 results before qualification.
 
+The full source audit of `84866e72` retained the earlier closures but
+found that the shared verifier still accepted a checksum and message ID as
+proof for short RAWX, Unicore observations, NMEA and RTCM. After accounting
+for this broader cause, use counted UBX/Unicore record sizes, supported
+ASCII sentence shapes, and complete RTCM masks and bodies in the bounded
+observer. Correct the earlier header-only RTCM test fixture. Structurally
+complete empty epochs and full no-fix sentences remain valid stream proof
+without certifying a position. Every rejected frame still belongs to the
+raw recording. Tests are on [e303f1f5](https://github.com/holubp/rtkcollector/actions/runs/53226743316);
+require exact CI and independent source review for the resulting repair.
+
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
 and the source file matches the run SHA. APK SHA-256:

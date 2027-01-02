@@ -228,6 +228,20 @@ object Um980BinaryParser {
         }
     }
 
+    /** Layout check for an already CRC-checked observation frame, including an empty epoch. */
+    fun hasCompleteObservationLayout(frame: ByteArray): Boolean {
+        val width = when (messageId(frame)) {
+            OBSVMB_MESSAGE_ID -> OBSVMB_RECORD_LENGTH
+            OBSVMCMPB_MESSAGE_ID -> OBSVMCMPB_RECORD_LENGTH
+            else -> return false
+        }
+        val payloadBytes = frame.size - BINARY_HEADER_LENGTH - CRC_LENGTH
+        if (payloadBytes < SATELLITE_MONITOR_COUNT_LENGTH || payloadBytes != u16(frame, 6)) return false
+        val count = frame.intLe(BINARY_HEADER_LENGTH)
+        return isReasonableRecordSet(payloadBytes, count, width) &&
+            payloadBytes == SATELLITE_MONITOR_COUNT_LENGTH + count * width
+    }
+
     fun parseObsvmcmpbObservations(frame: ByteArray): List<SatelliteSignalObservation> {
         val payload = payloadFor(frame, OBSVMCMPB_MESSAGE_ID) ?: return emptyList()
         if (payload.size < SATELLITE_MONITOR_COUNT_LENGTH) return emptyList()

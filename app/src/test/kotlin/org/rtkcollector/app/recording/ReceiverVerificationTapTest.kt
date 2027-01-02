@@ -23,11 +23,11 @@ class ReceiverVerificationTapTest {
         val worker = ManualExecutor()
         val policy = streamPolicy("um980", listOf("BESTNAVB COM1 0.05", "OBSVMB COM1 0.5"), SessionMode.ROVER)
         val fix = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)
-        val observation = ByteArray(24 + 8 + 4)
+        val observation = ByteArray(24 + 4 + 4)
         fix.copyInto(observation, endIndex = 24)
         val header = java.nio.ByteBuffer.wrap(observation).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         header.putShort(4, 12)
-        header.putShort(6, 8)
+        header.putShort(6, 4)
         var crc = 0u
         for (index in 0 until observation.size - 4) {
             crc = crc xor observation[index].toUByte().toUInt()

@@ -192,6 +192,18 @@ class ReceiverStreamPolicyTest {
         assertFalse(nav.accept(unicoreAscii("BESTNAVA", "SOL_COMPUTED")))
     }
 
+    @Test fun checkedLegacyBaseMessagesRequireTheirDeclaredBodies() {
+        val verifier = ExpectedReceiverStream("um980-n4", streamPolicy("um980-n4", emptyList(), SessionMode.FIXED_BASE))
+        assertFalse(verifier.accept(rtcm(1006, 20)))
+        assertTrue(verifier.accept(rtcm(1006, 21)))
+        assertFalse(verifier.accept(rtcm(1007, 5) { it[6] = 4 }))
+        assertTrue(verifier.accept(rtcm(1007, 5)))
+        assertFalse(verifier.accept(rtcm(1230, 4) { it[6] = 1 }))
+        assertTrue(verifier.accept(rtcm(1230, 6) { it[6] = 1 }))
+        assertFalse(verifier.accept(rtcm(1002, 8) { it[10] = 0x10 }))
+        assertTrue(verifier.accept(rtcm(1002, 8)))
+    }
+
     @Test fun expectedNmeaNavigationRequiresTheSentenceShapeNotOnlyItsChecksum() {
         val family = "generic-nmea-rtcm"
         val verifier = ExpectedReceiverStream(family, streamPolicy(family, emptyList(), SessionMode.ROVER))

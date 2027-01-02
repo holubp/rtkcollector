@@ -1,6 +1,61 @@
 package org.rtkcollector.core.correction
 
 object Rtcm3MsmParser {
+    /** Structural stream proof for an already CRC-checked base output frame. */
+    fun hasCompleteBaseLayout(frame: ByteArray): Boolean {
+        val payloadBytes = frame.size - 6
+        if (payloadBytes !in 2..1023 || (frame[1].toInt() and 3) * 256 + (frame[2].toInt() and 255) != payloadBytes)
+            return false
+        return runCatching {
+            val bits = RtcmBitReader(frame, bitOffset = 24, bitLength = payloadBytes * 8)
+            val type = bits.unsigned(12).toInt()
+            bits.skip(12) // Station ID.
+            when (type) {
+                in 1001..1004, in 1009..1012 -> {
+                    bits.skip(if (type <= 1004) 31 else 28) // Epoch and continuation.
+                    val satellites = bits.unsigned(5).toInt()
+                    bits.skip(4) // Smoothing and interval.
+                    val width = when (type) {
+                        1001 -> 58; 1002 -> 74; 1003 -> 101; 1004 -> 125
+                        1009 -> 64; 1010 -> 79; 1011 -> 107; else -> 130
+                    }
+                    bits.skip(satellites * width)
+                }
+                1005 -> bits.skip(128)
+                1006 -> bits.skip(144)
+                1007, 1008, 1033 -> {
+                    bits.skip(8 * bits.unsigned(8).toInt()) // Antenna descriptor.
+                    bits.skip(8) // Antenna setup ID.
+                    val descriptors = when (type) { 1008 -> 1; 1033 -> 4; else -> 0 }
+                    repeat(descriptors) { bits.skip(8 * bits.unsigned(8).toInt()) }
+                }
+                1013 -> {
+                    bits.skip(33) // Date and seconds of day.
+                    val announcements = bits.unsigned(5).toInt()
+                    bits.skip(8 + announcements * 29)
+                }
+                in 1071..1137 -> {
+                    val layout = ObservationLayout.forKind(type % 10) ?: return false
+                    bits.skip(49) // Epoch, continuation, issue, clocks and smoothing.
+                    val satellites = bits.unsigned(32).countOneBits() + bits.unsigned(32).countOneBits()
+                    val signals = bits.unsigned(32).countOneBits()
+                    val maskSize = satellites * signals
+                    if (maskSize > 64) return false
+                    var cells = 0
+                    repeat(maskSize) { cells += bits.unsigned(1).toInt() }
+                    bits.skip(satellites * layout.satelliteBits +
+                        cells * (layout.pseudorangeBits + layout.phaseBits + layout.otherCellBits))
+                }
+                1230 -> {
+                    bits.skip(4) // Bias indicator and reserved bits.
+                    bits.skip(16 * bits.unsigned(4).countOneBits())
+                }
+                else -> return false
+            }
+            bits.remaining in 0..7
+        }.getOrDefault(false)
+    }
+
     fun parse(frame: Rtcm3Frame): Rtcm3MsmObservation {
         return runCatching {
             if (frame.crcValid == false) {

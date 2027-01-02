@@ -1098,6 +1098,18 @@ contradiction as soon as both fields arrive, and distinguish valid no-fix
 sentences from incomplete active positions. The shared framing rule does not
 affect the byte-exact capture path. CI and independent review remain required.
 
+The aggregate review at `17df0e32` closed those three cases but exposed a
+live-publisher bypass and false resynchronization inside a complete
+checksummed envelope. The [regression at `cafe9a6a`](https://github.com/holubp/rtkcollector/actions/runs/53229447389)
+drives five-field BESTNAVA into the live service after a no-fix report,
+then supplies a full computed report and checks the raw recording. It also
+places a complete navigation frame inside the payload of a count-invalid
+but checksummed OBSVMB envelope. Use one wire-layout check for live position
+admission and recovery; consume the complete envelope without treating
+embedded bytes as navigation or its invalid observation count as proof.
+The early count check still prevents an incomplete contradictory header from
+withholding later navigation. CI and independent review are pending.
+
 The [development debug artifact for `b4a265ce`](https://github.com/holubp/rtkcollector/actions/runs/53202430892/artifacts/18427833996)
 was built by Actions; both manifest files passed `sha256sum -c SHA256SUMS`
 and the source file matches the run SHA. APK SHA-256:

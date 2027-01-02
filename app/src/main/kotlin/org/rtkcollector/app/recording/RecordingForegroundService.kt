@@ -6403,7 +6403,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                     .getOrDefault(emptyList())
                 fixes.forEach { fix ->
                     ubloxFrequencyTracker.record(UbloxMessageKind.GGA, nowMillis)
-                    applyPrimaryScreenCandidate(fix.toCandidate("ublox", nowMillis), nowMillis, "NMEA-GGA", mockRead)
+                    if (ReceiverNavigationLayout.completeNmea(record.bytes, record.text)) {
+                        applyPrimaryScreenCandidate(fix.toCandidate("ublox", nowMillis), nowMillis, "NMEA-GGA", mockRead)
+                    }
                 }
             }
         }
@@ -6669,7 +6671,9 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                             ?: state.differentialAge,
                                     )
                                     val now = System.currentTimeMillis()
-                                    applyPrimaryScreenCandidate(fix.toCandidate("um980", now), now, "NMEA-GGA", mockRead)
+                                    if (ReceiverNavigationLayout.completeNmea(record.bytes, record.text)) {
+                                        applyPrimaryScreenCandidate(fix.toCandidate("um980", now), now, "NMEA-GGA", mockRead)
+                                    }
                                 }
                                 gsaParser.accept(record.bytes).forEach { dop ->
                                     markSatelliteTelemetryObserved()
@@ -6745,11 +6749,15 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                             if (exportJsonSolution) {
                                                 solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_JSONL, solution.toJson())
                                             }
-                                            state = state.copy(
-                                                bestnavPositionType = solution.positionType,
-                                            ).withReceiverRtkAsciiSolution(solution)
-                                            val now = System.currentTimeMillis()
-                                            applyPrimaryScreenCandidate(solution.toBestnavCandidate(now), now, "UM980-BESTNAV", mockRead)
+                                            if (ReceiverNavigationLayout.completeBestnavAscii(record.bytes, record.text)) {
+                                                state = state.copy(
+                                                    bestnavPositionType = solution.positionType,
+                                                ).withReceiverRtkAsciiSolution(solution)
+                                                val now = System.currentTimeMillis()
+                                                applyPrimaryScreenCandidate(
+                                                    solution.toBestnavCandidate(now), now, "UM980-BESTNAV", mockRead,
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -6789,12 +6797,14 @@ class RecordingForegroundService : Service(), AlarmForegroundHost {
                                             solutions.offer(SessionArtifactFile.RECEIVER_SOLUTION_NMEA, sentence)
                                         }
                                     }
-                                    state = state.withUm980Telemetry(telemetry)
-                                        .withReceiverRtkTelemetry(telemetry)
-                                    val now = deviceSolutionWallClock()
-                                    applyPrimaryScreenCandidate(
-                                        telemetry.toBestnavCandidate(now), now, "UM980-BESTNAV", mockRead,
-                                    ) { deviceTime }
+                                    if (ReceiverNavigationLayout.completeBestnavBinary(record.bytes)) {
+                                        state = state.withUm980Telemetry(telemetry)
+                                            .withReceiverRtkTelemetry(telemetry)
+                                        val now = deviceSolutionWallClock()
+                                        applyPrimaryScreenCandidate(
+                                            telemetry.toBestnavCandidate(now), now, "UM980-BESTNAV", mockRead,
+                                        ) { deviceTime }
+                                    }
                                 }
                                 Um980BinaryParser.parseAdrnavb(record.bytes)?.let { telemetry ->
                                     markSatelliteTelemetryObserved()

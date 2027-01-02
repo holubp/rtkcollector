@@ -52,7 +52,7 @@ internal class ExpectedReceiverStream(private val family: String, private val po
             when (record.kind) {
                 "unicore_binary" -> when (Um980BinaryParser.messageId(record.bytes)) {
                     2118 -> StreamKind.UM980_BINARY_NAVIGATION.takeIf {
-                        record.bytes.size == 24 + Um980BinaryParser.BESTNAV_PAYLOAD_BYTES + 4
+                        ReceiverNavigationLayout.completeBestnavBinary(record.bytes)
                     }
                     12, 138 -> StreamKind.UM980_OBSERVATIONS.takeIf { Um980BinaryParser.hasCompleteObservationLayout(record.bytes) }
                     else -> null
@@ -156,15 +156,11 @@ internal class ExpectedReceiverStream(private val family: String, private val po
     }
 
     private fun unicoreAsciiKind(bytes: ByteArray, text: String?): StreamKind? {
-        if (text == null || ';' !in text || text.substringBefore(';').count { it == ',' } < 9 ||
-            !ReceiverProtocolHealth.isValidUnicoreAscii(bytes)) return null
+        if (text == null || !ReceiverNavigationLayout.validUnicoreLine(bytes, text)) return null
         val fields = text.substringAfter(';').substringBefore('*').split(',', '|')
         return when (text.substringBefore(',')) {
             "#BESTNAVA", "#BESTPOSA" -> StreamKind.UM980_ASCII_NAVIGATION.takeIf {
-                val bestnav = text.startsWith("#BESTNAVA,")
-                completeUnicorePosition(fields, if (bestnav) 30 else 21) &&
-                    (!bestnav || (isWireEnum(fields[21]) && isWireEnum(fields[22]) &&
-                        (23..29).all { fields[it].toDoubleOrNull()?.isFinite() == true }))
+                ReceiverNavigationLayout.completeUnicorePosition(fields, text.startsWith("#BESTNAVA,"))
             }
             "#OBSVMA", "#OBSVMCMPA" -> {
                 val count = fields[0].toIntOrNull()?.takeIf { it >= 0 } ?: return null
@@ -181,19 +177,6 @@ internal class ExpectedReceiverStream(private val family: String, private val po
         }
     }
 
-    // N4 Table 7-85: position enum and numeric fields, datum, station ID, counters and masks.
-    private fun completeUnicorePosition(fields: List<String>, count: Int): Boolean =
-        fields.size == count && isWireEnum(fields[0]) && isWireEnum(fields[1]) &&
-            (2..5).all { fields[it].toDoubleOrNull()?.isFinite() == true } &&
-            isWireEnum(fields[6]) && (7..9).all { fields[it].toDoubleOrNull()?.isFinite() == true } &&
-            (11..12).all { fields[it].toDoubleOrNull()?.isFinite() == true } &&
-            (13..17).all { fields[it].toUByteOrNull() != null } &&
-            (18..20).all { fields[it].toUByteOrNull(16) != null }
-
-    private fun isWireEnum(value: String): Boolean =
-        value.firstOrNull()?.let { it in 'A'..'Z' } == true &&
-            value.all { it in 'A'..'Z' || it in '0'..'9' || it == '_' }
-
     private fun observationFieldsDecode(fields: List<String>, start: Int): Boolean {
         for (index in 0..9) {
             val field = fields[start + index]
@@ -207,12 +190,54 @@ internal class ExpectedReceiverStream(private val family: String, private val po
         return flags.removePrefix("0x").removePrefix("0X").toUIntOrNull(16) != null || flags.toUIntOrNull() != null
     }
 
-    private fun nmeaKind(bytes: ByteArray, text: String?): StreamKind? {
-        if (text == null || !ReceiverProtocolHealth.isValidNmea(bytes)) return null
+    private fun nmeaKind(bytes: ByteArray, text: String?): StreamKind? =
+        StreamKind.NMEA_NAVIGATION.takeIf { ReceiverNavigationLayout.completeNmea(bytes, text) }
+
+    private fun baseKind(bytes: ByteArray): StreamKind? =
+        StreamKind.BASE_RTCM.takeIf { Rtcm3MsmParser.hasCompleteBaseLayout(bytes) }
+
+    private fun validRtcmCrc(bytes: ByteArray): Boolean {
+        var wireCrc = 0
+        for (i in bytes.size - 3 until bytes.size) wireCrc = (wireCrc shl 8) or (bytes[i].toInt() and 255)
+        return Rtcm3Extractor.crc24q(bytes, bytes.size - 3) == wireCrc
+    }
+}
+
+/** Recovery proof and live position admission share the same wire layouts. */
+internal object ReceiverNavigationLayout {
+    // Binary callers have already validated the frame CRC and message ID.
+    fun completeBestnavBinary(bytes: ByteArray): Boolean =
+        bytes.size == 24 + Um980BinaryParser.BESTNAV_PAYLOAD_BYTES + 4
+
+    fun validUnicoreLine(bytes: ByteArray, text: String): Boolean =
+        ';' in text && text.substringBefore(';').count { it == ',' } >= 9 &&
+            ReceiverProtocolHealth.isValidUnicoreAscii(bytes)
+
+    fun completeBestnavAscii(bytes: ByteArray, text: String?): Boolean =
+        text != null && text.startsWith("#BESTNAVA,") && validUnicoreLine(bytes, text) &&
+            completeUnicorePosition(text.substringAfter(';').substringBefore('*').split(',', '|'), bestnav = true)
+
+    // N4 Table 7-85: position enum and numeric fields, datum, station ID, counters and masks.
+    fun completeUnicorePosition(fields: List<String>, bestnav: Boolean): Boolean =
+        fields.size == (if (bestnav) 30 else 21) && isWireEnum(fields[0]) && isWireEnum(fields[1]) &&
+            (2..5).all { fields[it].toDoubleOrNull()?.isFinite() == true } &&
+            isWireEnum(fields[6]) && (7..9).all { fields[it].toDoubleOrNull()?.isFinite() == true } &&
+            (11..12).all { fields[it].toDoubleOrNull()?.isFinite() == true } &&
+            (13..17).all { fields[it].toUByteOrNull() != null } &&
+            (18..20).all { fields[it].toUByteOrNull(16) != null } &&
+            (!bestnav || (isWireEnum(fields[21]) && isWireEnum(fields[22]) &&
+                (23..29).all { fields[it].toDoubleOrNull()?.isFinite() == true }))
+
+    private fun isWireEnum(value: String): Boolean =
+        value.firstOrNull()?.let { it in 'A'..'Z' } == true &&
+            value.all { it in 'A'..'Z' || it in '0'..'9' || it == '_' }
+
+    fun completeNmea(bytes: ByteArray, text: String?): Boolean {
+        if (text == null || !ReceiverProtocolHealth.isValidNmea(bytes)) return false
         val fields = text.substringBefore('*').split(',')
         val header = fields[0]
-        if (header.length != 6) return null
-        val valid = when (header.takeLast(3)) {
+        if (header.length != 6) return false
+        return when (header.takeLast(3)) {
             "GGA" -> fields.size == 15 && fields[6].toIntOrNull()?.let {
                 it in 0..9 && (it == 0 || hasNmeaPosition(fields, 2))
             } == true
@@ -222,7 +247,6 @@ internal class ExpectedReceiverStream(private val family: String, private val po
             "GLL" -> fields.size in 7..8 && (fields[6] == "V" || fields[6] == "A" && hasNmeaPosition(fields, 1))
             else -> false
         }
-        return StreamKind.NMEA_NAVIGATION.takeIf { valid }
     }
 
     private fun hasNmeaPosition(fields: List<String>, lat: Int): Boolean {
@@ -238,15 +262,6 @@ internal class ExpectedReceiverStream(private val family: String, private val po
                 !field.drop(wholeDigits + 1).all { it in '0'..'9' })) return false
         val value = field.toDoubleOrNull() ?: return false
         return value <= maxDegrees * 100.0 && value % 100 < 60
-    }
-
-    private fun baseKind(bytes: ByteArray): StreamKind? =
-        StreamKind.BASE_RTCM.takeIf { Rtcm3MsmParser.hasCompleteBaseLayout(bytes) }
-
-    private fun validRtcmCrc(bytes: ByteArray): Boolean {
-        var wireCrc = 0
-        for (i in bytes.size - 3 until bytes.size) wireCrc = (wireCrc shl 8) or (bytes[i].toInt() and 255)
-        return Rtcm3Extractor.crc24q(bytes, bytes.size - 3) == wireCrc
     }
 
 }

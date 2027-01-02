@@ -78,13 +78,16 @@ object Um980BinaryParser {
             }
             val payloadLength = u16(input, index + 6)
             val message = u16(input, index + 4)
-            if (!acceptsBinaryPayload(message, payloadLength) ||
-                hasContradictoryObservationCount(input, index, input.size, message, payloadLength)) {
+            if (!acceptsBinaryPayload(message, payloadLength)) {
                 index += 1
                 continue
             }
             val frameLength = BINARY_HEADER_LENGTH + payloadLength + CRC_LENGTH
             if (index + frameLength > input.size) {
+                if (hasContradictoryObservationCount(input, index, input.size, message, payloadLength)) {
+                    index += 1
+                    continue
+                }
                 break
             }
             val frame = input.copyOfRange(index, index + frameLength)

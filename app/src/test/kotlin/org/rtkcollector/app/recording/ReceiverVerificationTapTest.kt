@@ -19,6 +19,31 @@ import java.util.concurrent.Executor
 
 class ReceiverVerificationTapTest {
     @Test
+    fun streamArmedInsideUndecidedEnvelopeNeedsTopLevelProofOnThatHandle() {
+        val embedded = MockGpsServiceTest.bestnavAtUtc(1_710_000_000_000L)
+        val actual = MockGpsServiceTest.bestnavAtUtc(1_710_000_001_000L, hasFix = false)
+        val header = contradictoryObservationHeader(embedded, 164)
+        val cursor = RoverAdmission()
+        val worker = ManualExecutor()
+        val policy = streamPolicy("um980", listOf("BESTNAVB COM1 1"), SessionMode.ROVER)
+        ReceiverHandleVerification("um980", GENERATION, cursor, worker, policy, { 10L }, { true }).use { read ->
+            fun offer(bytes: ByteArray, time: Long) {
+                read.offer(read.readToken(), cursor.admit(bytes.size, GENERATION), time, bytes)
+                worker.drain()
+            }
+            offer(header.copyOf(26), 1)
+            val attempt = read.proof.arm(policy)
+            offer(byteArrayOf(header[26]), 2)
+            offer(byteArrayOf(header[27]) + embedded, 3)
+            assertNull(read.proof.witness(attempt), "stream arm is not a framing boundary")
+            offer(ByteArray(164 - embedded.size) + actual, 4)
+            val proof = requireNotNull(read.proof.witness(attempt))
+            assertEquals(192L, proof.firstFrameStart)
+            assertEquals(4L, proof.receivedMs)
+        }
+    }
+
+    @Test
     fun liveHandoffRequiresExactRangeAndDrainsWithoutASecondLiveReport() {
         val fence = ReceiverFramingFence()
         val gate = ReceiverLivePositionGate(fence, GENERATION)

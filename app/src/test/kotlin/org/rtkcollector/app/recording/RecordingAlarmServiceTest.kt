@@ -1,5 +1,7 @@
 package org.rtkcollector.app.recording
 
+import org.rtkcollector.receiver.unicore.Um980NmeaExporter
+
 import android.content.Intent
 import android.content.Context
 import android.app.NotificationManager
@@ -66,7 +68,12 @@ class RecordingAlarmServiceTest {
     fun livePositionCannotOvertakeVerificationOfAProvisionalHeaderPrefix() =
         verifyPositionExclusionHandoff(26, holdVerifier = true)
 
-    private fun verifyPositionExclusionHandoff(prefixBytes: Int, holdVerifier: Boolean) {
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun speculativeNestedHeaderCannotSuppressTheFirstGenuineLiveFrame() =
+        verifyPositionExclusionHandoff(26, holdVerifier = true, nestedHeader = true)
+
+    private fun verifyPositionExclusionHandoff(prefixBytes: Int, holdVerifier: Boolean, nestedHeader: Boolean = false) {
         val io = StartupIo("bestnav-exclusion-handoff")
         startupIo = io
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
@@ -74,15 +81,26 @@ class RecordingAlarmServiceTest {
         val base = RecordingSetupBridgeTest.snapshot(ntripEnabled = false)
         val snapshot = base.copy(sessionId = java.util.UUID.randomUUID().toString(),
             config = base.config.copy(profileBaud = 230400, serialBaud = 230400,
+                recording = base.config.recording.copy(exportNmea = true),
                 baudSwitchCommands = emptyList(), initCommands = emptyList(),
                 modeCommands = listOf("BESTNAVB COM1 1"), shutdownCommands = emptyList()))
         val utc = MockRoverEpochsTest.gpst(2300, 1000) - 18_000L
         val noFix = MockGpsServiceTest.bestnavAtUtc(utc, hasFix = false)
-        val valid = MockGpsServiceTest.bestnavAtUtc(utc + 1_000L)
-        val header = noFix.copyOf(28).apply { this[4] = 12; this[5] = 0; this[6] = 164.toByte(); this[7] = 0; fill(0, 24) }
+        val embedded = MockGpsServiceTest.bestnavAtUtc(utc + 1_000L)
+        val valid = MockGpsServiceTest.bestnavAtUtc(utc + 2_000L)
+        fun observationHeader(payload: Int) = noFix.copyOf(28).apply {
+            this[4] = 12
+            this[5] = 0
+            this[6] = payload.toByte()
+            this[7] = (payload ushr 8).toByte()
+            fill(0, 24)
+        }
+        val outerPayload = if (nestedHeader) 204 else 164
+        val header = observationHeader(outerPayload)
+        val embeddedPayload = if (nestedHeader) observationHeader(65524) + embedded else embedded
         val first = noFix + header.copyOf(prefixBytes)
-        val interior = header.copyOfRange(prefixBytes, header.size) + valid
-        val tail = ByteArray(164 - valid.size) + valid
+        val interior = header.copyOfRange(prefixBytes, header.size) + embeddedPayload
+        val tail = ByteArray(outerPayload - embeddedPayload.size) + valid
         val verifier = field("receiverVerifier").get(service) as java.util.concurrent.ExecutorService
         val blocked = CountDownLatch(1)
         val release = CountDownLatch(1)
@@ -117,6 +135,12 @@ class RecordingAlarmServiceTest {
             service.onStartCommand(confirmedStopForTest(service), 0, 3)
             awaitStop(service)
             assertArrayEquals(first + interior + tail, java.io.File(path, "receiver-rx.raw").readBytes())
+            val nmea = java.io.File(path, "receiver-solution.nmea").readLines()
+            fun expectedGga(frame: ByteArray) = Um980NmeaExporter.export(
+                requireNotNull(org.rtkcollector.receiver.unicore.Um980BinaryParser.parseBestnavb(frame)),
+            ).single { it.contains("GGA,") }.trim()
+            assertTrue("interior navigation was exported", expectedGga(embedded) !in nmea)
+            assertEquals(1, nmea.count { it == expectedGga(valid) }, "export the genuine successor once")
         } finally {
             release.countDown()
             controller.destroy()

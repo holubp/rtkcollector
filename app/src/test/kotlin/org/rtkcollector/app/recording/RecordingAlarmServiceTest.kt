@@ -2782,7 +2782,13 @@ class RecordingAlarmServiceTest {
         verifyFirstProvisionalTail(null, silenceBeforeFault = true)
     }
 
-    private fun verifyFirstProvisionalTail(tailAt: Long?, silenceBeforeFault: Boolean = false) {
+    @Test
+    @Config(shadows = [StartupUsbManagerShadow::class, StartupUsbConnectionShadow::class])
+    fun `reopened corrupt stream changes the acknowledged disconnect without a new episode`() {
+        verifyFirstProvisionalTail(20, afterDetach = true)
+    }
+
+    private fun verifyFirstProvisionalTail(tailAt: Long?, silenceBeforeFault: Boolean = false, afterDetach: Boolean = false) {
         val io = StartupIo("first-provisional-tail")
         startupIo = io
         val controller = Robolectric.buildService(RecordingForegroundService::class.java).create()
@@ -2798,7 +2804,25 @@ class RecordingAlarmServiceTest {
         val expected = java.io.ByteArrayOutputStream()
         fun state() = field("state").get(service) as RecordingServiceState
         try {
+            if (afterDetach) expected.write(armStreamProof(service, io))
             startWithUsb(service, snapshot)
+            val alarms = field("alarmController").get(service) as RecordingAlarmController
+            val disconnected = if (afterDetach) {
+                awaitUsbCondition("initial proof was not promoted") { state().rawRecordingActive }
+                val usb = service.getSystemService(Context.USB_SERVICE) as UsbManager
+                val device = usb.deviceList.values.single()
+                service.sendBroadcast(Intent(UsbManager.ACTION_USB_DEVICE_DETACHED).putExtra(UsbManager.EXTRA_DEVICE, device))
+                awaitUsbCondition("disconnect episode missing") {
+                    alarms.snapshot().activeEpisodes.any { it.receiverFault == org.rtkcollector.app.alarms.ReceiverFault.DISCONNECTED }
+                }
+                val episode = alarms.snapshot().activeEpisodes.single { it.id.cause == RecordingAlarmEvidence.CONNECTION }
+                assertTrue(alarms.post(AlarmCommand.Acknowledge(episode.id.generation, setOf(episode.id),
+                    android.os.SystemClock.elapsedRealtime())))
+                awaitUsbCondition("disconnect acknowledgement missing") {
+                    alarms.snapshot().activeEpisodes.any { it.id == episode.id && it.acknowledged }
+                }
+                episode.id
+            } else null
             awaitUsbCondition("initial reader was not ready for proof") {
                 field("provisionalRead").get(service)?.let {
                     ReflectionHelpers.getField<Long?>(it, "configuredAt")
@@ -2832,6 +2856,15 @@ class RecordingAlarmServiceTest {
                 return
             }
             checkHealth.invoke(service, recorder)
+            if (disconnected != null) {
+                awaitUsbCondition("corruption must update the original acknowledged USB alarm", advanceClock = false) {
+                    alarms.snapshot().activeEpisodes.any {
+                        it.id == disconnected && it.acknowledged &&
+                            it.receiverFault == org.rtkcollector.app.alarms.ReceiverFault.UNDECODABLE
+                    }
+                }
+                assertFalse(alarms.snapshot().cues.any { it.id.episode == disconnected })
+            }
             assertSame("The first valid frame prefix deserves a bounded wait", first, field("provisionalRead").get(service))
             if (tailAt != null) {
                 main.idleFor(java.time.Duration.ofMillis(tailAt))
@@ -2841,7 +2874,7 @@ class RecordingAlarmServiceTest {
             }
             if (tailAt == 20L) {
                 awaitUsbCondition("completed tail was not promoted on its original transport") { state().rawRecordingActive }
-                assertEquals(1, io.successfulOpens.get())
+                assertEquals(if (afterDetach) 2 else 1, io.successfulOpens.get())
             } else if (tailAt == null) {
                 main.idleFor(java.time.Duration.ofMillis(499))
                 checkHealth.invoke(service, recorder)
